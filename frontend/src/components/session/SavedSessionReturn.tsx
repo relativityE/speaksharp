@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { SavedPracticeLoopReview } from '@/components/analytics/SavedPracticeLoopReview';
 import { SavedFocusPointsCoverage } from '@/components/analytics/SavedFocusPointsCoverage';
 import { resolveTranscriptView } from '@/lib/storage';
+import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import { plural, shortDate, shortTime } from '@/lib/displayFormat';
 import type { PracticeSession } from '@/types/session';
@@ -41,6 +42,7 @@ export const SavedSessionReturn: React.FC<SavedSessionReturnProps> = ({ session,
     const openShareFeedback = useOpenShareFeedback(ownerId);
     const metrics = getSessionAnalysisMetrics(session);
     const transcript = resolveTranscriptView(session);
+    const firstPartOnly = coachingReadsFirstPartOnly(transcript);
     const words = typeof session.total_words === 'number' ? session.total_words : null;
     const wpm = typeof session.wpm === 'number' ? Math.round(session.wpm) : null;
     const label = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
@@ -51,11 +53,12 @@ export const SavedSessionReturn: React.FC<SavedSessionReturnProps> = ({ session,
             <SavedPracticeLoopReview
                 sessionId={session.id}
                 sessionLabel={label}
+                firstPartOnly={firstPartOnly}
                 // §4.2: no saved review → the §2 band with an explicit Try again (never an automatic request).
                 // #1577 Codex P2: the review's own practice action and RESOLVED product, never the raw row's product alone.
                 noneFallback={({ action, product, retryReady }) => (
                     <RestoredReviewRetry sessionId={session.id} product={product ?? session.product ?? null} sessionLabel={label}
-                        transcriptAvailable={transcript.kind === 'available'} resultsReady={retryReady} action={action} />
+                        transcriptAvailable={transcript.kind === 'available'} firstPartOnly={firstPartOnly} resultsReady={retryReady} action={action} />
                 )}
             />
 

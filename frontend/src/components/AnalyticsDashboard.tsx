@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
 import { getSessionById, resolveTranscriptView } from '@/lib/storage';
+import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { isValidMetric, formatDurationMinutes, NOT_ENOUGH_DATA } from '@/utils/metricValidity';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { NavLink } from 'react-router-dom';
@@ -946,7 +947,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 /* Session Detail View */
                 <div className="space-y-6">
                     {/* #1258 G20 (Where A): the session's saved review is the FIRST block, and owns the ONE next action. */}
-                    <SavedPracticeLoopReview sessionId={targetSession.id} sessionLabel={targetSessionLabel} />
+                    <SavedPracticeLoopReview sessionId={targetSession.id} sessionLabel={targetSessionLabel}
+                        firstPartOnly={coachingReadsFirstPartOnly(resolveTranscriptView(targetSession))} />
                     {/* #1045: the Progress loop keeps its metrics and evidence; its competing "Practice this next"
                         sentence and button give way to the review's single action (PM 2026-09-25). */}
                     <ProgressPanel session={targetSession} nextActionOwnedByReview />

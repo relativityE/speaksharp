@@ -57,6 +57,8 @@ interface AISuggestionsProps {
    * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
    */
   savedSessionReady?: boolean;
+  /** PO 2026-12-26: this take is longer than coaching reads, so its coaching used only the first part. */
+  firstPartOnly?: boolean;
   sessionId?: string;
   initialSuggestions?: AISuggestionsData;
   /** #1473 — delay before the single automatic retry of a recoverable failure. Product uses the default. */
@@ -405,7 +407,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, savedSessionReady, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason, takeMeaning,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -459,7 +461,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null; firstPartOnly: boolean } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
   // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
   // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
@@ -470,8 +472,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
-      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null,
-        firstPartOnly: saved.loadedSessionId === sessionId && saved.coachedFirstPartOnly === true });
+      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
@@ -1295,7 +1296,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           evidence={evidence}
           nextAction={savedNextAction}
           nextActionPending={nextActionPending}
-          firstPartOnly={evidenceFor !== null && evidenceFor.sessionId === sessionId && evidenceFor.firstPartOnly}
+          firstPartOnly={firstPartOnly}
         />
       )}
 

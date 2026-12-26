@@ -43,6 +43,8 @@ interface SavedPracticeLoopReviewProps {
      * its latest review this way: no loading line, no "No coaching was saved…", and never an older session instead.
      */
     onlyWhenSaved?: boolean;
+    /** PO 2026-12-26: this take is longer than coaching reads. Only a page that already shows its transcript can say so. */
+    firstPartOnly?: boolean;
     /**
      * #1258 (Rev 2 §4.2): rendered INSTEAD of the band when this session has no saved coaching (`none`). The reopened
      * session passes its explicit Try again here; every other caller keeps the "No coaching was saved…" copy.
@@ -52,7 +54,7 @@ interface SavedPracticeLoopReviewProps {
     noneFallback?: (ctx: { action: React.ReactNode; product: 'open_mic' | 'focus_points' | null; retryReady: boolean }) => React.ReactNode;
 }
 
-export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = ({ sessionId, sessionLabel, eyebrow = 'Practice Loop review', footerLink, onlyWhenSaved = false, noneFallback }) => {
+export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = ({ sessionId, sessionLabel, eyebrow = 'Practice Loop review', footerLink, onlyWhenSaved = false, firstPartOnly = false, noneFallback }) => {
     const navigate = useNavigate();
     const [saved, setSaved] = useState<{ sessionId: string; ownerId: string | null; epoch: number; value: SavedSessionReview } | null>(null);
     const [readAttempt, setReadAttempt] = useState(0);
@@ -305,7 +307,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
                     nextAction={boundAction}
                     noActionReason={review?.focusReview ? noFocusActionReason(review.focusReview, undefined) : null}
-                    firstPartOnly={review?.coachedFirstPartOnly === true}
+                    firstPartOnly={firstPartOnly}
                 />
             )}
 

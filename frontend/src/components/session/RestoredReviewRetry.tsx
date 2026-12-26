@@ -27,13 +27,15 @@ interface RestoredReviewRetryProps {
     sessionLabel?: string | null;
     /** The saved row says its transcript is still kept (`resolveTranscriptView(...).kind === 'available'`). */
     transcriptAvailable: boolean;
+    /** PO 2026-12-26: this take is longer than coaching reads. */
+    firstPartOnly?: boolean;
     /** The saved review's own "Practice again?" action, kept before and after Try again (#1577 Codex P2 4235188535). */
     action?: React.ReactNode;
     /** #1577 Codex P2 4236200867: the session's results are verified ready for coaching (Focus: its saved point set read). */
     resultsReady?: boolean;
 }
 
-export const RestoredReviewRetry: React.FC<RestoredReviewRetryProps> = ({ sessionId, product, sessionLabel, transcriptAvailable, action, resultsReady = true }) => {
+export const RestoredReviewRetry: React.FC<RestoredReviewRetryProps> = ({ sessionId, product, sessionLabel, transcriptAvailable, firstPartOnly, action, resultsReady = true }) => {
     const [requested, setRequested] = useState(false);
     const privacy = usePracticePrivacyStore();
     const coachingOn = coachingAllowed(privacy);
@@ -50,7 +52,7 @@ export const RestoredReviewRetry: React.FC<RestoredReviewRetryProps> = ({ sessio
         // same ink review surface, with the practice action.
         return (
             <section className="rounded-2xl bg-ink p-6" data-testid="restored-review-requested" aria-label="Practice Loop review">
-                <AISuggestions canReview sessionId={sessionId} product={product ?? undefined} sessionLabel={sessionLabel ?? null} />
+                <AISuggestions canReview sessionId={sessionId} product={product ?? undefined} sessionLabel={sessionLabel ?? null} firstPartOnly={firstPartOnly} />
                 {action}
             </section>
         );

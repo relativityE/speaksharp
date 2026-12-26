@@ -40,8 +40,8 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
 vi.mock('@/services/reviewSurfaceTelemetry', () => ({ trackSessionPdfDownloaded: (...args: unknown[]) => pdfDownloaded(...args) }));
 // #1258 G20: the saved review has its own tests; here only its placement and ownership of the next action matter.
 vi.mock('../analytics/SavedPracticeLoopReview', () => ({
-    SavedPracticeLoopReview: ({ sessionId, sessionLabel, footerLink }: { sessionId: string; sessionLabel?: string | null; footerLink?: { to: string; label: string } }) =>
-        <section data-testid="saved-review" data-session={sessionId} data-label={sessionLabel ?? ''} data-footer-to={footerLink?.to} data-footer-label={footerLink?.label} />,
+    SavedPracticeLoopReview: ({ sessionId, sessionLabel, firstPartOnly, footerLink }: { sessionId: string; sessionLabel?: string | null; firstPartOnly?: boolean; footerLink?: { to: string; label: string } }) =>
+        <section data-testid="saved-review" data-session={sessionId} data-label={sessionLabel ?? ''} data-first-part-only={String(firstPartOnly)} data-footer-to={footerLink?.to} data-footer-label={footerLink?.label} />,
 }));
 
 // Mock Recharts to avoid canvas/resize observer issues in JSDOM
@@ -862,6 +862,15 @@ describe('AnalyticsDashboard', () => {
             renderComponent({ sessionId: 'session-1', sessionHistory: saved });
             expect(screen.queryByTestId('clarity-score-value')).toBeNull();
         });
+    });
+
+    it('PO 2026-12-26: only the page that shows a long transcript says coaching read its first part; the overview reads no transcript and says nothing', () => {
+        const long = { ...mockSessionHistory[0], id: 'session-1', transcript_state: 'available', transcript: 'w'.repeat(8001) };
+        const { unmount } = renderComponent({ sessionId: 'session-1', sessionHistory: [long] });
+        expect(screen.getByTestId('saved-review')).toHaveAttribute('data-first-part-only', 'true');
+        unmount();
+        renderComponent({ sessionHistory: [long] });
+        expect(screen.getByTestId('saved-review')).toHaveAttribute('data-first-part-only', 'undefined');
     });
 
     it('explains session detail metrics so users can understand the numbers', () => {

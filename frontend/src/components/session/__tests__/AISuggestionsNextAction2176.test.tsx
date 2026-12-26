@@ -55,8 +55,7 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
     });
 
     it('PO 2026-12-26: right after Stop, a long take says coaching used only its first part; the next take never inherits that', async () => {
-        reads[A] = { ...reads[A], coachedFirstPartOnly: true };
-        const { rerender } = render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
+        const { rerender } = render(<AISuggestions sessionId={A} canReview firstPartOnly product="open_mic" initialSuggestions={PAIR} />);
         await waitFor(() => expect(screen.getByTestId('review-first-part-only')).toBeInTheDocument());
         rerender(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={PAIR} />);
         await waitFor(() => expect(screen.getByTestId('review-no-next-action')).toBeInTheDocument());

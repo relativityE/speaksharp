@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 
@@ -34,7 +32,7 @@ vi.mock('@/lib/supabaseClient', () => ({
 vi.mock('@/services/objective/savedFocusPointsCoverage', () => ({ loadSavedFocusPointsCoverage: () => Promise.resolve(focus) }));
 vi.mock('@/lib/logger', () => ({ default: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn(), trace: vi.fn() } }));
 
-const { loadSavedSessionReview, COACHING_TRANSCRIPT_CHARS, FOCUS_RESULTS_NOT_SAVED } = await import('../savedSessionReview');
+const { loadSavedSessionReview, FOCUS_RESULTS_NOT_SAVED } = await import('../savedSessionReview');
 
 const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Risk-first opening clarified it.', what_to_try_next: 'Pause instead of filling the gap.' };
 const SIGNAL = { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 6.2, comparator: 'above_target', templateVersion: 'rec_v1' };
@@ -60,28 +58,6 @@ describe('loadSavedSessionReview — the session it was ACTUALLY read from (AHT-
     });
 });
 
-describe('PO 2026-12-26: whether coaching read only the first part of a long recording', () => {
-    const base = { id: 's1', ai_suggestions: PAIR, transcript_state: 'available', next_action_signal: SIGNAL, duration: 900, product: 'open_mic' };
-    const read = async (over: Record<string, unknown>) => { row = { data: { ...base, ...over }, error: null }; return loadSavedSessionReview('s1'); };
-    it('the limit here is the one the coaching function cuts at', () => {
-        const edge = readFileSync(resolve(__dirname, '../../../../../backend/supabase/functions/get-ai-suggestions/index.ts'), 'utf8');
-        expect(edge).toContain(`const MAX_TRANSCRIPT_CHARS = ${COACHING_TRANSCRIPT_CHARS};`);
-        expect(edge).toContain('session.transcript.slice(0, MAX_TRANSCRIPT_CHARS)');
-    });
-    it('CASUALTY: one character over the limit is a first-part review, and only that fact leaves the reader', async () => {
-        const text = 'w'.repeat(COACHING_TRANSCRIPT_CHARS + 1);
-        const r = await read({ transcript: text });
-        expect(r.coachedFirstPartOnly).toBe(true);
-        expect(JSON.stringify(r)).not.toContain('www');
-    });
-    it('NEGATIVE CONTROL: at the limit, no longer kept, unread, or another session\'s row: nothing is said', async () => {
-        const long = 'w'.repeat(COACHING_TRANSCRIPT_CHARS + 1);
-        for (const over of [{ transcript: 'w'.repeat(COACHING_TRANSCRIPT_CHARS) }, { transcript: null }, {}, { transcript: long, transcript_state: 'expired' }, { transcript: long, id: 's2' }]) {
-            expect(await read(over)).not.toHaveProperty('coachedFirstPartOnly');
-        }
-    });
-});
-
 describe('loadSavedSessionReview', () => {
     it('Open Mic (durable marker): the saved pair, and evidence from the stored measured signal', async () => {
         row = { data: { ai_suggestions: PAIR, transcript_state: 'available', next_action_signal: SIGNAL, duration: 60, product: 'open_mic' }, error: null };
@@ -91,7 +67,7 @@ describe('loadSavedSessionReview', () => {
         expect(r.evidence).toEqual(['6.2 filler words a minute, above your target.']);
         expect(calls.slice(0, 3)).toEqual([
             { op: 'from', args: ['sessions'] },
-            { op: 'select', args: ['id, ai_suggestions, transcript, transcript_state, next_action_signal, duration, product'] },
+            { op: 'select', args: ['id, ai_suggestions, transcript_state, next_action_signal, duration, product'] },
             { op: 'eq', args: ['id', 's1'] },
         ]);
         expect(tablesRead(), 'a marked session needs no legacy source read').not.toContain('objective_source_recording');
@@ -173,8 +149,8 @@ describe('loadSavedSessionReview', () => {
         expect(r.coaching).toEqual({ kind: 'review', review: { whatWorked: PAIR.what_worked, whatToTryNext: PAIR.what_to_try_next } });
         expect(r.product).toBe('unknown');
         expect(calls.filter((c) => c.op === 'select' && c.args[0] !== 'session_id').map((c) => c.args[0])).toEqual([
-            'id, ai_suggestions, transcript, transcript_state, next_action_signal, duration, product',
-            'id, ai_suggestions, transcript, transcript_state, next_action_signal, duration',
+            'id, ai_suggestions, transcript_state, next_action_signal, duration, product',
+            'id, ai_suggestions, transcript_state, next_action_signal, duration',
         ]);
     });
 
