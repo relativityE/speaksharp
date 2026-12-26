@@ -4,6 +4,7 @@
  * 918f676c). Offline: the served-model scores below are the calibration measured on production e17647b1 with the pinned
  * nli-deberta-v3-xsmall bytes; the transcript is the partial fixture's own script.
  */
+import { unsaidDetails } from '../../backend/supabase/functions/get-ai-suggestions/transcriptDetailGuard';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -856,6 +857,22 @@ describe('PO 2026-12-26: coaching that states a name or number the speech does n
         expect(figuresIn('$1,200 or twelve hundred or 1.2 thousand')).toEqual([1200, 1200, 1200]);
         expect(figuresIn('twenty-five, three hundred and five, 3.3 million')).toEqual([25, 305, 3_300_000]);
         expect(figuresIn('no figures, and none hundred')).toEqual([]);
+    });
+    // Sam 2026-12-26: a test-only check is not sufficient. The served app must replace what this check would fail, and both must leave fair feedback alone.
+    it('the app replaces every phrase this check would fail, and neither touches measured feedback, a paraphrase or an example', () => {
+        const talk = 'We should start a pilot. Give one team a fortnight, then decide. Twelve people on the board agreed.';
+        const given = '- Words Per Minute (WPM): 142\n- Pause rhythm: 12% measured silence; 1 extended pauses; longest 2.3s.';
+        const app = (phrase: 'well' | 'next', text: string) => unsaidDetails(text, phrase === 'well' ? 'what_worked' : 'what_to_try_next', { transcript: talk, given });
+        for (const [phrase, text] of [['well', "Sarah's story made it personal."], ['well', 'The Monday deadline made it urgent.'], ['well', 'Asking for six weeks was clear.'],
+            ['well', 'Your $2 million saving made the case.'], ['well', 'Citing 500 renters gave it weight.'], ['next', 'Explain how the 40% saving was measured.'],
+            ['next', 'Say why 500 customers matter.'], ['next', 'Explain what Maria decided.']] as const) {
+            expect(inventedDetails(phrase, text, talk), text).not.toEqual([]);
+            expect(app(phrase, text), text).toEqual(inventedDetails(phrase, text, talk));
+        }
+        for (const [phrase, text] of [['well', 'A steady pace of about 140 words per minute kept it clear.'], ['well', 'Your 142 wpm pace sat inside the 130 to 150 range.'],
+            ['well', 'Asking for two weeks made the ask easy to accept.'], ['well', 'Only 12% silence kept it moving.'], ['well', "Today's ask was easy to follow."],
+            ['next', 'Aim for 130 to 150 words per minute.'], ['next', 'Add a figure, such as 40% fewer calls.'], ['next', 'Try the STAR method for your example.'],
+            ['next', 'Open with "Give us two weeks and one team".']] as const) expect([inventedDetails(phrase, text, talk), app(phrase, text)], text).toEqual([[], []]);
     });
     it('the pair digest is one hash of both phrases, differs by run, and needs a run and both phrases', () => {
         const pair = { well: 'You opened with the price.', next: 'Pause after each point.' };

@@ -55,6 +55,22 @@ Deno.test('advice may offer a line, a pause or a target the speaker did not say;
   assertEquals(next('Explain what Maria decided before the plan.'), ['name']);
 });
 
+// Sam 2026-12-26: "distinguish actual invented facts from legitimate measured feedback and examples."
+const PILOT = { transcript: 'We should start a pilot. Give one team a fortnight, then decide. Twelve people on the board agreed.',
+  given: '- Words Per Minute (WPM): 142\n- Pause rhythm: 12% measured silence; 1 extended pauses; longest 2.3s.' };
+Deno.test('measured feedback, its rounding, the pace range and a restated span are fair; a different measurement is not', () => {
+  for (const right of ['A steady pace of about 140 words per minute kept it clear.', 'Your 142 wpm pace sat inside the 130 to 150 range.', 'Asking for two weeks made the ask easy to accept.',
+    'Fourteen days is a clear, small ask.', 'You held a two-second pause before the ask.', 'You came back to the pilot three times.', 'Only 12% silence kept it moving.',
+    "Today's ask was easy to follow."]) assertEquals(unsaidDetails(right, 'what_worked', PILOT), [], right);
+  for (const wrong of ['A brisk 190 words per minute kept it lively.', 'Asking for six weeks made the ask easy to accept.']) assertEquals(unsaidDetails(wrong, 'what_worked', PILOT), ['number'], wrong);
+  assertEquals(unsaidDetails("Sarah's story made it personal.", 'what_worked', PILOT), ['name']);
+});
+Deno.test('advice: targets, methods and examples are the coach\'s own; a figure or name stated as already in the talk is not', () => {
+  for (const right of ['Aim for 130 to 150 words per minute.', 'Add a figure, such as 40% fewer calls.', 'Try the STAR method for your example.', 'Name a customer, for example Priya at Acme.'])
+    assertEquals(unsaidDetails(right, 'what_to_try_next', PILOT), [], right);
+  for (const wrong of ['Explain how the 40% saving was measured.', 'Say why 500 customers matter.']) assertEquals(unsaidDetails(wrong, 'what_to_try_next', PILOT), ['number'], wrong);
+});
+
 Deno.test('figures: digits, words, separators, scales and years compare as the same number', () => {
   assertEquals(figures('$1,200 or twelve hundred or 1.2 thousand'), [1200, 1200, 1200]);
   assertEquals(figures('twenty-five, three hundred and five, 3.3 million'), [25, 305, 3_300_000]);

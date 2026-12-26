@@ -460,7 +460,7 @@ export function figuresIn(text: string): number[] {
 const FIGURE = `(?:\\d[\\d.,]*|${[...UNITS, ...TENS, ...Object.keys(SCALES)].join('|')})`;
 const FIGURES = `${FIGURE}(?:(?:\\s*[-–]\\s*|\\s+(?:to|and|or)\\s+|\\s+)${FIGURE})*`;
 /** What the coach measured or prescribes about the delivery, and clock times in the take. */
-const DELIVERY_FIGURES = new RegExp(`\\b${FIGURES}[\\s-]+(?:spoken\\s+|filler\\s+)?(?:words?|wpm|fillers?|ums?|uhs?|ahs?|pauses?|seconds?)\\b|\\b(?:pace|speed|wpm)\\b[^.!?;]{0,20}?\\b${FIGURES}|\\b\\d{1,2}:\\d{2}\\b`, 'giu');
+const DELIVERY_FIGURES = new RegExp(`\\b${FIGURES}[\\s-]+(?:spoken\\s+|filler\\s+)?(?:words?|wpm|fillers?|ums?|uhs?|ahs?|pauses?|seconds?)\\b|\\b${FIGURES}\\s*(?:%|percent)\\s+(?:measured\\s+)?silen(?:ce|t)\\b|\\b(?:pace|speed|wpm|silence)\\b[^.!?;]{0,20}?\\b${FIGURES}|\\b\\d{1,2}:\\d{2}\\b`, 'giu');
 const MONEY_OR_PERCENT = new RegExp(`[$£€]\\s*${FIGURES}|\\b${FIGURES}\\s*(?:%|(?:percent|per\\s+cent|dollars?|pounds?|euros?)\\b)`, 'giu');
 const TIME_SPAN = new RegExp(`\\b${FIGURES}[\\s-]+(?:hours?|days?|weeks?|months?|years?)\\b`, 'giu');
 const figuresOf = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).flatMap(figuresIn);
@@ -476,7 +476,7 @@ function supportedFigures(source: string): Set<number> {
 const NAME_INSIDE = /(?<=[\p{L}\p{N},%)'"]\s+)["'(]?(\p{Lu}[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*)/gu;
 const NAME_OPENING = /(?:^|[.!?:;]\s+)["'(]?(\p{Lu}[\p{L}\p{N}]+'s)\b/gu;
 /** Capitals that name nothing in a speech: contractions, the product's own words, and signposts a coach may suggest. */
-const NOT_NAMES = new Set(["it's", "that's", "here's", "there's", "what's", "let's", "who's", "i'm", "i'd", "i'll", "i've", 'wpm', 'ai', 'ok', 'open', 'mic', 'focus',
+const NOT_NAMES = new Set(["it's", "that's", "here's", "there's", "what's", "let's", "who's", "today's", "everyone's", "someone's", "audience's", "listener's", "speaker's", "i'm", "i'd", "i'll", "i've", 'wpm', 'ai', 'ok', 'open', 'mic', 'focus',
     'points', 'speaksharp', 'then', 'next', ...Object.keys(CUE_RANK)]);
 const QUOTED_LINE = /"[^"]+"|(?<![\p{L}\p{N}])'(?:[^']|(?<=\p{L})'(?=\p{L}))+'(?![\p{L}\p{N}])/gu;
 const EXAMPLE = /\b(?:like|such as|for example|for instance|e\.g\.)(?=[\s,:]).*$/giu;
