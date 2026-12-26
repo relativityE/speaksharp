@@ -69,7 +69,12 @@ export interface SavedSessionReview {
      * measurable action to take, never inferred.
      */
     nextAction?: SavedNextAction;
+    /** PO 2026-12-26: this take's kept transcript is longer than coaching reads, so its coaching used only the first part. */
+    coachedFirstPartOnly?: true;
 }
+
+/** How much of a transcript the coaching function reads (`MAX_TRANSCRIPT_CHARS` in get-ai-suggestions; a test holds them equal). */
+export const COACHING_TRANSCRIPT_CHARS = 8000;
 
 /**
  * AHT-01 Option 1 (review RETURN on 7a4d8f4e): the saved review names the session it was ACTUALLY read from. The row's own
@@ -80,11 +85,12 @@ export async function loadSavedSessionReview(sessionId: string): Promise<SavedSe
     const seen: Seen = {};
     const value = await readSavedSessionReview(sessionId, seen);
     if (value.reviewReadFailed || seen.rowId !== sessionId) return value;
-    return { ...value, loadedSessionId: sessionId, ...(seen.nextAction ? { nextAction: seen.nextAction } : {}) };
+    return { ...value, loadedSessionId: sessionId, ...(seen.nextAction ? { nextAction: seen.nextAction } : {}),
+        ...(seen.firstPartOnly ? { coachedFirstPartOnly: true as const } : {}) };
 }
 
-/** What the read saw of the row itself: its id, and the mode-relevant action its own saved values give. */
-type Seen = { rowId?: unknown; nextAction?: SavedNextAction | null };
+/** What the read saw of the row itself: its id, the mode-relevant action its own saved values give, and whether it is too long to coach whole. */
+type Seen = { rowId?: unknown; nextAction?: SavedNextAction | null; firstPartOnly?: boolean };
 
 async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<SavedSessionReview> {
     const failed: SavedSessionReview = {
@@ -94,24 +100,26 @@ async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<Sa
         const supabase = getSupabaseClient();
         const readRow = (columns: string) => supabase.from('sessions').select(columns).eq('id', sessionId).maybeSingle();
         const [first, focus] = await Promise.all([
-            readRow('id, ai_suggestions, transcript_state, next_action_signal, duration, product'),
+            readRow('id, ai_suggestions, transcript, transcript_state, next_action_signal, duration, product'),
             loadSavedFocusPointsCoverage(sessionId),
         ]);
         // Before the marker migration is applied the column does not exist: read the row without it (legacy NULL).
         const missingColumn = (e: { code?: string; message?: string } | null) =>
             Boolean(e && (e.code === '42703' || e.code === 'PGRST204' || /product/.test(e.message ?? '')));
         const { data, error } = first.error && missingColumn(first.error as { code?: string; message?: string })
-            ? await readRow('id, ai_suggestions, transcript_state, next_action_signal, duration')
+            ? await readRow('id, ai_suggestions, transcript, transcript_state, next_action_signal, duration')
             : first;
         if (error) {
             logger.warn({ error }, '[savedSessionReview] session read failed');
             return failed;
         }
         const row = data as {
-            id?: unknown; ai_suggestions?: unknown; transcript_state?: unknown; next_action_signal?: unknown; duration?: unknown; product?: unknown;
+            id?: unknown; ai_suggestions?: unknown; transcript?: unknown; transcript_state?: unknown; next_action_signal?: unknown; duration?: unknown; product?: unknown;
         } | null;
         if (!row) return failed;
         seen.rowId = row.id;
+        // Only the length is used; the text goes no further than this line.
+        seen.firstPartOnly = row.transcript_state === 'available' && typeof row.transcript === 'string' && row.transcript.length > COACHING_TRANSCRIPT_CHARS;
 
         const review = readSavedReview(row.ai_suggestions);
         const coaching: SavedCoaching = review

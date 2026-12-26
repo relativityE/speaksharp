@@ -50,6 +50,12 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
         expect(screen.getByRole('button', { name: 'Go' })).toBeInTheDocument();
         expect(screen.getByTestId('review-what-went-well')).toHaveTextContent('Clear opening.');
     });
+    it('PO 2026-12-26: a long recording says coaching used only its first part; any other take says nothing', () => {
+        const { rerender } = render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-1', action: PACE }} firstPartOnly />);
+        expect(screen.getByTestId('review-first-part-only')).toHaveTextContent('This was a long recording, so coaching used only the first part of it.');
+        rerender(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-1', action: PACE }} />);
+        expect(screen.queryByTestId('review-first-part-only')).toBeNull();
+    });
     it('item 7a: a known reason replaces the ordinary no-step line', () => {
         render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={null} noActionReason="Checked by keywords only." />);
         expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent(/^Checked by keywords only\.$/);

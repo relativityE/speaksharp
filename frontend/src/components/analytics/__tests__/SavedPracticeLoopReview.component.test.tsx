@@ -97,6 +97,12 @@ describe('SavedPracticeLoopReview (Analytics detail, #1258 G20)', () => {
         expect(screen.getAllByRole('button')).toHaveLength(1);
     });
 
+    it('PO 2026-12-26: a reopened review of a long recording says coaching used only the first part', async () => {
+        load.mockResolvedValue({ ...base, coachedFirstPartOnly: true });
+        render(<SavedPracticeLoopReview sessionId="s1" />);
+        await waitFor(() => expect(screen.getByTestId('review-first-part-only')).toBeInTheDocument());
+    });
+
     it('a reopened Focus review credits no point and does not call that line AI coaching (#16)', async () => {
         load.mockResolvedValue({ ...base, product: 'focus_points', focusBrief: { briefId: 'b1', projectId: 'p1', topic: 'T' }, focusPoints: ['One'] });
         render(<SavedPracticeLoopReview sessionId="s1" />);

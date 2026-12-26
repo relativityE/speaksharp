@@ -305,6 +305,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
                     nextAction={boundAction}
                     noActionReason={review?.focusReview ? noFocusActionReason(review.focusReview, undefined) : null}
+                    firstPartOnly={review?.coachedFirstPartOnly === true}
                 />
             )}
 

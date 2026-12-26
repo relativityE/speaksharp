@@ -32,8 +32,12 @@ function normalize(saved: string | null): ProgressFocusId | null {
 }
 
 /** Two 32-bit digests (the id, and the id reversed), so two accounts in one browser do not share a key by chance. */
+export function progressAccountDigest(ownerId: string): string {
+    return `acct-${contentDigest(ownerId)}${contentDigest([...ownerId].reverse().join(''))}`;
+}
+
 export function progressFocusKey(ownerId: string): string {
-    return `${PREFIX}acct-${contentDigest(ownerId)}${contentDigest([...ownerId].reverse().join(''))}`;
+    return `${PREFIX}${progressAccountDigest(ownerId)}`;
 }
 
 /** The account's saved focus, or null. A choice under the old key, which held the account id, is moved to the new one. */

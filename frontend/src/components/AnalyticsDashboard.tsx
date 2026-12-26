@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { getSessionById, resolveTranscriptView } from '@/lib/storage';
 import { isValidMetric, formatDurationMinutes, NOT_ENOUGH_DATA } from '@/utils/metricValidity';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
@@ -53,6 +53,7 @@ import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { useQuery } from '@tanstack/react-query';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { DEFAULT_CUSTOM_PICKS, readCustomPicks, writeCustomPicks, type CustomAnalysisSlideId, type CustomPicks, type CustomStatCardId } from '@/lib/progressCustomPicks';
 import { readProgressFocus, writeProgressFocus, type ProgressFocusId } from '@/lib/progressFocusPreference';
 import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
@@ -207,7 +208,7 @@ type StatCardConfig = {
 };
 
 
-const STAT_CARD_OPTIONS: StatCardConfig[] = [
+const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
     {
         id: 'total_sessions',
         label: 'Total Sessions',
@@ -319,7 +320,7 @@ type AnalysisSlideConfig = {
     description: string;
 };
 
-const ANALYSIS_SLIDE_OPTIONS: AnalysisSlideConfig[] = [
+const ANALYSIS_SLIDE_OPTIONS: Array<AnalysisSlideConfig & { id: CustomAnalysisSlideId }> = [
     {
         id: 'pace_trend',
         label: 'Speaking Pace Trend',
@@ -385,32 +386,14 @@ const ANALYTICS_TOOL_GROUPS: AnalyticsToolGroup[] = [
 // PO 2026-12-23: Speak Clearly is the default; Sound Confident is retired (it showed the same measured cards) and a
 // saved Sound Confident choice resolves to Speak Clearly. Unknown/corrupt stored values resolve here too.
 const DEFAULT_ANALYTICS_TOOL_GROUP: AnalyticsToolGroupId = 'speak_clearly';
-// PO 2026-12-23: ONLY the focus choice is per account (below). Custom card/slide picks deliberately stay on these
-// shared-browser keys so nobody's existing Custom picks are erased or reassigned; they apply only when that browser's
-// signed-in account has itself chosen Custom, so another account's default preset never shows them. Moving them per
-// account is a separate product decision.
-const CUSTOM_STAT_STORAGE_KEY = 'speaksharp_custom_stat_cards_v1';
-const CUSTOM_ANALYSIS_STORAGE_KEY = 'speaksharp_custom_analysis_slides_v1';
-const DEFAULT_CUSTOM_STAT_CARDS = ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'clarity_score'];
-const DEFAULT_CUSTOM_ANALYSIS_SLIDES = ['pace_trend', 'pause_trend', 'clarity_trend', 'filler_words'];
-
 const FOCUS_CONTROL_HINT = "Focus changes which cards and trends you see. It doesn't change your goals.";
 
 /** The account's saved focus, or the default: no owner, nothing saved, or an invalid saved value all fall back. */
 const readSavedAnalyticsFocus = (ownerId: string | null): AnalyticsFocusId =>
     (ownerId ? readProgressFocus(ownerId) : null) ?? DEFAULT_ANALYTICS_TOOL_GROUP;
 
-const normalizeStatCardIds = (ids: string[]): string[] => {
-    const validIds = new Set(STAT_CARD_OPTIONS.map(option => option.id));
-    const normalized = ids.filter(id => validIds.has(id));
-    return normalized.length > 0 ? normalized.slice(0, 4) : DEFAULT_CUSTOM_STAT_CARDS;
-};
-
-const normalizeAnalysisSlideIds = (ids: string[]): string[] => {
-    const validIds = new Set(ANALYSIS_SLIDE_OPTIONS.map(option => option.id));
-    const normalized = ids.filter(id => validIds.has(id));
-    return normalized.length > 0 ? normalized.slice(0, 4) : DEFAULT_CUSTOM_ANALYSIS_SLIDES;
-};
+/** The account's saved Custom cards and trends (PO 2026-12-26: kept per account, across sign-out), or the usual ones. */
+const readSavedCustomPicks = (ownerId: string | null): CustomPicks => (ownerId ? readCustomPicks(ownerId) : null) ?? DEFAULT_CUSTOM_PICKS;
 
 // --- Sub-components ---
 
@@ -670,46 +653,25 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     }, [focusOwnerId]);
 
     const isProUser = effectiveIsProUser ?? checkIsPro(profile?.subscription_status);
-    const [customStatCards, setCustomStatCards] = useState<string[]>(() => {
-        try {
-            const saved = localStorage.getItem(CUSTOM_STAT_STORAGE_KEY);
-            if (saved) return normalizeStatCardIds(JSON.parse(saved));
-        } catch (e) {
-            logger.warn('Failed to load custom stat card preferences');
-        }
-        return DEFAULT_CUSTOM_STAT_CARDS;
-    });
-    const [customAnalysisSlides, setCustomAnalysisSlides] = useState<string[]>(() => {
-        try {
-            const saved = localStorage.getItem(CUSTOM_ANALYSIS_STORAGE_KEY);
-            if (saved) return normalizeAnalysisSlideIds(JSON.parse(saved));
-        } catch (e) {
-            logger.warn('Failed to load custom analysis preferences');
-        }
-        return DEFAULT_CUSTOM_ANALYSIS_SLIDES;
-    });
+    const [customState, setCustomState] = useState(() => ({ ownerId: focusOwnerId, picks: readSavedCustomPicks(focusOwnerId) }));
+    if (customState.ownerId !== focusOwnerId) setCustomState({ ownerId: focusOwnerId, picks: readSavedCustomPicks(focusOwnerId) });
+    const customPicks = customState.ownerId === focusOwnerId ? customState.picks : readSavedCustomPicks(focusOwnerId);
+    const { stats: customStatCards, slides: customAnalysisSlides } = customPicks;
+    /** Picks or drops one card (1 to 4 stay picked) and saves the result for this account only. */
+    const toggleCustomPick = (list: keyof CustomPicks, id: string) => {
+        const now = customPicks[list];
+        const next = now.includes(id) ? now.filter((x) => x !== id) : [...now, id];
+        if (next.length < 1 || next.length > 4) return;
+        const picks = { ...customPicks, [list]: next };
+        setCustomState({ ownerId: focusOwnerId, picks });
+        if (focusOwnerId && !writeCustomPicks(focusOwnerId, picks)) logger.warn('Failed to save custom card preferences');
+    };
     const selectedToolGroup = useMemo(
         () => ANALYTICS_TOOL_GROUPS.find(group => group.id === selectedFocusId) ?? ANALYTICS_TOOL_GROUPS[0],
         [selectedFocusId]
     );
     const isCustomFocus = selectedFocusId === 'custom';
     const showLegacyClearDelivery = isCustomFocus && customStatCards.includes('clarity_score');
-
-    useEffect(() => {
-        try {
-            localStorage.setItem(CUSTOM_STAT_STORAGE_KEY, JSON.stringify(customStatCards));
-        } catch (e) {
-            logger.warn('Failed to save custom stat card preferences');
-        }
-    }, [customStatCards]);
-
-    useEffect(() => {
-        try {
-            localStorage.setItem(CUSTOM_ANALYSIS_STORAGE_KEY, JSON.stringify(customAnalysisSlides));
-        } catch (e) {
-            logger.warn('Failed to save custom analysis preferences');
-        }
-    }, [customAnalysisSlides]);
 
     // Optimization: Memoize filtered stat cards for O(1) lookup in render path
     const displayedStatCards = useMemo(() => {
@@ -722,35 +684,13 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
     // Optimization: Memoize filtered analysis slides for O(1) lookup in render path
     const displayedAnalysisSlides = useMemo(() => {
-        const optionsById = new Map(ANALYSIS_SLIDE_OPTIONS.map(option => [option.id, option]));
+        const optionsById = new Map<string, AnalysisSlideConfig>(ANALYSIS_SLIDE_OPTIONS.map(option => [option.id, option]));
         return (isCustomFocus ? customAnalysisSlides : selectedToolGroup.analysisSlideIds)
             .map(id => optionsById.get(id))
             .filter((option): option is AnalysisSlideConfig => Boolean(option));
     }, [customAnalysisSlides, isCustomFocus, selectedToolGroup]);
 
     const focusLabel = isCustomFocus ? 'Custom' : selectedToolGroup.label;
-
-    const toggleCustomStatCard = (cardId: string) => {
-        setCustomStatCards(prev => {
-            if (prev.includes(cardId)) {
-                if (prev.length <= 1) return prev;
-                return prev.filter(id => id !== cardId);
-            }
-            if (prev.length >= 4) return prev;
-            return [...prev, cardId];
-        });
-    };
-
-    const toggleCustomAnalysisSlide = (slideId: string) => {
-        setCustomAnalysisSlides(prev => {
-            if (prev.includes(slideId)) {
-                if (prev.length <= 1) return prev;
-                return prev.filter(id => id !== slideId);
-            }
-            if (prev.length >= 4) return prev;
-            return [...prev, slideId];
-        });
-    };
 
     const toggleSessionSelection = useCallback((sessionId: string) => {
         setSelectedSessions(prev =>
@@ -1202,7 +1142,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                             <DropdownMenuCheckboxItem
                                                 key={option.id}
                                                 checked={checked}
-                                                onCheckedChange={() => toggleCustomStatCard(option.id)}
+                                                onCheckedChange={() => toggleCustomPick('stats', option.id)}
                                                 disabled={
                                                     (!checked && customStatCards.length >= 4) ||
                                                     (checked && customStatCards.length <= 1)
@@ -1272,7 +1212,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                                 <DropdownMenuCheckboxItem
                                                     key={option.id}
                                                     checked={checked}
-                                                    onCheckedChange={() => toggleCustomAnalysisSlide(option.id)}
+                                                    onCheckedChange={() => toggleCustomPick('slides', option.id)}
                                                     disabled={
                                                         (!checked && customAnalysisSlides.length >= 4) ||
                                                         (checked && customAnalysisSlides.length <= 1)

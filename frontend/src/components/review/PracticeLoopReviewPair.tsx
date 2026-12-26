@@ -68,6 +68,9 @@ export const SavedNextActionBlock: React.FC<{
 /** PO 2026-12-23 (#40): shown when the take has no saved measurable action; never the AI's unverified tip. */
 export const NO_MEASURED_STEP_COPY = 'No measured next step for this take.';
 
+/** PO 2026-12-26: shown under the feedback of a take too long for coaching to read whole. */
+export const FIRST_PART_ONLY_COPY = 'This was a long recording, so coaching used only the first part of it.';
+
 export const PracticeLoopReviewPair: React.FC<{
     whatWorked: string;
     whatToTryNext: string;
@@ -89,8 +92,10 @@ export const PracticeLoopReviewPair: React.FC<{
      * model response. Absent (or any deterministic fallback) shows no AI attribution.
      */
     whatWorkedSource?: 'ai';
+    /** PO 2026-12-26: the take is longer than coaching reads, so its coaching used only the first part. */
+    firstPartOnly?: boolean;
     testId?: string;
-}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, noActionReason = null, whatWorkedSource, testId }) => {
+}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, noActionReason = null, whatWorkedSource, firstPartOnly = false, testId }) => {
     const evidenceBlock = evidence.length > 0 && (
         <div className="mt-4 border-t border-ink/15 pt-3" data-testid="review-evidence">
             <p className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">From this session</p>
@@ -132,6 +137,7 @@ export const PracticeLoopReviewPair: React.FC<{
                 </div>
                 <p className="mt-1.5 text-[15px] font-semibold leading-snug text-white" data-testid="review-what-went-well">{whatWorked}</p>
             </div>
+            {firstPartOnly && <p className="text-[13px] font-semibold leading-snug text-ink-muted" data-testid="review-first-part-only">{FIRST_PART_ONLY_COPY}</p>}
         </div>
     );
 };

@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '../../../tests/support/test-utils';
 import { progressFocusKey } from '@/lib/progressFocusPreference';
+import { clearLocalStorageExceptUnsettledStarts } from '@/services/recordingLease';
 import { setCurrentLogin } from '@/services/loginSessionLog';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
@@ -160,6 +161,31 @@ describe('AnalyticsDashboard', () => {
         const shown = screen.getAllByTestId(/^stat-card-[a-z_]+$/).map(el => el.getAttribute('data-testid'));
         expect(shown).not.toContain('stat-card-clarity_score');
         expect(shown).toContain('stat-card-pause_rhythm');
+    });
+
+    it('PO 2026-12-26: Custom cards picked before signing out are shown again after signing back in, for that account only', () => {
+        localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+        const { unmount } = renderComponent({ sessionHistory: mockSessionHistory });
+        const toggle = (name: string) => {
+            fireEvent.pointerDown(screen.getByTestId('choose-stat-cards-button'), { button: 0, ctrlKey: false });
+            fireEvent.click(screen.getByRole('menuitemcheckbox', { name }));
+        };
+        expect(screen.queryByTestId('stat-card-total_sessions')).toBeNull();
+        toggle('Pauses per minute');
+        toggle('Total Sessions');
+        expect(screen.getByTestId('stat-card-total_sessions')).toBeInTheDocument();
+        unmount();
+        clearLocalStorageExceptUnsettledStarts();
+        const second = renderComponent({ sessionHistory: mockSessionHistory, profile: { ...mockProfile, id: 'second-user' } });
+        fireEvent.pointerDown(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER), { button: 0, ctrlKey: false });
+        fireEvent.click(screen.getByRole('menuitemradio', { name: /Custom/ }));
+        expect(screen.queryByTestId('stat-card-total_sessions'), 'another account starts from the usual cards').toBeNull();
+        second.unmount();
+        clearLocalStorageExceptUnsettledStarts();
+        renderComponent({ sessionHistory: mockSessionHistory });
+        expect(screen.getByTestId(TEST_IDS.ANALYTICS_FOCUS_TRIGGER)).toHaveTextContent('Focus: Custom');
+        expect(screen.getByTestId('stat-card-total_sessions')).toBeInTheDocument();
+        expect(screen.queryByTestId('stat-card-pause_rhythm')).toBeNull();
     });
 
     describe('PO 2026-12-23 (A7): the focus control names the choice, is kept per account, and resets', () => {

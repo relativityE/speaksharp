@@ -8,7 +8,7 @@ import React from 'react';
  *   2. Supporting transcript excerpts with timestamps, when the review supplies them.
  *   3. ONE prominent `What to improve` prescription.
  *   4. The primary `Practice again?` action, in the brand accent.
- *   5. The secondary `See all sessions` action.
+ *   5. The secondary `See recent sessions` action.
  *
  * It renders on the dark-ink coaching surface (see `CoachingCard`, after state), so every colour here is an
  * ink-role or signature-role token. No raw values: the token authority owns the palette.
@@ -122,7 +122,7 @@ export const SessionVerdict: React.FC<SessionVerdictProps> = ({
                     data-testid="verdict-see-all"
                     className={`rounded text-[13px] font-bold text-ink-text hover:underline ${FOCUS}`}
                 >
-                    See all sessions
+                    See recent sessions
                 </button>
             </div>
         </div>

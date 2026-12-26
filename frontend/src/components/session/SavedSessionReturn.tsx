@@ -78,7 +78,7 @@ export const SavedSessionReturn: React.FC<SavedSessionReturnProps> = ({ session,
                     {/* The saved Focus Points result, read-only; renders nothing for Open Mic. */}
                     <SavedFocusPointsCoverage sessionId={session.id} />
                     <Button variant="outline" className="w-full" onClick={onSeeAllSessions} data-testid="saved-session-return-see-all">
-                        See all sessions
+                        See recent sessions
                     </Button>
                 </div>
             </div>

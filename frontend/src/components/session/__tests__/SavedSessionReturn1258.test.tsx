@@ -85,6 +85,8 @@ describe('SavedSessionReturn', () => {
         expect(screen.getByText(/190 words/)).toBeInTheDocument();
         expect(screen.getByTestId('this-run-card-fillers').textContent).toBe('3');
         expect(screen.queryByTestId('mic-start')).toBeNull();
+        // PO 2026-12-26: Progress lists the recent sessions, not all of them, so the button says that.
+        expect(screen.getByTestId('saved-session-return-see-all')).toHaveTextContent(/^See recent sessions$/);
         fireEvent.click(screen.getByTestId('saved-session-return-see-all'));
         expect(onSeeAll).toHaveBeenCalledTimes(1);
     });

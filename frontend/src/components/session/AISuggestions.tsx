@@ -459,7 +459,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null; firstPartOnly: boolean } | null>(null);
   const hasSuggestions = Boolean(suggestions);
   // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
   // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
@@ -470,7 +470,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
-      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
+      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null,
+        firstPartOnly: saved.loadedSessionId === sessionId && saved.coachedFirstPartOnly === true });
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
@@ -1294,6 +1295,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           evidence={evidence}
           nextAction={savedNextAction}
           nextActionPending={nextActionPending}
+          firstPartOnly={evidenceFor !== null && evidenceFor.sessionId === sessionId && evidenceFor.firstPartOnly}
         />
       )}
 
