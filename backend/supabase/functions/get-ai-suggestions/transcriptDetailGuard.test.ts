@@ -55,7 +55,7 @@ Deno.test('advice may offer a line, a pause or a target the speaker did not say;
   assertEquals(next('Explain what Maria decided before the plan.'), ['name']);
 });
 
-// Sam 2026-12-26: "distinguish actual invented facts from legitimate measured feedback and examples."
+// Tell actual invented facts apart from legitimate measured feedback and examples.
 const PILOT = { transcript: 'We should start a pilot. Give one team a fortnight, then decide. Twelve people on the board agreed.',
   given: '- Words Per Minute (WPM): 142\n- Pause rhythm: 12% measured silence; 1 extended pauses; longest 2.3s.' };
 Deno.test('measured feedback, its rounding, the pace range and a restated span are fair; a different measurement is not', () => {
