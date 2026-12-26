@@ -13,6 +13,7 @@ const P = require('../planned-checks.cjs');
 const { SELECTION_PLAN: { rowsForLeg } } = require('../receipt-subtests.cjs');
 const { ROW_ALLOWLIST, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
 const { REVIEW_SUITES, pairDigest } = require('../human-review-evidence.cjs');
+const { renderHostedNightlySummary } = require('../hosted-nightly-report.cjs');
 const { reportFromHostedArtifacts } = require('../hosted-nightly-report-cli.cjs');
 const { finalizedNightlyReport, main, renderFinalizedSummary } = require('../finalized-nightly-report-cli.cjs');
 const { scoreDispatch } = require('../regression-run.cjs');
@@ -162,10 +163,30 @@ test('unsigned, J1.a, J1.b and J3.a stay held; signed and finalized for this run
 });
 
 test('PO 26 Dec: a run whose automated checks passed passes unsigned, and no later answer moves it', async (t) => {
-    for (const answers of [null, PASSED.J1, { open_mic_coaching_relevant: 'FAIL | PO' }]) {
-        const x = await J1(t, { heldByQuestions: false, answers }, { passed: ['J1.a', 'J1.b'] });
-        assert.deepEqual(both(x.statuses), { 'J1.a': 'PASS', 'J1.b': 'PASS' });
+    const all = Object.values(LEGS).flat(), scored = { heldByQuestions: false };
+    for (const answers of [null, PASSED, { J1: { open_mic_coaching_relevant: 'FAIL | PO' }, 'J3.a': { focus_coaching_covers_points: 'FAIL | PO' } }]) {
+        const files = async (dispatch) => dispatchFiles(dispatch, { ...scored, answers: answers && answers[dispatch] });
+        const x = await report(t, { J1: await files('J1'), 'J3.a': await files('J3.a') }, { passed: all });
+        assert.deepEqual(x.statuses, { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J3.a': 'PASS' });
+        if (answers) continue;
+        // The run's own report names both questions as reviewed separately, and asks a person for nothing.
+        const own = renderHostedNightlySummary(x.original);
+        assert.match(own, /\*\*J1\.a, coaching quality, reviewed separately\*\*: human-coaching-about-speech\./);
+        assert.match(own, /\*\*J3\.a, coaching quality, reviewed separately\*\*: human-focus-coaching-covers-points\./);
+        assert.doesNotMatch(own, /for a person to answer/);
     }
+    // Negative controls: one automated check held or failed still decides J3.a, whatever the quality question says; J1 is not moved by it.
+    for (const [verdict, status] of [['HOLD', 'NOT_SET'], ['FAIL', 'FAIL']]) for (const answers of [null, PASSED['J3.a']]) {
+        const rows = (list) => list.map((r) => (r.step === 'session saved' ? { ...r, verdict } : r)), focus = await dispatchFiles('J3.a', { ...scored, answers, receipt: { rows } });
+        assert.ok(JSON.parse(focus.kept['focus-points-session.receipt.json']).rows.some((r) => r.step === 'session saved' && r.verdict === verdict));
+        const x = await report(t, { J1: await dispatchFiles('J1', { ...scored, answers: null }), 'J3.a': focus }, { passed: LEGS.J1 });
+        assert.deepEqual(x.statuses, { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J3.a': status }, verdict);
+    }
+    // And a readback swapped after the rows were settled with it, or none at all, leaves J3.a held.
+    const expected = DISPATCHES.find((d) => d.id === 'J3.a'), suite = REVIEW_SUITES['J3.a'], file = `${suite}.readback-verdicts.json`, settled = JSON.stringify({ ...receiptOf('J3.a'), rows: settle(receiptOf('J3.a').rows) });
+    const back = (journeyId) => JSON.stringify({ suite, release: servedSha, journeys: [{ journeyId, stages: ['session_during'], verdict: 'QUALIFIED' }], missingBindings: [] });
+    const legWith = (edit) => { const files = withSettlement(new Map([[`${suite}.receipt.json`, settled], [file, back('j-1')]])); edit(files); return scoreDispatch(expected, files, servedSha).legs.get('J3.a').outcome; };
+    assert.deepEqual([legWith(() => {}), legWith((f) => f.set(file, back('j-2'))), legWith((f) => f.delete(file))], ['PASS', 'HOLD', 'HOLD']);
 });
 
 test('a required answer of FAIL fails its legs, an optional one of FAIL holds them, and a blank required one is not accepted', async (t) => {

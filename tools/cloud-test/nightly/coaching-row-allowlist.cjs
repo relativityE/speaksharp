@@ -255,6 +255,8 @@ const FOCUS_COMMON = Object.freeze([
     ['Focus review shows no dead filler-word control', 'focus-review-no-dead-filler-control'],
 ]);
 const FOCUS_FULL_ONLY = Object.freeze([
+    // PO, 26 Dec: a person's coaching-quality question. Named so that the report can list it as reviewed separately; it is no planned check.
+    ['human: Focus coaching helps cover the chosen points', 'human-focus-coaching-covers-points'],
     ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
     ['feedback', 'feedback'],
     ['feedback retention', 'feedback-retention'],

@@ -10,7 +10,7 @@ import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
+import { requiredAutomatedRows, requiredHumanObservations } from '../live/helpers/rwtAcceptance';
 import { ONE_INSTANCE_SUITE } from '../live/helpers/rwtOneInstance';
 
 type Row = { id: string; leg: string };
@@ -31,6 +31,10 @@ const reviewed = (suite: string): string[] | null => {
     const rows = requiredAutomatedRows(suite);
     return rows ? [...new Set([...rows.required, ...rows.product])] : null;
 };
+/** The questions for a person a suite records: each `humanObservation(…)` its journey writes under an id the finalizer requires. */
+const JOURNEY = readFileSync(path.join(ROOT, 'tests/live/helpers/rwtJourney.ts'), 'utf8');
+const questionsOf = (suite: string): string[] => [...new Set((requiredHumanObservations({ suite, meta: {} } as never) ?? []).flatMap((id) =>
+    [...JOURNEY.matchAll(/humanObservation\(receipt, '([a-z_]+)', '[^']*', '([^']+)'/g)].filter((m) => m[1] === id).map((m) => `human: ${m[2]}`)))];
 const ANY_HARNESS = [...HARNESS_STEPS.all, ...HARNESS_STEPS.ordinary, ...HARNESS_STEPS.focus];
 /** Both directions for one suite: reviewed rows with no id, and mapped steps the suite no longer records. A harness row is
  * recorded by the shared harness, not the acceptance list, so its own guard below keeps it current instead. */
@@ -102,8 +106,10 @@ describe('nightly failing-step ids stay in step with the reviewed acceptance row
             const [suite] = Object.keys(DISPATCHES.find((d) => d.id === id)!.suites);
             const rows = reviewed(suite);
             // The suite is carried in the compared value so a failure names it.
-            expect({ suite, reviewed: rows !== null, ...drift(mapOf(suite)!.keys(), rows ?? []) }).toEqual({ suite, reviewed: true, unnamed: [], stale: [] });
+            expect({ suite, reviewed: rows !== null, ...drift(mapOf(suite)!.keys(), rows ?? []) }).toEqual({ suite, reviewed: true, unnamed: [], stale: questionsOf(suite) });
         }
+        // J3.a's one question is named, so the report can list it as reviewed separately; it is never one of the automated rows.
+        expect(questionsOf('focus-points-session')).toEqual(['human: Focus coaching helps cover the chosen points']);
     });
 
     it('negative control: a reviewed row without an id, and a mapped step no suite records, are both reported', () => {

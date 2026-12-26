@@ -201,6 +201,9 @@ const validOwnStackRows = (rows) => rows !== null && typeof rows === 'object' &&
  * rows and never counted with them. The coaching-quality questions (QUALITY_IDS) and the one optional question (OPTIONAL_ID) hold nothing.
  */
 const humanOpen = (leg, diagnostics) => (diagnostics?.byOwner?.[leg]?.notPassing ?? []).filter((r) => r.verdict === 'HUMAN').map((r) => r.id);
+/** The legs that ask a person something, J3.a included, although it is judged as a whole leg and has no planned rows here. */
+const QUESTION_LEGS = Object.freeze([...new Set([...ROW_ALLOWLIST.values()].flatMap((steps) => [...steps].filter(([step]) => isHumanStep(step)).map(([, { leg }]) => leg)))].sort());
+const asks = (leg, legs) => QUESTION_LEGS.includes(leg) && (legs.includes(leg) || !LEGS.includes(leg));
 const HUMAN_IDS = new Set([...ROW_ALLOWLIST.values()].flatMap((steps) => [...steps].filter(([step]) => isHumanStep(step)).map(([, { id }]) => id)));
 
 /**
@@ -231,7 +234,7 @@ function plannedCheckReport(byLeg, { legs = LEGS, notExecuted = {}, ownStack, hu
         out[leg] = Object.fromEntries(plan.map((row, i) => [row, leg === 'J5.c' && ownStack?.[row] && ownStack[row].reason !== 'isolated-check-not-run' ? ownStack[row] : rows[i]]));
         for (const { result } of Object.values(out[leg])) { tally.planned += 1; tally[result] += 1; }
     }
-    const open = Object.fromEntries(Object.keys(out).filter((leg) => human[leg]?.length).map((leg) => [leg, human[leg]]));
+    const open = Object.fromEntries(QUESTION_LEGS.filter((leg) => asks(leg, Object.keys(out)) && human[leg]?.length).map((leg) => [leg, human[leg]]));
     return { legs: out, tally, ...(Object.keys(open).length ? { humanOpen: open } : {}) };
 }
 /**
@@ -250,7 +253,7 @@ const plannedRowsOf = (leg, results) => Object.fromEntries(rowsForLeg(leg).map((
 const { OPTIONAL_HUMAN_ROW } = require('./human-review-evidence.cjs');
 const OPTIONAL_ID = ROW_ALLOWLIST.get(OPTIONAL_HUMAN_ROW.suite).get(OPTIONAL_HUMAN_ROW.step).id;
 /** PO, 26 Dec: how good the coaching is, is reviewed separately and holds nothing (regression-run.cjs COACHING_QUALITY_ROWS). */
-const QUALITY_IDS = new Set(['human-coaching-about-speech']);
+const QUALITY_IDS = new Set(['human-coaching-about-speech', 'human-focus-coaching-covers-points']);
 /** The report's lines, printing only planned rows, listed results and reasons, and reviewed ids. */
 function plannedCheckLines(report) {
     const shown = LEGS.filter((leg) => report?.legs && Object.hasOwn(report.legs, leg));
@@ -265,7 +268,7 @@ function plannedCheckLines(report) {
         });
         return `- **${leg}**: ${plan.length - open.length} of ${plan.length} passed${open.length ? `; ${open.join('; ')}` : ''}`;
     });
-    const questions = shown.flatMap((leg) => {
+    const questions = QUESTION_LEGS.filter((leg) => asks(leg, shown)).flatMap((leg) => {
         const ids = (report.humanOpen?.[leg] ?? []).filter((id) => HUMAN_IDS.has(id));
         const required = ids.filter((id) => id !== OPTIONAL_ID && !QUALITY_IDS.has(id)), quality = ids.filter((id) => QUALITY_IDS.has(id));
         return [...(required.length ? [`- **${leg}, for a person to answer**: ${required.join(', ')}. Open, not in the counts above, and never a pass.`] : []),
