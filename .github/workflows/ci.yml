@@ -1781,8 +1781,60 @@ jobs:
     # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
     if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
+          persist-credentials: false
+
+      # DB/STT still run in their existing path-filtered PR workflows. This
+      # bounded read joins their exact result to our already-required gate
+      # rather than duplicating any job or altering branch protection.
+      - uses: actions/setup-node@v6
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.scope.outputs.full_required == 'true' }}
+        with:
+          node-version: '22'
+      - name: Verify applicable exact PR DB and STT evidence
+        if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.scope.outputs.full_required == 'true' }}
+        env:
+          EVIDENCE_READ_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          node --input-type=module -e '
+            import { verifySpecializedQualification, specializedGitHubReader, applicableSpecializedJobs } from "./scripts/ci-merge-qualification.mjs";
+            import { execFileSync } from "node:child_process";
+            if (process.env.GITHUB_EVENT_NAME === "merge_group") {
+              // A merge-group commit has no one PR head/base receipt. Only
+              // an irrelevant delta may bypass the separate PR evidence.
+              const base = process.env.GROUP_BASE_SHA, head = process.env.GROUP_HEAD_SHA;
+              if (![base, head].every(s => /^[a-f0-9]{40}$/.test(s || ""))) process.exit(1);
+              const paths = execFileSync("git", ["diff", "--name-only", "-z", "--no-renames", base + "..." + head, "--"], {encoding:"utf8", maxBuffer:64*1024*1024}).split("\0").filter(Boolean);
+              if (Object.keys(applicableSpecializedJobs(paths)).length) {
+                console.error("::error::Applicable specialized proof is not bound to a merge-group identity.");
+                process.exit(1);
+              }
+            } else {
+              const decision = await verifySpecializedQualification({
+                repository: process.env.GITHUB_REPOSITORY,
+                prNumber: Number(process.env.PR_NUMBER),
+                headSha: process.env.PR_HEAD_SHA,
+                baseSha: process.env.PR_BASE_SHA,
+                read: specializedGitHubReader(process.env.EVIDENCE_READ_TOKEN),
+                waitMs: 30 * 60 * 1000,
+              });
+              if (!decision.qualified) {
+                console.error("::error::Specialized merge qualification held: " + (decision.file || "PR") + ": " + decision.reason);
+                process.exit(1);
+              }
+              console.log("Applicable specialized evidence:", decision.scopes.join(", ") || "not applicable");
+            }
+          '
 
       - name: Evaluate merge qualification (fail closed)
         env:
