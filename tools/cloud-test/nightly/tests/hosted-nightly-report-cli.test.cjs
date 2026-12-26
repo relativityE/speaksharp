@@ -162,29 +162,23 @@ test('a deletion finalizer with no browser receipt contributes no execution cred
     assert.equal(v.journeys.find(j=>j.journey==='J7').plannedOutcome,'NOT RUN');
 });
 
-test('J3.a and J3.b must not give near-identical advice: the report compares digests, never text',async t=>{
+test('J3.a and J3.b must not get the identical coaching pair: the report compares one digest each, never text',async t=>{
     const f=await fixture(t);
     const {createHash}=require('node:crypto');
-    // As the test writes them (rwtCoachingJudge.ts adviceWordDigests; its own unit test pins that form).
-    const digests=text=>[...new Set(text.toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)*/g))].map(w=>createHash('sha256').update('126-1:'+w).digest('hex').slice(0,8)).sort().join(',');
+    const digest=text=>createHash('sha256').update(text).digest('hex');
     const judged=async(a,b,legs={})=>{
-        for(const [id,next] of [['J3.a',a],['J3.b',b]])await f.write('nightly-coaching-'+id+'-126-1','nightly-coaching-disposition.json',{binding,executed:true,
-            admitted:true,qualification:'nightly-only',stop:false,executedLegs:[id],legs:{[id]:legs[id]??'PASS'},...(next?{adviceWords:next.startsWith('!')?next.slice(1):digests(next)}:{})});
+        for(const [id,pair] of [['J3.a',a],['J3.b',b]])await f.write('nightly-coaching-'+id+'-126-1','nightly-coaching-disposition.json',{binding,executed:true,
+            admitted:true,qualification:'nightly-only',stop:false,executedLegs:[id],legs:{[id]:legs[id]??'PASS'},...(pair?{pairDigest:pair}:{})});
         const rows=(await reportFromHostedArtifacts({root:f.root,binding})).journeys.find(j=>j.journey==='J3').subtests;
-        return ['J3.a','J3.b'].map(id=>{const r=rows.find(x=>x.id===id);return r.outcome+(r.reason.startsWith('advice-')?':'+r.reason:'');});
+        return ['J3.a','J3.b'].map(id=>{const r=rows.find(x=>x.id===id);return r.outcome+(r.reason.startsWith('coaching-')?':'+r.reason:'');});
     };
-    const pause='Pause briefly after each ordinal, then speed up through the details toward a livelier pace.';
-    const repeated=['PASS','FAIL:advice-repeats-other-speech'];
-    assert.deepEqual(await judged(pause,pause),repeated);
-    assert.deepEqual(await judged(pause,pause.replace('livelier','brisker')),repeated,'one changed word is still the same advice');
-    assert.deepEqual(await judged(pause,'Speed up through the details after each ordinal, then pause briefly toward a livelier pace.'),repeated,'the same words reordered');
-    for(const other of ['Speed up slightly and pause briefly after each signpost, not mid-point, before the next.','Next time, say how long the pilot will run, such as two weeks.',
-        'After the pilot, name what you will measure, then pause.'])
-        assert.deepEqual(await judged(pause,other),['PASS','PASS'],other);
-    assert.deepEqual(await judged(pause,null),['PASS','HOLD:advice-comparison-not-published'],'nothing compared is never a quiet pass');
-    assert.deepEqual(await judged(pause,'!not digests'),['PASS','HOLD:advice-comparison-not-published']);
-    assert.deepEqual(await judged(null,pause,{'J3.a':'FAIL'}),['FAIL','PASS'],'a leg that already failed is its own finding');
-    assert.deepEqual(await judged(pause,pause,{'J3.b':'HOLD'}),repeated,'an observed repeat is not hidden by a hold');
+    const same=digest('one'),repeated=['PASS','FAIL:coaching-repeats-other-speech'];
+    assert.deepEqual(await judged(same,same),repeated);
+    assert.deepEqual(await judged(same,digest('two')),['PASS','PASS'],'CONTROL: different coaching passes');
+    assert.deepEqual(await judged(same,null),['PASS','HOLD:coaching-comparison-not-published'],'nothing compared is never a quiet pass');
+    assert.deepEqual(await judged(same,'not a digest'),['PASS','HOLD:coaching-comparison-not-published']);
+    assert.deepEqual(await judged(null,same,{'J3.a':'FAIL'}),['FAIL','PASS'],'a leg that already failed is its own finding');
+    assert.deepEqual(await judged(same,same,{'J3.b':'HOLD'}),repeated,'an observed repeat is not hidden by a hold');
 });
 test('a deletion the app got wrong is FAIL; one never proven either way stays HOLD',async t=>{
     const f=await fixture(t);

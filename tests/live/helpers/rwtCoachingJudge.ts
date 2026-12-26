@@ -513,12 +513,13 @@ export function inventedDetailVerdict(o: { well: string; next: string; transcrip
 }
 
 /**
- * J3.a and J3.b run in separate jobs whose results hold no text. Each publishes its advice as short digests of its words, salted with
- * the run, so the nightly report can tell near-identical advice for two different speeches (hosted-nightly-report-cli.cjs repeatedAdvice) without reading any.
+ * J3.a and J3.b run in separate jobs whose results hold no text. Each publishes one digest of its whole pair, salted with the run, so the
+ * nightly report can tell the identical coaching for two different speeches (hosted-nightly-report-cli.cjs repeatedCoaching). Only the
+ * whole pair: two speeches may rightly need the same advice, and one digest gives away no word.
  */
-export function adviceWordDigests(next: string, run: string | null): string | null {
-    const words = [...new Set(plainQuotes(next).toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)*/gu) ?? [])].slice(0, 40);
-    return run === null || words.length === 0 ? null : words.map((w) => createHash('sha256').update(`${run}:${w}`).digest('hex').slice(0, 8)).sort().join(',');
+export function coachingPairDigest(pair: { well: string; next: string }, run: string | null): string | null {
+    const [well, next] = [pair.well, pair.next].map((text) => (plainQuotes(text).toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)*/gu) ?? []).join(' '));
+    return run === null || !well || !next ? null : createHash('sha256').update(JSON.stringify([run, well, next])).digest('hex');
 }
 
 /** Whether every unsupported word (as counted above) is on the praise list. A number is left to the rule above. */

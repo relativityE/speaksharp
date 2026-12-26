@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
-    INVENTED_DETAIL_ROWS, adviceWordDigests, figuresIn, inventedDetailVerdict, inventedDetails,
+    INVENTED_DETAIL_ROWS, coachingPairDigest, figuresIn, inventedDetailVerdict, inventedDetails,
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, REVIEW_ONLY_FIXTURES, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, recordNoAnswerPacket, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
     OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
@@ -857,12 +857,14 @@ describe('PO 2026-12-26: coaching that states a name or number the speech does n
         expect(figuresIn('twenty-five, three hundred and five, 3.3 million')).toEqual([25, 305, 3_300_000]);
         expect(figuresIn('no figures, and none hundred')).toEqual([]);
     });
-    it('the advice digests hold no word, differ by run, and need a run', () => {
-        const a = adviceWordDigests('Pause after each point.', '126-1')!;
-        expect(a).toMatch(/^[a-f0-9]{8}(,[a-f0-9]{8}){3}$/);
-        expect(adviceWordDigests('pause AFTER each point', '126-1')).toBe(a);
-        expect(adviceWordDigests('Pause after each point.', '127-1')).not.toBe(a);
-        expect([adviceWordDigests('Pause.', null), adviceWordDigests(' ', '126-1')]).toEqual([null, null]);
+    it('the pair digest is one hash of both phrases, differs by run, and needs a run and both phrases', () => {
+        const pair = { well: 'You opened with the price.', next: 'Pause after each point.' };
+        const a = coachingPairDigest(pair, '126-1');
+        expect(a).toMatch(/^[a-f0-9]{64}$/);
+        expect(coachingPairDigest({ well: ' you opened with the PRICE', next: 'pause after each point' }, '126-1'), 'case and punctuation are not a difference').toBe(a);
+        expect(coachingPairDigest({ ...pair, well: 'You named the owner.' }, '126-1'), 'the same advice for another speech is not a repeat').not.toBe(a);
+        expect(coachingPairDigest(pair, '127-1')).not.toBe(a);
+        expect([coachingPairDigest(pair, null), coachingPairDigest({ ...pair, next: ' ' }, '126-1')]).toEqual([null, null]);
     });
     it('all four legs write the row from the saved pair and the take\'s own saved transcript, and it is required', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');

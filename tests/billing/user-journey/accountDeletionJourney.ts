@@ -138,6 +138,8 @@ export interface DeletionLegFacts {
     entryReached: boolean;
     verificationRequested: boolean;
     verificationLinkFound: boolean;
+    /** The link was opened and the final delete was pressed. Until then the account is still there by design. */
+    deletionConfirmed: boolean;
     terminal: TerminalMessage;
     /** account_closure_attempts.phase for this user, read with the stack's service key, or null when no row. */
     closurePhase: string | null;
@@ -174,8 +176,9 @@ export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string)
         // account was made. `admin_create` proves the signup trigger's behaviour, not the person's own signup form.
         resignup: facts.reuse?.verdict ?? 'NOT_RUN', resignupPath: facts.reuse?.signupPath ?? 'none', resignupReasons: [...(facts.reuse?.reasons ?? [])],
         route: facts.route, signInRefused: facts.signInAfterDeletion === 'unread' ? null : facts.signInAfterDeletion === 'refused', terminalUi: facts.terminal,
-        // The one deletion link arrived for this address and the leg opened it (the page then reached its terminal step).
-        verificationObserved: facts.verificationRequested && facts.verificationLinkFound };
+        // The one deletion link arrived for this address, the leg opened it and pressed the final delete. A link only found proves nothing:
+        // an account still there would otherwise read as a deletion the app got wrong.
+        verificationObserved: facts.verificationRequested && facts.verificationLinkFound && facts.deletionConfirmed };
 }
 
 /** The scorer's combined receipt for the run (deletionReceipt.mjs DELETION_RECEIPT_KEYS), written before teardown. */

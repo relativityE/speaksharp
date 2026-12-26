@@ -204,11 +204,11 @@ test('J3.a and J3.b publish their advice only as digests from the one recorded r
         };
         return runHostedCoaching(x.args);
     };
-    const row=(adviceWords,verdict='PASS')=>({step:'Focus coaching invents no name or number',verdict,evidence:{adviceWords}});
-    const words='0123abcd,89abcdef';
-    for(const id of ['J3.a','J3.b'])assert.equal((await run(id,[row(words)])).adviceWords,words);
+    const row=(pairDigest,verdict='PASS')=>({step:'Focus coaching invents no name or number',verdict,evidence:{pairDigest}});
+    const words='0123abcd'.repeat(8);
+    for(const id of ['J3.a','J3.b'])assert.equal((await run(id,[row(words)])).pairDigest,words);
     for(const rows of [[],[row(words),row(words)],[row('pause after each point')],[row(null)],[row(words+',pause')]])
-        assert.equal(Object.hasOwn(await run('J3.a',rows),'adviceWords'),false,JSON.stringify(rows));
-    assert.equal(Object.hasOwn(await run('J1',[row(words)]),'adviceWords'),false);
+        assert.equal(Object.hasOwn(await run('J3.a',rows),'pairDigest'),false,JSON.stringify(rows));
+    assert.equal(Object.hasOwn(await run('J1',[row(words)]),'pairDigest'),false);
     assert.equal((await run('J3.a',[row(words,'FAIL')])).legs['J3.a'],'FAIL','an invented detail fails the leg');
 });

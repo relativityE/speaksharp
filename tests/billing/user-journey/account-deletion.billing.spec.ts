@@ -195,9 +195,10 @@ async function openExistingTab(admin: SupabaseClient, account: Awaited<ReturnTyp
 }
 
 /** Confirm on the verified page, then (if pending) complete through readiness, and return the page's terminal message. */
-async function confirmAndComplete(page: Page) {
+async function confirmAndComplete(page: Page, onConfirmed: () => void) {
     await page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
     await page.getByRole('button', { name: 'Permanently delete my account' }).click();
+    onConfirmed();
     const deadline = Date.now() + 180_000;
     let lastStatusCheck = -Infinity;
     while (Date.now() < deadline) {
@@ -240,7 +241,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     const admin = guards();
     const account = await freshAccount(admin, leg === 'J1.f' ? 'deletion-wall' : 'deletion-account');
     const facts: DeletionLegFacts = { leg, route: ENTRY_ROUTE[leg], accountSha: sha(account.email), entryReached: false,
-        verificationRequested: false, verificationLinkFound: false, terminal: 'none', closurePhase: null, authUser: 'unread',
+        verificationRequested: false, verificationLinkFound: false, deletionConfirmed: false, terminal: 'none', closurePhase: null, authUser: 'unread',
         residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
     const context = await browser.newContext();
     const page = await context.newPage();
@@ -286,7 +287,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         await page.waitForURL((u) => u.pathname === '/account/delete', { timeout: 30_000 });
         // Sample the page once a second while the deletion completes (fixed labels; recordState keeps changes only).
         const ticker = setInterval(() => { sampler.tick(); }, 1_000);
-        try { facts.terminal = await confirmAndComplete(page); } finally { clearInterval(ticker); }
+        try { facts.terminal = await confirmAndComplete(page, () => { facts.deletionConfirmed = true; }); } finally { clearInterval(ticker); }
     } finally {
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
         await captureFinalPage(page, leg, account, sampler).catch(() => undefined);

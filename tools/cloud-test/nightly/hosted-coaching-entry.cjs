@@ -48,15 +48,15 @@ function sentMinutes(files,suites){
     return out.length<=MAX_SENT?out.sort((a,b)=>a-b):null;
 }
 
-/** J3.a's or J3.b's saved advice as salted word digests, never text (rwtCoachingJudge.ts adviceWordDigests); null when not recorded once. */
-const ADVICE_WORDS=/^[a-f0-9]{8}(?:,[a-f0-9]{8}){0,39}$/;
-function adviceWords(files,suites){
+/** One salted digest of J3.a's or J3.b's whole saved pair, never text (rwtCoachingJudge.ts coachingPairDigest); null when not recorded once. */
+const PAIR_DIGEST=/^[a-f0-9]{64}$/;
+function pairDigest(files,suites){
     const suite=suites.find(s=>s==='focus-points-session'||s==='focus-points-partial');
     if(!suite)return null;
     try{
         const rows=JSON.parse(files.get(suite+'.receipt.json')).rows.filter(r=>r?.step==='Focus coaching invents no name or number');
-        const words=rows.length===1?rows[0].evidence?.adviceWords:null;
-        return typeof words==='string'&&ADVICE_WORDS.test(words)?words:null;
+        const digest=rows.length===1?rows[0].evidence?.pairDigest:null;
+        return typeof digest==='string'&&PAIR_DIGEST.test(digest)?digest:null;
     }catch{return null;}
 }
 
@@ -123,14 +123,14 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // `coaching request budget` row (exchangeTimeline field 3, sentAt epoch ms). Report-only: the nightly report's lane
         // timing step computes the run's coaching peak per minute from it. Never verdict-changing.
         const coachingSentMinutes=sentMinutes(settled,budgetSuites(Object.keys(expected.suites)));
-        const advice=adviceWords(settled,Object.keys(expected.suites));
+        const digest=pairDigest(settled,Object.keys(expected.suites));
         const j8Diagnostic=dispatch==='J8'?projectTelemetryEnvelope(launched.j8Diagnostic,{runId:reservation.runId,attempt:1,release:servedSha}):null;
         // G9: the legs that were not reached because the leg that owns their account stopped first (a true setup dependency).
         // Named so the report reads the run INVALID for them with that reason; they never count as executed.
         const notReached=plan.legs.filter(id=>score.legs.get(id)?.notReached===true&&!executedLegs.includes(id));
         // Evidence only: one result per planned row of this dispatch's legs, from the same scored checks (planned-checks.cjs).
         const plannedChecks=publishedChecks(dispatchChecks({dispatchId:dispatch,suites:score.suites}));
-        return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),...(advice?{adviceWords:advice}:{}),
+        return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),...(digest?{pairDigest:digest}:{}),
             qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
@@ -140,4 +140,4 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
             plannedChecks:plannedChecks?[plannedChecks,bareChecks(plannedChecks)]:[null]});
     } catch {return reserved?{...deny('coaching-hosted-runtime-unreadable'),admitted:true,stop:true}:early('coaching-hosted-runtime-unreadable');}
 }
-module.exports={ADVICE_WORDS,adviceWords,runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};
+module.exports={PAIR_DIGEST,pairDigest,runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};

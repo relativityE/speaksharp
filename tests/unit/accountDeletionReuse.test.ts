@@ -103,7 +103,7 @@ describe('authPresence: only Auth\'s own "no such user" is absence', () => {
 describe('the re-signup verdict is part of the authoritative score (deletionReceipt.mjs)', () => {
     const CLEAN = { verdict: 'PASS' as const, records: [] };
     const leg = (l: 'J1.f' | 'J7.d', reuse?: ReuseVerdict | null): DeletionLegFacts => ({ leg: l, route: ENTRY_ROUTE[l], accountSha: 'a'.repeat(16),
-        entryReached: true, verificationRequested: true, verificationLinkFound: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
+        entryReached: true, verificationRequested: true, verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
         residueClear: true, retainedData: CLEAN as never, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run', ...(reuse === undefined ? {} : { reuse }) });
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45355779902-1' };
     const score = (j7d: DeletionLegFacts, j1f: DeletionLegFacts = leg('J1.f')) =>

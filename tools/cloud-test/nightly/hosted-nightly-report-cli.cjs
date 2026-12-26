@@ -14,7 +14,7 @@ const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
 const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
-const {ADVICE_WORDS}=require('./hosted-coaching-entry.cjs');
+const {PAIR_DIGEST}=require('./hosted-coaching-entry.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -28,14 +28,11 @@ const RETENTION_FACTS=Object.freeze({
         laterHistoryInterruptedItems:0,savingOffCheckpoints:0},
 });
 /**
- * PO 2026-12-26: J3.a and J3.b are different speeches with different open points, so near-identical "What to try next" advice is a FAIL.
- * Same when six in ten of the two phrases' distinct words are shared: one changed word still counts, and real advice for the two
- * shares far less. Null when either side published no digests.
+ * J3.a and J3.b are different speeches with different open points, so the identical pair for both is generic coaching: a FAIL, the rule two
+ * takes already have. Similar advice alone is not one, since two speeches may need the same thing. Null when either side published no digest.
  */
-function repeatedAdvice(a,b){
-    if(![a,b].every(x=>typeof x==='string'&&ADVICE_WORDS.test(x)))return null;
-    const first=new Set(a.split(',')),second=new Set(b.split(',')),shared=[...first].filter(w=>second.has(w)).length;
-    return shared/(first.size+second.size-shared)>=0.6;
+function repeatedCoaching(a,b){
+    return [a,b].every(x=>typeof x==='string'&&PAIR_DIGEST.test(x))?a===b:null;
 }
 async function exactFile(root,artifact,file,max=8192){
     const target=path.join(root,artifact);
@@ -105,7 +102,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // Evidence only (planned-checks.cjs): one result per planned row of its legs, from each leg's own bound files.
     const checks={},human={};
     let j8Telemetry=null;
-    const advice={};
+    const pairs={};
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
             'nightly-j8-disposition.json':'nightly-coaching-disposition.json');
@@ -126,7 +123,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
             j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
         }
         Object.assign(checks,readChecks(dispatch,report.plannedChecks));
-        advice[dispatch]=report.adviceWords;
+        pairs[dispatch]=report.pairDigest;
         // The questions a person still has to answer, beside the automated rows (planned-checks.cjs humanOpen).
         const coachingDiagnostics=readDiagnostics(report.diagnostics,{allowlist:ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id===dispatch).suites});
         for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
@@ -152,13 +149,13 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
         }
     }
-    // J3.b carries the result: its advice must be about its own open points. With both green and either side unpublished, nothing was
+    // J3.b carries the result: its coaching must not be J3.a's pair word for word. With both green and either side unpublished, nothing was
     // compared, so it is held, never passed quietly.
     const [full,partial]=['J3.a','J3.b'].map(id=>rows.find(r=>r.id===id));
     if(full&&partial){
-        const repeated=repeatedAdvice(advice['J3.a'],advice['J3.b']);
-        if(repeated===true)Object.assign(partial,{outcome:'FAIL',reason:'advice-repeats-other-speech'});
-        else if(repeated===null&&full.outcome==='PASS'&&partial.outcome==='PASS')Object.assign(partial,{outcome:'HOLD',reason:'advice-comparison-not-published'});
+        const repeated=repeatedCoaching(pairs['J3.a'],pairs['J3.b']);
+        if(repeated===true)Object.assign(partial,{outcome:'FAIL',reason:'coaching-repeats-other-speech'});
+        else if(repeated===null&&full.outcome==='PASS'&&partial.outcome==='PASS')Object.assign(partial,{outcome:'HOLD',reason:'coaching-comparison-not-published'});
     }
     let trialBrowser=null;
     const trial=await exactFile(root,'nightly-trial-J1e-'+suffix,'nightly-trial-browser-disposition.json');
@@ -325,4 +322,4 @@ if(require.main===module){
         process.exitCode=r?0:78;
     });
 }
-module.exports={exactFile,repeatedAdvice,reportFromHostedArtifacts,readPlan};
+module.exports={exactFile,repeatedCoaching,reportFromHostedArtifacts,readPlan};

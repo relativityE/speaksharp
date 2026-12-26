@@ -29,7 +29,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, MIC_LIVE_AFTER_STOP_REASON, REPEAT_HOLD_MAX_MS, REPEAT_NOT_STOPPED_REASON, holdThenStop, repeatStopFailure } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, INVENTED_DETAIL_ROWS, adviceWordDigests, evidenceRunId, exchangeProvenance, inventedDetailVerdict, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, INVENTED_DETAIL_ROWS, coachingPairDigest, evidenceRunId, exchangeProvenance, inventedDetailVerdict, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -3167,7 +3167,7 @@ export async function focusCoachingRows(
     // J3.a's advice with J3.b's; they are never a verdict here.
     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
     const invented = inventedDetailVerdict({ well, next, transcript, labels: request.openPoints?.labels });
-    receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence, adviceWords: adviceWordDigests(next, evidenceRunId()) });
+    receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence, pairDigest: coachingPairDigest({ well, next }, evidenceRunId()) });
     // #16 (nightly audit Dec 23): the "What went well" the person SEES never praises a point this take saved as not detected
     // (#2302 shows the coach's sentence only when every point was made; this is the independent check on the shown line). Same
     // labels and final statuses the judge input gets; an unsettled or unverified rail is HOLD.

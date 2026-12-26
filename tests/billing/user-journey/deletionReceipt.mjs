@@ -26,7 +26,7 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  *   product's, so the leg can never pass (Sam: fallback cleanup never earns a PASS).
  * And what the BROWSER observed for that account (Sam on a718da25: backend deletion alone is not the journey):
  * - entryReached: the leg's own entry (wall or Account page) opened /account/delete;
- * - verificationObserved: the one deletion link arrived in Mailpit for this address and was opened;
+ * - verificationObserved: the one deletion link arrived in Mailpit for this address, was opened, and the final delete was pressed;
  * - terminalUi: the page's own final message; only 'deleted' passes.
  * And both sides of the retention promise, read before any fallback (accountDeletionJourney.ts RETENTION_POLICY):
  * - signInRefused: a real password sign-in with the account's own credentials was refused by Auth after deletion;
