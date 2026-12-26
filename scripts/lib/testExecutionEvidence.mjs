@@ -12,7 +12,7 @@ import {validateSmokeExecution} from '../j1d-smoke/ciEvidence.mjs';
 import {SMOKE_CONFIG,SMOKE_FILE,SMOKE_HELPERS,smokeAffected} from '../j1d-smoke/smokeEvidence.mjs';
 import {COACHING_EDGE_TEST,COACHING_QUALITY_TEST,nativeTestRoute,nativeHelper,validateNativeReceipt,SQL_CONTRACTS,sqlContract,sqlSourceBinding,validateSqlWitness,
   NATIVE_BATCH_SIZE,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
-import {pythonTestRoute,validatePythonReceipt} from './pythonTestExecutionEvidence.mjs';
+import {NIGHTLY_SUITE,pythonTestRoute,validatePythonReceipt} from './pythonTestExecutionEvidence.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const git = (root, args) => execFileSync('git', args, {cwd:root,encoding:'utf8',maxBuffer:16*1024*1024}).trim();
@@ -404,6 +404,12 @@ export function changedEvidencePaths(root, base) {
   if(changed.some(coachingEdgeInput))evidence.push(COACHING_EDGE_TEST);
   if(changed.some(coachingQualityInput))evidence.push(COACHING_QUALITY_TEST);
   if(changed.some(file=>J4A_SAVE_ROUTE_INPUTS.has(file)))evidence.push(J4A_SAVE_ROUTE_BROWSER_TEST);
+  // A scorer or other nightly-tree edit (including a removed/renamed file) must run the whole nightly
+  // tool-test suite even without a count-file change. Select its consumer, not a Python input-read claim
+  // for CommonJS source executed by the suite's Node subprocess. Keep stronger registered input routes
+  // (e.g. the count pins) and avoid redundant suite selection when one already requires this consumer.
+  if(changed.some(file=>file.startsWith('tools/cloud-test/nightly/'))
+    && !evidence.some(file=>pythonTestRoute(file)?.consumer===NIGHTLY_SUITE))evidence.push(NIGHTLY_SUITE);
   return [...new Set(evidence)].sort();
 }
 
