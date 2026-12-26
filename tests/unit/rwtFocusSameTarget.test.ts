@@ -32,7 +32,7 @@ const cueRead = (over: Partial<NonNullable<CueRead['recording']>> = {}, reviewSt
 const NO_CUE = cueRead({ cue: null, label: null, disclosure: null }, null);
 const input = (over: Partial<FocusSameTargetInput> = {}): FocusSameTargetInput => ({
     ownerId: OWNER, source, sourceFocus: focus, reads: [absent], cue: cueRead(), everyPointSpoken: false,
-    sourceFocusAfter: { ...focus }, repeatSessionId: 'rep', repeatFocus: { briefId: focus.briefId, labels: [...focus.labels] }, ...over,
+    sourceFocusAfter: { ...focus }, repeatSessionId: 'rep', repeatFocus: { ...focus }, ...over,
 });
 
 it('the harness label is the product\'s own', () => {
@@ -69,7 +69,12 @@ describe('focusSameTargetVerdict', () => {
         ['a saved result changed', { sourceFocusAfter: { ...focus, verdicts: ['detected', 'detected', 'detected', 'unavailable'] } }, 'FAIL', 'saved-results-changed'],
         ['the saved points were reordered', { sourceFocusAfter: { ...focus, labels: [...focus.labels].reverse() } }, 'FAIL', 'saved-results-changed'],
         ['the repeat\'s set could not be read', { repeatFocus: 'error' }, 'HOLD', 'repeat-set-unread'],
-        ['the repeat saved under another set', { repeatFocus: { briefId: 'brief-2', labels: [...focus.labels] } }, 'FAIL', 'set-changed'],
+        ['the first take\'s set moved to another project', { sourceFocusAfter: { ...focus, projectId: 'proj-2' } }, 'FAIL', 'saved-results-changed'],
+        ['the first take\'s topic changed', { sourceFocusAfter: { ...focus, topic: 'Other' } }, 'FAIL', 'saved-results-changed'],
+        ['the repeat saved under another set', { repeatFocus: { ...focus, briefId: 'brief-2' } }, 'FAIL', 'set-changed'],
+        ['the repeat saved under another project', { repeatFocus: { ...focus, projectId: 'proj-2' } }, 'FAIL', 'set-changed'],
+        ['the repeat saved under another topic', { repeatFocus: { ...focus, topic: 'Other' } }, 'FAIL', 'set-changed'],
+        ['the repeat saved the points in another order', { repeatFocus: { ...focus, labels: [...focus.labels].reverse() } }, 'FAIL', 'set-changed'],
         ['the live-review repeat never ran', { cue: null }, 'HOLD', 'review-unsettled'],
         ['the review showed neither a step nor none', { cue: cueRead({}, 'unsettled') }, 'HOLD', 'review-unsettled'],
         ['the review did not say this device checked the points', { cue: { ...cueRead(), checkedOnDevice: false } }, 'FAIL', 'not-checked-on-device'],
@@ -120,12 +125,23 @@ describe('focusSameTargetVerdict', () => {
             ['it was never shown', { reads: [absent] }, 'HOLD', 'saved-target-not-shown'],
             ['it was still being checked', { reads: [pending] }, 'HOLD', 'saved-target-not-shown'],
             ['the saved rows stopped saying meaning decided', { sourceFocusAfter: { ...judged, byMeaning: false } }, 'FAIL', 'saved-results-changed'],
-            ['the repeat saved under another set', { repeatFocus: { briefId: 'brief-2', labels: [...focus.labels] } }, 'FAIL', 'set-changed'],
+            ['the target was shown, then the page said it could not be matched', { reads: [pending, shown(), { ...pending, kind: 'unavailable' }] }, 'FAIL', 'saved-target-unavailable'],
+            ['the page said it could not be matched, then showed it', { reads: [{ ...pending, kind: 'unavailable' }, shown()] }, 'FAIL', 'saved-target-unavailable'],
+            ['the target was shown, then disappeared while still recording', { reads: [pending, shown(), { ...absent, openAttempt: bound() }] }, 'FAIL', 'saved-target-lost'],
+            ['the target disappeared and came back', { reads: [shown(), { ...absent, openAttempt: bound() }, shown()] }, 'FAIL', 'saved-target-lost'],
+            ['the target was shown, then was being checked again', { reads: [shown(), pending] }, 'FAIL', 'saved-target-lost'],
+            ['the target was shown only before recording', { reads: [{ ...shown(), recording: false }, pending] }, 'HOLD', 'saved-target-not-shown'],
+            ['no read was taken while recording', { reads: [{ ...shown(), recording: false }] }, 'HOLD', 'saved-target-not-shown'],
+            ['another target was stored after Stop', { reads: [shown(), { ...shown(bound({ sourceSessionId: 'other' })), recording: false }] }, 'FAIL', 'saved-target-mismatch'],
+            ['the repeat saved under another set', { repeatFocus: { ...judged, briefId: 'brief-2' } }, 'FAIL', 'set-changed'],
             ['the live suggestion was stored as a target of its own', { cue: cueRead({ target: { ...absent, openAttempt: bound({ attemptId: 'att-b', resolutionSessionId: 'rep' }) } }) }, 'FAIL', 'cue-stored'],
             ['the first repeat\'s target was still open during the second', { cue: cueRead({ target: { ...absent, openAttempt: bound() } }) }, 'FAIL', 'cue-stored'],
             ['the first repeat\'s target was shown during the second', { cue: cueRead({ target: shown(bound({ resolutionSessionId: 'rep' })) }) }, 'FAIL', 'cue-stored'],
         ])('NC: never passes when %s', (_label, over, verdict, reason) => {
             expect(run(over)).toMatchObject({ verdict, evidence: { reason } });
+        });
+        it('a target that goes away only after Stop was still shown through the whole recording', () => {
+            expect(run({ reads: [pending, shown(), shown(), { ...absent, openAttempt: bound({ resolutionSessionId: 'rep' }), recording: false }] })).toMatchObject({ verdict: 'PASS', evidence: { reason: 'saved-target-correct', shown: 'ready' } });
         });
         it('the first repeat\'s own attempt, already closed on that repeat, is not the live suggestion being stored', () => {
             expect(run({ cue: cueRead({ target: { ...absent, openAttempt: bound({ resolutionSessionId: 'rep' }) } }) })).toMatchObject({ verdict: 'PASS', evidence: { reason: 'saved-target-correct' } });
@@ -184,9 +200,10 @@ describe('the live review\'s step and the recording\'s cue, read in the page (js
 describe('readTargetInPage (jsdom)', () => {
     // The shared setup replaces window.location with a writable plain object, so the route is set on it directly.
     const route = (pathname: string) => { (window.location as { pathname: string }).pathname = pathname; };
-    afterEach(() => { document.body.innerHTML = ''; localStorage.clear(); route('/'); });
+    afterEach(() => { document.body.innerHTML = ''; localStorage.clear(); route('/'); document.documentElement.removeAttribute('data-runtime-state'); });
     const recording = (target: string | null) => {
         route('/session');
+        document.documentElement.setAttribute('data-runtime-state', 'RECORDING');
         document.body.innerHTML = `<div data-testid="session-shell" data-session-state="during">${target ?? ''}</div>`;
     };
     it('reads nothing off /session or outside recording', () => {
@@ -199,7 +216,9 @@ describe('readTargetInPage (jsdom)', () => {
     it('classifies absent, pending, unavailable and ready, with the parsed open attempt', () => {
         localStorage.setItem(OPEN_ATTEMPT_KEY, JSON.stringify(attempt()));
         recording(null);
-        expect(readTargetInPage()).toEqual({ kind: 'absent', instruction: null, openAttempt: attempt() });
+        expect(readTargetInPage()).toEqual({ kind: 'absent', instruction: null, openAttempt: attempt(), recording: true });
+        document.documentElement.setAttribute('data-runtime-state', 'STOPPING');
+        expect(readTargetInPage()).toMatchObject({ kind: 'absent', recording: false });
         recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2">${PENDING_TARGET_TEXT}</p></div>`);
         expect(readTargetInPage()?.kind).toBe('pending');
         recording('<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2">  </p></div>');
@@ -207,7 +226,7 @@ describe('readTargetInPage (jsdom)', () => {
         recording('<div data-testid="repeat-practice-target"><button>Try again</button></div>');
         expect(readTargetInPage()?.kind).toBe('unavailable');
         recording(`<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow" class="text-xs uppercase">Your practice target</p><p class="mt-2"> ${ACTION} </p></div>`);
-        expect(readTargetInPage()).toEqual({ kind: 'ready', instruction: ACTION, openAttempt: attempt() });
+        expect(readTargetInPage()).toEqual({ kind: 'ready', instruction: ACTION, openAttempt: attempt(), recording: true });
     });
     it('an eyebrow without an instruction is pending, never a ready target', () => {
         recording('<div data-testid="repeat-practice-target"><p data-testid="coaching-eyebrow">Your practice target</p></div>');

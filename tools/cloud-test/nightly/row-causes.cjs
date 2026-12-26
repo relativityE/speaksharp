@@ -90,7 +90,7 @@ const FENCE_FLAGS = Object.freeze([['successorCreated', 'next-take-created-befor
 
 /** The same run: J3.b's `Practice again keeps the saved target` failed with its reason unpublished. rwtFocusSameTarget.ts, and the journey's own `no-source`. */
 const SAME_TARGET_REASONS = Object.freeze(['no-source', 'source-unread', 'saved-take-missing', 'source-set-missing', 'saved-results-invalid', 'no-distinct-repeat',
-    'not-observed', 'invented-target', 'no-target-unsettled', 'saved-target-mismatch', 'saved-target-unavailable', 'saved-target-not-shown', 'source-after-unread',
+    'not-observed', 'invented-target', 'no-target-unsettled', 'saved-target-mismatch', 'saved-target-unavailable', 'saved-target-lost', 'saved-target-not-shown', 'source-after-unread',
     'saved-results-changed', 'repeat-set-unread', 'set-changed', 'review-unsettled', 'device-check-unread', 'not-checked-on-device', 'cue-unread', 'cue-stored',
     'cue-mismatch', 'invented-step', 'no-step-shown', 'cue-unlabelled']);
 const SHOWN_TARGETS = Object.freeze(['ready', 'pending', 'unavailable', 'absent', 'not-observed']);

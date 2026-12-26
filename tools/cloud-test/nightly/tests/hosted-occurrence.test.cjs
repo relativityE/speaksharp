@@ -140,7 +140,10 @@ test('NC: a finished or unknown status, and any identity that differs, are refus
     }
 });
 test('NC: an identity that changes on a later read is refused at that read',async()=>{
-    const c=childInput([{status:'queued'},{status:'in_progress',head_sha:'b'.repeat(40)},{}]);
-    assert.deepEqual(await readHostedOccurrence(c.input),{admitted:false,reason:'github-child-attempt-disagrees'});
-    assert.equal(c.count(),2);
+    // The actor and the creation time are each well formed on their own; only the first read says which run this is.
+    for(const later of [{head_sha:'b'.repeat(40)},{actor:{id:13},triggering_actor:{id:13}},{created_at:'2026-12-25T23:18:10Z'}]){
+        const c=childInput([{status:'queued'},{status:'in_progress',...later},{}]);
+        assert.deepEqual(await readHostedOccurrence(c.input),{admitted:false,reason:'github-child-attempt-disagrees'},JSON.stringify(later));
+        assert.equal(c.count(),2);
+    }
 });

@@ -33,13 +33,17 @@ async function readHostedOccurrence({ env = {}, checkoutSha, readGithub, manualA
         let run = await readRun();
         if(child){
             // Every field that names the run is checked on every read. This job is itself running in that run, so a status of
-            // `queued` only means GitHub is between jobs (nightly 51863138126 lost J8 to one such read): read again, bounded.
+            // `queued` can only mean GitHub is between jobs: read again, bounded. (J8 of nightly 51863138126 was refused by this one
+            // read; which field disagreed was not recorded, so that cause is not proven.) The run's actor and creation time never
+            // change, so a later read that names others is another run's record.
+            const first=run;
             const names=(seen)=>!(!Number.isSafeInteger(seen?.id)||String(seen.id)!==id||seen.run_attempt!==1||
                 seen.repository?.full_name!==REPO||seen.head_repository?.full_name!==REPO||
                 seen.event!=='workflow_dispatch'||seen.head_branch!=='main'||seen.head_sha!==checkoutSha||
                 ![WORKFLOW,`${WORKFLOW}@${REF}`].includes(seen.path)||
                 !Number.isSafeInteger(seen.actor?.id)||seen.triggering_actor?.id!==seen.actor.id||
-                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(seen.created_at??''));
+                !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(seen.created_at??'')||
+                seen.actor.id!==first?.actor?.id||seen.created_at!==first?.created_at);
             for(let i=0;names(run)&&BETWEEN_JOBS.includes(run.status)&&i<STATUS_REREADS;i+=1){
                 await wait(STATUS_WAIT_MS);
                 run=await readRun();

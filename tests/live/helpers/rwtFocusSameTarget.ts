@@ -60,6 +60,8 @@ export interface TargetRead {
     instruction: string | null;
     /** `localStorage[ss_progress_open_attempt_v1]`, parsed; null when absent or unparseable. */
     openAttempt: unknown;
+    /** The page was still recording (`data-runtime-state`): after Stop the product may close the target. Absent = recording. */
+    recording?: boolean;
 }
 
 /** The review's own label for a finished on-device check (`focusMeaningReview.ts`; a unit test pins the two equal). */
@@ -97,8 +99,8 @@ export interface FocusSameTargetInput {
     /** The first take's Focus set and saved results re-read after the repeat; 'error' = a read failed. */
     sourceFocusAfter: FocusSet | null | 'error';
     repeatSessionId: string | null;
-    /** The repeat take's brief id and ordered labels; 'error' = a read failed; null = no objective session. */
-    repeatFocus: { briefId: string; labels: readonly string[] } | null | 'error';
+    /** The repeat take's whole saved set; 'error' = a read failed; null = no objective session. */
+    repeatFocus: Pick<FocusSet, 'projectId' | 'briefId' | 'topic' | 'labels'> | null | 'error';
     /** The fixture speaks every point (J3.a), so its live review has no point to work on. False: it leaves one out (J3.b). */
     everyPointSpoken: boolean;
 }
@@ -126,10 +128,13 @@ const isRepeatAsOwnClosedAttempt = (read: TargetRead, repeatA: readonly TargetRe
 };
 
 export function focusSameTargetVerdict(input: FocusSameTargetInput): FocusRowResult {
-    // The target can resolve after recording starts, so the last `ready` read decides, else the last read.
-    const last = [...input.reads].reverse().find((r) => r.kind === 'ready') ?? input.reads[input.reads.length - 1] ?? null;
+    const last = input.reads[input.reads.length - 1] ?? null;
+    // The target may still be loading when recording starts; once shown it must stay until Stop.
+    const during = input.reads.filter((r) => r.recording !== false);
+    const firstShown = during.findIndex((r) => r.kind === 'ready');
+    const settled = during[during.length - 1] ?? null;
     const evidence: Record<string, string | number | boolean | null> = {
-        reads: input.reads.length, shown: last?.kind ?? 'not-observed', savedAction: null, targetMatches: null, resultsKept: null, sameSet: null, reviewStep: null, checkedOnDevice: null, cueShown: null, cueMatches: null,
+        reads: input.reads.length, shown: (settled ?? last)?.kind ?? 'not-observed', savedAction: null, targetMatches: null, resultsKept: null, sameSet: null, reviewStep: null, checkedOnDevice: null, cueShown: null, cueMatches: null,
     };
     const out = (verdict: FocusRowResult['verdict'], detail: string, reason: string): FocusRowResult => ({ verdict, detail, evidence: { ...evidence, reason } });
     const { source, sourceFocus, sourceFocusAfter: after, repeatFocus, cue } = input;
@@ -156,17 +161,19 @@ export function focusSameTargetVerdict(input: FocusSameTargetInput): FocusRowRes
         // Every read counts, so one wrong target is never hidden by a later right one.
         const wrong = input.reads.some((r) => (r.kind === 'ready' && r.instruction !== action)
             || (showsOrStoresTarget(r) && !storesSavedAction(r, input.ownerId, source.id, sourceFocus, action)));
-        evidence.targetMatches = !wrong && last.kind === 'ready';
+        const lost = firstShown >= 0 && during.slice(firstShown).some((r) => r.kind !== 'ready');
+        evidence.targetMatches = !wrong && firstShown >= 0 && !lost;
         if (wrong) return out('FAIL', 'the shown target or its stored link is not the saved missed point of this take and set', 'saved-target-mismatch');
-        if (last.kind === 'unavailable') return out('FAIL', 'the page said the saved target could not be matched', 'saved-target-unavailable');
-        if (last.kind !== 'ready') return out('HOLD', 'the saved missed point was not shown as the target while the repeat recorded', 'saved-target-not-shown');
+        if (during.some((r) => r.kind === 'unavailable')) return out('FAIL', 'the page said the saved target could not be matched', 'saved-target-unavailable');
+        if (lost) return out('FAIL', 'the saved target was shown, then went away while the repeat was still recording', 'saved-target-lost');
+        if (firstShown < 0) return out('HOLD', 'the saved missed point was not shown as the target while the repeat recorded', 'saved-target-not-shown');
     }
     if (after === 'error' || !after) return out('HOLD', 'the first take\'s saved results could not be re-read after the repeat', 'source-after-unread');
-    evidence.resultsKept = after.briefId === sourceFocus.briefId && pointHash(after.labels) === pointHash(sourceFocus.labels)
+    evidence.resultsKept = focusSetHash(after) === focusSetHash(sourceFocus)
         && JSON.stringify(after.verdicts) === JSON.stringify(sourceFocus.verdicts) && (after.byMeaning === true) === (sourceFocus.byMeaning === true);
     if (!evidence.resultsKept) return out('FAIL', 'the first take\'s saved results changed after the repeat', 'saved-results-changed');
     if (repeatFocus === 'error') return out('HOLD', 'the repeat take\'s Focus set could not be read', 'repeat-set-unread');
-    evidence.sameSet = !!repeatFocus && repeatFocus.briefId === sourceFocus.briefId && pointHash(repeatFocus.labels) === pointHash(sourceFocus.labels);
+    evidence.sameSet = !!repeatFocus && focusSetHash(repeatFocus) === focusSetHash(sourceFocus);
     if (!evidence.sameSet) return out('FAIL', 'the repeat take was not saved under the same Focus set', 'set-changed');
     // Repeat B, from the live review.
     if (!cue || cue.reviewStep === 'unsettled') return out('HOLD', 'the live review did not settle on a step or on none before Practice again', 'review-unsettled');
@@ -197,20 +204,21 @@ export function focusSameTargetVerdict(input: FocusSameTargetInput): FocusRowRes
  * Page-side read, passed to `page.evaluate`. Self-contained: no closure over module values.
  * Returns null when the page is not recording on /session.
  */
-export function readTargetInPage(): { kind: 'ready' | 'pending' | 'unavailable' | 'absent'; instruction: string | null; openAttempt: unknown } | null {
+export function readTargetInPage(): { kind: 'ready' | 'pending' | 'unavailable' | 'absent'; instruction: string | null; openAttempt: unknown; recording: boolean } | null {
     const shell = document.querySelector('[data-testid="session-shell"]');
     if (location.pathname !== '/session' || shell?.getAttribute('data-session-state') !== 'during') return null;
     let openAttempt: unknown = null;
     try { openAttempt = JSON.parse(localStorage.getItem('ss_progress_open_attempt_v1') ?? 'null'); } catch { openAttempt = null; }
+    const recording = document.documentElement.getAttribute('data-runtime-state') === 'RECORDING';
     const target = document.querySelector('[data-testid="repeat-practice-target"]');
-    if (!target) return { kind: 'absent', instruction: null, openAttempt };
-    if (target.querySelector('button')) return { kind: 'unavailable', instruction: null, openAttempt };
+    if (!target) return { kind: 'absent', instruction: null, openAttempt, recording };
+    if (target.querySelector('button')) return { kind: 'unavailable', instruction: null, openAttempt, recording };
     // CoachingCard's first paragraph is a labelled eyebrow, not the target.
     // Only one direct non-eyebrow paragraph is an unambiguous instruction/status.
     const paragraphs = target.querySelectorAll(':scope > p:not([data-testid="coaching-eyebrow"])');
     const text = (paragraphs.length === 1 ? paragraphs[0].textContent ?? '' : '').trim();
-    if (text === '' || text === 'Checking this review’s practice target…') return { kind: 'pending', instruction: null, openAttempt };
-    return { kind: 'ready', instruction: text, openAttempt };
+    if (text === '' || text === 'Checking this review’s practice target…') return { kind: 'pending', instruction: null, openAttempt, recording };
+    return { kind: 'ready', instruction: text, openAttempt, recording };
 }
 
 /** Page-side: the live review's one Focus step, null when it says there is none, 'unsettled' until it shows either. */

@@ -1465,7 +1465,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const sameTarget = focusSameTargetVerdict({
                 ownerId: owner.uid, source: sameTargetSource, sourceFocus: sameTargetSet, reads: targetReads, cue: cueRead,
                 sourceFocusAfter: await readFocusSet(persistedId), repeatSessionId, everyPointSpoken: fixtureKey === 'focus_points_tts',
-                repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId).then((f) => f === 'error' || f === null ? f : { briefId: f.briefId, labels: f.labels }) : null,
+                repeatFocus: repeatSessionId ? await readFocusSet(repeatSessionId) : null,
             });
             receipt.row(FOCUS_SAME_TARGET_ROW, sameTarget.verdict, sameTarget.detail, sameTarget.evidence);
             sameTargetReason = sameTarget.verdict === 'PASS' ? String(sameTarget.evidence.reason) : null;

@@ -101,6 +101,73 @@ function onlyNew(before: readonly RecoveryRowIdentity[], after: readonly Recover
     if (created.length !== 1 || created[0].id !== expected) stop('FAIL', 'new take identity/count mismatch or reused session');
 }
 
+/**
+ * Nightly 51863138126 (J5.c): the successor's rows may be read before the server has answered its creation. That early read cannot show
+ * that the new row, its authority or the old take's fence is absent. Everything else still counts: this returns the first contradiction
+ * that holds whatever the timing, or null. Each check stands alone, so one that cannot be read never hides another.
+ */
+export function timingIndependentContradiction(evidence: RecoveryFenceEvidence): RecoveryFenceVerdict | null {
+    const { ownerId: owner, first: a, successor: b, beforeFirst, beforeSuccessor, afterSave } = evidence;
+    const firstId = identified(a.sessionId) ? a.sessionId : null;
+    const nextId = identified(b.sessionId) ? b.sessionId : null;
+    const atA = () => sessionRows(a.snapshot, owner), atB = () => sessionRows(b.snapshot, owner), atC = () => sessionRows(afterSave, owner);
+    const old = (list: readonly RecoverySession[]) => firstId === null ? undefined : list.find((row) => row.id === firstId);
+    const mismatch = () => stop('FAIL', 'new take identity/count mismatch or reused session');
+    /** Rows new since before the successor: never two, and never another take than the bound one. */
+    const newRows = (list: readonly RecoveryRowIdentity[]) => {
+        const known = new Set(rows(beforeSuccessor.rows, owner).map((row) => row.id));
+        const created = list.filter((row) => !known.has(row.id));
+        if (created.length > 1 || (nextId !== null && created.some((row) => row.id !== nextId))) mismatch();
+        return created;
+    };
+    const checks: readonly (() => void)[] = [
+        ...[beforeFirst, beforeSuccessor, a.snapshot, b.snapshot, afterSave].map((snapshot) => () => bound(snapshot, evidence)),
+        () => { rows(beforeFirst.rows, owner); }, () => { rows(beforeSuccessor.rows, owner); }, () => { atA(); }, () => { atB(); }, () => { atC(); },
+        () => { authority(b.snapshot, owner); },
+        () => { recording(a, atA(), owner); },
+        () => { if (firstId !== null) onlyNew(rows(beforeFirst.rows, owner), atA(), firstId); },
+        () => { if (firstId !== null) onlyNew(rows(beforeFirst.rows, owner), rows(beforeSuccessor.rows, owner), firstId); },
+        () => { if (atA().some((row) => row.status === 'active' && firstId !== null && row.id !== firstId)) stop('FAIL', 'unknown active row during recording'); },
+        () => { if (nextId !== null && (nextId === firstId || b.leaseId === a.leaseId || rows(beforeFirst.rows, owner).some((row) => row.id === nextId))) stop('FAIL', 'successor reused abandoned/baseline identity or lease'); },
+        () => { if (nextId !== null && b.recordingObserved?.state === 'observed' && b.recordingObserved.value !== true) stop('FAIL', 'bound take was not observed recording'); },
+        // The early read of the successor: a row that IS there is judged; one that is not yet there says nothing.
+        () => { newRows(atB()); },
+        () => {
+            const row = nextId === null ? undefined : atB().find((candidate) => candidate.id === nextId);
+            if (row && (row.status !== 'active' || row.lease_id !== b.leaseId)) stop('FAIL', 'recording row/status/lease mismatch');
+            if (row && (row.recording_fenced_at !== null || row.recording_fenced_reason !== null)) stop('FAIL', 'recording take is fenced');
+        },
+        // After the save the successor exists, so its absence there is a fact.
+        () => { if (newRows(atC()).length !== 1) mismatch(); },
+        () => { if (nextId !== null && evidence.savedSessionId?.state === 'observed' && evidence.savedSessionId.value !== nextId) stop('FAIL', 'saved page binding mismatch'); },
+        () => {
+            if (nextId === null) return;
+            const saved = exactRow(atC(), nextId);
+            if (saved.status !== 'completed' || saved.lease_id !== b.leaseId) stop('FAIL', 'successor completion/lease mismatch');
+            if (saved.recording_fenced_at !== null || saved.recording_fenced_reason !== null) stop('FAIL', 'successor was displaced before save');
+        },
+        () => { if (authority(afterSave, owner) !== null) stop('FAIL', 'recording authority remains after save'); },
+        () => { if (firstId !== null) for (const list of [atB, atC]) if (exactRow(list(), firstId).lease_id !== a.leaseId) stop('FAIL', 'abandoned lease binding changed'); },
+        () => {
+            const last = old(atC());
+            if (last?.status === 'active' && (!timestamp(last.recording_fenced_at) || last.recording_fenced_reason !== 'displaced')) stop('FAIL', 'active abandoned row lacks unchanged permanent displaced fence');
+        },
+        () => {
+            const early = old(atB()), last = old(atC());
+            if (early && last && early.recording_fenced_at !== null && (last.recording_fenced_at !== early.recording_fenced_at || last.recording_fenced_reason !== early.recording_fenced_reason)) stop('FAIL', 'active abandoned row lacks unchanged permanent displaced fence');
+            if (early && last && ((early.status !== 'active' && last.status === 'active') || (early.status === 'failed' && last.status !== 'failed'))) stop('FAIL', 'abandoned status unknown or reopened');
+        },
+        () => { if (firstId !== null && nextId !== null && atC().some((row) => row.status === 'active' && row.id !== firstId)) stop('FAIL', 'unproven active row after save'); },
+    ];
+    for (const check of checks) {
+        try { check(); } catch (error) {
+            if (!(error instanceof EvidenceDisposition)) throw error;
+            if (error.verdict.status === 'FAIL') return error.verdict;
+        }
+    }
+    return null;
+}
+
 /** A fenced active exception is limited to this run's abandoned row, observed unchanged at B and C. */
 export function recoveryFence1593Verdict(evidence: RecoveryFenceEvidence): RecoveryFenceVerdict {
     try {

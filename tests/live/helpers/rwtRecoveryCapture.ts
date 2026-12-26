@@ -13,7 +13,7 @@
  *   unsettled or ambiguous bindings are unavailable (HOLD); a response contradicting its own request is a contradiction.
  * - Recording: a strict page read of the published runtime state and live microphone tracks; unreadable is unavailable.
  */
-import { recoveryFence1593Verdict, type RecoveryAuthority, type RecoveryFenceEvidence, type RecoveryRead, type RecoveryRowIdentity, type RecoveryRows,
+import { recoveryFence1593Verdict, timingIndependentContradiction, type RecoveryAuthority, type RecoveryFenceEvidence, type RecoveryRead, type RecoveryRowIdentity, type RecoveryRows,
     type RecoverySession, type RecoverySnapshot } from './rwtRecoveryFence1593';
 
 /** The part of a Supabase query builder these reads use (a structural type, so tests can drive it). */
@@ -333,18 +333,22 @@ export function recoveryFenceRow(creations: Pick<SessionCreateBinding, 'binding'
     if (!recovery.beforeFirst || !recovery.beforeSuccessor || !recovery.first || !recovery.successor) {
         return { status: 'HOLD', detail: 'a required capture point was not reached', evidence };
     }
-    if (!recovery.successor.created) {
-        return { status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read', evidence };
-    }
     const take = (bound: typeof a) => (bound.state === 'observed' ? { sessionId: bound.sessionId, leaseId: bound.leaseId } : { sessionId: null, leaseId: null });
-    const verdict = recoveryFence1593Verdict({
+    const known = {
         runId, ownerId,
         beforeFirst: { runId, ownerId, rows: recovery.beforeFirst.rows },
         beforeSuccessor: { runId, ownerId, rows: recovery.beforeSuccessor.rows },
         first: { ...take(a), recordingObserved: recovery.first.recording, snapshot: recovery.first.snapshot },
         successor: { ...take(b), recordingObserved: recovery.successor.recording, snapshot: recovery.successor.snapshot },
         afterSave: afterSave.snapshot, savedSessionId,
-    } satisfies RecoveryFenceEvidence);
+    } satisfies RecoveryFenceEvidence;
+    if (!recovery.successor.created) {
+        // Only what that early read cannot show is held; every contradiction that does not depend on its timing still fails.
+        const contradiction = timingIndependentContradiction(known);
+        if (contradiction) return { ...contradiction, evidence };
+        return { status: 'HOLD', detail: 'the next take\'s creation was not answered before its rows were read', evidence };
+    }
+    const verdict = recoveryFence1593Verdict(known);
     if (verdict.status === 'PASS' && !successorReleased) {
         return { status: 'HOLD', detail: 'the next take\'s recording lease is gone, but the server never confirmed releasing it', evidence };
     }
