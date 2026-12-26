@@ -123,6 +123,8 @@ describe('the re-signup verdict is part of the authoritative score (deletionRece
         expect(score(leg('J7.d', null)).defects['J7.d']).toEqual(['resignup_not_proven']);
         expect(score(leg('J7.d', { verdict: 'HOLD', reasons: ['resignup_cleanup_unread'], signupPath: 'admin_create' })).defects['J7.d']).toEqual(['resignup_not_proven']);
         expect(score(leg('J7.d', { verdict: 'FAIL', reasons: ['trial_start_changed'], signupPath: 'admin_create' })).defects['J7.d']).toEqual(['resignup_failed']);
+        expect(score(leg('J7.d', { verdict: 'FAIL', reasons: ['trial_start_changed', 'resignup_cleanup_unverified'], signupPath: 'admin_create' })).defects['J7.d']).toEqual(['resignup_failed']);
+        expect(score(leg('J7.d', { verdict: 'FAIL', reasons: ['resignup_cleanup_unverified', 'trial_before_unread'], signupPath: 'admin_create' })).defects['J7.d'], 'only the test\'s own second account was left').toEqual(['resignup_cleanup_unverified']);
         expect(score(leg('J7.d')).legs['J7.d']).toBe('NOT_PROVEN');
         expect(score(leg('J7.d')).resignupProof).toBe('NOT_PROVEN');
     });

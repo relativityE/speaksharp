@@ -65,7 +65,7 @@ import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
 import { coachingClipVerdict, cutShortOf, readCoachingClip } from './helpers/rwtCoachingClip';
-import { coachingReviewRecord, evidenceRunId, exchangeProvenance, openMicAdvisoryRows, openMicReviewRubricFor, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
+import { INVENTED_DETAIL_ROWS, coachingReviewRecord, evidenceRunId, exchangeProvenance, inventedDetailVerdict, openMicAdvisoryRows, openMicReviewRubricFor, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
 import { MODEL_COMPARISON_AUTH_KEY } from './helpers/practiceLoopJourney';
 import { canonicalizeForLeakCheck, extractPdfText } from '../helpers/pdfText';
@@ -1122,6 +1122,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching consistent with saved fillers', fillerAdviceRow.verdict, fillerAdviceRow.detail,
                     { savedCoachable: coachable, nextStepRule: aNextStep.reason });
+                // PO 2026-12-26: a name or number the speech does not hold is a bug, in either saved phrase.
+                const invented = inventedDetailVerdict({ well: savedWell, next: savedNext, transcript });
+                const inventedRow = coachingParentOutcome ? successDependentRow(coachingParentOutcome, invented)
+                    : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
+                receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });
 
                 // #36 (nightly audit Dec 23): the saved transcript, as saved, for "known script retained" (written after the reopened
                 // detail below, so a saved/reopened mismatch FAILs it too). A non-string is an unavailable transcript (HOLD).
@@ -1500,10 +1505,12 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // C's from its own bound rendered witness. Only a boolean ever leaves memory for C's ending.
                 let repeatPace: SavedPace | null = null;
                 let repeatEndingSaved: boolean | null = null;
+                let repeatSpeech: string | null = null;
                 if (repeatTakeId && capturedUid) {
                     repeatPace = await savedPaceOf(repeatTakeId);
                     const { data: cRow, error: cErr } = await admin!.from('sessions').select('transcript').eq('id', repeatTakeId).eq('user_id', capturedUid).maybeSingle();
                     repeatEndingSaved = cErr || !cRow ? null : savedEndingHeard(typeof cRow.transcript === 'string' ? cRow.transcript : null, repeatSpokenText);
+                    repeatSpeech = !cErr && typeof cRow?.transcript === 'string' ? cRow.transcript : null;
                 }
                 const bTiming = interruptedTiming as TimingObservation | null;
                 const baselinePair = bTiming?.claim.verdict === 'PASS' && bTiming.pair ? { well: bTiming.pair.what_worked, next: bTiming.pair.what_to_try_next } : null;
@@ -1549,6 +1556,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                         scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved, repeatContract: cContract.reason, baselineContract: bContract.reason,
                         baselineWpm: bPace?.wpm ?? null, repeatWpm: repeatPace?.wpm ?? null,
                         baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null, nextStepRule: nextSteps.reason });
+                // PO 2026-12-26: the repeat's coaching too. The save take's own transcript has expired by design (the retention row above).
+                const repeatInvented = inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', transcript: repeatSpeech });
+                const repeatInventedRow = coachingParentOutcome ? successDependentRow(coachingParentOutcome, repeatInvented)
+                    : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
+                receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });
                 // #1258 / #1537: every session this journey saved (its take, the save take and the repeat) is marked Open Mic.
                 await productMarkerRows(receipt, admin as never, capturedUid, 'open_mic', [persistedId, again.savedSessionId, ...(repeatTakeId ? [repeatTakeId] : [])]);
             });

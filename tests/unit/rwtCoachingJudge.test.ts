@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+    INVENTED_DETAIL_ROWS, adviceWordDigests, figuresIn, inventedDetailVerdict, inventedDetails,
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, REVIEW_ONLY_FIXTURES, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, recordNoAnswerPacket, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
     OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
@@ -805,5 +806,77 @@ describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by t
         const invented = 'Clear "First" and "Second" signposting and the red status labels made it easy to follow.';
         expect(phraseGrounding(rubric, 'well', invented, 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
         expect(phraseGrounding(rubric, 'well', PRAISE, rubric.grounding.contradictionFail, SPOKEN)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
+    });
+});
+
+describe('PO 2026-12-26: coaching that states a name or number the speech does not hold is a FAIL, in either phrase', () => {
+    const SPEECH = 'Good morning, today I want to explain a change to how our team schedules work. Um, deadlines live in different places. '
+        + 'I propose a shared board showing each task\'s owner and due date. We will pilot it with one team for two weeks. '
+        + 'Every Friday we will review which reminders helped. It costs $1,200, and Maria moved it in twenty twenty-four.';
+    const WELL = 'Clear proposal arc: problem, shared board, two-week pilot, Friday reviews.';
+    const NEXT = 'Pause briefly after each signpost, then state the point plainly.';
+    const judged = (o: { well?: string; next?: string; transcript?: string | null; labels?: string[] }) =>
+        inventedDetailVerdict({ well: WELL, next: NEXT, transcript: SPEECH, ...o });
+
+    it('real past coaching and right readings in the coach\'s own words pass', () => {
+        for (const well of [WELL, 'Clear First, Second, Third, Fourth signposts made your four points easy to follow.',
+            'Clear problem-to-pilot structure: scattered deadlines, shared board, two-week test, Friday review.',
+            'You gave three concrete results and a fourteen-day trial.', 'A steady 142 words per minute kept it clear.', 'Your pace of 138 to 145 felt calm.',
+            'Clear Three-Part Structure With Strong Supporting Evidence', 'Naming the 1200 dollar cost made it concrete.', 'Dating the move to 2024 gave it context.',
+            "Maria's move made it real.", "It's clear who owns each task.", 'You showed why nobody knew whose job it was.', 'The point at 0:32 landed well.']) {
+            expect({ well, ...judged({ well }) }).toMatchObject({ well, verdict: 'PASS' });
+        }
+        for (const next of [NEXT, 'Pause for two seconds before each point.', 'Aim for 20 words or fewer per sentence.', 'Aim for 130 to 150 words per minute.',
+            'Vary sentence openings with clear signposts like \'First\' or \'Next\'.', 'Open with "Setup now takes 90% less time, says Priya".',
+            'Add one real example, such as Priya saving 40,000 dollars.', 'Use the STAR method for your example.', 'Try this: Open with the result. Then pause.']) {
+            expect({ next, ...judged({ next }) }).toMatchObject({ next, verdict: 'PASS' });
+        }
+        // A chosen point's own words were given to the coach.
+        expect(judged({ well: 'Your Atlas point was easy to follow.', labels: ['Launch Atlas in spring'] })).toMatchObject({ verdict: 'PASS' });
+    });
+    it('an invented name or number fails, and the receipt says only which kind', () => {
+        for (const [well, kind] of [['Your story about Priya made it personal.', 'name'], ["Priya's story made it personal.", 'name'], ['Citing 500 renters gave it weight.', 'number'],
+            ['The five percent drop was persuasive.', 'number'], ['Your three-month pilot was specific.', 'number'], ['Naming the $2 million saving worked.', 'number'],
+            ['Telling us Priya saved 40,000 dollars worked.', 'name,number']]) {
+            expect({ well, ...judged({ well }) }).toEqual({ well, verdict: 'FAIL', detail: expect.any(String), evidence: { inventedWell: kind, inventedNext: 'none' } });
+        }
+        for (const [next, kind] of [['Explain what Priya decided before the plan.', 'name'], ['Repeat the 40,000 dollars saved.', 'number'], ['Say again that late work fell 30%.', 'number'],
+            ['Return to Priya saving 40,000 dollars.', 'name,number']]) {
+            expect({ next, ...judged({ next }) }).toMatchObject({ next, verdict: 'FAIL', evidence: { inventedWell: 'none', inventedNext: kind } });
+        }
+        expect(JSON.stringify(judged({ well: 'Your story about Priya made it personal.' }))).not.toContain('Priya');
+    });
+    it('nothing to check against is held, never passed', () => {
+        for (const o of [{ transcript: null }, { transcript: '  ' }, { well: '' }, { next: ' ' }]) expect(judged(o)).toMatchObject({ verdict: 'HOLD' });
+    });
+    it('KNOWN LIMIT: an invented ordinary word is not judged here (issue #2322)', () => {
+        expect(inventedDetails('well', "The board's red labels made it clear.", SPEECH)).toEqual([]);
+    });
+    it('figures: digits, words, separators and scales are the same number', () => {
+        expect(figuresIn('$1,200 or twelve hundred or 1.2 thousand')).toEqual([1200, 1200, 1200]);
+        expect(figuresIn('twenty-five, three hundred and five, 3.3 million')).toEqual([25, 305, 3_300_000]);
+        expect(figuresIn('no figures, and none hundred')).toEqual([]);
+    });
+    it('the advice digests hold no word, differ by run, and need a run', () => {
+        const a = adviceWordDigests('Pause after each point.', '126-1')!;
+        expect(a).toMatch(/^[a-f0-9]{8}(,[a-f0-9]{8}){3}$/);
+        expect(adviceWordDigests('pause AFTER each point', '126-1')).toBe(a);
+        expect(adviceWordDigests('Pause after each point.', '127-1')).not.toBe(a);
+        expect([adviceWordDigests('Pause.', null), adviceWordDigests(' ', '126-1')]).toEqual([null, null]);
+    });
+    it('all four legs write the row from the saved pair and the take\'s own saved transcript, and it is required', () => {
+        const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
+        expect(spec).toContain('const invented = inventedDetailVerdict({ well: savedWell, next: savedNext, transcript });');
+        expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });");
+        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', transcript: repeatSpeech });");
+        expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });");
+        const journey = readFileSync(path.resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
+        expect(journey).toContain('const invented = inventedDetailVerdict({ well, next, transcript, labels: request.openPoints?.labels });');
+        const answered = journey.slice(journey.indexOf('const omission = omissionClaimVerdict('));
+        // One bounded transcript read for an answered take.
+        expect(answered.split('await readTakeTranscript(').length).toBe(2);
+        const rows = (suite: string) => requiredAutomatedRows(suite)!.product;
+        expect(rows('open-mic-first-session')).toEqual(expect.arrayContaining([INVENTED_DETAIL_ROWS.first, INVENTED_DETAIL_ROWS.repeat]));
+        for (const suite of ['focus-points-session', 'focus-points-partial']) expect(rows(suite)).toContain(INVENTED_DETAIL_ROWS.focus);
     });
 });

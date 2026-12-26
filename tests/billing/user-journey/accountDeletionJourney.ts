@@ -163,16 +163,17 @@ export function legReceipt(facts: DeletionLegFacts, run: { release: string; stac
 /**
  * The scorer's per-account record (deletionReceipt.mjs DELETION_ACCOUNT_KEYS). `accountRef` is the sha256 of the run's user id,
  * so the two legs can be told apart without the id. Any fallback cleanup is recorded as such and can never pass.
+ * A check that was never read is null, never false: false means it was read and was wrong.
  */
 export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string) {
     if (!/^[0-9a-f]{64}$/.test(accountRefSha256)) throw new Error('account ref must be a sha256');
-    return { accountRef: accountRefSha256, authUserAbsent: facts.authUser === 'absent', closurePhase: facts.closurePhase,
+    return { accountRef: accountRefSha256, authUserAbsent: facts.authUser === 'unread' ? null : facts.authUser === 'absent', closurePhase: facts.closurePhase,
         entryReached: facts.entryReached, fallbackCleanup: facts.fallbackCleanup === 'not_run' ? 'NOT_RUN' : 'RAN', leg: facts.leg,
-        residueVerified: facts.residueClear === true, retainedData: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData),
+        residueVerified: facts.residueClear, retainedData: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData),
         // The re-signup check is part of the score (Sam, Dec 22): its verdict, its fixed reason words, and HOW the second
         // account was made. `admin_create` proves the signup trigger's behaviour, not the person's own signup form.
         resignup: facts.reuse?.verdict ?? 'NOT_RUN', resignupPath: facts.reuse?.signupPath ?? 'none', resignupReasons: [...(facts.reuse?.reasons ?? [])],
-        route: facts.route, signInRefused: facts.signInAfterDeletion === 'refused', terminalUi: facts.terminal,
+        route: facts.route, signInRefused: facts.signInAfterDeletion === 'unread' ? null : facts.signInAfterDeletion === 'refused', terminalUi: facts.terminal,
         // The one deletion link arrived for this address and the leg opened it (the page then reached its terminal step).
         verificationObserved: facts.verificationRequested && facts.verificationLinkFound };
 }

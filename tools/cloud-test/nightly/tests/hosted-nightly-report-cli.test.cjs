@@ -162,6 +162,61 @@ test('a deletion finalizer with no browser receipt contributes no execution cred
     assert.equal(v.journeys.find(j=>j.journey==='J7').plannedOutcome,'NOT RUN');
 });
 
+test('J3.a and J3.b must not give near-identical advice: the report compares digests, never text',async t=>{
+    const f=await fixture(t);
+    const {createHash}=require('node:crypto');
+    // As the test writes them (rwtCoachingJudge.ts adviceWordDigests; its own unit test pins that form).
+    const digests=text=>[...new Set(text.toLowerCase().match(/[a-z0-9]+(?:'[a-z]+)*/g))].map(w=>createHash('sha256').update('126-1:'+w).digest('hex').slice(0,8)).sort().join(',');
+    const judged=async(a,b,legs={})=>{
+        for(const [id,next] of [['J3.a',a],['J3.b',b]])await f.write('nightly-coaching-'+id+'-126-1','nightly-coaching-disposition.json',{binding,executed:true,
+            admitted:true,qualification:'nightly-only',stop:false,executedLegs:[id],legs:{[id]:legs[id]??'PASS'},...(next?{adviceWords:next.startsWith('!')?next.slice(1):digests(next)}:{})});
+        const rows=(await reportFromHostedArtifacts({root:f.root,binding})).journeys.find(j=>j.journey==='J3').subtests;
+        return ['J3.a','J3.b'].map(id=>{const r=rows.find(x=>x.id===id);return r.outcome+(r.reason.startsWith('advice-')?':'+r.reason:'');});
+    };
+    const pause='Pause briefly after each ordinal, then speed up through the details toward a livelier pace.';
+    const repeated=['PASS','FAIL:advice-repeats-other-speech'];
+    assert.deepEqual(await judged(pause,pause),repeated);
+    assert.deepEqual(await judged(pause,pause.replace('livelier','brisker')),repeated,'one changed word is still the same advice');
+    assert.deepEqual(await judged(pause,'Speed up through the details after each ordinal, then pause briefly toward a livelier pace.'),repeated,'the same words reordered');
+    for(const other of ['Speed up slightly and pause briefly after each signpost, not mid-point, before the next.','Next time, say how long the pilot will run, such as two weeks.',
+        'After the pilot, name what you will measure, then pause.'])
+        assert.deepEqual(await judged(pause,other),['PASS','PASS'],other);
+    assert.deepEqual(await judged(pause,null),['PASS','HOLD:advice-comparison-not-published'],'nothing compared is never a quiet pass');
+    assert.deepEqual(await judged(pause,'!not digests'),['PASS','HOLD:advice-comparison-not-published']);
+    assert.deepEqual(await judged(null,pause,{'J3.a':'FAIL'}),['FAIL','PASS'],'a leg that already failed is its own finding');
+    assert.deepEqual(await judged(pause,pause,{'J3.b':'HOLD'}),repeated,'an observed repeat is not hidden by a hold');
+});
+test('a deletion the app got wrong is FAIL; one never proven either way stays HOLD',async t=>{
+    const f=await fixture(t);
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const {deletionFixture}=require('./deletion-sandbox-fixture.cjs');
+    const stackRun='billing-local-stack-126-1';
+    const identity={schema:'billing-local-stack-identity/v1',project:stackRun,
+        database:{container:'c1',volume:`supabase_db_${stackRun}`,systemIdentifier:'1'},containers:['c1'],volumes:[`supabase_db_${stackRun}`],networks:['n']};
+    const destruction={schema:'billing-local-stack-destroyed/v2',project:stackRun,databaseSystemIdentifier:'1',
+        identitySha256:stackIdentitySha256(identity,stackRun),containers:1,volumes:1,networks:1,destroyed:true};
+    const raw=JSON.parse((await deletionFixture()).files.get('test-results/account-deletion/account-deletion-receipt.json'));
+    const judged=async (leg,over,{journeys='failure',stackDestroyed='success'}={})=>{
+        const accounts=raw.accounts.map(a=>a.leg===leg?{...a,...over}:a);
+        await f.write('account-deletion-local-stack-126','account-deletion-combined.json',finaliseDeletionReceipt(
+            {...raw,testedRelease:binding.orchestrationSha,stackRun,accounts},{journeys,stackStopped:'success',stackDestroyed,stripeClean:'success'},
+            {release:binding.orchestrationSha,stackRun,identity,destruction}));
+        const v=await reportFromHostedArtifacts({root:f.root,binding});
+        return v.supplemental.sandboxRows.find(r=>r.id===leg)?.outcome;
+    };
+    assert.equal(await judged('J1.f',{},{journeys:'success'}),'PASS','CONTROL: a clean deletion passes');
+    const both=[{authUserAbsent:false,residueVerified:false,fallbackCleanup:'RAN'},{terminalUi:'refused'},{terminalUi:'deleted_cleanup_unverified'},
+        {signInRefused:false},{retainedData:'FAIL'},{residueVerified:false,signInRefused:null}];
+    for(const over of both)for(const leg of ['J1.f','J7.d'])assert.equal(await judged(leg,over),'FAIL',leg+JSON.stringify(over));
+    assert.equal(await judged('J7.d',{resignup:'FAIL',resignupReasons:['trial_start_changed']}),'FAIL');
+    for(const over of [{authUserAbsent:null},{residueVerified:null},{signInRefused:null},{terminalUi:'none'},{retainedData:'UNREAD'},
+        {closurePhase:'unread'},{resignup:'FAIL',resignupReasons:['resignup_cleanup_unverified']},
+        // The deletion link was never opened, so an account that is still there is not a deletion that failed.
+        {verificationObserved:false,authUserAbsent:false,residueVerified:false,signInRefused:false,terminalUi:'none',fallbackCleanup:'RAN'}])
+        assert.equal(await judged('J7.d',over),'HOLD',JSON.stringify(over));
+    assert.equal(await judged('J7.d',{authUserAbsent:false},{stackDestroyed:'failure'}),'HOLD','teardown not proven');
+});
+
 test('J1.e secondary observations cannot count as a trial crossing',async t=>{
     const f=await fixture(t);
     await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{

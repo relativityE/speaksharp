@@ -126,7 +126,8 @@ describe('the journeys\' combined receipt is exactly what the scorer (deletionRe
     });
     it('both sides of the retention promise reach the scorer: an accepted or unread sign-in, and a retained-data GAP, FAIL or UNREAD', () => {
         expect(score(leg('J1.f', { signInAfterDeletion: 'accepted' }), leg('J7.d')).defects['J1.f']).toEqual(['sign_in_not_refused']);
-        expect(score(leg('J1.f'), leg('J7.d', { signInAfterDeletion: 'unread' })).defects['J7.d']).toEqual(['sign_in_not_refused']);
+        expect(score(leg('J1.f'), leg('J7.d', { signInAfterDeletion: 'unread' })).defects['J7.d']).toEqual(['sign_in_unread']);
+        expect(score(leg('J1.f', { authUser: 'unread', residueClear: null }), leg('J7.d')).defects['J1.f'], 'never read is not read-and-wrong').toEqual(['auth_user_unread', 'residue_unread']);
         const gap = classifyRetainedData(lines('public.account_closure_attempts.user_id|1|1'));
         expect(score(leg('J1.f', { retainedData: gap }), leg('J7.d')).defects['J1.f']).toEqual(['retained_data_gap']);
         expect(score(leg('J1.f', { retainedData: classifyRetainedData(lines('public.sessions.user_id|2|0', 'public.trial_entitlements.email|0|0',

@@ -193,3 +193,22 @@ test('G10 through the real browser port: J1\'s one receipt reaches the scorer; n
     assert.equal((await run([])).stop,true);
     assert.equal((await run(['open-mic-first-session','returning-signout-j1d'])).stop,true);
 });
+
+test('J3.a and J3.b publish their advice only as digests from the one recorded row; anything else publishes nothing',async()=>{
+    const run=async(dispatch,rows)=>{
+        const x=fixture(dispatch),launch=x.ports.launchBrowser;
+        x.ports.launchBrowser=async input=>{
+            const out=await launch(input);
+            for(const [name,raw] of out.files){const r=JSON.parse(raw);r.rows.push(...rows);out.files.set(name,JSON.stringify(r));}
+            return out;
+        };
+        return runHostedCoaching(x.args);
+    };
+    const row=(adviceWords,verdict='PASS')=>({step:'Focus coaching invents no name or number',verdict,evidence:{adviceWords}});
+    const words='0123abcd,89abcdef';
+    for(const id of ['J3.a','J3.b'])assert.equal((await run(id,[row(words)])).adviceWords,words);
+    for(const rows of [[],[row(words),row(words)],[row('pause after each point')],[row(null)],[row(words+',pause')]])
+        assert.equal(Object.hasOwn(await run('J3.a',rows),'adviceWords'),false,JSON.stringify(rows));
+    assert.equal(Object.hasOwn(await run('J1',[row(words)]),'adviceWords'),false);
+    assert.equal((await run('J3.a',[row(words,'FAIL')])).legs['J3.a'],'FAIL','an invented detail fails the leg');
+});
