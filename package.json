@@ -42,6 +42,7 @@
     "test:int:local": "node scripts/pnpm-only.mjs && cross-env VITE_USE_LIVE_DB=true playwright test tests/live/auth.live.spec.ts tests/live/upgrade.live.spec.ts --config=playwright.live.config.ts",
     "test:system:local:headed": "cross-env VITE_USE_LIVE_DB=true playwright test tests/live --config=playwright.live.config.ts",
     "test:deploy": "pnpm test:deploy:prod",
+    "test:ten-minute:local": "playwright test --config=playwright.ten-minute.config.ts",
     "test:deploy:prod": "cross-env BASE_URL=https://speaksharp-public.vercel.app playwright test tests/canary --config=playwright.canary.config.ts",
     "test:deploy:local": "playwright test tests/canary --config=playwright.canary.config.ts",
     "pretest:soak": "npx kill-port 5173 || true",
