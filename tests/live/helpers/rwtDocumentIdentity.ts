@@ -64,6 +64,18 @@ export const STATED_PAGE_MAX_BYTES = 4 * STATED_BODY_MAX_BYTES;
 export const isPosthogControl = (pathname: string): boolean => /^\/(flags|decide)\/?$/i.test(pathname);
 
 /**
+ * A PostHog request that cannot carry an event: the SDK's own files (GET /array/…, /static/…) or a flags POST, over HTTPS to posthog.com
+ * or a subdomain. Any other request might, a GET included (older SDKs put events in the URL), so it is never one of these.
+ */
+export const isPosthogEventless = (url: string, method: string): boolean => {
+    try {
+        const { protocol, host, pathname } = new URL(url);
+        return protocol === 'https:' && /^(?:[a-z0-9-]+\.)*posthog\.com$/.test(host)
+            && ((method === 'GET' && /^\/(array|static)\/./.test(pathname)) || (method === 'POST' && /^\/flags\/?$/.test(pathname)));
+    } catch { return false; }
+};
+
+/**
  * The browser's own id for each request Playwright reports: the same `requestId` the page's CDP session sees, and the only
  * exact join between the two. Playwright (1.57) has no public accessor for it, and forgets it once the request ends, which can
  * be before the test hears of the request (a beacon sent while leaving the page). So it is noted as Playwright starts each one.
@@ -117,6 +129,8 @@ export type UnprovenCause = 'never-live' | 'source-lost' | 'detach-awaiting-clos
  */
 export interface PausedRelease {
     own?: { key: string; record: BrowserRecord };
+    /** It cannot carry an event (`isPosthogEventless`), so there is nothing in it to attribute. */
+    eventless?: boolean;
     /** Another paused request stated the same Fetch or Network id, so neither id says which request this was. */
     reused?: boolean;
     /** What became of a release still unacknowledged at a planned close: acknowledged late, or ended by the close itself. */
@@ -177,8 +191,12 @@ export class DocumentProvenance {
      * Exactly this request: the close (or a late acknowledgement) is known to be what ended its release, its own Network record
      * is the only record of its bytes, and the tap's only read of them joined to it. Anything missing, repeated or reused: unknown.
      */
-    private accounted({ own, reused, outcome }: PausedRelease): boolean {
-        if (!own || reused || !outcome) return false;
+    private accounted({ own, reused, outcome, eventless }: PausedRelease): boolean {
+        if (reused || !outcome) return false;
+        // Nightly 51944661397 (J5.c, J6), reproduced in a local Chromium: the SDK was still loading one of its own files when the journey
+        // closed the tab. Only an event POST could be accounted for below, so that load held the page although it says nothing.
+        if (eventless) return true;
+        if (!own) return false;
         const refs = this.refs.get(own.key) ?? [], records = this.records.get(own.key) ?? [];
         return refs.length === 1 && refs[0].resolved && records.length === 1 && records[0] === own.record;
     }
@@ -437,7 +455,7 @@ export async function trackDocuments(page: Page, cdp: DocumentCdpSession): Promi
         pair(e.requestId);
     }) as never);
     cdp.on('Fetch.requestPaused', ((e: CdpPausedRequest) => {
-        const release: PausedRelease = {};
+        const release: PausedRelease = { eventless: isPosthogEventless(e.request.url, e.request.method) };
         provenance.beginContinuation(release);
         // The request continues FIRST: nothing below (copying, hashing, decoding) may hold up what the page sent.
         // Do not fulfill, rewrite headers/body or retry. Cooperates with Playwright's own route handler.

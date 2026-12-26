@@ -6,7 +6,7 @@
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
-import { DOM_READ_TIMEOUT_MS, FINALIZE_CLEANUP_MS, FINALIZE_SETTLE_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyWatchdog, STALL_MS, WATCHED_FIELDS, fatalSignalOf, stallOf, watchProfileFor, type DomState, type WatchProfile } from '../live/helpers/rwtWatchdog';
+import { DOM_READ_TIMEOUT_MS, FINALIZE_CLEANUP_MS, FINALIZE_SETTLE_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyWatchdog, STALL_MS, WATCHED_FIELDS, fatalSignalOf, stallOf, watchProfileFor, type DomState, WATCH_PROFILES, type WatchProfile } from '../live/helpers/rwtWatchdog';
 import { COACHING_SETTLE_BOUND_MS } from '../live/helpers/rwtCoachingEvidence';
 import { deniedAfterPress } from '../live/helpers/rwtAdverse';
 import { AnalyticsTap, trackDocuments } from '../live/helpers/rwtJourney';
@@ -1132,13 +1132,13 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
     const saved = (boot: string, at: number): Sent => ({ event: 'session_save_latency_measured', boot, at, props: { outcome: 'saved' } });
     const flush = () => new Promise((r) => setTimeout(r, 0));
     /** A tracked, watched page on document L1 with boot-1 established; optionally the tap then moves to page B. */
-    const setup = async (o: { viaB?: boolean; track?: boolean } = {}) => {
+    const setup = async (o: { viaB?: boolean; track?: boolean; profile?: WatchProfile } = {}) => {
         const b = new Browser();
         if (o.track !== false) await trackDocuments(b.page as never, b.cdp as never);
         b.commit('L1');
         const tap = new AnalyticsTap();
         tap.attach(b.page as never);
-        const w = new JourneyWatchdog({ ...quiet, page: b.page as never, tap: tap as never, profile: {} });
+        const w = new JourneyWatchdog({ ...quiet, page: b.page as never, tap: tap as never, profile: o.profile ?? {} });
         b.send('L1', [step('boot-1', b.wallMs())]);
         expect(await w.tick()).toBeNull();
         if (o.viaB) { const other = new Browser(); await trackDocuments(other.page as never, other.cdp as never); tap.attach(other.page as never); w.setPage(other.page as never); }
@@ -1431,9 +1431,9 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
     // paused event, that event's one Network record, and the tap's one read of it. Every other case below stays HOLD and names its cause.
     /** What that Chromium's session said for each release the close cut off (8 of 8, always after the close was heard). */
     const TARGET_CLOSED = 'cdpSession.send: Target page, context or browser has been closed';
-    const closing = async (o: { how?: 'close' | 'detach-first'; planned?: boolean; before?: (b: Browser) => void; last: (b: Browser) => void; after?: (b: Browser) => void;
+    const closing = async (o: { profile?: WatchProfile; how?: 'close' | 'detach-first'; planned?: boolean; before?: (b: Browser) => void; last: (b: Browser) => void; after?: (b: Browser) => void;
         /** How the release settles once the page is closed; null when it never does. */ ends?: { ok: true } | { error: Error } | null }) => {
-        const { b, w } = await setup();
+        const { b, w } = await setup({ profile: o.profile });
         b.send('L1', [saved('boot-1', b.wallMs())]);
         o.before?.(b); await flush();
         let settle!: (v: unknown) => void, refuse!: (v: unknown) => void;
@@ -1484,6 +1484,65 @@ describe('#1662 RETURNs on 2cab5b0c / 65dd8b8f — browser-stated request proven
             expect(await closing({ how, last: (b) => { b.send('L1', [step('boot-1', at)], { url: SAME }); b.send('L1', [step('boot-1', at)], { url: SAME, order: 'cdp-only' }); } })).toEqual(heldAtClose);
         });
     }
+
+    // PO 2026-12-26: J5.c and J6 prove what the user gets, by their own rows. Analytics that only lost its page is noted, never a HOLD.
+    describe.each(['abandon-and-two-tabs-close-tab', 'one-instance-strict'])('%s: lost analytics attribution is a note', (suite) => {
+        const profile = watchProfileFor(suite);
+        const unread = (b: Browser) => b.send('L1', [step('boot-1', b.wallMs())], { order: 'cdp-only' });
+        it('an analytics request cut off as the test closes its own tab → PASS, with what was lost still on the row', async () => {
+            const rows = await closing({ profile, last: unread });
+            expect(rows).toEqual([expect.objectContaining({ verdict: 'PASS', evidence: expect.objectContaining({ unprovenPages: 1, unprovenCauses: 'closed-with-continuation-pending', attributionNoted: true }) })]);
+        });
+        it('negative control: a failed save the page did report still FAILs', async () => {
+            expect(await closing({ profile, before: (b) => { b.send('L1', [saveFailed('boot-1', b.wallMs())]); }, last: unread })).toEqual([expect.objectContaining({ verdict: 'FAIL' })]);
+        });
+        it('negative control: a failure that was read but cannot be tied to its page is never passed over', async () => {
+            expect(await closing({ profile, last: (b) => { unread(b); b.send('L1', [saveFailed('boot-9', b.wallMs())], { order: 'pw-only' }); } }))
+                .toEqual([expect.objectContaining({ verdict: 'HOLD', evidence: expect.objectContaining({ unidentifiedFailures: 1 }) })]);
+        });
+        it('negative control: a journey nobody observed is still not a clean one', async () => {
+            const b = new Browser(); await trackDocuments(b.page as never, b.cdp as never);
+            const w = new JourneyWatchdog({ ...quiet, page: b.page as never, tap: new AnalyticsTap() as never, profile });
+            expect(await recordRows(w)).toEqual([expect.objectContaining({ verdict: 'HOLD' })]);
+        });
+    });
+    it('negative control: every other suite still holds on the same cut-off request', async () => {
+        expect(Object.entries(WATCH_PROFILES).filter(([, p]) => p.attributionLossIsNote).map(([k]) => k)).toEqual(['abandon-and-two-tabs-close-tab', 'one-instance-strict']);
+        expect(await closing({ profile: watchProfileFor('open-mic-first-session'), last: (b) => b.send('L1', [step('boot-1', b.wallMs())], { order: 'cdp-only' }) })).toEqual(heldAtClose);
+    });
+
+    /** A paused request that states no body, as the SDK's own files do. */
+    const pausedLoad = (b: Browser, url: string, method = 'GET', id = 'load') =>
+        b.cdp.emit('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: `net-${id}`, request: { url, method } });
+    const FILES = ['https://us-assets.i.posthog.com/array/key/config.js', 'https://us-assets.i.posthog.com/static/web-vitals.js?v=1'];
+    const FLAGS = 'https://us.i.posthog.com/flags/?v=2';
+
+    for (const how of ['close', 'detach-first'] as const) {
+        it(`nightly 51944661397: an SDK file or flags request cut off by a planned close (${how}) carries no event, so it does not lose the page (PASS)`, async () => {
+            for (const [url, method] of [...FILES.map((u) => [u, 'GET'] as const), [FLAGS, 'POST'] as const]) {
+                expect(await closing({ how, last: (b) => pausedLoad(b, url, method) })).toEqual([expect.objectContaining({ verdict: 'PASS', evidence: expect.objectContaining({ unprovenPages: 0 }) })]);
+            }
+        });
+        it(`negative control: any other request cut off by it (${how}) might have carried one, and holds`, async () => {
+            for (const [url, method] of [['https://us.i.posthog.com/e/?data=abc', 'GET'], ['https://us.i.posthog.com/array', 'GET'], ['https://us.i.posthog.com/x/static/a.js', 'GET'],
+                [FILES[0]!, 'POST'], [FLAGS, 'GET'], ['https://us.i.posthog.com/e/', 'POST'], ['https://posthog.com.example.com/static/a.js', 'GET'],
+                ['https://notposthog.com/static/a.js', 'GET'], ['http://us-assets.i.posthog.com/static/a.js', 'GET'], ['https://us.i.posthog.com:8443/static/a.js', 'GET'],
+                ['https://us.i.posthog.com/decide/?v=3', 'POST'], ['https://us.i.posthog.com/flags/x', 'POST']] as const) {
+                expect(await closing({ how, last: (b) => pausedLoad(b, url, method) })).toEqual(heldAtClose);
+            }
+        });
+        it(`negative control: an SDK file beside an event nobody read (${how}) never vouches for it`, async () => {
+            expect(await closing({ how, last: (b) => { pausedLoad(b, FILES[0]!); b.send('L1', [step('boot-1', b.wallMs())], { order: 'cdp-only' }); } })).toEqual(heldAtClose);
+        });
+    }
+    it('negative control: an SDK file load still holds when refused, never settled, reused, closed unplanned or crashed', async () => {
+        const last = (b: Browser) => pausedLoad(b, FILES[0]!);
+        expect(await closing({ last, ends: { error: new Error('cdpSession.send: Protocol error (Fetch.continueRequest): Invalid InterceptionId.') } })).toEqual(held('continuation-refused'));
+        expect(await closing({ last, ends: null })).toEqual(heldAtClose);
+        expect(await closing({ last: (b) => { pausedLoad(b, FILES[0]!); pausedLoad(b, FILES[1]!); } })).toEqual(heldAtClose);
+        expect(await closing({ last, planned: false })).toEqual(heldAtClose);
+        expect(await closing({ last, after: (b) => { b.page.emit('crash'); } })).toEqual(held('source-lost'));
+    });
 
     it('a browser id reused by a second paused request never carries the first one\'s proof (HOLD)', async () => {
         let earlier!: { body: Buffer; id: string };

@@ -13,6 +13,7 @@ const P = require('../planned-checks.cjs');
 const { SELECTION_PLAN: { rowsForLeg } } = require('../receipt-subtests.cjs');
 const { ROW_ALLOWLIST, rowDiagnostics } = require('../coaching-row-allowlist.cjs');
 const { REVIEW_SUITES, pairDigest } = require('../human-review-evidence.cjs');
+const { renderHostedNightlySummary } = require('../hosted-nightly-report.cjs');
 const { reportFromHostedArtifacts } = require('../hosted-nightly-report-cli.cjs');
 const { finalizedNightlyReport, main, renderFinalizedSummary } = require('../finalized-nightly-report-cli.cjs');
 const { scoreDispatch } = require('../regression-run.cjs');
@@ -60,8 +61,11 @@ async function modelFinalizer({ suite, receipt, readback, worksheet }) {
         finalAcceptance: verdicts.includes('FAIL') ? 'FAIL' : 'INCOMPLETE', automatedRowsAllPass: automated.every((x) => x.verdict === 'PASS'), external: automated.filter((x) => x.verdict === 'EXTERNAL').map(({ step }) => ({ step, detail: '' })),
         successfulCoachingOutstanding: automated.some((x) => x.verdict === 'EXTERNAL'), humanObservations, errors });
 }
-/** One dispatch as the run leaves it (`disposition`, `kept`), and the person's copies (`signed`). `answers: null` is not signed. */
-async function dispatchFiles(dispatch, { receipt = {}, kept = (x) => x, answers = PASSED[dispatch], disposition = (x) => x, manifest = (x) => x, worksheet = (x) => x, final = (x) => x, alsoKept = (x) => x, alsoSigned = (x) => x, finalize = modelFinalizer } = {}) {
+/**
+ * One dispatch as the run leaves it (`disposition`, `kept`), and the person's copies (`signed`). `answers: null` is not signed. `heldByQuestions`: the
+ * run was scored while an open question still held its legs (before 26 Dec), which is what a signature settles.
+ */
+async function dispatchFiles(dispatch, { receipt = {}, kept = (x) => x, answers = PASSED[dispatch], disposition = (x) => x, manifest = (x) => x, worksheet = (x) => x, final = (x) => x, alsoKept = (x) => x, alsoSigned = (x) => x, finalize = modelFinalizer, heldByQuestions = true } = {}) {
     const suite = REVIEW_SUITES[dispatch], expected = DISPATCHES.find((d) => d.id === dispatch), settled = JSON.stringify(receiptOf(dispatch, receipt));
     const readback = JSON.stringify({ suite, release: servedSha, journeys: [{ journeyId: 'j-1', stages: ['session_during'], verdict: 'QUALIFIED' }], missingBindings: [] });
     const score = scoreDispatch(expected, withSettlement(new Map([[`${suite}.receipt.json`, JSON.stringify({ ...JSON.parse(settled), rows: settle(JSON.parse(settled).rows) })], [`${suite}.readback-verdicts.json`, readback]])), servedSha);
@@ -71,7 +75,7 @@ async function dispatchFiles(dispatch, { receipt = {}, kept = (x) => x, answers 
     const digests = Object.fromEntries(Object.entries(files).map(([name, text]) => [name, sha(text)])), pairSha256 = pairDigest(digests);
     const checks = P.dispatchChecks({ dispatchId: dispatch, suites: score.suites });
     const own = disposition({ admitted: true, executed: true, qualification: 'nightly-only', stop: score.stop !== null, executedLegs: LEGS[dispatch], reason: 'scored-settled-receipts', binding,
-        legs: Object.fromEntries([...score.legs].map(([id, v]) => [id, v.outcome])), diagnostics: rowDiagnostics(score.suites, { dispatchSuites: expected.suites }), ...(dispatch === 'J1' ? { plannedChecks: P.publishedChecks(checks) } : {}), humanReview: pairSha256 });
+        legs: Object.fromEntries([...score.legs].map(([id, v]) => [id, heldByQuestions && v.outcome === 'PASS' ? 'HOLD' : v.outcome])), diagnostics: rowDiagnostics(score.suites, { dispatchSuites: expected.suites }), ...(dispatch === 'J1' ? { plannedChecks: P.publishedChecks(checks) } : {}), humanReview: pairSha256 });
     files['manifest.json'] = JSON.stringify(manifest({ schema: 'nightly-human-review/v1', dispatch, suite, runId: '128', attempt: 1, orchestrationSha, servedSha, sources: {}, files: digests, pairSha256 }));
     const signed = { ...files };
     if (answers) {
@@ -104,7 +108,7 @@ const github = (zips, { run = {}, artifact = (x) => x, list = (x) => x } = {}) =
     return { total_count: artifacts.length, artifacts: artifacts.slice((page - 1) * 100, page * 100) };
 };
 /** The finished run as GitHub holds it and as someone downloaded it, then its finalized report. `atGithub` changes both; `tamper` only the download. */
-async function report(t, dispatches, { atGithub = (x) => x, tamper, record, finalize = modelFinalizer, makeReport } = {}) {
+async function report(t, dispatches, { atGithub = (x) => x, tamper, record, finalize = modelFinalizer, makeReport, passed = [] } = {}) {
     const base = await fs.mkdtemp(path.join(os.tmpdir(), 'signed-review-')), at = (...x) => path.join(base, ...x);
     t.after(() => fs.rm(base, { recursive: true, force: true }));
     const { plan } = selectionRecord({ binding: { state: 'MATCH', servedSha }, checkoutSha: orchestrationSha, input: { runId: '128', attempt: 1 } });
@@ -117,7 +121,7 @@ async function report(t, dispatches, { atGithub = (x) => x, tamper, record, fina
     for (const [name, files] of Object.entries(artifacts)) await write(at('run', name), files);
     // The run's own report, made by its own command from the same artifacts. It never reads a signature.
     const original = await reportFromHostedArtifacts({ root: at('run'), binding, planDigest: plan.digest }), originalText = JSON.stringify(original);
-    assert.deepEqual(Object.values(LEGS).flat().filter((id) => original.selection.parents[id].status === 'PASS'), []);
+    assert.deepEqual(Object.values(LEGS).flat().filter((id) => original.selection.parents[id].status === 'PASS'), passed);
     artifacts[REPORT] = { 'nightly-journey-report.json': originalText };
     const zips = Object.fromEntries(Object.entries(atGithub(artifacts)).map(([name, files]) => [name, zipOf(files)]));
     await write(at('zips'), Object.fromEntries(Object.entries(zips).map(([name, bytes]) => [`${name}.zip`, bytes])));
@@ -140,7 +144,7 @@ test('unsigned, J1.a, J1.b and J3.a stay held; signed and finalized for this run
     assert.deepEqual(before.statuses, { ...HELD, 'J3.a': 'NOT_SET' });
     assert.deepEqual(before.states, { J1: 'not-signed', 'J3.a': 'not-signed' });
     assert.match(before.summary, /- \*\*J1\*\*: not signed yet\./);
-    assert.match(before.summary, /for a person to answer/);
+    assert.match(before.summary, /coaching quality, reviewed separately/);
     const after = await report(t, signed);
     assert.deepEqual(after.statuses, { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J3.a': 'PASS' });
     assert.deepEqual(after.states, { J1: 'counted', 'J3.a': 'counted' });
@@ -149,13 +153,40 @@ test('unsigned, J1.a, J1.b and J3.a stay held; signed and finalized for this run
     assert.match(summary, /All 6 artifacts read here match the SHA-256 that GitHub records for the run\./);
     assert.match(summary, /- \*\*J1\*\*: signed and scored J1\.a PASS, J1\.b PASS\. Each leg still needs its own planned checks to pass\./);
     assert.match(summary, /\*\*J1\.a, OPTIONAL NOT OBSERVED\*\*: human-uh-detected/);
-    assert.doesNotMatch(summary, /for a person to answer/);
+    assert.doesNotMatch(summary, /for a person to answer|coaching quality, reviewed separately/);
     assert.deepEqual(after.r.supplemental.plannedChecks.tally, after.original.supplemental.plannedChecks.tally, 'no automated count moves');
     assert.notEqual(after.r.selection.verdict, 'PASS', 'the other legs did not run');
     assert.equal(after.r.selection.fullPass, false);
     // Each dispatch counts only by its own signature.
     const one = await report(t, { J1: unsigned.J1, 'J3.a': signed['J3.a'] });
     assert.deepEqual(one.statuses, { ...HELD, 'J3.a': 'PASS' });
+});
+
+test('PO 26 Dec: a run whose automated checks passed passes unsigned, and no later answer moves it', async (t) => {
+    const all = Object.values(LEGS).flat(), scored = { heldByQuestions: false };
+    for (const answers of [null, PASSED, { J1: { open_mic_coaching_relevant: 'FAIL | PO' }, 'J3.a': { focus_coaching_covers_points: 'FAIL | PO' } }]) {
+        const files = async (dispatch) => dispatchFiles(dispatch, { ...scored, answers: answers && answers[dispatch] });
+        const x = await report(t, { J1: await files('J1'), 'J3.a': await files('J3.a') }, { passed: all });
+        assert.deepEqual(x.statuses, { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J3.a': 'PASS' });
+        if (answers) continue;
+        // The run's own report names both questions as reviewed separately, and asks a person for nothing.
+        const own = renderHostedNightlySummary(x.original);
+        assert.match(own, /\*\*J1\.a, coaching quality, reviewed separately\*\*: human-coaching-about-speech\./);
+        assert.match(own, /\*\*J3\.a, coaching quality, reviewed separately\*\*: human-focus-coaching-covers-points\./);
+        assert.doesNotMatch(own, /for a person to answer/);
+    }
+    // Negative controls: one automated check held or failed still decides J3.a, whatever the quality question says; J1 is not moved by it.
+    for (const [verdict, status] of [['HOLD', 'NOT_SET'], ['FAIL', 'FAIL']]) for (const answers of [null, PASSED['J3.a']]) {
+        const rows = (list) => list.map((r) => (r.step === 'session saved' ? { ...r, verdict } : r)), focus = await dispatchFiles('J3.a', { ...scored, answers, receipt: { rows } });
+        assert.ok(JSON.parse(focus.kept['focus-points-session.receipt.json']).rows.some((r) => r.step === 'session saved' && r.verdict === verdict));
+        const x = await report(t, { J1: await dispatchFiles('J1', { ...scored, answers: null }), 'J3.a': focus }, { passed: LEGS.J1 });
+        assert.deepEqual(x.statuses, { 'J1.a': 'PASS', 'J1.b': 'PASS', 'J3.a': status }, verdict);
+    }
+    // And a readback swapped after the rows were settled with it, or none at all, leaves J3.a held.
+    const expected = DISPATCHES.find((d) => d.id === 'J3.a'), suite = REVIEW_SUITES['J3.a'], file = `${suite}.readback-verdicts.json`, settled = JSON.stringify({ ...receiptOf('J3.a'), rows: settle(receiptOf('J3.a').rows) });
+    const back = (journeyId) => JSON.stringify({ suite, release: servedSha, journeys: [{ journeyId, stages: ['session_during'], verdict: 'QUALIFIED' }], missingBindings: [] });
+    const legWith = (edit) => { const files = withSettlement(new Map([[`${suite}.receipt.json`, settled], [file, back('j-1')]])); edit(files); return scoreDispatch(expected, files, servedSha).legs.get('J3.a').outcome; };
+    assert.deepEqual([legWith(() => {}), legWith((f) => f.set(file, back('j-2'))), legWith((f) => f.delete(file))], ['PASS', 'HOLD', 'HOLD']);
 });
 
 test('a required answer of FAIL fails its legs, an optional one of FAIL holds them, and a blank required one is not accepted', async (t) => {

@@ -675,12 +675,30 @@ describe('the optional "uh" question left unanswered does not hold J1', () => {
         expect(s.assertions.find((a) => a.assertion === UH).verdict).toBe('HUMAN');
         expect(without.notes.join(' ')).not.toContain('OPTIONAL');
     });
-    it('a required question left open still holds both legs, alone or beside it', () => {
+    const QUALITY = 'human: coaching is about this speech';
+    it('PO 26 Dec: the coaching-quality question left open holds neither leg, is in no count, stays listed and is never a PASS', () => {
+        const without = score(files([]));
         for (const rows of [[relevant()], [relevant(), uh()]]) {
             const s = score(files(rows));
-            expect(s.outcomes).toEqual(['HOLD', 'HOLD']);
-            expect(s.notes.join(' ')).toContain('1 human check(s) open (human: coaching is about this speech)');
+            expect(s.outcomes).toEqual(['PASS', 'PASS']);
+            expect(s.checks).toEqual(without.checks);
+            expect(s.notes.join(' ')).toContain(`COACHING QUALITY, REVIEWED SEPARATELY: ${QUALITY}`);
+            expect(s.assertions.find((a) => a.assertion === QUALITY).verdict).toBe('HUMAN');
         }
+        const focus = 'human: Focus coaching helps cover the chosen points';
+        expect(run.foldRows({ suite: 'focus-points-session', rows: [asked(focus, 'focus_coaching_covers_points')] })).toMatchObject({ outcome: 'PASS', pass: 0, total: 0, quality: [focus] });
+    });
+    it('negative control: an automated check beside it that did not pass still decides, and an unproven receipt still holds', () => {
+        const step = (verdict) => ({ step: 'product step', verdict, detail: '' });
+        expect(score(files([relevant(), step('HOLD')])).outcomes).toEqual(['HOLD', 'HOLD']);
+        expect(score(files([relevant(), step('EXTERNAL')])).outcomes).toEqual(['HOLD', 'HOLD']);
+        expect(score(files([relevant(), step('FAIL')])).outcomes).toEqual(['FAIL', 'FAIL']);
+        expect(score(files([relevant(), uh()], { settled: false })).outcomes).toEqual(['HOLD', 'HOLD']);
+        // An answer in the rows is scored like any other, and any other open question holds.
+        expect(run.foldRows({ suite, rows: [relevant('FAIL')] }).outcome).toBe('FAIL');
+        for (const rows of [[relevant('HOLD')], [relevant('EXTERNAL')], [relevant(), relevant()], [{ step: QUALITY, verdict: 'HUMAN', detail: '' }], [asked(QUALITY, 'another_id')],
+            [asked('human: another question', 'open_mic_coaching_relevant')], [asked('human: another question', 'another_id')]]) expect(run.foldRows({ suite, rows }).outcome).toBe('HOLD');
+        for (const other of ['focus-points-session', 'products-navigation', null]) expect(run.foldRows({ suite: other, rows: [relevant()] }).outcome).toBe('HOLD');
     });
     it('answered FAIL, it is scored as before: FAIL in the rows, HOLD in a finalized diagnostic run', () => {
         expect(run.foldRows({ suite, rows: [uh('FAIL')] }).outcome).toBe('FAIL');
@@ -710,7 +728,7 @@ describe('the optional "uh" question left unanswered does not hold J1', () => {
     });
     it('nothing else counts as optional: another id, step or suite, a repeat, a HOLD on it, or any other open row', () => {
         const hold = (rows, s = suite) => expect(run.foldRows({ suite: s, rows }).outcome).toBe('HOLD');
-        expect(run.foldRows({ suite, rows: [uh()] })).toEqual({ outcome: 'PASS', pass: 0, total: 0, human: [], optional: [UH], external: [], notPassing: [], firstError: null });
+        expect(run.foldRows({ suite, rows: [uh()] })).toEqual({ outcome: 'PASS', pass: 0, total: 0, human: [], optional: [UH], quality: [], external: [], notPassing: [], firstError: null });
         hold([asked(UH, 'open_mic_coaching_relevant')]);
         hold([asked('human: another question', 'open_mic_uh_detected')]);
         hold([{ step: UH, verdict: 'HUMAN', detail: '' }]);
@@ -720,7 +738,6 @@ describe('the optional "uh" question left unanswered does not hold J1', () => {
         hold([uh('HOLD')]);
         hold([uh('EXTERNAL')]);
         hold([uh(), { step: 'product step', verdict: 'HOLD', detail: '' }]);
-        expect(run.foldRows({ suite: 'focus-points-session', rows: [asked('human: Focus coaching helps cover the chosen points', 'focus_coaching_covers_points')] }).outcome).toBe('HOLD');
     });
     it('a raw receipt with no settlement stays held, so a receipt that lost its required question cannot pass', () => {
         expect(score(files([uh()], { settled: false })).outcomes).toEqual(['HOLD', 'HOLD']);

@@ -9,7 +9,7 @@
 //   should not produce, or a redacted leak receipt) or missing cleanup evidence.
 // - A mock or sandbox result is never a live pass: only receipts written by the live specs on the expected release count.
 // - Where `pnpm rwt:finalize` has written `<suite>.final.json` bound to the exact receipt bytes, its acceptance is used;
-//   otherwise open human checks keep the suite HOLD.
+//   otherwise open human checks keep the suite HOLD, except the coaching-quality questions below (PO, 26 Dec) and the optional one.
 //
 // The executor that dispatches, watches and downloads is injected: offline tests pass a fake one; the live one is
 // regression-live-executor.cjs, used only by the `live` command, which needs an explicit acknowledgement.
@@ -23,7 +23,7 @@ const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { NO_READBACK_STAGE_SUITES, ownRowsProven } = require('./no-readback-stage.cjs');
-const { OPTIONAL_HUMAN_ROW } = require('./human-review-evidence.cjs');
+const { OPTIONAL_HUMAN_ROW, REVIEW_SUITES } = require('./human-review-evidence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
@@ -45,18 +45,31 @@ function readJson(files, name) {
 }
 
 /**
+ * PO, 26 Dec: J1.a, J1.b and J3.a pass when their automated checks pass; how good the coaching is, is reviewed separately. These two
+ * questions, named whole, therefore hold nothing while unanswered. They stay listed as open and are never counted as a pass.
+ */
+const COACHING_QUALITY_ROWS = Object.freeze([
+    Object.freeze({ suite: REVIEW_SUITES.J1, step: 'human: coaching is about this speech', observationId: 'open_mic_coaching_relevant' }),
+    Object.freeze({ suite: REVIEW_SUITES['J3.a'], step: 'human: Focus coaching helps cover the chosen points', observationId: 'focus_coaching_covers_points' }),
+]);
+const qualityOpen = (receipt) => COACHING_QUALITY_ROWS.flatMap((question) => unanswered(receipt, question));
+
+/**
  * The unanswered rows of the one optional human question (rwtAcceptance.ts OPTIONAL_HUMAN_OBSERVATIONS). It is recorded once; a receipt
  * that repeats it gets no exemption. An answered row is not HUMAN, so a recorded FAIL is scored like any other.
  */
-function optionalNotObserved(receipt) {
-    const rows = receipt.rows.filter((r) => r.evidence?.observationId === OPTIONAL_HUMAN_ROW.observationId || r.step === OPTIONAL_HUMAN_ROW.step);
-    return rows.length === 1 && receipt.suite === OPTIONAL_HUMAN_ROW.suite && rows[0].verdict === 'HUMAN' && rows[0].step === OPTIONAL_HUMAN_ROW.step
-        && rows[0].evidence?.observationId === OPTIONAL_HUMAN_ROW.observationId ? rows : [];
+const optionalNotObserved = (receipt) => unanswered(receipt, OPTIONAL_HUMAN_ROW);
+/** One named question's row when it was recorded exactly once, whole, and nobody has answered it. */
+function unanswered(receipt, question) {
+    const rows = receipt.rows.filter((r) => r.evidence?.observationId === question.observationId || r.step === question.step);
+    return rows.length === 1 && receipt.suite === question.suite && rows[0].verdict === 'HUMAN' && rows[0].step === question.step
+        && rows[0].evidence?.observationId === question.observationId ? rows : [];
 }
 
 /**
  * The receipt rows folded the way the finalizer folds them: FAIL fails; HOLD, HUMAN and EXTERNAL hold; report-only HOLDs are skipped. The
- * optional question left unanswered neither holds nor passes: it is listed in `optional` and is in no count.
+ * optional question left unanswered neither holds nor passes: it is listed in `optional` and is in no count. An unanswered coaching-quality
+ * question is the same, listed in `quality`.
  */
 function foldRows(receipt) {
     const nonGating = new Set((Array.isArray(receipt.nonGating) ? receipt.nonGating : []).filter((n) => n && n.verdict === 'HOLD').map((n) => n.step));
@@ -66,12 +79,12 @@ function foldRows(receipt) {
     let pass = 0;
     let total = 0;
     const human = [];
-    const optional = optionalNotObserved(receipt);
+    const optional = optionalNotObserved(receipt), quality = qualityOpen(receipt);
     const external = [];
     const notPassing = [];
     for (const r of receipt.rows) {
         if (nonGating.has(r.step) && r.verdict === 'HOLD') continue;
-        if (optional.includes(r)) continue;
+        if (optional.includes(r) || quality.includes(r)) continue;
         total += 1;
         if (r.verdict === 'PASS') { pass += 1; continue; }
         notPassing.push(r.step);
@@ -82,7 +95,7 @@ function foldRows(receipt) {
         if (r.verdict === 'EXTERNAL') external.push(r.step);
     }
     const first = firstFail ?? firstHold;
-    return { outcome, pass, total, human, optional: optional.map((r) => r.step), external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
+    return { outcome, pass, total, human, optional: optional.map((r) => r.step), quality: quality.map((r) => r.step), external, notPassing, firstError: first ? `${first.step}: ${short(first.detail)}` : null };
 }
 
 /** The automated rows settled with the readback, or null (with a note) when the settlement file is absent, unbound or errored. */
@@ -389,6 +402,7 @@ function scoreSuite(d, suite, files, expectedSha) {
     }
     const unobserved = finalBound ? (final.humanObservations ?? []).some((h) => h?.id === OPTIONAL_HUMAN_ROW.observationId && h.result === 'optional_not_observed') : folded.optional.length > 0;
     if (unobserved) notes.push(`OPTIONAL NOT OBSERVED: ${OPTIONAL_HUMAN_ROW.step}. It does not hold the suite, is in no count and is never a PASS`);
+    if (!finalBound && folded.quality.length) notes.push(`COACHING QUALITY, REVIEWED SEPARATELY: ${folded.quality.join(', ')}. It does not hold the suite, is in no count and is never a PASS`);
     // A raw receipt shows only the rows it has, so a missing mandatory row is invisible to it. A suite with a registered
     // required-row contract passes only on evidence that checked that contract: a bound, error-free settlement or a bound final
     // result. A reviewed no-readback suite gets no settlement, so its own receipt must carry that whole contract, checked here so

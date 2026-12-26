@@ -89,7 +89,7 @@ describe('the runtime both models run on', () => {
 describe('judging reuse', () => {
     it('passes only when both models were seen arriving once and no model bytes followed a switch', () => {
         const first = { requests: 1, networkBytes: MB, answeredFromCache: 0 };
-        expect(judgeModelReuse(FIRST, SWITCHES)).toEqual({ verdict: 'PASS', codes: [], switches: 2, evidence: { speech: { first, reuse: NONE }, meaning: { first, reuse: NONE }, runtime: { first: NONE, reuse: NONE } } });
+        expect(judgeModelReuse(FIRST, SWITCHES)).toEqual({ verdict: 'PASS', codes: [], notes: [], switches: 2, evidence: { speech: { first, reuse: NONE }, meaning: { first, reuse: NONE }, runtime: { first: NONE, reuse: NONE } } });
     });
     it('a request answered from the cache is reuse: it passes, with zero network bytes, and is counted', () => {
         const r = judgeModelReuse([...FIRST, loaded('speech', { phase: 'reuse', bytes: 0 }), loaded('meaning', { phase: 'reuse', bytes: 0 })], SWITCHES);
@@ -160,7 +160,9 @@ function browser({ probes = ['page', 'worker'] as readonly string[],
         load: (from: string, url: string, o?: { bytes?: number; extra?: number; playwright?: boolean }) => void; attach: (session: string) => void; ackLate: () => void;
         tick: () => Promise<void> }) => void | Promise<void>),
     /** Worker sessions whose own cache-off ACK waits until the test releases it (cacheScript's ackLate). */
-    lateAck = [] as readonly string[] } = {}) {
+    lateAck = [] as readonly string[],
+    /** Whether the browser gives the watch a session of its own. */
+    browserSession = true } = {}) {
     const cdp = new EventEmitter() as EventEmitter & { send: (m: string, p?: Record<string, unknown>) => Promise<unknown>; detach: () => Promise<void> };
     const detach = vi.fn(async () => undefined);
     const sent: string[] = [];
@@ -207,7 +209,10 @@ function browser({ probes = ['page', 'worker'] as readonly string[],
         if (bytes) say(from, 'Network.dataReceived', { requestId, encodedDataLength: Math.floor(bytes / 2) });
         say(from, end ? 'Network.loadingFinished' : 'Network.loadingFailed', { requestId, encodedDataLength: bytes });
     };
-    const context = Object.assign(new EventEmitter(), { newCDPSession: async () => { if (!attach) throw new Error('gone'); return cdp; }, pages: () => Array.from({ length: pages }) });
+    /** The browser's own session: it alone says a target is gone. */
+    const whole = Object.assign(new EventEmitter(), { send: async () => ({}), detach: async () => undefined });
+    let targets = 0;
+    const context = Object.assign(new EventEmitter(), { browser: () => (browserSession ? { newBrowserCDPSession: async () => whole } : null), newCDPSession: async () => { if (!attach) throw new Error('gone'); return cdp; }, pages: () => Array.from({ length: pages }) });
     const page = Object.assign(new EventEmitter(), { context: () => context, evaluate: async (_: unknown, mark: string) => {
         for (const from of probes) load(from, at(`/favicon.ico?v=${mark}-${from}`), { bytes: 500 });
         if (cacheScript) {
@@ -227,8 +232,11 @@ function browser({ probes = ['page', 'worker'] as readonly string[],
     } });
     /** Playwright's own word that the browser made this request, whether or not the watch heard of it. */
     const playwrightSees = (url: string) => page.emit('request', { url: () => url });
-    const closeWorker = () => cdp.emit('Target.detachedFromTarget', { sessionId: 'w' });
-    return { page: page as unknown as Page, playwrightSees, closeWorker, context, cdp, load, sent, detach, openWorker: () => cdp.emit('Target.attachedToTarget', { sessionId: 'w', targetInfo: { type: 'worker' } }) };
+    /** The browser stops telling this watch about the worker, which may still be running. */
+    const detachWorker = () => cdp.emit('Target.detachedFromTarget', { sessionId: 'w' });
+    /** The worker is gone: detached, then the browser's own word for it. */
+    const closeWorker = () => { detachWorker(); whole.emit('Target.targetDestroyed', { targetId: `t${targets}` }); };
+    return { page: page as unknown as Page, playwrightSees, closeWorker, detachWorker, goneElsewhere: () => whole.emit('Target.targetDestroyed', { targetId: 'another' }), context, cdp, load, sent, detach, openWorker: () => cdp.emit('Target.attachedToTarget', { sessionId: 'w', targetInfo: { type: 'worker', targetId: `t${targets += 1}` } }) };
 }
 const SPEECH = at(`${SITE.speechRoot}/onnx/encoder_model_quantized.onnx`);
 const MEANING = at(`${SITE.meaningRoot}/onnx/model_quantized.onnx`);
@@ -595,6 +603,98 @@ describe('the watch over the page and its workers', () => {
         const r = await b.tracker.result();
         expect(r.verdict).toBe('FAIL');
         expect(r.codes).toEqual(['meaning-model-downloaded-again', 'meaning-still-loading-at-switch']);
+    });
+    const RUNTIME = at('/assets/transformers-v2-ort/ort-wasm-simd-threaded.wasm');
+    /** PO 2026-12-26: both models arrived once and were reused; one unfinished record of the shared runtime file says nothing against that. */
+    const NOTED = { verdict: 'PASS', codes: [], notes: ['runtime-still-loading-at-switch'] };
+    it('negative control: that note never covers bytes: the runtime file fetched again after the switch is not a clean reuse', async () => {
+        for (const already of [true, false]) {
+            const b = await loadedOnce();
+            if (already) b.load('worker', RUNTIME);
+            straddling(b, RUNTIME, 'late').bytes(10);
+            b.reopen();
+            b.load('worker', RUNTIME, { bytes: MB });
+            expect((await b.tracker.result()).verdict).not.toBe('PASS');
+        }
+    });
+    it('negative control: that note never covers bytes of its own: a first runtime load still arriving after the switch holds, with no second request', async () => {
+        const b = await loadedOnce();
+        const t = straddling(b, RUNTIME, 'late');
+        t.bytes(10);
+        b.reopen();
+        t.bytes(8 * MB); t.finish(8 * MB + 10);
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'], notes: [], evidence: { runtime: { reuse: { requests: 0, networkBytes: 8 * MB } } } });
+        // Pure: any byte after the switch, and headers of a 304 that only confirm the kept copy.
+        const late = (bytes: number, status: number) => judgeModelReuse([...FIRST, loaded('runtime', { status, bytes, finished: false, acrossSwitch: { bytes, again: false } })], SWITCHES).verdict;
+        expect([late(1, 200), late(0, 200), late(210, 304)]).toEqual(['HOLD', 'PASS', 'PASS']);
+    });
+    it('negative control: that note never covers a model: a speech or meaning file still loading beside it holds', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        straddling(b, RUNTIME, 'late').bytes(10);
+        straddling(b, MEANING, 'meaning-late').bytes(0);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['meaning-still-loading-at-switch'] });
+    });
+    /** The page starts its next worker, as the app does after a reload. */
+    const openAgain = async (b: { openWorker: () => void }) => { b.openWorker(); await new Promise((r) => { setTimeout(r, 0); }); };
+    it('a worker only detached, never said to be gone: its unfinished runtime record alone is noted, not a HOLD (PO, 26 Dec)', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        straddling(b, RUNTIME, 'unwatched').bytes(10);
+        b.detachWorker();
+        await openAgain(b);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject(NOTED);
+    });
+    it('with no word from the browser that a closed worker is gone, its unfinished runtime record is noted', async () => {
+        const b = await loadedOnce({ browserSession: false });
+        b.load('worker', RUNTIME);
+        straddling(b, RUNTIME, 'unwatched').bytes(10);
+        b.closeWorker();
+        await openAgain(b);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject(NOTED);
+    });
+    it('another worker being gone ends nothing for this one, so it is still noted', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        straddling(b, RUNTIME, 'mine').bytes(10);
+        b.goneElsewhere();
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject(NOTED);
+    });
+    it('nightly 51944661397: a load cut off because its worker is gone before the switch is over, so it does not hold', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        const t = straddling(b, RUNTIME, 'cut-off');
+        t.bytes(10);
+        b.closeWorker();
+        await openAgain(b);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'PASS', codes: [] });
+    });
+    it('a worker that ends only after the switch leaves its load straddling it, and is noted', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        const t = straddling(b, RUNTIME, 'late');
+        t.bytes(10);
+        b.reopen();
+        b.closeWorker();
+        await openAgain(b);
+        expect(await b.tracker.result()).toMatchObject(NOTED);
+    });
+    it('negative control: a worker that ended part-way through the only copy of the speech weights is not a first load', async () => {
+        const b = browser();
+        const tracker = await trackModelReuse(b.page, SITE);
+        b.openWorker();
+        await new Promise((r) => { setTimeout(r, 0); });
+        b.load('worker', MEANING);
+        straddling({ ...b, tracker, reopen: () => undefined }, SPEECH, 'cut-off').bytes(MB);
+        b.closeWorker();
+        await openAgain(b);
+        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+        expect(await tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['speech-first-load-not-witnessed'] });
     });
     it('a first load the browser reported as ended before the switch can send nothing after it, so it does not hold', async () => {
         const b = await loadedOnce();

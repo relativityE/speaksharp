@@ -15,7 +15,7 @@
  *     say (fixture-specific unsupported patterns), must not be contradicted by the take's saved transcript (served NLI), and
  *     "what worked" must name something this speech contains (fixture anchors), the Edge evaluator's own grounding approach.
  *   - "what worked" also needs POSITIVE support (v3): every content word is in the saved transcript or ordinary evaluative
- *     wording; a neutral made-up detail ("the board's red labels", contradiction 0.01) is HOLD, never PASS.
+ *     wording; a neutral made-up detail ("the board's red labels", contradiction 0.01) is HOLD, never PASS. PO 2026-12-26, J3.b: an unsaid ordinary praise word (closed list) is counted for review and passes.
  *   - "helps cover the chosen points" = refers PASS + both phrases grounded + no unsupported omission claim.
  * Missing or unreadable evidence is HOLD, never PASS.
  *
@@ -378,8 +378,59 @@ export function unsupportedDetailCount(praise: string, transcript: string, signp
     return contentWords(praise).filter((w) => !EVALUATIVE.has(w) && !(signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) && !said(w)).length;
 }
 
+/**
+ * PO 2026-12-26 (J3.b only): an ordinary praise word nobody said is a question about coaching quality, so it is counted for review and
+ * no longer holds the leg. The exception is this closed list: words that JUDGE the speech, and words for how it was delivered or
+ * organised ("solution", "proposal" and "arc" are the ones saved nightly answers used). Signposts keep their own proof above. Any
+ * other unsaid word can be a fact ("the board's red labels"), so it still holds, as does every unsaid name and number.
+ */
+const PRAISE_WORDS = ['effective', 'engaging', 'excellent', 'solid', 'smooth', 'crisp', 'concise', 'compelling', 'persuasive', 'natural', 'vivid', 'memorable',
+    'thoughtful', 'polished', 'organized', 'organised', 'impressive', 'powerful', 'relatable', 'actionable', 'helpful', 'purposeful', 'steady', 'calm', 'energetic',
+    'wonderful', 'fantastic', 'precise', 'coherent', 'cohesive', 'balanced', 'convincing', 'credible', 'relevant', 'straightforward', 'succinct', 'tight', 'tangible',
+    'accessible', 'digestible', 'meaningful', 'impactful', 'informative', 'intentional', 'deliberate', 'consistent', 'complete', 'thorough', 'detailed', 'immediate',
+    'tone', 'voice', 'pace', 'pacing', 'delivery', 'transition', 'transitions', 'phrasing', 'wording', 'emphasis', 'momentum', 'impact', 'attention', 'interest',
+    'highlight', 'emphasize', 'emphasise', 'convey', 'articulate', 'communicate', 'present', 'deliver', 'engage', 'capture', 'grab', 'draw',
+    'solution', 'proposal', 'arc', 'narrative', 'story', 'message', 'framework', 'overview', 'introduction', 'conclusion', 'summary', 'topic', 'theme', 'purpose', 'context'];
+const isPraise = among(PRAISE_WORDS);
+const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
+    'seventeen', 'eighteen', 'nineteen'];
+const NUMBER_WORDS = new Map<string, string>([...UNITS.map((w, i) => [w, String(i)] as const),
+    ...['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'].map((w, i) => [w, String((i + 2) * 10)] as const),
+    ...['hundred', 'thousand', 'million', 'billion', 'dozen', 'half', 'quarter', 'double', 'triple', 'twice', 'percent',
+        'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'].map((w) => [w, w] as const)]);
+/** A word's number, or null: digits or a number word, so "2" is a spoken "two". */
+const numberOf = (w: string): string | null => {
+    const base = w.toLowerCase().replace(/s$/, '');
+    return /^\d/.test(w) ? w.toLowerCase() : NUMBER_WORDS.get(w.toLowerCase()) ?? NUMBER_WORDS.get(base) ?? null;
+};
+/** "each one", "that one": a pronoun, not a quantity. */
+const PRONOUN_ONE = /\b(?:each|every|this|that|which)\s+$/i;
+/** Whether praise names a person, product or number this speech did not contain. A name is a capitalized word; so is one that opens a sentence, unless it is ordinary. */
+export function unsupportedNameOrNumber(praise: string, transcript: string): boolean {
+    const spoken = transcript.split(/[^A-Za-z0-9]+/).filter(Boolean), said = among(contentWords(transcript));
+    const saidWords = new Set(spoken.map((w) => w.toLowerCase())), saidNumbers = new Set(spoken.map(numberOf));
+    for (const m of praise.replace(/[’]/g, "'").matchAll(/[\p{L}\p{N}]+(?:'[\p{L}]+)*/gu)) {
+        const word = m[0], w = singular(word.toLowerCase());
+        const number = numberOf(word);
+        if (number !== null) { if (!saidNumbers.has(number) && !(w === 'one' && PRONOUN_ONE.test(praise.slice(0, m.index)))) return true; continue; }
+        if (!/^\p{Lu}/u.test(word) && !/\p{Lu}/u.test(word.slice(1))) continue;
+        if (word === 'I' || word.startsWith("I'") || STOPWORDS.has(w) || EVALUATIVE.has(word.toLowerCase()) || CUE_RANK[w] !== undefined || saidWords.has(w) || said(w)) continue;
+        const opens = /(?:^|[.!?:;\n])["'“‘(\s]*$/u.test(praise.slice(0, m.index));
+        const plain = /^\p{Lu}[^\p{Lu}]*$/u.test(word) && !/'s$/.test(word);
+        if (!(opens && plain && (isPraise(word.toLowerCase()) || SIGNPOST_COMMENTARY.has(w)))) return true;
+    }
+    return false;
+}
+
+/** Whether every unsupported word (as counted above) is on the praise list. A number is left to the rule above. */
+const onlyPraiseUnsaid = (praise: string, transcript: string, signpostPath: boolean): boolean => {
+    const said = among(contentWords(transcript));
+    return contentWords(praise).every((w) => EVALUATIVE.has(w) || (signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) || said(w) || isPraise(w) || numberOf(w) !== null);
+};
+
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
-export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null): { verdict: Verdict; reason: string } {
+export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null,
+    ordinaryWords: 'hold' | 'review' = 'hold'): { verdict: Verdict; reason: string } {
     const g = rubric.grounding;
     const t = norm(text);
     const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(t));
@@ -389,7 +440,11 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
-    if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) return { verdict: 'HOLD', reason: 'unsupported_detail' };
+    if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) {
+        return ordinaryWords === 'review' && onlyPraiseUnsaid(text, transcript, signpostPath) && !unsupportedNameOrNumber(text, transcript) ? { verdict: 'PASS', reason: 'ordinary_words_for_review' } : { verdict: 'HOLD', reason: 'unsupported_detail' };
+    }
+    // A number of one or two digits is too short to be counted as a word above.
+    if (phrase === 'well' && ordinaryWords === 'review' && unsupportedNameOrNumber(text, transcript)) return { verdict: 'HOLD', reason: 'unsupported_detail' };
     return { verdict: 'PASS', reason: 'grounded' };
 }
 
@@ -451,7 +506,7 @@ export function judgeFocusCoaching(args: {
         const i = list.findIndex((q) => q.kind === 'contradiction' && q.phrase === phrase);
         return i >= 0 && scored ? s[i].contradict : null;
     };
-    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript);
+    const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript, 'review');
     const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'), input.transcript);
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
     const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
@@ -462,7 +517,9 @@ export function judgeFocusCoaching(args: {
     const helps: JudgeRow = parts.includes('FAIL')
         ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
         : parts.every((p) => p === 'PASS')
-            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
+            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: gWell.reason === 'ordinary_words_for_review'
+                ? `actionable advice for an open point, no detected contradiction, forbidden claim or unsaid detail; for review: ${helpsEv.unsupportedDetailWords} ordinary praise word(s) not in the speech`
+                : 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
             : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
     return [open, helps];
 }

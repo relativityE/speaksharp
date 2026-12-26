@@ -222,14 +222,14 @@ test('J1.a and J1.b pass in the report only with every planned row proven; nothi
     assert.equal(run('J4.a', { plannedRows: provenRows('J1.a').plannedRows }).parents['J4.a'].reason, 'no-receipt', 'no other leg may carry them');
 });
 
-test('J1\'s questions for a person stay apart from its automated rows: no row rests on one, a required one still holds the leg, and the optional one never reads as a pass', async (t) => {
+test('J1\'s questions for a person stay apart from its automated rows: no row rests on one, and neither the coaching-quality one nor the optional one ever reads as a pass', async (t) => {
     const { foldRows } = require('../regression-run.cjs');
     const { selectionRecord } = require('../nightly-plan.cjs');
     const QUESTIONS = { 'human: coaching is about this speech': 'human-coaching-about-speech', 'human: spoken "uh" detected and saved (human speech)': 'human-uh-detected' };
     const recorded = [...ROW_ALLOWLIST.get(J1)].filter(([step]) => step.startsWith('human: ')).map(([step, { id }]) => [step, id]);
     assert.deepEqual(Object.fromEntries(recorded), QUESTIONS);
     assert.ok(J1_LEGS.flatMap(stepsOf).every((step) => !step.startsWith('human: ')));
-    // Every automated check passed and both questions are open: the receipt is held, and no automated row changes with them.
+    // Every automated check passed and both questions are open. A question not recorded whole still holds, and no automated row changes with them.
     const suites = scored(J1, J1_LEGS), open = Object.keys(QUESTIONS).map((assertion) => ({ assertion, verdict: 'HUMAN' }));
     const withOpen = [{ ...suites[0], assertions: [...suites[0].assertions, ...open] }];
     assert.equal(foldRows({ rows: withOpen[0].assertions.map(({ assertion, verdict }) => ({ step: assertion, verdict })) }).outcome, 'HOLD');
@@ -251,13 +251,13 @@ test('J1\'s questions for a person stay apart from its automated rows: no row re
     assert.deepEqual(P.humanOpen('J1.a', rowDiagnostics([{ suite: J1, assertions: [...open, { assertion: 'session PDF', verdict: 'HOLD' }] }], { dispatchSuites })), Object.values(QUESTIONS), 'a held check is no question');
     assert.deepEqual(J1_LEGS.map((leg) => report.selection.parents[leg].status), ['NOT_SET', 'NOT_SET']);
     const summary = renderHostedNightlySummary(report);
-    assert.match(summary, /\*\*J1\.a, for a person to answer\*\*: human-coaching-about-speech\. Open, not in the counts above, and never a pass\./);
+    assert.match(summary, /\*\*J1\.a, coaching quality, reviewed separately\*\*: human-coaching-about-speech\. It does not hold the leg, is not in the counts above, and is never a pass\./);
     assert.match(summary, /\*\*J1\.a, OPTIONAL NOT OBSERVED\*\*: human-uh-detected\. It does not hold the leg, is not in the counts above, and is never a pass\./);
     const onlyOptional = structuredClone(report); onlyOptional.supplemental.plannedChecks.humanOpen['J1.a'] = ['human-uh-detected'];
-    assert.doesNotMatch(renderHostedNightlySummary(onlyOptional), /for a person to answer/);
+    assert.doesNotMatch(renderHostedNightlySummary(onlyOptional), /for a person to answer|coaching quality/);
     // Only reviewed question ids are printed, and refused diagnostics name none.
     const edited = structuredClone(report); edited.supplemental.plannedChecks.humanOpen['J1.a'] = ['planted words', 'session-pdf'];
-    assert.doesNotMatch(renderHostedNightlySummary(edited), /planted|for a person to answer|OPTIONAL/);
+    assert.doesNotMatch(renderHostedNightlySummary(edited), /planted|for a person to answer|coaching quality|OPTIONAL/);
     await write('nightly-coaching-J1-127-1', 'nightly-coaching-disposition.json', { ...disposition, diagnostics: { ...disposition.diagnostics, note: 1 } });
     assert.equal((await reportFromHostedArtifacts({ root, binding, planDigest: plan.digest })).supplemental.plannedChecks.humanOpen, undefined);
 });

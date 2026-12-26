@@ -98,6 +98,8 @@ const CACHE_OFF_SWITCHES = /^--(?:disable-cache|disk-cache-size=0)$/;
 export type ModelCount = { requests: number; networkBytes: number; answeredFromCache: number };
 export type ModelReuseResult = {
   verdict: 'PASS' | 'FAIL' | 'HOLD'; codes: string[]; switches: number;
+  /** Seen, and no part of the verdict: kept on the row for whoever reads it. */
+  notes: string[];
   evidence: Record<'speech' | 'meaning' | 'runtime', { first: ModelCount; reuse: ModelCount }>;
 };
 
@@ -235,6 +237,7 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   };
   const fail: string[] = [];
   const hold: string[] = [];
+  const notes: string[] = [];
   for (const family of FAMILIES) {
     const again = transfers.filter((t) => t.family === family && t.phase === 'reuse');
     const across = transfers.filter((t) => t.family === family && t.acrossSwitch);
@@ -256,7 +259,11 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   else if (runtimeUnread) hold.push('runtime-status-ambiguous');
   else if (!runtimeRepeated && runtimeAgain.some((t) => !t.finished)) hold.push('runtime-transfer-not-finished');
   if (cache !== undefined && (cache === null || ['probe-refetched', 'unproven', 'unread', 'probe-contradicts-off'].includes(cache.by))) hold.push('http-cache-not-proven');
-  if (runtimeAcross.length) hold.push('runtime-still-loading-at-switch');
+  // PO 2026-12-26: what this row proves is that both models are ready and reused. A record of the shared runtime file that had not ended
+  // at the switch says nothing against that, so alone it is a note. With runtime bytes after the switch (its own or another request's), or a status nobody could read, it still holds.
+  const runtimeFetched = runtimeAcross.some((t) => statusUnread(t) || (t.acrossSwitch!.bytes > 0 && t.status !== 304)) || transfers.some((t) => t.family === 'runtime' && t.phase === 'reuse' && t.bytes > 0 && t.status !== 304);
+  if (runtimeAcross.length && runtimeFetched) hold.push('runtime-still-loading-at-switch');
+  else if (runtimeAcross.length) notes.push('runtime-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'other' && t.phase === 'reuse')) fail.push('unknown-model-requested');
   if (transfers.some((t) => t.family === 'other' && t.acrossSwitch)) hold.push('unknown-model-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'off-site')) fail.push('off-site-model-requested');
@@ -265,7 +272,7 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   hold.push(...new Set(faults));
   const verdict = fail.length ? 'FAIL' : hold.length ? 'HOLD' : 'PASS';
   return {
-    verdict, codes: [...fail, ...hold], switches: switches.length,
+    verdict, codes: [...fail, ...hold], notes, switches: switches.length,
     evidence: { speech: { first: count('speech', 'first'), reuse: count('speech', 'reuse') }, meaning: { first: count('meaning', 'first'), reuse: count('meaning', 'reuse') },
       runtime: { first: count('runtime', 'first'), reuse: count('runtime', 'reuse') } },
   };
@@ -446,6 +453,22 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
   page.on('request', onRequest);
   page.on('requestfinished', onRequestFinished);
 
+  /**
+   * Nightly 51944661397 (J3.a): a page reload or the app ended a worker part-way through a download, and the browser reports no end
+   * for that request, so it looked open for good. Only the browser's own word that this exact worker is GONE (Target.targetDestroyed on
+   * a session of its own) ends its open requests; they never count as finished. A detach proves nothing: a worker nobody watches any
+   * more can still be downloading (Sam, 26 Dec; measured in Chromium). Without that session no request is ended here, and the row holds.
+   */
+  const workerTargets = new Map<string, number>();
+  const wholeBrowser = await Promise.resolve(context.browser?.()?.newBrowserCDPSession()).catch(() => null);
+  if (wholeBrowser) {
+    wholeBrowser.on('Target.targetDestroyed', ({ targetId }) => {
+      const by = workerTargets.get(targetId);
+      if (by !== undefined) for (const [key, row] of live) if (row.by === by) { row.ended = true; live.delete(key); }
+    });
+    await wholeBrowser.send('Target.setDiscoverTargets', { discover: true }).catch(() => undefined);
+  }
+
   const cdp = await context.newCDPSession(page).catch(() => null);
   if (!cdp) faults.add('not-started');
   else {
@@ -460,7 +483,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
         faults.add(fault === 'worker_not_watched' ? 'worker-not-watched' : 'unwatched-target');
         // The take matters more than this proof: letting go releases a worker still waiting to be watched.
         if (fault === 'worker_not_watched') void cdp.detach().catch(() => undefined);
-      }, { toleratesEnded: true, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
+      }, { toleratesEnded: true, onWorkerWatched: (by, targetId) => { workerTargets.set(targetId, by); }, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
         if (state === 'asked' && probing) probeWindowWorkers.add(by);
         workerCache.set(by, state);
       } : undefined });
@@ -694,7 +717,7 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
       const seen = await observed();
       return judgeModelReuse(seen.transfers, seen.switches, seen.faults, await this.httpCache());
     },
-    async stop() { stopping = true; context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); page.off('requestfinished', onRequestFinished); await cdp?.detach().catch(() => undefined); },
+    async stop() { stopping = true; await wholeBrowser?.detach().catch(() => undefined); context.off('page', onPage); context.off('serviceworker', onServiceWorker); page.off('request', onRequest); page.off('requestfinished', onRequestFinished); await cdp?.detach().catch(() => undefined); },
   };
 }
 
