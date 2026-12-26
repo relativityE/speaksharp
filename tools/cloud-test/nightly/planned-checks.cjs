@@ -198,7 +198,7 @@ const validOwnStackRows = (rows) => rows !== null && typeof rows === 'object' &&
 
 /**
  * A leg's questions for a person that are still open, as reviewed ids, from its re-checked row diagnostics. Shown beside the automated
- * rows and never counted with them; a required one holds the leg until a person answers. The one optional question does not (OPTIONAL_ID).
+ * rows and never counted with them. The coaching-quality questions (QUALITY_IDS) and the one optional question (OPTIONAL_ID) hold nothing.
  */
 const humanOpen = (leg, diagnostics) => (diagnostics?.byOwner?.[leg]?.notPassing ?? []).filter((r) => r.verdict === 'HUMAN').map((r) => r.id);
 const HUMAN_IDS = new Set([...ROW_ALLOWLIST.values()].flatMap((steps) => [...steps].filter(([step]) => isHumanStep(step)).map(([, { id }]) => id)));
@@ -249,6 +249,8 @@ const plannedRowsOf = (leg, results) => Object.fromEntries(rowsForLeg(leg).map((
 // The one question that may stay unanswered: it reads OPTIONAL NOT OBSERVED and holds nothing.
 const { OPTIONAL_HUMAN_ROW } = require('./human-review-evidence.cjs');
 const OPTIONAL_ID = ROW_ALLOWLIST.get(OPTIONAL_HUMAN_ROW.suite).get(OPTIONAL_HUMAN_ROW.step).id;
+/** PO, 26 Dec: how good the coaching is, is reviewed separately and holds nothing (regression-run.cjs COACHING_QUALITY_ROWS). */
+const QUALITY_IDS = new Set(['human-coaching-about-speech']);
 /** The report's lines, printing only planned rows, listed results and reasons, and reviewed ids. */
 function plannedCheckLines(report) {
     const shown = LEGS.filter((leg) => report?.legs && Object.hasOwn(report.legs, leg));
@@ -265,8 +267,9 @@ function plannedCheckLines(report) {
     });
     const questions = shown.flatMap((leg) => {
         const ids = (report.humanOpen?.[leg] ?? []).filter((id) => HUMAN_IDS.has(id));
-        const required = ids.filter((id) => id !== OPTIONAL_ID);
+        const required = ids.filter((id) => id !== OPTIONAL_ID && !QUALITY_IDS.has(id)), quality = ids.filter((id) => QUALITY_IDS.has(id));
         return [...(required.length ? [`- **${leg}, for a person to answer**: ${required.join(', ')}. Open, not in the counts above, and never a pass.`] : []),
+            ...(quality.length ? [`- **${leg}, coaching quality, reviewed separately**: ${quality.join(', ')}. It does not hold the leg, is not in the counts above, and is never a pass.`] : []),
             ...(ids.includes(OPTIONAL_ID) ? [`- **${leg}, OPTIONAL NOT OBSERVED**: ${OPTIONAL_ID}. It does not hold the leg, is not in the counts above, and is never a pass.`] : [])];
     });
     return ['', '### Planned checks, one by one', '',
