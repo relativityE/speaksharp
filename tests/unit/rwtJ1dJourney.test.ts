@@ -58,12 +58,12 @@ const rowWith = (t: string, k: DeliveryKey, m: MarkerRead | null | undefined) =>
 const REPEAT_TIP = 'Slow down a little and let each point land.';
 const REPEAT_FIXED: RepeatOriginRead = { sections: 1, text: 'Repeat of your 24 Dec, 09:01 session Practice target: Pace, decrease toward 150 wpm. Pace: 212 → 141 wpm (original session → this repeat). Fillers counted now (um, uh, ah, you know): 2.0 → 1.0 percent of words Long pauses: 1.4 → 1.2 per minute',
     clarityBlock: false, tip: `Coaching tip from the original session: “${REPEAT_TIP}”`, target: 'Practice target: Pace, decrease toward 150 wpm.',
-    values: 'Pace: 212 → 141 wpm (original session → this repeat).', pauses: 'Long pauses: 1.4 → 1.2 per minute', pace: null,
+    values: 'Pace: 212 → 141 wpm (original session → this repeat).', pauses: 'Long pauses: 1.4 → 1.2 per minute', pace: null, paceComparison: null,
     fillers: 'Fillers counted now (um, uh, ah, you know): 2.0 → 1.0 percent of words' };
 const REPEAT_V5: RepeatOriginRead = { ...REPEAT_FIXED, clarityBlock: true, target: null, fillers: null,
     text: 'Repeat of your 24 Dec, 09:01 session Pace: 212 → 141 wpm (original session → this repeat). Progress clarity: 70% → 76% This repeat estimate includes detected words like “like.” Your session score may count fillers differently. Long pauses: 1.4 → 1.2 per minute' };
 const MEASURED_ALL = { pace: true, pauses: true, fillers: true };
-const NOT_A_REPEAT: RepeatObservation = { read: { sections: 0, text: null, clarityBlock: false, tip: null, target: null, values: null, pauses: null, pace: null, fillers: null }, saved: 'none', measured: MEASURED_ALL };
+const NOT_A_REPEAT: RepeatObservation = { read: { sections: 0, text: null, clarityBlock: false, tip: null, target: null, values: null, pauses: null, pace: null, paceComparison: null, fillers: null }, saved: 'none', measured: MEASURED_ALL };
 
 const TRACK = { focusText: 'Focus: Track Progress', focusSelected: 'track_progress', statCards: ['total_sessions', 'total_practice_time', 'avg_session_length', 'session_improvement'] };
 const plainMean = (k: DeliveryKey) => { const v = Object.values(SAVED).flatMap((f) => { const m = f.signals[k]; return m.state === 'measured' ? [m.value] : []; }); return v.reduce((a, b) => a + b, 0) / v.length; };
@@ -119,7 +119,7 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
         statPicker: { label: 'Display Stats (4/4)Speaking Pace', items: 9 }, analysisPicker: { label: 'Display Analysis (3/4)Pace trend', items: 6 },
         resetSelected: 'speak_clearly', resetCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'], stoppedAt: null },
     // M6 on the ruled fix: C's repeat block (RepeatOriginSection.tsx ids) with the saved target and tip and no clarity; A, B, D are not repeats.
-    repeatOrigins: [NOT_A_REPEAT, NOT_A_REPEAT, { read: REPEAT_FIXED, saved: { tip: REPEAT_TIP, targetMetric: 'pace', originalId: 'take-b' }, measured: MEASURED_ALL }, NOT_A_REPEAT],
+    repeatOrigins: [NOT_A_REPEAT, NOT_A_REPEAT, { read: REPEAT_FIXED, saved: { tip: REPEAT_TIP, targetMetric: 'pace', originalId: 'take-b', lifecycle: 'completed' }, measured: MEASURED_ALL }, NOT_A_REPEAT],
     ...over,
 });
 
@@ -550,7 +550,7 @@ describe('M6 on J1.d: repeat-page-shows-saved-target-no-clarity', () => {
         expect(row(good({ repeatOrigins: [NOT_A_REPEAT, NOT_A_REPEAT, NOT_A_REPEAT, NOT_A_REPEAT] })).status).toBe('HOLD');
     });
     it('FAILs a tip from another take', () => {
-        expect(row(withC({ saved: { tip: 'Pause before each point.', targetMetric: 'pace', originalId: 'take-b' } })).status).toBe('FAIL');
+        expect(row(withC({ saved: { tip: 'Pause before each point.', targetMetric: 'pace', originalId: 'take-b', lifecycle: 'completed' } })).status).toBe('FAIL');
     });
 });
 
