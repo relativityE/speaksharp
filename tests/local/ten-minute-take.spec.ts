@@ -91,9 +91,6 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     const stop = page.getByTestId('recorder-stop');
     await expect(stop).toBeVisible({ timeout: 240_000 });
     const from = Date.now();
-    const told = page.getByText(/capped at 10 minutes during beta\. We stopped and saved your session/).first()
-        .waitFor({ state: 'visible', timeout: 1_500_000 }).then(() => true, () => false);
-
     // Nobody presses Stop. It must still be recording just before the limit, and stop by itself at it.
     await page.waitForTimeout((LIMIT_SECONDS - 25) * 1000);
     await expect(stop, 'still recording 25 seconds before the limit').toBeVisible();
@@ -102,19 +99,28 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     const mics = () => page.evaluate(() => (window as unknown as { __openedMics: MediaStreamTrack[] }).__openedMics.map((track) => track.readyState));
     await expect.poll(async () => { const states = await mics(); return states.length > 0 && states.every((state) => state === 'ended'); },
         { message: 'every microphone the page opened is off', timeout: 30_000 }).toBe(true);
-    await expect(page.getByTestId('post-save-review-session-link')).toBeVisible({ timeout: 900_000 });
+    // What the page says while the person waits for the save.
+    const saved = page.getByTestId('post-save-review-session-link');
+    const saidWhileSaving = new Set<string>();
+    let firstWait = '';
+    await expect.poll(async () => {
+        if (await saved.isVisible()) return true;
+        for (const text of await page.getByTestId('transcript-finalizing-banner').allTextContents()) { firstWait ||= text; saidWhileSaving.add(text.replace(/ ~\d+s$/, ' ~Ns')); }
+        return false;
+    }, { message: 'the take is saved', timeout: 900_000, intervals: [1000] }).toBe(true);
     const savedAfterStop = Math.round((Date.now() - from) / 1000) - stoppedAfter;
 
     expect(savedIds, 'one take, saved once').toHaveLength(1);
     const { transcript, duration } = saves[0];
     const found = MARKERS.map((m) => ({ ...m, word: heardAt(transcript, m.says) }));
-    console.log(JSON.stringify({ stoppedAfter, savedAfterStop, savedDuration: duration, words: wordsOf(transcript).length, markers: found.map((m) => `${m.at}s@${m.word}`) }));
+    console.log(JSON.stringify({ stoppedAfter, savedAfterStop, firstWait, saidWhileSaving: [...saidWhileSaving], savedDuration: duration, words: wordsOf(transcript).length, markers: found.map((m) => `${m.at}s@${m.word}`) }));
     expect(stoppedAfter).toBeGreaterThanOrEqual(LIMIT_SECONDS - 5);
     expect(stoppedAfter).toBeLessThanOrEqual(LIMIT_SECONDS + 15);
     expect(Math.abs(duration - LIMIT_SECONDS), 'the saved length is the ten minutes').toBeLessThanOrEqual(10);
     expect(found.filter((m) => m.word < 0).map((m) => m.says), 'every part of the talk was saved').toEqual([]);
     expect(found.map((m) => m.word), 'in the order it was said').toEqual(found.map((m) => m.word).sort((a, b) => a - b));
-    expect(await told, 'the person is told why it stopped').toBe(true);
+    await expect(page.getByTestId('session-status-indicator'), 'the person is told why it stopped')
+        .toContainText('capped at 10 minutes during beta. We stopped and saved your session.');
 
     await navigateToRoute(page, `/progress/${savedIds[0]}`);
     const reopened = page.getByTestId('session-detail-transcript');

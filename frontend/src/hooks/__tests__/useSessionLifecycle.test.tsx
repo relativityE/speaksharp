@@ -315,8 +315,10 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         const leaf = Object.assign(new Error('private diagnostic text'), { name });
         const error = wrapped ? Object.assign(new Error('TRANSCRIPTION_START_DID_NOT_RECORD:FAILED'), { cause: leaf }) : leaf;
         const { store, view } = failedStartView(error);
+        store.setState({ automaticStopReason: 'why the last take stopped' });
         fireEvent.click(screen.getByTestId('mic-start'));
         await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(deniedCopy));
+        expect(store.getState().automaticStopReason, 'the last take\'s reason ends with a new Start').toBeNull();
         expect(screen.getByRole('alert')).not.toHaveTextContent('private diagnostic text');
         expect(speechRuntimeController.reset).toHaveBeenCalledWith('start_failed');
         expect(store.getState().startupWaitStartedAt).toBeNull();
@@ -936,6 +938,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
                     message: expect.stringContaining('microphone disconnected'),
                 }),
             );
+            expect(mockStore.getState().automaticStopReason, 'kept for the saved screen').toContain('microphone disconnected');
         }, { timeout: 2000 });
         // One-shot: a single disconnect must not produce repeated stops.
         expect(speechRuntimeController.stopRecording).toHaveBeenCalledTimes(1);
@@ -1017,6 +1020,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
                     message: expect.stringContaining('maximum recording length'),
                 }),
             );
+            expect(mockStore.getState().automaticStopReason, 'kept for the saved screen').toContain('maximum recording length');
         }, { timeout: 2000 });
         // One-shot: a single backstop signal must not produce repeated stops.
         expect(speechRuntimeController.stopRecording).toHaveBeenCalledTimes(1);

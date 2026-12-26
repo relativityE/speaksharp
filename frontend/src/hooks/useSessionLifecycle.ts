@@ -680,6 +680,7 @@ export const useSessionLifecycle = ({
                     // preserve — no stopReason, no success copy
                 } else if (options?.stopReason) {
                     setSTTStatus({ type: 'info', message: options.stopReason });
+                    useSessionStore.getState().setAutomaticStopReason(options.stopReason);
                 } else {
                     const finalMsg = streakResult.isNewDay
                         ? ` 🔥 ${streakResult.currentStreak} Day Streak! Session saved.`
@@ -750,6 +751,7 @@ export const useSessionLifecycle = ({
             // #1046 G6/G7: drop the finished-brief snapshot the moment a NEW recording begins, so an Open Mic
             // (or a fresh Focus Points) session's after-state can never inherit the prior brief's coverage.
             useSessionStore.getState().setCompletedObjectiveBrief(null);
+            useSessionStore.getState().setAutomaticStopReason(null);
             lastActivityTimeRef.current = Date.now();
 
             // J1.e/J9: the server refused this account's recording access during this page's life. The cached answer
