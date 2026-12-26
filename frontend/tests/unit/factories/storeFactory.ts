@@ -28,6 +28,7 @@ const initialState: SessionState = {
     isTranscriptFinalizing: false,
     finishingTake: null,
     captureLimitReached: null,
+    microphoneLost: false,
     completedSessionDurationSeconds: null,
     completedSessionId: null,
     recoveredSaveSessionId: null,
@@ -243,6 +244,7 @@ export function createTestSessionStore(
             })),
 
         setCaptureLimitReached: vi.fn((captureLimitReached) => set({ captureLimitReached })),
+        setMicrophoneLost: vi.fn((microphoneLost) => set({ microphoneLost })),
         setCompletedSessionDuration: vi.fn((completedSessionDurationSeconds) => set({ completedSessionDurationSeconds })),
         setCompletedSessionId: vi.fn((completedSessionId) => set({ completedSessionId })),
         setRecoveredSaveSessionId: vi.fn((recoveredSaveSessionId) => set({ recoveredSaveSessionId })),

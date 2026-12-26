@@ -167,6 +167,8 @@ export interface TranscriptionServiceOptions {
   onStatusChange?: (status: SttStatus) => void;
   /** #1089: capture backstop hit — the app must stop and finalize (see TranscriptionModeOptions). */
   onCaptureLimitReached?: (info: { bufferedSeconds: number; limitSeconds: number }) => void;
+  /** The take's microphone was unplugged, switched off or refused by the browser mid-take: the app must stop and save what was said. */
+  onMicrophoneLost?: () => void;
   onAudioData?: (data: Float32Array) => void;
   onError?: (error: Error) => void;
   watchdogIntervalMs?: number;
@@ -578,6 +580,7 @@ export default class TranscriptionService {
       onError: options.onError,
       onHistoryUpdate: options.onHistoryUpdate,
       onCaptureLimitReached: options.onCaptureLimitReached,
+      onMicrophoneLost: options.onMicrophoneLost,
     };
 
     // 2. stable strategyCallbacks
@@ -1094,6 +1097,7 @@ export default class TranscriptionService {
       } else {
         this.mic = await createMicStream();
       }
+      this.watchMicrophone(this.mic);
       this.fsm.transition({ type: 'MIC_ACQUIRED' });
     } catch (error) {
       this.micError = error as Error;
@@ -1328,6 +1332,25 @@ export default class TranscriptionService {
     });
   }
 
+  /** Tracks already watched, so a microphone reused by a later take is heard once. */
+  private readonly watchedTracks = new WeakSet<object>();
+
+  /**
+   * A track fires `ended` only when the browser ends it (unplugged, switched off, permission taken back), never for our own `stop()`.
+   * Without this the engine keeps receiving silence and the page keeps saying "Recording".
+   */
+  private watchMicrophone(mic: MicStream): void {
+    for (const track of mic._mediaStream?.getAudioTracks?.() ?? []) {
+      if (this.watchedTracks.has(track) || typeof track.addEventListener !== 'function') continue;
+      this.watchedTracks.add(track);
+      track.addEventListener('ended', () => {
+        if (this.mic !== mic) return; // already released, or replaced by a later take's microphone
+        logger.warn({ sId: this.serviceId, state: this.fsm.getState() }, '[TranscriptionService] the microphone disconnected');
+        this.options.onMicrophoneLost?.();
+      }, { once: true });
+    }
+  }
+
   /** This service's own microphones that were told to stop and still read as live. Kept so a later release can try again. */
   private readonly unsettledMics = new Set<MicStream>();
 
@@ -1384,6 +1407,7 @@ export default class TranscriptionService {
       } else {
         this.mic = await createMicStream();
       }
+      this.watchMicrophone(this.mic);
     } catch (error) {
       this.micError = error as Error;
       this.micAcquisitionRefused = true; // J7.a — see `micAcquisitionRefused`

@@ -872,6 +872,81 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
     });
 
+    it('stops and saves the take when its microphone disconnects, and says so', async () => {
+        const generousLimit: UsageLimitCheck = {
+            can_start: true,
+            subscription_status: 'pro',
+            is_pro: true,
+            streak_count: 0,
+        };
+        vi.mocked(useUsageLimit).mockReturnValue({
+            data: generousLimit,
+            isLoading: false,
+            isError: false,
+            error: null,
+            status: 'success',
+        } as unknown as UseQueryResult<UsageLimitCheck, Error>);
+
+        const mockStore = createTestSessionStore({
+            sttMode: 'private',
+            isListening: true,
+            runtimeState: 'RECORDING',
+            elapsedTime: 120,                 // well under the 600s cap — only the disconnect can fire
+            startTime: Date.now() - 120000,
+            microphoneLost: true,
+        });
+        (useSessionStore as unknown as Mock).mockImplementation(mockStore);
+        (useSessionStore as unknown as { getState: typeof mockStore.getState }).getState = mockStore.getState;
+        (useSessionStore as unknown as { setState: typeof mockStore.setState }).setState = mockStore.setState;
+
+        vi.mocked(useSpeechRecognition).mockReturnValue({
+            transcript: baseTranscript,
+            chunks: [],
+            interimTranscript: '',
+            fillerData: { total: { count: 0, color: '' } },
+            startListening: mockStartListening,
+            stopListening: mockStopListening,
+            isListening: true,
+            isReady: true,
+            isSupported: true,
+            error: null,
+            reset: mockReset,
+            pauseMetrics: basePauseMetrics,
+            modelLoadingProgress: null,
+            sttStatus: { type: 'recording', message: 'Speak now' },
+            mode: 'private',
+            micWarning: null,
+            micLevel: 0,
+            hasSpeechActivity: false,
+        });
+
+        renderHook(() => useSessionLifecycle(), {
+            wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
+        });
+
+        await waitFor(() => {
+            expect(speechRuntimeController.stopRecording).toHaveBeenCalled();
+        }, { timeout: 2000 });
+
+        // Provenance: the stop must be attributable to the DISCONNECT. Without this the test
+        // passes for any stop route (budget, cap, VAD) and proves nothing about the feature.
+        await waitFor(() => {
+            expect(mockStore.getState().setSTTStatus).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    message: expect.stringContaining('microphone disconnected'),
+                }),
+            );
+        }, { timeout: 2000 });
+        // One-shot: a single disconnect must not produce repeated stops.
+        expect(speechRuntimeController.stopRecording).toHaveBeenCalledTimes(1);
+
+        // vitest has no mockReset here, so restore the file default rather than leaking this
+        // generous budget into later tests (which would silently disable their 30s-limit stops).
+        vi.mocked(useUsageLimit).mockReturnValue(
+            mockUsageLimitQuery as unknown as UseQueryResult<UsageLimitCheck, Error>,
+        );
+    });
+
     /**
      * #1089 — the hard capture backstop. Reaching it means the engine has STOPPED accepting audio.
      * The old behaviour returned silently and kept showing "Recording" while the audio was discarded.

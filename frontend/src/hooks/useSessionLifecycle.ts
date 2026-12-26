@@ -323,6 +323,8 @@ export const useSessionLifecycle = ({
     const isTranscriptFinalizing = useSessionStore(state => state.isTranscriptFinalizing);
     const captureLimitReached = useSessionStore(state => state.captureLimitReached);
     const setCaptureLimitReached = useSessionStore(state => state.setCaptureLimitReached);
+    const microphoneLost = useSessionStore(state => state.microphoneLost);
+    const setMicrophoneLost = useSessionStore(state => state.setMicrophoneLost);
     const setCompletedSessionDuration = useSessionStore(state => state.setCompletedSessionDuration);
     const completedSessionDurationSeconds = useSessionStore(state => state.completedSessionDurationSeconds);
     const history = useSessionStore(state => state.history);
@@ -732,6 +734,7 @@ export const useSessionLifecycle = ({
             } finally {
                 hasAutoStoppedRef.current = false;
                 setCaptureLimitReached(null); // #1089: the backstop signal is per-recording
+                setMicrophoneLost(false);
                 hasVADStoppedRef.current = false;
                 isProcessingRef.current = false;
             }
@@ -739,6 +742,7 @@ export const useSessionLifecycle = ({
             // ✅ Starting: Reset guards FIRST (Robust synchronous reset)
             hasAutoStoppedRef.current = false;
             setCaptureLimitReached(null); // #1089: the backstop signal is per-recording
+            setMicrophoneLost(false);
             // #1089: the PREVIOUS take's duration snapshot stops being current the moment a new
             // recording begins. Cleared here (start), never on stop — the post-save review needs it.
             setCompletedSessionDuration(null);
@@ -1295,6 +1299,7 @@ export const useSessionLifecycle = ({
         isListening,
         elapsedTime,
         setCaptureLimitReached,
+        setMicrophoneLost,
         setCompletedSessionDuration,
         updateStreak,
         queryClient,
@@ -1398,6 +1403,17 @@ export const useSessionLifecycle = ({
             stopReason: 'We reached the maximum recording length and stopped. Everything recorded up to that point was saved.',
         });
     }, [captureLimitReached, setCaptureLimitReached]);
+
+    // The microphone disconnected mid-take: stop now and save what was said, instead of recording silence. A disconnect while the take is
+    // still starting waits here until recording begins; the flag is cleared at every Start and Stop.
+    useEffect(() => {
+        if (!microphoneLost || !isListening || hasAutoStoppedRef.current) return;
+        hasAutoStoppedRef.current = true;
+        logger.warn('[useSessionLifecycle] AUTO-STOPPING: the microphone disconnected');
+        void handleStartStopRef.current?.({
+            stopReason: 'Your microphone disconnected, so we stopped. Everything you said before that was saved.',
+        });
+    }, [microphoneLost, isListening]);
 
     // #891 beta recording length: a single Private take may run the full cap
     // (MAX_PRIVATE_RECORDING_SECONDS, now 600s = 10 min). This fires on WALL-CLOCK elapsedTime, so it

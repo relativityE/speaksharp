@@ -360,7 +360,7 @@ const createControllerOwnedServiceCallbacks = (
         | 'onModeChange'
         | 'onStatusChange'
         | 'onError'
-    >> & Pick<TranscriptionServiceOptions, 'onHistoryUpdate' | 'onCaptureLimitReached'>
+    >> & Pick<TranscriptionServiceOptions, 'onHistoryUpdate' | 'onCaptureLimitReached' | 'onMicrophoneLost'>
 ): Partial<TranscriptionServiceOptions> => ({
     ...callbacks,
     onTranscriptUpdate: handlers.onTranscriptUpdate,
@@ -368,6 +368,7 @@ const createControllerOwnedServiceCallbacks = (
     onError: handlers.onError,
     onStatusChange: handlers.onStatusChange,
     onCaptureLimitReached: handlers.onCaptureLimitReached,
+    onMicrophoneLost: handlers.onMicrophoneLost,
     onModelLoadProgress: handlers.onModelLoadProgress,
     onReady: handlers.onReady,
     onAudioData: handlers.onAudioData,
@@ -1031,6 +1032,7 @@ export class SpeechRuntimeController {
                 logger.warn(info, '[Controller] ⚠️ Capture backstop reached — stopping and finalizing');
                 useSessionStore.getState().setCaptureLimitReached(info);
             },
+            onMicrophoneLost: () => { useSessionStore.getState().setMicrophoneLost(true); },
             onModelLoadProgress: this.handleModelLoadProgress.bind(this),
             onReady: this.handleReady.bind(this),
             onHistoryUpdate: this.handleHistoryUpdate.bind(this),
@@ -1133,6 +1135,7 @@ export class SpeechRuntimeController {
             onTranscriptUpdate: bound(base.onTranscriptUpdate, 'onTranscriptUpdate'),
             onStatusChange: bound(base.onStatusChange, 'onStatusChange'),
             onCaptureLimitReached: bound(base.onCaptureLimitReached, 'onCaptureLimitReached'),
+            onMicrophoneLost: bound(base.onMicrophoneLost, 'onMicrophoneLost'),
             onModelLoadProgress: bound(base.onModelLoadProgress, 'onModelLoadProgress'),
             onReady: bound(base.onReady, 'onReady'),
             onHistoryUpdate: bound(base.onHistoryUpdate, 'onHistoryUpdate'),
