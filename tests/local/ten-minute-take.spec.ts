@@ -71,10 +71,19 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     await signIn(page);
     await page.route(/\/functions\/v1\/attest-session-engine$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ attributed: true }) }));
     await isolate(page, blocked);
-    page.on('response', async (r) => {
-        if (r.request().method() !== 'POST' || !/\/rest\/v1\/rpc\/create_session_and_update_usage/.test(r.url())) return;
-        const { new_session: s } = await r.json() as { new_session: { id: string; transcript: string; duration: number } };
-        savedIds.push(s.id); saves.push({ transcript: s.transcript, duration: s.duration });
+    // The app saves in two steps: it opens an empty session, then completes it with the words and the length.
+    page.on('request', (r) => {
+        if (r.method() !== 'POST' || !/\/rest\/v1\/rpc\/complete_session_v2(\?.*)?$/.test(r.url())) return;
+        const sent = r.postDataJSON() as { p_session_id: string; p_status?: string; p_final_transcript?: string | null; p_final_duration?: number };
+        if ((sent.p_status ?? 'completed') !== 'completed') return;
+        savedIds.push(sent.p_session_id); saves.push({ transcript: sent.p_final_transcript ?? '', duration: sent.p_final_duration ?? 0 });
+    });
+    // Every microphone the page opens, so the test can see that each one is off afterwards.
+    await page.addInitScript(() => {
+        const tracks: MediaStreamTrack[] = [];
+        (window as unknown as { __openedMics: MediaStreamTrack[] }).__openedMics = tracks;
+        const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+        navigator.mediaDevices.getUserMedia = async (constraints) => { const stream = await open(constraints); tracks.push(...stream.getAudioTracks()); return stream; };
     });
 
     await toPrivateDownload(page, isolatedApp.url);
@@ -90,6 +99,9 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     await expect(stop, 'still recording 25 seconds before the limit').toBeVisible();
     await expect(stop, 'stops by itself at the limit').toBeHidden({ timeout: 60_000 });
     const stoppedAfter = Math.round((Date.now() - from) / 1000);
+    const mics = () => page.evaluate(() => (window as unknown as { __openedMics: MediaStreamTrack[] }).__openedMics.map((track) => track.readyState));
+    await expect.poll(async () => { const states = await mics(); return states.length > 0 && states.every((state) => state === 'ended'); },
+        { message: 'every microphone the page opened is off', timeout: 30_000 }).toBe(true);
     await expect(page.getByTestId('post-save-review-session-link')).toBeVisible({ timeout: 900_000 });
     const savedAfterStop = Math.round((Date.now() - from) / 1000) - stoppedAfter;
 
