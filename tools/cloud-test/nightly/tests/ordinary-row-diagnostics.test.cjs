@@ -350,6 +350,7 @@ test('a held watchdog publishes which of its counts were above zero, as fixed co
         [facts({unprovenPages:1,unprovenCauses:'closed-with-continuation-pending'}),['watchdog:unprovenPages:1','watchdog-page:closed-with-continuation-pending']],
         [facts({unattributedRequests:2,blindBeacons:1}),['watchdog:unattributedRequests:2','watchdog:blindBeacons:1']],
         [facts({releaseUnattested:500}),['watchdog:releaseUnattested:9+']],
+        [facts({unidentifiedFailures:1,unresolvedIdentity:1}),['watchdog:unidentifiedFailures:1','watchdog:unresolvedIdentity:1']],
         [facts({watchedEvents:0,domReads:0}),['watchdog:never-observed']],
         // Not explained by the row's own facts, malformed, missing or planted: named as unlisted, never copied.
         [facts({}),['reason-unlisted']],[undefined,['reason-unlisted']],[facts({blindBeacons:PLANTED[1]}),['reason-unlisted']],

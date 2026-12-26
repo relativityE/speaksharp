@@ -73,6 +73,12 @@ export interface WatchProfile {
      * engine preparation (from ENGINE_INITIALIZING) — never `other` while recording, stopping or saving.
      */
     readonly allowUnclassifiedWhilePreparing?: boolean;
+    /**
+     * PO 2026-12-26 (J5.c, J6): these suites prove their outcome by their own rows (the take left behind, one active app per account), and
+     * they close their own tabs, which can cut an analytics request off. Analytics that only lost its page is then noted, never a HOLD.
+     * A failure that was observed still FAILs, one that was read but cannot be tied to its page still HOLDs, and so does a journey nobody observed.
+     */
+    readonly attributionLossIsNote?: boolean;
 }
 
 /** The runtime states a model download or engine preparation fails out of (`allowUnclassifiedWhilePreparing`). */
@@ -162,10 +168,10 @@ export const WATCH_PROFILES: Readonly<Record<string, WatchProfile>> = Object.fre
     'feedback-association-boundaries-j8': {},
     // The left take's lease, the truthful return refusal, the displaced tab.
     'abandon-and-two-tabs-navigate-away': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
-    'abandon-and-two-tabs-close-tab': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
+    'abandon-and-two-tabs-close-tab': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'], attributionLossIsNote: true },
     'abandon-and-two-tabs-take-over': { allowStartRefused: true, allowFailureCodes: [...LEASE_CODES, 'aborted'] },
     // J6 strict one-instance: refused places never render the app, so nothing is excused (strictest profile, declared).
-    'one-instance-strict': {},
+    'one-instance-strict': { attributionLossIsNote: true },
     // The denied microphone must fail the Start truthfully; RECORDING during that step trips (`setForbidRecording`).
     'adverse-mic-model-mic-denied': {
         // AHT-12 (run 43156420645): the served release fails the denied Start as ENGINE_INITIALIZING -> FAILED with
@@ -617,7 +623,7 @@ export class JourneyWatchdog {
         // Sam 1792454447: judged BEFORE any boot-claiming mutation — the boot check here never binds, so an unstamped event
         // cannot claim its document and suppress this release's own later fatal from the real boot.
         if (this.o.releaseSha && !e.releaseSha) {
-            if (this.bootMatches(e, false)) this.releaseUnattested += 1;
+            if (this.bootMatches(e, false)) { this.releaseUnattested += 1; this.unstamped.push(e); }
             return true;
         }
         return !this.bootMatches(e);
@@ -792,6 +798,19 @@ export class JourneyWatchdog {
         return this.faultIntervals.some((i) => captured >= i.from && captured <= i.to);
     }
 
+    /** This journey's events that carried no release stamp (`releaseUnattested`), kept so their content can still be read. */
+    private readonly unstamped: SentEvent[] = [];
+
+    /** `attributionLossIsNote` only: events that were read, could not be tied to their page or release, and carry a failure this journey does not excuse. */
+    private unidentifiedFailures(): number {
+        const unsettled = this.deferred.map((i) => this.o.tap.events[i]).filter((e) => this.unresolved(e));
+        return [...unsettled, ...this.unstamped].filter((e) => {
+            const sourcePage = (e as { sourcePage?: object }).sourcePage;
+            return sourcePage !== undefined && this.watchedPages.has(sourcePage) && (e.capturedAt ?? e.at) >= this.started - 1_000
+                && e.event in WATCHED_FIELDS && fatalSignalOf(e, this.profileAt(e.capturedAt, sourcePage), this.forbiddenAt(e.capturedAt)) !== null;
+        }).length;
+    }
+
     /** Classify every queued event (synchronous); the first unexpected fatal one is returned. */
     private scanTelemetry(now: number): WatchSignal | null {
         const events = this.o.tap.events;
@@ -916,11 +935,16 @@ export class JourneyWatchdog {
         // Codex P1 r4314310162: a body neither Playwright nor the page's CDP session stated stays blind, so a watched page's blind beacon
         // in this window may carry a fatal signal nobody can read. Without received evidence settling it, no clean verdict.
         const blindBeacons = (this.o.tap.blindSent ?? []).filter((b) => this.watchedPages.has(b.page) && b.at >= this.started).length;
+        const noted = this.o.profile.attributionLossIsNote === true;
+        const lost = unresolvedIdentity > 0 || unprovenPages > 0 || unattributedRequests > 0 || provenanceConflicts > 0 || this.releaseUnattested > 0 || blindBeacons > 0;
+        const observed = this.domOk > 0 || this.watchedSeen > 0;
+        const unidentifiedFailures = noted ? this.unidentifiedFailures() : 0;
         const observation = {
             watchedEvents: this.watchedSeen, foreignIgnored: this.foreignIgnored, domReads: this.domOk, domUnreadable: this.domUnreadable,
             unresolvedIdentity, unprovenPages, unattributedRequests, provenanceConflicts, blindBeacons,
             ...(unprovenCauses.length > 0 ? { unprovenCauses: unprovenCauses.join(',') } : {}),
             releaseUnattested: this.releaseUnattested,
+            ...(noted ? { unidentifiedFailures, attributionNoted: lost } : {}),
             lastDisplayedModelProgressPct: displayedModelProgress(this.lastDom),
             ...(this.o.profile.bindLatePresentation === true ? { provenPairRedeliveries: this.provenPairRedeliveries } : {}),
         };
@@ -928,6 +952,10 @@ export class JourneyWatchdog {
             receipt.row('fail-early watchdog', 'FAIL',
                 `the journey was stopped early: ${s.kind}${s.event ? ` (${s.event})` : ''} after ${Math.round(s.elapsedMs / 1000)} s`,
                 { kind: s.kind, event: s.event ?? 'dom', elapsedMs: s.elapsedMs, ...s.fields, ...observation });
+        } else if (unidentifiedFailures > 0) {
+            receipt.row('fail-early watchdog', 'HOLD', `${unidentifiedFailures} failure signal(s) were read but cannot be tied to the page or release that sent them, so no clean run is claimed`, observation);
+        } else if (noted && lost && observed) {
+            receipt.row('fail-early watchdog', 'PASS', 'no unexpected failure, refusal or stall signal during the observed journey; some analytics could not be tied to its page, which is noted and is not part of this verdict', observation);
         } else if (unresolvedIdentity > 0) {
             // Sam, #1662 RETURN on b0dd763a: evidence whose document never settled is not a clean journey.
             receipt.row('fail-early watchdog', 'HOLD', `${unresolvedIdentity} event(s) arrived while a navigation was still settling and never resolved to a document, so no clean run is claimed`, observation);

@@ -98,6 +98,8 @@ const CACHE_OFF_SWITCHES = /^--(?:disable-cache|disk-cache-size=0)$/;
 export type ModelCount = { requests: number; networkBytes: number; answeredFromCache: number };
 export type ModelReuseResult = {
   verdict: 'PASS' | 'FAIL' | 'HOLD'; codes: string[]; switches: number;
+  /** Seen, and no part of the verdict: kept on the row for whoever reads it. */
+  notes: string[];
   evidence: Record<'speech' | 'meaning' | 'runtime', { first: ModelCount; reuse: ModelCount }>;
 };
 
@@ -235,6 +237,7 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   };
   const fail: string[] = [];
   const hold: string[] = [];
+  const notes: string[] = [];
   for (const family of FAMILIES) {
     const again = transfers.filter((t) => t.family === family && t.phase === 'reuse');
     const across = transfers.filter((t) => t.family === family && t.acrossSwitch);
@@ -256,7 +259,11 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   else if (runtimeUnread) hold.push('runtime-status-ambiguous');
   else if (!runtimeRepeated && runtimeAgain.some((t) => !t.finished)) hold.push('runtime-transfer-not-finished');
   if (cache !== undefined && (cache === null || ['probe-refetched', 'unproven', 'unread', 'probe-contradicts-off'].includes(cache.by))) hold.push('http-cache-not-proven');
-  if (runtimeAcross.length) hold.push('runtime-still-loading-at-switch');
+  // PO 2026-12-26: what this row proves is that both models are ready and reused. A record of the shared runtime file that had not ended
+  // at the switch says nothing against that, so alone it is a note. With runtime bytes fetched after the switch, or a status nobody could read, it still holds.
+  const runtimeFetched = runtimeAcross.some(statusUnread) || transfers.some((t) => t.family === 'runtime' && t.phase === 'reuse' && t.bytes > 0 && t.status !== 304);
+  if (runtimeAcross.length && runtimeFetched) hold.push('runtime-still-loading-at-switch');
+  else if (runtimeAcross.length) notes.push('runtime-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'other' && t.phase === 'reuse')) fail.push('unknown-model-requested');
   if (transfers.some((t) => t.family === 'other' && t.acrossSwitch)) hold.push('unknown-model-still-loading-at-switch');
   if (transfers.some((t) => t.family === 'off-site')) fail.push('off-site-model-requested');
@@ -265,7 +272,7 @@ export function judgeModelReuse(transfers: readonly ModelTransfer[], switches: r
   hold.push(...new Set(faults));
   const verdict = fail.length ? 'FAIL' : hold.length ? 'HOLD' : 'PASS';
   return {
-    verdict, codes: [...fail, ...hold], switches: switches.length,
+    verdict, codes: [...fail, ...hold], notes, switches: switches.length,
     evidence: { speech: { first: count('speech', 'first'), reuse: count('speech', 'reuse') }, meaning: { first: count('meaning', 'first'), reuse: count('meaning', 'reuse') },
       runtime: { first: count('runtime', 'first'), reuse: count('runtime', 'reuse') } },
   };

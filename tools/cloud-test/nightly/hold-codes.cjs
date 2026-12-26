@@ -52,12 +52,13 @@ const RETENTION=set(['takes-not-identified','successor-is-predecessor','before-u
  * J3-J7 suite names each count that is above zero (rwtWatchdog.ts `observation`) with that count, capped at 9+, and why a page was unproven.
  * Names and small counts only: no url, page, event or body.
  */
-const WATCHDOG='fail-early watchdog',WATCHDOG_COUNTS=['unresolvedIdentity','unprovenPages','unattributedRequests','provenanceConflicts','releaseUnattested','blindBeacons'];
+const WATCHDOG='fail-early watchdog',WATCHDOG_COUNTS=['unidentifiedFailures','unresolvedIdentity','unprovenPages','unattributedRequests','provenanceConflicts','releaseUnattested','blindBeacons'];
 const WATCHDOG_CAUSES=set(['never-live','source-lost','detach-awaiting-close','continuation-unacknowledged','continuation-refused',
     'continuation-settled-after-close','closed-with-continuation-pending']);
 const COUNTS=['1','2','3','4','5','6','7','8','9+'];
 const watchdog=e=>{
-    const counts=WATCHDOG_COUNTS.map(k=>[k,e?.[k]]);
+    // Only J5.c's and J6's rows state `unidentifiedFailures`: a failure that was read but could not be tied to its page.
+    const counts=WATCHDOG_COUNTS.map(k=>[k,k==='unidentifiedFailures'?e?.[k]??0:e?.[k]]);
     if(counts.some(([,n])=>!Number.isSafeInteger(n)||n<0))return [UNLISTED];
     const held=counts.filter(([,n])=>n>0).map(([k,n])=>'watchdog:'+k+':'+(n>8?'9+':n));
     const causes=typeof e.unprovenCauses==='string'&&e.unprovenCauses?e.unprovenCauses.split(',').slice(0,8).map(c=>named(WATCHDOG_CAUSES,c,'watchdog-page:')):[];

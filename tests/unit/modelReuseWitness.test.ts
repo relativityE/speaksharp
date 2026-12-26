@@ -89,7 +89,7 @@ describe('the runtime both models run on', () => {
 describe('judging reuse', () => {
     it('passes only when both models were seen arriving once and no model bytes followed a switch', () => {
         const first = { requests: 1, networkBytes: MB, answeredFromCache: 0 };
-        expect(judgeModelReuse(FIRST, SWITCHES)).toEqual({ verdict: 'PASS', codes: [], switches: 2, evidence: { speech: { first, reuse: NONE }, meaning: { first, reuse: NONE }, runtime: { first: NONE, reuse: NONE } } });
+        expect(judgeModelReuse(FIRST, SWITCHES)).toEqual({ verdict: 'PASS', codes: [], notes: [], switches: 2, evidence: { speech: { first, reuse: NONE }, meaning: { first, reuse: NONE }, runtime: { first: NONE, reuse: NONE } } });
     });
     it('a request answered from the cache is reuse: it passes, with zero network bytes, and is counted', () => {
         const r = judgeModelReuse([...FIRST, loaded('speech', { phase: 'reuse', bytes: 0 }), loaded('meaning', { phase: 'reuse', bytes: 0 })], SWITCHES);
@@ -605,33 +605,53 @@ describe('the watch over the page and its workers', () => {
         expect(r.codes).toEqual(['meaning-model-downloaded-again', 'meaning-still-loading-at-switch']);
     });
     const RUNTIME = at('/assets/transformers-v2-ort/ort-wasm-simd-threaded.wasm');
+    /** PO 2026-12-26: both models arrived once and were reused; one unfinished record of the shared runtime file says nothing against that. */
+    const NOTED = { verdict: 'PASS', codes: [], notes: ['runtime-still-loading-at-switch'] };
+    it('negative control: that note never covers bytes: the runtime file fetched again after the switch is not a clean reuse', async () => {
+        for (const already of [true, false]) {
+            const b = await loadedOnce();
+            if (already) b.load('worker', RUNTIME);
+            straddling(b, RUNTIME, 'late').bytes(10);
+            b.reopen();
+            b.load('worker', RUNTIME, { bytes: MB });
+            expect((await b.tracker.result()).verdict).not.toBe('PASS');
+        }
+    });
+    it('negative control: that note never covers a model: a speech or meaning file still loading beside it holds', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        straddling(b, RUNTIME, 'late').bytes(10);
+        straddling(b, MEANING, 'meaning-late').bytes(0);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['meaning-still-loading-at-switch'] });
+    });
     /** The page starts its next worker, as the app does after a reload. */
     const openAgain = async (b: { openWorker: () => void }) => { b.openWorker(); await new Promise((r) => { setTimeout(r, 0); }); };
-    it('negative control: a worker only detached, never said to be gone, may still be downloading, and holds (Sam, 26 Dec)', async () => {
+    it('a worker only detached, never said to be gone: its unfinished runtime record alone is noted, not a HOLD (PO, 26 Dec)', async () => {
         const b = await loadedOnce();
         b.load('worker', RUNTIME);
         straddling(b, RUNTIME, 'unwatched').bytes(10);
         b.detachWorker();
         await openAgain(b);
         b.reopen();
-        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'] });
+        expect(await b.tracker.result()).toMatchObject(NOTED);
     });
-    it('negative control: with no word from the browser itself, a worker that closed is not shown to be gone, and holds', async () => {
+    it('with no word from the browser that a closed worker is gone, its unfinished runtime record is noted', async () => {
         const b = await loadedOnce({ browserSession: false });
         b.load('worker', RUNTIME);
         straddling(b, RUNTIME, 'unwatched').bytes(10);
         b.closeWorker();
         await openAgain(b);
         b.reopen();
-        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'] });
+        expect(await b.tracker.result()).toMatchObject(NOTED);
     });
-    it('negative control: another worker being gone ends nothing for this one', async () => {
+    it('another worker being gone ends nothing for this one, so it is still noted', async () => {
         const b = await loadedOnce();
         b.load('worker', RUNTIME);
         straddling(b, RUNTIME, 'mine').bytes(10);
         b.goneElsewhere();
         b.reopen();
-        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'] });
+        expect(await b.tracker.result()).toMatchObject(NOTED);
     });
     it('nightly 51944661397: a load cut off because its worker is gone before the switch is over, so it does not hold', async () => {
         const b = await loadedOnce();
@@ -643,7 +663,7 @@ describe('the watch over the page and its workers', () => {
         b.reopen();
         expect(await b.tracker.result()).toMatchObject({ verdict: 'PASS', codes: [] });
     });
-    it('negative control: a worker that ends only after the switch leaves its load straddling it, and holds', async () => {
+    it('a worker that ends only after the switch leaves its load straddling it, and is noted', async () => {
         const b = await loadedOnce();
         b.load('worker', RUNTIME);
         const t = straddling(b, RUNTIME, 'late');
@@ -651,7 +671,7 @@ describe('the watch over the page and its workers', () => {
         b.reopen();
         b.closeWorker();
         await openAgain(b);
-        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'] });
+        expect(await b.tracker.result()).toMatchObject(NOTED);
     });
     it('negative control: a worker that ended part-way through the only copy of the speech weights is not a first load', async () => {
         const b = browser();

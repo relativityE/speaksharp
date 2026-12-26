@@ -1890,7 +1890,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const reuse = await modelReuse?.result();
                 await modelReuse?.stop();
                 receipt.row('switching products downloads no model again', reuse?.verdict ?? 'HOLD', MODEL_REUSE_DETAIL[reuse?.verdict ?? 'HOLD'], {
-                    codes: reuse?.codes.join(',') ?? 'not-listening', switches: reuse?.switches ?? 0,
+                    codes: reuse?.codes.join(',') ?? 'not-listening', notes: reuse?.notes.join(',') ?? '', switches: reuse?.switches ?? 0,
                     speechFirstBytes: reuse?.evidence.speech.first.networkBytes ?? null, runtimeAgainRequests: reuse?.evidence.runtime.reuse.requests ?? null, runtimeAgainBytes: reuse?.evidence.runtime.reuse.networkBytes ?? null, speechAgainRequests: reuse?.evidence.speech.reuse.requests ?? null, speechAgainBytes: reuse?.evidence.speech.reuse.networkBytes ?? null, speechFromCache: reuse?.evidence.speech.reuse.answeredFromCache ?? null,
                     meaningFirstBytes: reuse?.evidence.meaning.first.networkBytes ?? null, meaningAgainRequests: reuse?.evidence.meaning.reuse.requests ?? null, meaningAgainBytes: reuse?.evidence.meaning.reuse.networkBytes ?? null, meaningFromCache: reuse?.evidence.meaning.reuse.answeredFromCache ?? null,
                 });
