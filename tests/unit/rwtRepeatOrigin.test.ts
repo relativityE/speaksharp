@@ -42,7 +42,7 @@ const V6B2: Parts = {
     'repeat-filler-comparison': `${COUNTED_FILLERS_LABEL}: 2.0 → 1.0 percent of words`,
     'repeat-pause-comparison': 'Long pauses: 1.4 → 1.2 per minute',
 };
-const SAVED: RepeatSaved = { tip: TIP, targetMetric: 'pace', originalId: 'take-b' };
+const SAVED: RepeatSaved = { tip: TIP, targetMetric: 'pace', originalId: 'take-b', lifecycle: 'completed' };
 const MEASURED = { pace: true, pauses: true, fillers: true };
 const obs = (read: ReturnType<typeof page>, over: Partial<RepeatObservation> = {}): RepeatObservation => ({ read, saved: SAVED, measured: MEASURED, ...over });
 const NOT_REPEAT = obs(page([]), { saved: 'none' });
@@ -147,16 +147,21 @@ describe('readRepeatSavedInPage: the owner\'s saved attempt, read with the page\
     const args = (f: typeof fetch) => ({ origin: 'https://db.example', anon: 'anon', id: 'take-c', tokenKey: '^sb-.*-auth-token$', f, storage });
     it('returns the tip, target and original take, with the owner\'s bearer; none and failures are told apart', async () => {
         const seen: string[] = [];
-        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: ` ${TIP} `, practice_session_id: 'take-c' }],
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: ` ${TIP} `, practice_session_id: 'take-c', lifecycle: 'completed' }],
             [{ id: 'r1', source_session_id: 'take-b', target_metric: 'pace' }], seen)))).resolves.toEqual(SAVED);
         expect(seen.every((s) => s.endsWith('Bearer owner-jwt'))).toBe(true);
         expect(seen[0]).toContain('practice_session_id=eq.take-c');
         await expect(readRepeatSavedInPage(args(fetchOf([], [])))).resolves.toBe('none');
         await expect(readRepeatSavedInPage(args(fetchOf('error', [])))).resolves.toBeNull();
-        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c' }, { recommendation_id: 'r2', practice_session_id: 'take-c' }], [])))).resolves.toBeNull();
-        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: null, practice_session_id: 'take-c' }],
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c', lifecycle: 'completed' }, { recommendation_id: 'r2', practice_session_id: 'take-c', lifecycle: 'completed' }], [])))).resolves.toBeNull();
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: null, practice_session_id: 'take-c', lifecycle: 'completed' }],
             [{ id: 'r1', source_session_id: 'take-b', target_metric: 'pace' }])))).resolves.toEqual({ ...SAVED, tip: null });
-        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c' }], 'error')))).resolves.toBeNull();
+        expect(seen[0]).toMatch(/select=[a-z_,]*\blifecycle&/);
+        const resolvedAs = (lifecycle: unknown) => readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c', lifecycle }],
+            [{ id: 'r1', source_session_id: 'take-b', target_metric: 'pace' }])));
+        await expect(resolvedAs('not_comparable')).resolves.toMatchObject({ lifecycle: 'not_comparable' });
+        for (const unknown of [undefined, null, 'pending', 'abandoned']) await expect(resolvedAs(unknown)).resolves.toBeNull();
+        await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practice_session_id: 'take-c', lifecycle: 'completed' }], 'error')))).resolves.toBeNull();
     });
 });
 
@@ -207,6 +212,15 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
             ['a pace goal nobody was given', { ...ON_PACE, 'repeat-origin-target': 'Practice target: Pace, decrease toward 150 words per minute.' }, 'FAIL', 'target_not_saved'],
         ] as const)('NC: %s never passes', (_n, parts, status, reason) => {
             expect(v([OWN(page([parts]), saved)])).toMatchObject({ status, reason });
+        });
+        it('NC: a not-comparable attempt, or one linked to another original, never passes, whatever pace the page states', () => {
+            for (const shown of [ON_PACE, { ...without('repeat-pace-comparison'), 'repeat-origin-pace': 'Pace: 145 → 141 words per minute' }]) {
+                expect(v([OWN(page([shown]), { saved: { ...saved.saved, lifecycle: 'not_comparable' } })])).toMatchObject({ status: 'HOLD', reason: 'own_repeat_not_comparable' });
+            }
+            // Without the own-repeat flag it is still no stored comparison.
+            expect(repeatOriginVerdict([obs(page([ON_PACE]), { saved: { ...saved.saved, lifecycle: 'not_comparable' } })])).toMatchObject({ status: 'HOLD', reason: 'no_stored_comparison' });
+            expect(v([OWN(page([ON_PACE]), { saved: { ...saved.saved, originalId: 'take-d' } })])).toMatchObject({ status: 'FAIL', reason: 'repeat_original_differs' });
+            expect(v([OWN(page([ON_PACE]), { ...saved, measured: null })])).toMatchObject({ status: 'HOLD', reason: 'evidence_unread' });
         });
         it('NC: a pace change one take did not measure, and a pace-goal repeat that shows only the general comparison, never pass', () => {
             expect(v([OWN(page([ON_PACE]), { ...saved, measured: { ...MEASURED, pace: false } })])).toMatchObject({ status: 'FAIL', reason: 'signal_without_evidence' });

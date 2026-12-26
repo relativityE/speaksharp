@@ -85,8 +85,8 @@ export function fillerMapSaved(signal: SavedSignal | null | undefined): boolean 
     return !['no_filler_map', 'malformed_filler_map', 'total_only'].includes(signal.reason);
 }
 
-/** What the owner saved for this repeat: the attempt's practised tip (null: none kept), its target metric and the original take. */
-export interface RepeatSaved { tip: string | null; targetMetric: string; originalId: string }
+/** What the owner saved for this repeat: how its attempt resolved, the practised tip (null: none kept), its target metric and the original take. */
+export interface RepeatSaved { tip: string | null; targetMetric: string; originalId: string; lifecycle: 'completed' | 'not_comparable' }
 
 /**
  * Self-contained (page.evaluate): the owner's saved attempt for `id` and its recommendation, with the page's own stored session
@@ -109,18 +109,18 @@ export async function readRepeatSavedInPage(a: { origin: string; anon: string; i
             return Array.isArray(body) ? body : null;
         } catch { return null; }
     };
-    const attempts = await read(`progress_recommendation_attempts?select=recommendation_id,practised_tip,practice_session_id&practice_session_id=eq.${encodeURIComponent(a.id)}&lifecycle=in.(completed,not_comparable)`);
+    const attempts = await read(`progress_recommendation_attempts?select=recommendation_id,practised_tip,practice_session_id,lifecycle&practice_session_id=eq.${encodeURIComponent(a.id)}&lifecycle=in.(completed,not_comparable)`);
     if (attempts === null) return null;
     if (attempts.length === 0) return 'none';
     if (attempts.length > 1) return null;
-    const at = attempts[0] as { recommendation_id?: unknown; practised_tip?: unknown; practice_session_id?: unknown };
-    if (at.practice_session_id !== a.id || typeof at.recommendation_id !== 'string') return null;
+    const at = attempts[0] as { recommendation_id?: unknown; practised_tip?: unknown; practice_session_id?: unknown; lifecycle?: unknown };
+    if (at.practice_session_id !== a.id || typeof at.recommendation_id !== 'string' || (at.lifecycle !== 'completed' && at.lifecycle !== 'not_comparable')) return null;
     const recs = await read(`progress_recommendations?select=id,source_session_id,target_metric&id=eq.${encodeURIComponent(at.recommendation_id)}`);
     if (!recs || recs.length !== 1) return null;
     const rec = recs[0] as { id?: unknown; source_session_id?: unknown; target_metric?: unknown };
     if (rec.id !== at.recommendation_id || typeof rec.source_session_id !== 'string' || typeof rec.target_metric !== 'string') return null;
     const tip = typeof at.practised_tip === 'string' && at.practised_tip.trim() !== '' ? at.practised_tip.trim() : null;
-    return { tip, targetMetric: rec.target_metric, originalId: rec.source_session_id };
+    return { tip, targetMetric: rec.target_metric, originalId: rec.source_session_id, lifecycle: at.lifecycle };
 }
 
 /** One reopened take: what the page showed, what was saved (undefined: unread), and whether each take measured pace and pauses. */
@@ -181,8 +181,8 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
     // Only the "a → b" form states values; "The original and repeat values … are not available." names no target.
     const valuesShown = r.values !== null && changeShown(r.values);
     // An original already at a good pace gives no pace goal, so its saved target is the retired clarity one (progressPresentation.ts
-    // buildTakeaways): the app names it, never scores it, and compares the measured pace, fillers and pauses instead. That comparison
-    // is stored only for a completed, comparable pair, so its pace change is this repeat's own comparison (J1.d, nightly 51944661397).
+    // buildTakeaways): the app names it, never scores it, and compares the measured pace, fillers and pauses instead. Only a
+    // `completed` attempt has that comparison; a `not_comparable` one may still show a separate pace sentence, never credited (Sam, 19bf5f84).
     const onPace = o.saved.targetMetric === 'clear_delivery';
     if (onPace && valuesShown) return { status: 'FAIL', reason: 'clarity_shown_as_progress', detail: 'the repeat page scores the retired clarity target' };
     if (valuesShown) {
@@ -192,7 +192,7 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
             return { status: 'FAIL', reason: 'target_not_saved', detail: 'the repeat values name a target other than the saved practice target' };
         }
     }
-    const compared = valuesShown || (onPace && r.target !== null && ON_PACE_COMPARISON.test(r.pace ?? ''));
+    const compared = valuesShown || (onPace && o.saved.lifecycle === 'completed' && r.target !== null && ON_PACE_COMPARISON.test(r.pace ?? ''));
     if (o.measured === null) return { status: 'HOLD', reason: 'evidence_unread', detail: 'the saved pace, pauses and fillers of the repeat or its original were not read' };
     if ((changeShown(r.pauses) && !o.measured.pauses) || (shownNumber(r.pace) && !o.measured.pace) || (changeShown(r.fillers) && !o.measured.fillers)) {
         return { status: 'FAIL', reason: 'signal_without_evidence', detail: 'the repeat page shows a pace, pause or filler change one of the takes did not measure' };
@@ -234,6 +234,10 @@ export function repeatOriginVerdict(observations: ReadonlyArray<RepeatObservatio
         const mine = own[0];
         if (!mine) return { status: 'HOLD', reason: 'own_repeat_attempt_unread', detail: 'the journey\'s own repeat take was not judged as a repeat' };
         if (mine.status === 'HOLD') return mine;
+        // Named apart, so a receipt says whether the two takes could not be compared or the page left the comparison out.
+        if (saved && saved !== 'none' && saved.lifecycle === 'not_comparable') {
+            return { status: 'HOLD', reason: 'own_repeat_not_comparable', detail: 'the app stored the journey\'s own repeat as not comparable with its original' };
+        }
         if (mine.reason !== 'saved_target_and_evidence') {
             return { status: 'HOLD', reason: 'own_repeat_not_compared', detail: 'the journey\'s own repeat take showed no stored comparison, whatever another take shows' };
         }
