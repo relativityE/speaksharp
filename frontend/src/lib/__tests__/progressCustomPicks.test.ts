@@ -48,13 +48,16 @@ describe('Custom cards survive sign-out without naming the account', () => {
         expect(isKeptCustomPicksRecord(OLD_STATS, JSON.stringify(mine))).toBe(false);
     });
 
-    it('cards picked before this change move to the signed-in account once, and the old records go', () => {
-        localStorage.setItem(OLD_STATS, JSON.stringify(['total_sessions', 'retired_card']));
-        localStorage.setItem(OLD_SLIDES, 'not json');
-        expect(readCustomPicks(A)).toEqual({ stats: ['total_sessions'], slides: ['pace_trend', 'pause_trend', 'clarity_trend', 'filler_words'] });
-        expect(localStorage.getItem(OLD_STATS)).toBeNull();
-        expect(localStorage.getItem(OLD_SLIDES)).toBeNull();
-        // Never a second account.
+    it('CASUALTY (review of 3dc732d9): old shared records name no account, so no account ever gets them, with or without a sign-out', () => {
+        localStorage.setItem(OLD_STATS, JSON.stringify(['total_sessions']));
+        localStorage.setItem(OLD_SLIDES, JSON.stringify(['weekly_activity']));
+        // The browser moves from A to B without A's sign-out clearing anything.
         expect(readCustomPicks(B)).toBeNull();
+        expect(readCustomPicks(A)).toBeNull();
+        writeCustomPicks(A, mine);
+        expect(readCustomPicks(B)).toBeNull();
+        expect(readCustomPicks(A)).toEqual(mine);
+        clearLocalStorageExceptUnsettledStarts();
+        expect(everything()).toEqual([`${customPicksKey(A)}=${JSON.stringify(mine)}`]);
     });
 });

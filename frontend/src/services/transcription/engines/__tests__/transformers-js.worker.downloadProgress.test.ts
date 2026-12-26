@@ -14,10 +14,11 @@ vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
 const SMALL = { 'tokenizer.json': 2_128_494, 'tokenizer_config.json': 835, 'preprocessor_config.json': 339, 'config.json': 2_202 };
 const MODEL = { 'onnx/encoder_model_quantized.onnx': 23_200_856, 'onnx/decoder_model_merged_quantized.onnx': 53_707_027, 'generation_config.json': 1_500 };
 const TOTAL = [...Object.values(SMALL), ...Object.values(MODEL), ENGINE_FILE_BYTES].reduce((a, b) => a + b, 0);
-const ENGINE_URL = 'http://localhost:3000/test-wasm/ort-wasm-simd-threaded.wasm';
+/** What the runtime fetches here: one thread, because the test page is not isolated. */
+const ENGINE_URL = 'http://localhost:3000/test-wasm/ort-wasm-simd.wasm';
 let posted: { type: string; progress?: number }[];
 /** The browser's record of finished downloads, played by hand. */
-let finished: (name: string, responseStatus?: number) => void;
+let finished: (name: string, responseStatus?: number | null, startTime?: number) => void;
 
 beforeEach(() => {
     vi.resetModules();
@@ -32,7 +33,9 @@ beforeEach(() => {
         observe() { watching.add(this.tell); }
         disconnect() { watching.delete(this.tell); }
     });
-    finished = (name, responseStatus = 200) => [...watching].forEach((tell) => tell({ getEntries: () => [{ name, responseStatus }] }));
+    // `null` plays a browser that does not say how the download ended.
+    finished = (name, responseStatus = 200, startTime = performance.now()) => [...watching].forEach((tell) =>
+        tell({ getEntries: () => [{ name, startTime, ...(responseStatus === null ? {} : { responseStatus }) }] }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.doUnmock('@xenova/transformers'); });
 
@@ -51,7 +54,7 @@ async function load(files: (report: Report, count: (bytes: number) => void) => P
         read = posted.length;
     };
     vi.resetModules();
-    vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline: async (_task: string, _model: string, { progress_callback }: { progress_callback: Report }) => {
+    vi.doMock('@xenova/transformers', () => ({ env: { backends: { onnx: { wasm: {} } } }, pipeline: async (_task: string, _model: string, { progress_callback }: { progress_callback: Report }) => {
         await files((event) => { progress_callback(event); note(); }, (bytes) => { received += bytes; });
         note();
         return async () => ({ text: '' });
@@ -142,6 +145,17 @@ it('a refused engine download, another file, or a load that then fails never sho
     expect(Math.max(...percents)).toBe(88);
     finished(ENGINE_URL);
     expect(Math.max(...progress()), 'late, after the load ended').toBe(88);
+});
+
+it("only this load's own engine file, confirmed as received, counts early: an earlier try's, another variant or an unknown ending waits for the model to open", async () => {
+    const earlier = performance.now() - 1;
+    for (const play of [() => finished(ENGINE_URL, 200, earlier), () => finished('http://localhost:3000/test-wasm/ort-wasm-simd-threaded.wasm'),
+        () => finished('http://localhost:3000/test-wasm/ort-wasm.wasm'), () => finished(ENGINE_URL, 0), () => finished(ENGINE_URL, null), () => finished(ENGINE_URL, 304)]) {
+        let before: number[] = [];
+        await load((report, count) => { inSteps(SMALL, 5, report, count); inSteps(MODEL, 20, report, count); play(); before = progress(); });
+        expect(Math.max(...before), `${play}`).toBe(88);
+        expect(progress().pop(), 'the opened model proves the engine is here').toBe(100);
+    }
 });
 
 it('a browser that keeps no record of downloads still ends at 100%, once the model has opened', async () => {

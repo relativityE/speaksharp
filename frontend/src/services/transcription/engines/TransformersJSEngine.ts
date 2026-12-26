@@ -32,7 +32,7 @@ import { effectiveCandidate } from '../candidateSelection';
 import type { Candidate } from '../candidateRegistry';
 import { modelResponsePins } from '../candidateAssetRequests';
 import { createProgressAggregator, type ProgressEvent } from './progressAggregator';
-import { watchEngineFile, withEngineFile } from './engineFileArrival';
+import { ENGINE_FILE, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { mergeHintedFillers } from '../fillerHintMerge';
@@ -430,7 +430,6 @@ export class TransformersJSEngine extends STTEngine {
                 env.useBrowserCache = false;
                 env.customCache = libraryLoader.cache;
             }
-            const engineFile = watchEngineFile(TRANSFORMERS_V2_WASM_PATH_PREFIX, progress_callback);
             try {
                 loaded = await pipeline(
                     'automatic-speech-recognition',
@@ -450,7 +449,8 @@ export class TransformersJSEngine extends STTEngine {
                     });
                     throw refused;
                 }
-                engineFile.loaded();
+                // The library never reports the engine file; an opened model is certain proof that it is here.
+                progress_callback({ status: 'done', file: ENGINE_FILE });
             } catch (error) {
                 const localError = libraryLoader?.refusal() ?? error;
                 // STRICT NO-HF: do NOT fall back to Hugging Face. Keep allowRemoteModels=false and fail
@@ -469,7 +469,7 @@ export class TransformersJSEngine extends STTEngine {
                     `${env.localModelPath}. Private STT is self-hosted and does not fetch from Hugging Face. ` +
                     `Original: ${localError instanceof Error ? localError.message : String(localError)}`,
                 );
-            } finally { engineFile.stop(); libraryLoader?.release(); }
+            } finally { libraryLoader?.release(); }
             if (superseded()) {
                 // Teardown already ran for this lifetime; a successor may own `transcriber`. Release the late pipeline
                 // and leave the successor's state alone.

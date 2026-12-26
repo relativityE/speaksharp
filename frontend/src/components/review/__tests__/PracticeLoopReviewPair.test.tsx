@@ -52,7 +52,7 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
     });
     it('PO 2026-12-26: a long recording says coaching used only its first part; any other take says nothing', () => {
         const { rerender } = render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-1', action: PACE }} firstPartOnly />);
-        expect(screen.getByTestId('review-first-part-only')).toHaveTextContent('This was a long recording, so coaching used only the first part of it.');
+        expect(screen.getByTestId('review-first-part-only')).toHaveTextContent('AI coaching read only the first part of your transcript. Your delivery measurements use the full recording.');
         rerender(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-1', action: PACE }} />);
         expect(screen.queryByTestId('review-first-part-only')).toBeNull();
     });

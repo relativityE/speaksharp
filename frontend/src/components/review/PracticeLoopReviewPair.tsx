@@ -69,7 +69,7 @@ export const SavedNextActionBlock: React.FC<{
 export const NO_MEASURED_STEP_COPY = 'No measured next step for this take.';
 
 /** PO 2026-12-26: shown under the feedback of a take too long for coaching to read whole. */
-export const FIRST_PART_ONLY_COPY = 'This was a long recording, so coaching used only the first part of it.';
+export const FIRST_PART_ONLY_COPY = 'AI coaching read only the first part of your transcript. Your delivery measurements use the full recording.';
 
 export const PracticeLoopReviewPair: React.FC<{
     whatWorked: string;

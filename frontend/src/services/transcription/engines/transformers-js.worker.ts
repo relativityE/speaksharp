@@ -274,7 +274,7 @@ async function init(
         env.customCache = libraryLoader.cache;
     }
     const loaderFetch: typeof fetch | undefined = libraryLoader?.fetch ?? assetFetch?.observedFetch;
-    const engineFile = watchEngineFile(TRANSFORMERS_V2_WASM_PATH_PREFIX, reportPercent);
+    const engineFile = watchEngineFile(TRANSFORMERS_V2_WASM_PATH_PREFIX, configuredThreads, reportPercent);
     try {
         if (loaderFetch) self.fetch = loaderFetch;
         const loaded = await pipeline('automatic-speech-recognition', localModelId, {
