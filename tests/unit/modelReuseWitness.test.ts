@@ -596,6 +596,41 @@ describe('the watch over the page and its workers', () => {
         expect(r.verdict).toBe('FAIL');
         expect(r.codes).toEqual(['meaning-model-downloaded-again', 'meaning-still-loading-at-switch']);
     });
+    const RUNTIME = at('/assets/transformers-v2-ort/ort-wasm-simd-threaded.wasm');
+    /** The page starts its next worker, as the app does after a reload. */
+    const openAgain = async (b: { openWorker: () => void }) => { b.openWorker(); await new Promise((r) => { setTimeout(r, 0); }); };
+    it('nightly 51944661397: a load cut off because its worker ended before the switch is over, so it does not hold', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        const t = straddling(b, RUNTIME, 'cut-off');
+        t.bytes(10);
+        b.closeWorker();
+        await openAgain(b);
+        b.reopen();
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'PASS', codes: [] });
+    });
+    it('negative control: a worker that ends only after the switch leaves its load straddling it, and holds', async () => {
+        const b = await loadedOnce();
+        b.load('worker', RUNTIME);
+        const t = straddling(b, RUNTIME, 'late');
+        t.bytes(10);
+        b.reopen();
+        b.closeWorker();
+        await openAgain(b);
+        expect(await b.tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['runtime-still-loading-at-switch'] });
+    });
+    it('negative control: a worker that ended part-way through the only copy of the speech weights is not a first load', async () => {
+        const b = browser();
+        const tracker = await trackModelReuse(b.page, SITE);
+        b.openWorker();
+        await new Promise((r) => { setTimeout(r, 0); });
+        b.load('worker', MEANING);
+        straddling({ ...b, tracker, reopen: () => undefined }, SPEECH, 'cut-off').bytes(MB);
+        b.closeWorker();
+        await openAgain(b);
+        tracker.startReuse(); tracker.switched('open-mic', true); tracker.switched('focus-points', true);
+        expect(await tracker.result()).toMatchObject({ verdict: 'HOLD', codes: ['speech-first-load-not-witnessed'] });
+    });
     it('a first load the browser reported as ended before the switch can send nothing after it, so it does not hold', async () => {
         const b = await loadedOnce();
         straddling(b, SMALL, 'aborted').fail();

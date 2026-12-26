@@ -460,7 +460,11 @@ export async function trackModelReuse(page: Page, site: ModelSite, options: {
         faults.add(fault === 'worker_not_watched' ? 'worker-not-watched' : 'unwatched-target');
         // The take matters more than this proof: letting go releases a worker still waiting to be watched.
         if (fault === 'worker_not_watched') void cdp.detach().catch(() => undefined);
-      }, { toleratesEnded: true, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
+      }, { toleratesEnded: true, onWorkerEnded: (by) => {
+        // Nightly 51944661397 (J3.a): a page reload or the app ended a worker part-way through a download, and the browser reports no
+        // end for that request. Nothing more can arrive for it, so it is over; it never counts as finished.
+        for (const [key, row] of live) if (row.by === by) { row.ended = true; live.delete(key); }
+      }, onWorkerCache: options.httpCache === 'disabled' ? (by, state) => {
         if (state === 'asked' && probing) probeWindowWorkers.add(by);
         workerCache.set(by, state);
       } : undefined });

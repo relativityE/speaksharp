@@ -884,8 +884,9 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
      * The model-reuse witness only; the privacy proof passes nothing and stays strict: any worker that does not answer is a fault.
      * `toleratesEnded`: a worker that ended before it answered is not a fault (the caller must then hear Target.detachedFromTarget and
      * check what that worker asked for elsewhere). `onWorkerCache`: every worker is also asked to turn its HTTP cache off.
+     * `onWorkerEnded`: a worker, or one it had started, is gone; the browser sends nothing more for what it was asking for.
      */
-    { toleratesEnded = false, onWorkerCache }: { toleratesEnded?: boolean; onWorkerCache?: (by: number, state: WorkerCache) => void } = {}): (message: Message) => void {
+    { toleratesEnded = false, onWorkerCache, onWorkerEnded }: { toleratesEnded?: boolean; onWorkerCache?: (by: number, state: WorkerCache) => void; onWorkerEnded?: (by: number) => void } = {}): (message: Message) => void {
     let watched = 0;
     type Watch = { by: number; read: (message: Message) => void; end: () => void };
     const watch = (send: Send): Watch => {
@@ -922,7 +923,7 @@ export function watchTargets(root: Send, onMessage: (by: number, message: Messag
                 children.set(sessionId, {
                     by: self,
                     read: (message) => { if (message.id === undefined) onChild?.read(message); else waiting.get(message.id)?.(message); },
-                    end: () => { ended = true; if (!answered) cache?.(self, 'ended'); onChild?.end(); },
+                    end: () => { ended = true; if (!answered) cache?.(self, 'ended'); onChild?.end(); if (onChild) onWorkerEnded?.(self); },
                 });
                 void (async () => {
                     if (worker) {
