@@ -126,6 +126,9 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['SessionCreateBinding#onRequest','SessionCreateBinding#binding','SessionCreateBinding#readBinding',
     'SessionCreateBinding#detach','recoveryFenceRow'],
 }, {
+  helperFile:'tests/live/helpers/rwtRecoveryFence1593.ts',testFile:'tests/unit/rwtRecoveryCapture1593.test.ts',
+  callables:['timingIndependentContradiction','recoveryFence1593Verdict'],
+}, {
   helperFile:'tests/live/helpers/rwtDocumentIdentity.ts',testFile:'tests/unit/rwtWatchdog1593.test.ts',
   callables:['trackDocuments','documentTrackerOf'],
 }, {
