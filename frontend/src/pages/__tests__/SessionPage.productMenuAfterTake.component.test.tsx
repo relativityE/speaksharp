@@ -34,11 +34,15 @@ const BRIEF = { projectId: 'p', briefId: 'b', topic: 'Weekly handoff', points: [
 const store = () => useSessionStore.getState();
 let endTake: () => void;
 let back: () => void;
+/** Hands the page the take's words straight from Stop, as the controller does when they are not saved. */
+let giveLocalText: () => void;
+let entryState: unknown;
 let url = '';
 
-const useLifecycle = () => {
+const useLifecycle = ({ beginLocalTranscriptReview }: { beginLocalTranscriptReview: () => ((r: object) => void) | undefined }) => {
     const [showAnalyticsPrompt, setShowAnalyticsPrompt] = React.useState(false);
     endTake = () => setShowAnalyticsPrompt(true);
+    giveLocalText = () => beginLocalTranscriptReview()?.({ recordingId: 'rec-1', sessionId: TAKE, ownerId: 'owner-1', text: 'Words kept on this page only' });
     return {
         startedATakeHere: true, isListening: false, isReady: true,
         metrics: { formattedTime: '00:00', wpm: 0, wpmLabel: '', clarityScore: 0, clarityLabel: '', fillerCount: 0, fillerData: {} },
@@ -50,11 +54,12 @@ const useLifecycle = () => {
 };
 const Address = () => {
     const l = useLocation(); const navigate = useNavigate();
-    url = l.pathname + l.search; back = () => navigate(-1);
+    url = l.pathname + l.search; entryState = l.state; back = () => navigate(-1);
     return null;
 };
-const finishTake = async (id: string, product: 'open_mic' | 'focus_points') => {
+const finishTake = async (id: string, product: 'open_mic' | 'focus_points', localText = false) => {
     await act(async () => {
+        if (localText) giveLocalText();
         store().setCompletedSessionId(id);
         store().setReviewedTakeProduct(product);
         if (product === 'focus_points') store().setCompletedObjectiveBrief(BRIEF);
@@ -102,6 +107,18 @@ describe('Products → Open Mic after a finished take', () => {
         await openMicInMenu();
         await waitFor(() => expect(state()).toBe('before'));
         expect(url).toBe('/session');
+    });
+
+    it('the first save naming its own review, with the one-use local text marker, is not mistaken for leaving', async () => {
+        await finishTake(TAKE, 'focus_points', true);
+        expect(entryState, 'precondition: the marked replacement was used').toHaveProperty('practiceLocalReviewReplace');
+        await act(async () => { await new Promise((r) => setTimeout(r, 50)); });
+        expect(state()).toBe('after');
+        expect(url).toBe(`/session?review=${TAKE}`);
+        expect(store().completedSessionId).toBe(TAKE);
+        await openMicInMenu();
+        await waitFor(() => expect(state()).toBe('before'));
+        expect(document.body).not.toHaveTextContent('Words kept on this page only');
     });
 
     it('Back reopens the saved session', async () => {
