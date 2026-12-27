@@ -31,19 +31,6 @@ export function withTranscriptQuestions(prompt: string): string {
     `"what_to_try_next": "${example}",\n${indent}  "main_idea": "clear, partly or missing",\n${indent}  "support": "clear, partly or missing",\n${indent}  "ending": "clear, partly or missing"\n${indent}}\n      Do not add other keys.`);
 }
 
-const CUT_IN_LEVELS = /,\s*(?:"(?:[a-z_]{0,9}|(?:main_idea|support|ending)"[\s\S]*))?$/;
-
-/**
- * An answer cut off after its coaching was complete, among the levels: the coaching alone, or null. The coaching fields come first, and a
- * cut inside either of them leaves an open string, which never parses. The levels of a cut answer are never read.
- */
-export function coachingBeforeCutLevels(text: string): Record<string, unknown> | null {
-  try {
-    const row = JSON.parse(`${text.trimEnd().replace(CUT_IN_LEVELS, '')}}`);
-    return row && typeof row === 'object' && !Array.isArray(row) && !TRANSCRIPT_PARTS.some((part) => part in row) ? row : null;
-  } catch { return null; }
-}
-
 /** The three levels from a parsed answer, or null unless every one is a known level. */
 export function readTranscriptPoints(row: Record<string, unknown>): TranscriptPoints | null {
   const known = (value: unknown) => (TRANSCRIPT_LEVELS as readonly unknown[]).includes(value);

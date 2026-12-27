@@ -1,5 +1,4 @@
 import {
-  classifyGeneratedSuggestions,
   handler,
   COACHING_WORD_TARGET,
   COACHING_CHARACTER_CEILING,
@@ -5409,19 +5408,6 @@ Deno.test('Open Mic transcript levels: asked for and saved with the coaching, an
       assertEquals([r.status, r.calls, r.saved.length], [200, 1, 0]);
     });
   }
-
-  await t.step('an answer cut off among the levels keeps its finished coaching unscored; cut inside the coaching, it is refused', () => {
-    const { what_worked, what_to_try_next } = suggestionA;
-    const whole = JSON.stringify({ what_worked, what_to_try_next, ...LEVELS });
-    const coachingEnd = whole.indexOf(',"main_idea"');
-    for (let cut = 1; cut < whole.length; cut += 1) {
-      const got = classifyGeneratedSuggestions(whole.slice(0, cut), true);
-      if (cut < coachingEnd) assertEquals('reason' in got, true, `cut at ${cut} is inside the coaching`);
-      else assertEquals(got, { suggestions: { what_worked, what_to_try_next }, transcriptPoints: null }, `cut at ${cut} is among the levels`);
-    }
-    assertEquals('reason' in classifyGeneratedSuggestions(whole.slice(0, -5)), true, 'when the levels were not asked, nothing is recovered');
-    assertEquals('reason' in classifyGeneratedSuggestions(`${whole.slice(0, coachingEnd)},"score":20`, true), true, 'an unknown field is still refused');
-  });
 
   await t.step('NC: an unexpected extra field still refuses the answer', async () => {
     assertNotEquals((await coach({ answer: { ...LEVELS, score: 20 } })).status, 200);
