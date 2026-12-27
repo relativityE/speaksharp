@@ -138,7 +138,8 @@ export const SUITE_PATHS = {
         "scripts/goal-sync-test-baseline.sql",
         "tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs",
         "scripts/ci/local-stack-start.sh",
-        "tests/billing/user-journey/localStackResources.mjs"
+        "tests/billing/user-journey/localStackResources.mjs",
+        "tests/db/transcript-points-race-realpg.test.mjs"
     ],
     "partial_apply": [
         "backend/supabase/migrations/20260819120000_complete_session_v2_atomic_retention_1314.sql",
