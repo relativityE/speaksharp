@@ -186,8 +186,10 @@ export interface SessionOverhaulViewProps {
     focusStartHeld?: boolean;
     /** Why, for the control itself. Null while the speech model has its own status to show there. */
     focusStartNotice?: { label: string; reason: string } | null;
-    /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the transcript banner. */
+    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the transcript banner. */
     finalizeEstimateSeconds?: number | null;
+    /** PO 2026-12-27: the words on screen when Stop was pressed. Shown, dimmed, until the finished transcript replaces them. */
+    draftAtStop?: string | null;
     /**
      * #1046 Focus Points — when a Focus Points brief is active this is the declared point labels; slot D then
      * becomes the points plan (before/during) instead of the coaching card, and the resolved coverage rail
@@ -291,6 +293,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     focusStartHeld = false,
     focusStartNotice = null,
     finalizeEstimateSeconds,
+    draftAtStop,
     objectivePoints,
     objectiveTopic,
     objectivePaceGuideSecPerPoint,
@@ -1347,6 +1350,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                             <p className="text-sm text-neutral-secondary">This transcript isn’t saved. You can read it until you leave.</p>
                             <p className="whitespace-pre-wrap break-words">{localReviewText}</p>
                         </div>
+                        : effectiveReview.kind === 'unavailable' && isFinalizing && draftAtStop
+                        ? <p data-testid="transcript-draft-at-stop" data-sentry-block className="whitespace-pre-wrap break-words text-neutral-secondary">{draftAtStop}</p>
                         : <ReviewTranscriptNotice view={effectiveReview} isFinalizing={reviewStillSettling} onRetry={onRetryReviewTranscript} />
                     : undefined}
                 fillerFooter={confidencePostPending || (countPending && !isObjective) ? null : isObjective

@@ -104,6 +104,7 @@ export const SessionPage: React.FC = () => {
     const automaticStopReason = useSessionStore(state => state.automaticStopReason);
     const sessionSaved = useSessionStore(state => state.sessionSaved);
     const isTranscriptFinalizing = useSessionStore(state => state.isTranscriptFinalizing);
+    const draftAtStop = useSessionStore(state => state.frozenTranscriptAtStop);
     // #1089: the duration of the session under review. Falls back to the live timer while recording
     // (the snapshot is only published at stop); after a stop the live timer is 0 but this is not.
     const completedSessionDurationSeconds = useSessionStore(state => state.completedSessionDurationSeconds);
@@ -1173,6 +1174,7 @@ export const SessionPage: React.FC = () => {
                     isFinalizing={isTranscriptFinalizing && !leftTakeStillSaving}
                     startBlockedNotice={leftTakeNotice}
                     finalizeEstimateSeconds={finalizeEstimateSeconds}
+                    draftAtStop={draftAtStop}
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}
                     objectivePaceGuideSecPerPoint={activeObjectiveBrief?.paceGuideSecPerPoint ?? null}

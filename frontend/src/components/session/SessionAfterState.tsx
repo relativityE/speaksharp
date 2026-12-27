@@ -46,7 +46,7 @@ export interface SessionAfterStateProps {
     transcriptIncomplete?: boolean;
     /** #1231 R1 — post-Stop decode still running → finalizing banner on the transcript card. */
     finalizing?: boolean;
-    /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the banner. */
+    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the banner. */
     finalizeEstimateSeconds?: number | null;
     /** #1231 R2 — per-word filler breakdown + custom-word manager; replaces the plain stats footer. */
     fillerFooter?: React.ReactNode;

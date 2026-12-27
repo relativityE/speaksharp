@@ -63,7 +63,7 @@ export interface TranscriptCardProps {
     isPrivate?: boolean;
     /**
      * #891 / PO 2026-08-10: honest finalize-time estimate (seconds) for the post-Stop decode, shown in the
-     * "Finalizing…" banner as a live "~Ns" countdown so the wait is never a silent unknown. Null → no number.
+     * "Finalizing…" banner beside the running counter. Null → the counter alone.
      */
     finalizeEstimateSeconds?: number | null;
     /** Transcript content for the live/after states; when present it wins over the offer. */
@@ -131,19 +131,17 @@ export const TranscriptCard: React.FC<TranscriptCardProps> = ({
         observer.observe(node);
         return () => observer.disconnect();
     }, [isCapped, children]);
-    // #891 — live countdown for the "Finalizing…" wait. Seed from the estimate when finalizing begins, then
-    // tick down once a second (floored at 1s so it never shows 0 or negative while the decode is still going).
-    const [finalizeRemaining, setFinalizeRemaining] = React.useState<number | null>(null);
+    // PO 2026-12-27: a counter that RUNS while finalizing, so the wait never looks stuck. It needs no estimate and never
+    // stops at a floor; the estimate, when there is one, is said beside it until the wait passes it.
+    const [finalizeElapsed, setFinalizeElapsed] = React.useState(0);
     React.useEffect(() => {
-        if (finalizing && finalizeEstimateSeconds && finalizeEstimateSeconds > 0) {
-            setFinalizeRemaining(finalizeEstimateSeconds);
-            const t = setInterval(() => {
-                setFinalizeRemaining((r) => (r == null ? null : Math.max(1, r - 1)));
-            }, 1000);
-            return () => clearInterval(t);
-        }
-        setFinalizeRemaining(null);
-    }, [finalizing, finalizeEstimateSeconds]);
+        setFinalizeElapsed(0);
+        if (!finalizing) return;
+        const startedAt = Date.now();
+        const t = setInterval(() => setFinalizeElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
+        return () => clearInterval(t);
+    }, [finalizing]);
+    const finalizeAbout = finalizeEstimateSeconds && finalizeElapsed <= finalizeEstimateSeconds ? ` (about ${finalizeEstimateSeconds}s)` : '';
 
     const hasContent = React.Children.count(children) > 0;
     const hasChosenPrompt = !hasContent && !!chosenPrompt;
@@ -222,7 +220,11 @@ export const TranscriptCard: React.FC<TranscriptCardProps> = ({
                 >
                     <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-signature" aria-hidden="true" />
                     {finalizing
-                        ? `${isPrivate ? 'Finalizing your transcript locally…' : 'Finalizing your transcript…'}${finalizeRemaining ? ` ~${finalizeRemaining}s` : ''}`
+                        ? <span>
+                            {isPrivate ? 'Finalizing your transcript locally…' : 'Finalizing your transcript…'}
+                            {/* Hidden from screen readers: a status that changes every second would be read out every second. */}
+                            <span aria-hidden="true" className="[font-variant-numeric:tabular-nums]" data-testid="transcript-finalizing-timer">{` ${finalizeElapsed}s${finalizeAbout}`}</span>
+                        </span>
                         : 'Draft text in progress — finalized when you stop'}
                 </div>
             )}
