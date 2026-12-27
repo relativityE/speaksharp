@@ -375,6 +375,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtCoachingClip.ts',testFile:'tests/unit/rwtCoachingClip.test.ts',
   callables:["collectCoachingClipInPage","readCoachingClip","coachingClipVerdict","cutShortOf"],
 }, {
+  // PO human test 2026-12-27: J1.a's screen between Stop and the final transcript.
+  helperFile:'tests/live/helpers/rwtAfterStop.ts',testFile:'tests/unit/rwtAfterStop.test.ts',
+  callables:["armAfterStopInPage","readAfterStopInPage","armAfterStopWatch","afterStopVerdict"],
+}, {
   // Nightly audit Dec 24 (M13): J4.a's Open Mic start states the fillers the app counts (Sam's ruling).
   helperFile:'tests/live/helpers/rwtTrackedFillerCount.ts',testFile:'tests/unit/rwtPrAReviewChecks.test.ts',
   callables:["trackedCountInPage","trackedCountVerdict"],
@@ -399,7 +403,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
   callables:["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
-    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc"],
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem"],
 }, {
   // Elon's UI review Dec 24, findings 44/45/49/50: J1.d's Progress page as a returning person reads it.
   helperFile:'tests/live/helpers/rwtProgressPageChecks.ts',testFile:'tests/unit/rwtProgressPageChecks.test.ts',

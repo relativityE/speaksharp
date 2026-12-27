@@ -54,6 +54,8 @@ const OPEN_MIC = [
     ['review measures = saved', 'review-measures-saved', 'J1.a'],
     ['run shape legend = saved fillers', 'run-shape-legend-saved', 'J1.a'],
     // Nightly audit Dec 24 (M2, #23).
+    // PO human test 2026-12-27: between Stop and the final transcript.
+    ['after Stop the draft stays and the finalizing time runs', 'after-stop-draft-and-time', 'J1.a'],
     ['review pace, fillers and length = saved', 'review-numbers-saved', 'J1.a'],
     ['"What went well" is labelled AI coaching only for AI text', 'what-went-well-ai-label', 'J1.a'],
     ['human: spoken "uh" detected and saved (human speech)', 'human-uh-detected', 'J1.a'],

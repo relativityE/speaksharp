@@ -6,7 +6,7 @@
  */
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import {
+import { type BreakdownRead, breakdownProblem, openBreakdownInPage, readBreakdownInPage,
     AFTER_TAKE_IMPROVEMENT, type AfterRecordingImprovement, authStorageEntriesInPage, type CalcModule, evaluationWritten, expectedSessionImprovement,
     type ExpectedShown, type ImprovementAdmin, improvementAfterRecordingVerdict, type ImprovementScreen, loadCalc, readAfterRecordingImprovement,
     readImprovementBlocksInPage, readImprovementScreen, SAVED_IMPROVEMENT, SESSION_IMPROVEMENT_AFTER_RECORDING_ROW, shownImprovementOf,
@@ -68,8 +68,20 @@ const shownFor = (r: Parameters<typeof sessionImprovementReason>[0] & object): E
 const copy = { checking: CHECKING };
 const screen = (doc: ReturnType<typeof page>, markers: typeof AFTER_TAKE_IMPROVEMENT, take: string | null = C, owner: string | null = OWNER): ImprovementScreen =>
     ({ takeDigest: take ? d(take) : null, ownerDigest: owner ? d(owner) : null, shown: shownImprovementOf(readImprovementBlocksInPage(markers, doc), copy) });
+/** The points listed behind a shown score, filled from the largest part down until they make it. */
+const breakdownFor = (label: string | undefined): BreakdownRead | null => {
+    const m = /^(\d+) \/ (\d+)$/.exec(label ?? '');
+    if (!m) return null;
+    let left = Number(m[1]);
+    const parts = ([['filler', 30], ['pause', 25], ['pace', 25], ...(m[2] === '100' ? [['content', 20]] : [])] as Array<[string, number]>)
+        .map(([id, max]) => { const earned = Math.min(left, max); left -= earned; return { id, earned, max }; });
+    return { opened: true, parts, sum: { earned: Number(m[1]), outOf: Number(m[2]) } };
+};
 const after = (doc: ReturnType<typeof page>, over: Partial<AfterRecordingImprovement> = {}): AfterRecordingImprovement =>
-    ({ ...screen(doc, AFTER_TAKE_IMPROVEMENT), evaluationWritten: true, ...over });
+{
+        const s = screen(doc, AFTER_TAKE_IMPROVEMENT);
+        return { ...s, evaluationWritten: true, breakdown: s.shown?.kind === 'score' ? breakdownFor(s.shown.label) : null, ...over };
+    };
 const saved = (doc: ReturnType<typeof page>) => screen(doc, SAVED_IMPROVEMENT);
 const verdict = (a: AfterRecordingImprovement | null, s: ImprovementScreen | null, expected: ExpectedShown | 'unread' | null) =>
     improvementAfterRecordingVerdict({ takeDigest: d(C), ownerDigest: d(OWNER), after: a, saved: s, expected });
@@ -211,6 +223,31 @@ describe('the in-page reads', () => {
     });
 });
 
+describe('PO 2026-12-27: the points behind the score', () => {
+    const ok = breakdownFor('65 / 100')!;
+    const of80 = breakdownFor('48 / 80')!;
+    it('adds up, out of 100 and out of 80', () => {
+        expect(breakdownProblem('65 / 100', ok)).toBeNull();
+        expect(breakdownProblem('48 / 80', of80)).toBeNull();
+    });
+    it.each<[string, string, BreakdownRead]>([
+        ['breakdown_not_shown', '65 / 100', { opened: false, parts: [], sum: null }],
+        ['breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.slice(0, 3) }],
+        ['breakdown_parts_wrong', '48 / 80', { ...of80, parts: [...of80.parts, { id: 'content', earned: 0, max: 20 }] }],
+        ['breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.map((p) => (p.id === 'filler' ? { ...p, max: 40 } : p)) }],
+        ['breakdown_does_not_add_up', '66 / 100', ok],
+        ['breakdown_does_not_add_up', '65 / 100', { ...ok, sum: { earned: 64, outOf: 100 } }],
+        ['breakdown_does_not_add_up', '65 / 100', { ...ok, sum: null }],
+    ])('FAIL %s (%s)', (reason, label, read) => { expect(breakdownProblem(label, read)).toMatchObject({ reason }); });
+    it('decides the row: a score whose points do not add up FAILs; unread points HOLD', () => {
+        const doc = page([V4_AFTER('measured', SCORE, CHANGE)], 'after');
+        const s = saved(page([SAVED_SCORE(SCORE)], 'saved', null));
+        expect(verdict(after(doc), s, shownFor(COMPARISON)).status).toBe('PASS');
+        expect(verdict(after(doc, { breakdown: { ...ok, sum: null } }), s, shownFor(COMPARISON))).toMatchObject({ status: 'FAIL', reason: 'breakdown_does_not_add_up' });
+        expect(verdict(after(doc, { breakdown: null }), s, shownFor(COMPARISON))).toMatchObject({ status: 'HOLD', reason: 'breakdown_unread' });
+    });
+});
+
 /** A fake service-role client: one row per table key, recording every filter. */
 const adminOver = (evals: Record<string, unknown>, sessions: unknown[], fail = false) => {
     const filters: string[] = [];
@@ -256,6 +293,20 @@ describe('the expected result is the app\'s own calculation and copy (no copied 
         expect(await evaluationWritten(adminOver(evals, sessions).admin, C, OWNER, loadCalc)).toBe(true);
         expect(await evaluationWritten(adminOver({}, sessions).admin, C, OWNER, loadCalc)).toBe(false);
         expect(await evaluationWritten(adminOver(evals, sessions, true).admin, C, OWNER, loadCalc)).toBeNull();
+    });
+    it('PO 2026-12-27: the points behind the score are read once it is pressed, and a score nobody can press says so', async () => {
+        const doc = page([V4_AFTER('measured', SCORE, CHANGE)], 'after');
+        const shownBreakdown = breakdownFor(SCORE);
+        const read = (press: boolean, answers: Array<BreakdownRead | null>) => readAfterRecordingImprovement({ evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) => {
+            if (fn === (authStorageEntriesInPage as unknown)) return [];
+            if (fn === (openBreakdownInPage as unknown)) return press;
+            if (fn === (readBreakdownInPage as unknown)) return answers.length > 1 ? answers.shift() : answers[0];
+            return fn(arg, doc);
+        }, waitForTimeout: async () => undefined } as never, { admin: adminOver(evals, sessions).admin, takeId: C, ownerUid: OWNER }, 1000, loadCalc);
+        const closed = { opened: false, parts: [], sum: null };
+        expect((await read(true, [closed, shownBreakdown])).breakdown).toEqual(shownBreakdown);
+        expect((await read(true, [closed])).breakdown).toEqual(closed);
+        expect((await read(false, [null])).breakdown).toEqual(closed);
     });
     it('readAfterRecordingImprovement: the page\'s own owner, the after screen, and whether the evaluation existed', async () => {
         const doc = page([V4_AFTER('measured', SCORE, CHANGE)], 'after');

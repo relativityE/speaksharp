@@ -30,7 +30,7 @@ export function ScoreBreakdown({ improvement, children }: { improvement: Session
                 {parts ? <>
                     <ul className="mt-2 space-y-1.5">{parts.map(({ metric, earned, max }) => (
                         <li key={metric} data-testid={`score-part-${metric}`}>
-                            <span className="flex justify-between font-medium"><span>{SCORE_PART_COPY[metric].name}</span><span>{earned} / {max}</span></span>
+                            <span className="flex justify-between font-medium"><span>{SCORE_PART_COPY[metric].name}</span><span data-testid="score-part-points">{earned} / {max}</span></span>
                             {measured && measuredCopy(metric, measured) && <span className="block text-xs">{measuredCopy(metric, measured)}</span>}
                             {metric === 'content' && measured && transcriptPartLines(measured).map(line => <span key={line} className="block text-xs" data-testid="score-transcript-line">{line}</span>)}
                             <span className="block text-xs text-muted-foreground">{SCORE_PART_COPY[metric].rule}</span>

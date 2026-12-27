@@ -3,6 +3,7 @@ import { act, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AfterTakeImprovement } from '../AfterTakeImprovement';
 import { SessionImprovement } from '../SessionImprovement';
+import { breakdownProblem, openBreakdownInPage, readBreakdownInPage } from '../../../../../tests/live/helpers/rwtSessionImprovementShown';
 
 const load = vi.hoisted(() => vi.fn());
 vi.mock('@/services/progress/sessionImprovement', async (original) => ({
@@ -107,7 +108,8 @@ describe('#51 — Session improvement right after recording', () => {
 
     describe('PO 2026-12-27: Open Mic transcript points arrive with the AI feedback', () => {
         const delivery = { filler: 100, pace: 100, pause: 100 };
-        const OF_80 = { status: 'baseline', score: 80, outOf: 80, firstSession: true, current: delivery };
+        const measured = { fillers: 0, fillersPerMin: 0, wpm: 140, silencePercent: 12, pausesPerMin: 9 };
+        const OF_80 = { status: 'baseline', score: 80, outOf: 80, firstSession: true, current: delivery, measured };
         const OF_100 = { ...OF_80, score: 96, outOf: 100, current: { ...delivery, content: 80 } };
         const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
         const note = () => screen.queryByTestId('score-partial-total');
@@ -124,6 +126,19 @@ describe('#51 — Session improvement right after recording', () => {
             expect(note()).toBeNull();
             await settle(60_000);
             expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it.each([['80 / 80', OF_80], ['96 / 100', OF_100]])('the nightly reads the points behind %s from the real card, and they add up', async (label, result) => {
+            load.mockResolvedValue(result);
+            render(show());
+            await settle();
+            let pressed = false;
+            await act(async () => { pressed = openBreakdownInPage('[data-testid="after-take-improvement"]'); await vi.advanceTimersByTimeAsync(10); });
+            expect(pressed).toBe(true);
+            expect(value()).toHaveTextContent(label);
+            const read = readBreakdownInPage();
+            expect(breakdownProblem(label, read)).toBeNull();
+            expect(breakdownProblem('95 / 100', read)).not.toBeNull();
         });
 
         it('a read already on its way when the feedback arrives cannot leave the old total on screen', async () => {

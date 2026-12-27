@@ -431,7 +431,9 @@ describe('product-row inventory: a receipt missing any product outcome can never
             // F9 (PO human test 24 Dec): J1's Open Mic → Focus Points row is named in its own helper.
             'live/helpers/rwtColdSwitch.ts',
             // PO 2026-12-26: the invented name or number rows (J1.a, J1.b, J3.a, J3.b) are named beside their rule.
-            'live/helpers/rwtCoachingJudge.ts'].map(src).join('\n');
+            'live/helpers/rwtCoachingJudge.ts',
+            // PO human test 2026-12-27: J1.a's row between Stop and the final transcript is named in its own helper.
+            'live/helpers/rwtAfterStop.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }

@@ -540,6 +540,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     // #2300 (PR-A, merged): J1 #2 the review's measures and #6 the run-shape legend against the saved row.
     'review measures = saved', 'run shape legend = saved fillers',
     // Nightly audit Dec 24 (M2, #23): the review's pace, fillers and length, and the "What went well" label (Elon hunk E-0001).
+    // PO human test 2026-12-27: between Stop and the final transcript.
+    'after Stop the draft stays and the finalizing time runs',
     'review pace, fillers and length = saved', '"What went well" is labelled AI coaching only for AI text',
     'Back from Progress restores the session', 'restored review', 'Back requests no coaching',
     'Analytics action', 'analytics session detail', 'reopen after reload', 'analytics detail shows both AI suggestions',

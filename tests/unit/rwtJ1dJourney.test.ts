@@ -96,7 +96,8 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     recentRowValues: Object.fromEntries(Object.entries(SAVED).map(([t, f]) => [t, rowOf(f)])),
     // Finding 51 on the FIXED app: C shows the same Session improvement % after recording and reopened, the calculation's.
     improvementTakeDigest: TAKE_C,
-    afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' }, evaluationWritten: true },
+    afterRecordingImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' }, evaluationWritten: true,
+        breakdown: { opened: true, parts: [{ id: 'filler', earned: 30, max: 30 }, { id: 'pause', earned: 15, max: 25 }, { id: 'pace', earned: 0, max: 25 }, { id: 'content', earned: 10, max: 20 }], sum: { earned: 55, outOf: 100 } } },
     savedImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' } },
     expectedImprovement: { status: 'comparison', scoreLabel: '55 / 100', changeLabel: '+15 pts vs. your first session (40)', reason: null },
     // Findings 44, 45, 49, 50 on the FIXED Progress page.
