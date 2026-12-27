@@ -12,9 +12,6 @@ existing GitHub test workflow. It has no default live run or nightly schedule; i
 exact-run approval and stops on release drift or unverified cleanup. The report shows one row per journey,
 with available subtest results inside each row. A diagnostic observation is not release acceptance.
 
-The vendored harness packet (`../harness/bundle`, `../harness/draft-adapters`) remains separate. See the
-#1865 handoff before modifying the harness owners' files.
-
 ## Files
 
 | File | What it does |
