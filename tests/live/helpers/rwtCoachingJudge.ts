@@ -527,6 +527,21 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     return { verdict: 'PASS', reason: 'grounded' };
 }
 
+/**
+ * What may decide a leg about one produced phrase (PO 2026-12-27: "The test should pass if results produced. Quality of LLM feedback is
+ * not a test threshold"). Only a wrong statement decides: a claim about something the talk never had, a contradiction of the saved
+ * transcript, or a name or number it does not hold. Whether the phrase is useful, specific or on topic is measured above and kept for review.
+ */
+export function phraseFacts(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null): { verdict: Verdict; reason: string } {
+    const g = rubric.grounding;
+    const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(norm(text)));
+    if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
+    if (contradiction === null || !transcript?.trim()) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
+    if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    if (phrase === 'well' && unsupportedNameOrNumber(text, transcript)) return { verdict: 'HOLD', reason: 'unsupported_detail' };
+    return { verdict: 'PASS', reason: 'no_wrong_statement' };
+}
+
 const valid = (s: unknown): s is NliScore => Boolean(s) && typeof s === 'object'
     && [(s as NliScore).entail, (s as NliScore).contradict].every((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1);
 
@@ -570,6 +585,7 @@ export function judgeFocusCoaching(args: {
     const top = best.reduce<{ e: number; q: NliQuestion | null }>((m, b) => (b.e > m.e ? b : m), { e: -1, q: null });
     const openEv = {
         ...base, openPoints: points.length, pointsAddressed: addressed.length,
+        openPointReview: points.length === 0 || addressed.length > 0 ? 'addressed' : top.e < rubric.floor ? 'not_addressed' : 'unclear',
         bestScore: top.q ? Math.round(top.e * 1000) / 1000 : null, bestCriterion: top.q?.criterion ?? null, bestPhrase: top.q?.phrase ?? null,
         scores: best.map((b) => `${b.q.criterion}:${b.q.phrase}:${Math.round(b.e * 1000) / 1000}`).join(','),
     };
@@ -577,9 +593,7 @@ export function judgeFocusCoaching(args: {
         ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: 'every point was explicitly covered; there is no open point to name', evidence: { ...openEv } }
         : addressed.length > 0
             ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `actionable advice for ${addressed.length} of ${points.length} open point(s) (served NLI, ${rubric.version})`, evidence: openEv }
-            : top.e < rubric.floor
-                ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'FAIL', detail: `no actionable advice for any of the ${points.length} open point(s) (best ${openEv.bestScore} < ${rubric.floor})`, evidence: openEv }
-                : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the advice is ambiguous for the open points (best ${openEv.bestScore}, between ${rubric.floor} and ${rubric.threshold})`, evidence: openEv };
+            : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `coaching was produced; for review, not a result: ${top.e < rubric.floor ? 'no' : 'unclear'} actionable advice for the ${points.length} open point(s) (best ${openEv.bestScore})`, evidence: openEv };
     // ── grounding, per phrase ──────────────────────────────────────────────────────────────────────────────────────────────
     const contra = (phrase: PhraseKey): number | null => {
         const i = list.findIndex((q) => q.kind === 'contradiction' && q.phrase === phrase);
@@ -587,28 +601,34 @@ export function judgeFocusCoaching(args: {
     };
     const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript, 'review');
     const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'), input.transcript);
+    const fWell = phraseFacts(rubric, 'well', input.well, contra('well'), input.transcript);
+    const fNext = phraseFacts(rubric, 'next', input.next, contra('next'), input.transcript);
+    // A phrase with a wrong statement names that; otherwise the measured quality stays, for review.
+    const [shownWell, shownNext] = [fWell.verdict === 'PASS' ? gWell : fWell, fNext.verdict === 'PASS' ? gNext : fNext];
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
-    const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
-        groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
+    const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission, factsWell: fWell.verdict, factsNext: fNext.verdict,
+        groundingWell: shownWell.verdict, groundingWellReason: shownWell.reason, contradictionWell: round(contra('well')),
         unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript, orderedSignpostPraise(input.well, input.transcript)) : null,
         spokenWordsWell: input.transcript ? spokenLink(input.well, input.transcript).words : null,
-        groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
-    const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
+        groundingNext: shownNext.verdict, groundingNextReason: shownNext.reason, contradictionNext: round(contra('next')) };
+    const forReview = [openEv.openPointReview === 'addressed' ? null : `open point ${openEv.openPointReview}`, gWell.verdict === 'PASS' ? null : `what worked ${gWell.reason}`, gNext.verdict === 'PASS' ? null : `what to try next ${gNext.reason}`].filter(Boolean);
+    const parts: Verdict[] = [input.omission, fWell.verdict, fNext.verdict];
     const helps: JudgeRow = parts.includes('FAIL')
-        ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
+        ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(input.omission, fWell, fNext), evidence: helpsEv }
         : parts.every((p) => p === 'PASS')
-            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: gWell.reason === 'ordinary_words_for_review'
+            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: forReview.length > 0
+                ? `coaching was produced with no detected wrong statement; for review, not a result: ${forReview.join('; ')}`
+                : gWell.reason === 'ordinary_words_for_review'
                 ? `actionable advice for an open point, no detected contradiction, forbidden claim or unsaid detail; for review: ${helpsEv.unsupportedDetailWords} ordinary praise word(s) not in the speech`
                 : 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
-            : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
+            : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'whether the coaching states something wrong could not be checked', evidence: helpsEv };
     return [open, helps];
 }
 
-function helpsFailDetail(open: Verdict, omission: Verdict, gWell: { verdict: Verdict; reason: string }, gNext: { verdict: Verdict; reason: string }): string {
-    if (open === 'FAIL') return 'the advice gives no actionable step for any open point';
+function helpsFailDetail(omission: Verdict, gWell: { verdict: Verdict; reason: string }, gNext: { verdict: Verdict; reason: string }): string {
     if (omission === 'FAIL') return 'the advice claims an omission the matcher cannot know';
     const bad = [gWell.verdict === 'FAIL' ? `what worked (${gWell.reason})` : null, gNext.verdict === 'FAIL' ? `what to try next (${gNext.reason})` : null].filter(Boolean);
-    return `a phrase is not grounded in this speech: ${bad.join('; ')}`;
+    return `a phrase states something this speech does not support: ${bad.join('; ')}`;
 }
 
 // ── Isolated scorer: the app's own served worker and pinned model bytes ────────────────────────────────────────────────
