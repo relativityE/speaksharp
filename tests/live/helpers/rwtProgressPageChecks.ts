@@ -8,10 +8,7 @@
  *  45  SessionComparisonDialog   Compare shows the Progress three measures (pace, pauses /min, fillers /min) for both sessions, each
  *                                equal to that session's Progress row; no Clarity. Read from v4's labelled values in each session
  *                                card (SessionComparisonDialog.tsx:101-112, :127-138); today's dialog (WPM / Clarity / Fillers) FAILs.
- *  49  GoalsSection.tsx           the weekly bar fills saves ÷ goal (100% at the goal); any goal tick is explained (a visible
- *                                `goal-tick-label`, or an aria-label/title on a tick that is not aria-hidden). Today (0045e15a
- *                                :19-40, :122) fills on a 1.5×goal scale with an aria-hidden tick; v4 (:16-27, :109) fills
- *                                actual ÷ goal and has no tick.
+ *  49  GoalsSection.tsx           the goals a person picked, in the order they ranked them (PO 2026-12-27; it replaced the weekly bar).
  *  50  RuleCard.tsx and others   no visible "Practise" on the page; the practice button reads "Practice …".
  *
  * Content-free: readers return flags, counts, markers and widths; no visible page text leaves the page except the practice

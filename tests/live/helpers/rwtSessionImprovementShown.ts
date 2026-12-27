@@ -6,7 +6,7 @@
  *   after recording  components/progress/AfterTakeImprovement.tsx:36-48, inside the after-state shell's rail
  *                    (SessionOverhaulView.tsx `rail={… <AfterTakeImprovement …/>}`, SessionShell.tsx:65-66):
  *                    root `after-take-improvement` with `data-state` 'measured' | 'checking' | 'unavailable',
- *                    `after-take-improvement-value` ("55 / 100", else "—"), `after-take-improvement-detail`
+ *                    `after-take-improvement-value` ("55 / 100", or "48 / 80" without transcript points, else "—"), `after-take-improvement-detail`
  *                    ("+15 pts vs. your first session (40)" or the baseline line, or the reason, or the load-error sentence).
  *   saved session    components/progress/SessionImprovement.tsx:23-46 inside ProgressPanel.tsx:134-137 (`progress-panel`):
  *                    root `session-improvement`; `session-improvement-value` and `session-improvement-change` for a
@@ -64,7 +64,7 @@ export type ShownImprovement =
 
 /** One page read: visible roots, and for exactly one root its state, value and sentence; plus the page's save marker. */
 export interface ImprovementBlocksRead {
-    roots: number; state: string | null; value: string | null; text: string | null; persistedId: string | null;
+    roots: number; state: string | null; busy?: boolean; value: string | null; text: string | null; persistedId: string | null;
 }
 const UNREAD: ImprovementBlocksRead | null = null;
 
@@ -83,7 +83,7 @@ export function readImprovementBlocksInPage(markers: { root: string; value: stri
         const valueEl = root.querySelector(markers.value);
         const textEl = root.querySelector(markers.text);
         return {
-            roots: 1, state: root.getAttribute('data-state'), persistedId,
+            roots: 1, state: root.getAttribute('data-state'), busy: root.getAttribute('aria-busy') === 'true', persistedId,
             value: valueEl ? (valueEl.textContent ?? '') : null, text: textEl ? (textEl.textContent ?? '') : null,
         };
     } catch {
@@ -97,8 +97,8 @@ export interface ImprovementCopy {
     checking: string;
 }
 
-/** A score as sessionImprovementScoreLabel writes it ("55 / 100"), or any other number shown in its place (the old "+4.2%"). */
-const SCORE_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?(?:\s*\/\s*100|%)?$/;
+/** A score as sessionImprovementScoreLabel writes it ("55 / 100", "48 / 80"), or any other number shown in its place (the old "+4.2%"). */
+const SCORE_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?(?:\s*\/\s*(?:100|80)|%)?$/;
 const LOAD_ERROR = /couldn[’']t load/i;
 const CHECKING = /^Checking\b/i;
 const RESTARTED = /^Comparison restarted for this recording setup\.?$/;
@@ -112,7 +112,8 @@ export function shownImprovementOf(read: ImprovementBlocksRead | null | undefine
     const text = clean(read.text);
     // Still loading, however it is drawn: the root's data-state, the app's own "checking" sentence, or a "Checking…" line in either
     // the value or the sentence. A value of only "—" is the no-score placeholder, never the reason (AfterTakeImprovement.tsx:42).
-    if (read.state === 'checking' || (copy && text === clean(copy.checking)) || CHECKING.test(text) || CHECKING.test(value)) return { kind: 'checking' };
+    // A score out of 80 is read again once the take's coaching is shown (aria-busy), so a busy block is not its answer yet.
+    if (read.busy || read.state === 'checking' || (copy && text === clean(copy.checking)) || CHECKING.test(text) || CHECKING.test(value)) return { kind: 'checking' };
     if (LOAD_ERROR.test(text)) return { kind: 'load_error' };
     if (RESTARTED.test(text)) return { kind: 'restarted' };
     if (SCORE_LABEL.test(value)) return { kind: 'score', label: value, change: text };
@@ -163,7 +164,7 @@ export async function loadCalc(): Promise<CalcModule> {
 
 /** loadSessionImprovement's two selects (sessionImprovement.ts loadSessionImprovement), column for column. */
 const EVALUATION_COLUMNS = 'session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id';
-const SESSION_COLUMNS = 'id,user_id,created_at,status,product,pause_metrics,filler_counts';
+const SESSION_COLUMNS = 'id,user_id,created_at,status,product,pause_metrics,filler_counts,transcript_points';
 
 const bounded = async <T>(p: PromiseLike<T>, ms: number): Promise<T | null> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -252,10 +253,14 @@ export async function readImprovementScreen(page: ImprovementPage, markers: Impr
     const copy = await copyOf(o.load ?? loadCalc);
     const deadline = now() + timeoutMs;
     let read: ImprovementBlocksRead | null = UNREAD;
+    let settled: string | null = null;
     for (let i = 0; i < Math.ceil(timeoutMs / 250) + 1; i += 1) {
         read = await page.evaluate(readImprovementBlocksInPage, markers).catch(() => null);
         const shown = shownImprovementOf(read, copy);
-        if (shown && shown.kind !== 'checking' && shown.kind !== 'absent') break;
+        // The same answer twice in a row: a re-read that starts just after the coaching appears is never missed.
+        const answer = shown && shown.kind !== 'checking' && shown.kind !== 'absent' ? JSON.stringify(shown) : null;
+        if (answer !== null && answer === settled) break;
+        settled = answer;
         if (now() >= deadline) break;
         await page.waitForTimeout(250);
     }

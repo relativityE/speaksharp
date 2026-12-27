@@ -57,6 +57,8 @@ interface AISuggestionsProps {
    * transcript. The saved next action follows this, not `canReview`: a take saved with transcript saving off still has one.
    */
   savedSessionReady?: boolean;
+  /** PO 2026-12-27: this take's coaching is on screen, so it is saved, and with it any transcript points for its score. Must be stable. */
+  onReviewShown?: (sessionId: string) => void;
   /** PO 2026-12-26: this take is longer than coaching reads, so its coaching used only the first part. */
   firstPartOnly?: boolean;
   sessionId?: string;
@@ -407,7 +409,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, savedSessionReady, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, onReviewShown, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason, takeMeaning,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -597,6 +599,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * empty, invalid, failed and superseded states leave `suggestions` null and never reach this line.
    */
   const readyMarkedRef = useRef<string | null>(null);
+  useEffect(() => { if (sessionId && suggestions) onReviewShown?.(sessionId); }, [sessionId, suggestions, onReviewShown]);
+
   useEffect(() => {
     if (!sessionId || !suggestions || readyMarkedRef.current === sessionId) return;
     readyMarkedRef.current = sessionId;

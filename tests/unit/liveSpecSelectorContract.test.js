@@ -68,11 +68,6 @@ const KNOWN_STALE = {
     'Removed by #2300 (one next step on the review, PO 2026-12-23 #40). Every read is an absence read: an AI step that '
     + 'must not show (rwtShownNext.ts:145, rwtCoachingCollector.ts:338/:619, rwtInterruptedTakeClaims.ts:123/:148, '
     + 'rwtFocusCoachingIntegrity.ts:95) or coaching words proved absent (rwtJourney.ts:2893 coachingWordsAbsent).',
-  'goal-tick':
-    'Removed by the finding 49 fix (GoalsSection.tsx, v5). rwtProgressPageChecks.ts:182 reads it so that a marker coming '
-    + 'back unexplained FAILs tick_unexplained (:217); absent is the fixed state.',
-  'goal-tick-label':
-    'Same finding 49 negative read as goal-tick (rwtProgressPageChecks.ts:183): only explains a tick that should not exist.',
   // ---- Drafts series v6b2 (M5, M6, M12): retired by Elon's v6b2; each read is an absence read (present = the old bug back). ----
   'clarity-vs-last-session':
     "Removed by v6b2 (ClarityVsLastSessionCard.tsx deleted; SessionOverhaulView's Open Mic rail is the tracked-filler card alone). "

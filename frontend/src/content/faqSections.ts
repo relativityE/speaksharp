@@ -57,7 +57,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is saved after a session?',
                 answer: [
                     'The session’s text transcript and its measurements — detected fillers, pace and pause rhythm — plus your review, so you can come back to them. Audio is never saved.',
-                    'The transcript is stored in your account. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. The Privacy Policy names the current provider.',
+                    'The transcript is stored in your account. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. In Open Mic, the same request rates your main idea, support and ending as clear, partly or missing for your score; those ratings stay with the session’s measurements even after its transcript and review are removed. The Privacy Policy names the current provider.',
                 ],
             },
         ],

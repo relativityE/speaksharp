@@ -35,6 +35,11 @@ export const transcriptPartLines = (m: Measured): string[] => m.transcript
 /** Why an Open Mic score is out of 80. */
 export const TRANSCRIPT_NOT_SCORED_COPY = 'Transcript: not scored, so this session is out of 80. AI feedback scores the other 20 when it is on and can read the whole take.';
 
+/** Beside a score out of 80, on the card itself; null for any other. */
+export const partialTotalNote = (improvement: SessionImprovement | undefined): string | null =>
+    (improvement?.status === 'comparison' || improvement?.status === 'baseline') && improvement.current.content === undefined
+        ? 'Out of 80: AI feedback has not scored this transcript.' : null;
+
 /** What kept a short session from having a score: "62 words, needs 75". */
 const tooShortCopy = ({ words, seconds }: { words: number; seconds: number }): string => [
     words < MIN_WORD_COUNT ? `${words} ${words === 1 ? 'word' : 'words'}, needs ${MIN_WORD_COUNT}` : null,

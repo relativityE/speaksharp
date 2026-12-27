@@ -99,8 +99,8 @@ export interface SessionOverhaulViewProps {
     /** Focus Points: the last review's on-device suggestion, for the one recording Practice again started. */
     practiceCue?: string | null;
     authUserId: string | null;
-    /** #51: the finished take once its save is confirmed, and its owner. Null until then: no improvement is shown. */
-    improvementTake?: { sessionId: string; ownerId: string } | null;
+    /** #51: the finished take once its save is confirmed, and its owner; `reviewed` once its coaching is on screen. Null until then: no improvement is shown. */
+    improvementTake?: { sessionId: string; ownerId: string; reviewed?: boolean } | null;
     /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
      *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
      *  (default) = a genuinely unsaved take, the only case that may compute pace from the timer. */

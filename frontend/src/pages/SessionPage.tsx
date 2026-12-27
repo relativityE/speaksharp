@@ -445,6 +445,7 @@ export const SessionPage: React.FC = () => {
      * the user first is not a recovery.
      */
     const [reviewReadAttempt, setReviewReadAttempt] = React.useState(0);
+    const [reviewShownFor, setReviewShownFor] = React.useState<string | null>(null);
     const reviewReadTimedOut = reviewReadAttempt >= REVIEW_READ_MAX_ATTEMPTS;
     // NOTE: an extra "recovering between attempts" flag was added here and then REMOVED as redundant.
     // Mutating it away left the casualty that asserts the surface still reads `pending` after the first
@@ -1080,7 +1081,7 @@ export const SessionPage: React.FC = () => {
                     reviewTotals={reviewTotals}
                     reviewPauses={reviewPauses}
                     improvementTake={savedTakeInput.saveConfirmed && reviewSessionId && authUserId && !signedOutByUser
-                        ? { sessionId: reviewSessionId, ownerId: authUserId } : null}
+                        ? { sessionId: reviewSessionId, ownerId: authUserId, reviewed: reviewShownFor === reviewSessionId } : null}
                     isListening={isListening}
                     sttStatus={sttStatus}
                     elapsedTime={elapsedTime}
@@ -1153,6 +1154,7 @@ export const SessionPage: React.FC = () => {
                             // #2187 (Codex P2): the take's saved next action needs only the completed save (and, for Focus
                             // Points, its written point results), never a saved transcript.
                             savedSessionReady={reviewReadyForRequest && focusResultsReady}
+                            onReviewShown={setReviewShownFor}
                             firstPartOnly={coachingReadsFirstPartOnly(reviewTranscript)}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
                             takeMeaning={takeMeaning}

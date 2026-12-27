@@ -14,8 +14,8 @@ const COMPARISON = {
     reference: { filler: 50, pace: 50, pause: 50 }, current: { filler: 52, pace: 52, pause: 52 },
 };
 let client: QueryClient;
-const show = (sessionId = 'take-1', ownerId = 'owner-1') => (
-    <QueryClientProvider client={client}><AfterTakeImprovement sessionId={sessionId} ownerId={ownerId} /></QueryClientProvider>
+const show = (sessionId = 'take-1', ownerId = 'owner-1', reviewed = false) => (
+    <QueryClientProvider client={client}><AfterTakeImprovement sessionId={sessionId} ownerId={ownerId} reviewed={reviewed} /></QueryClientProvider>
 );
 const value = () => screen.getByTestId('after-take-improvement-value');
 const detail = () => screen.getByTestId('after-take-improvement-detail');
@@ -103,5 +103,60 @@ describe('#51 — Session improvement right after recording', () => {
         expect(value()).toHaveTextContent('52 / 100');
         rerender(show('take-2'));
         expect(value()).toHaveTextContent(/^—$/);
+    });
+
+    describe('PO 2026-12-27: Open Mic transcript points arrive with the AI feedback', () => {
+        const delivery = { filler: 100, pace: 100, pause: 100 };
+        const OF_80 = { status: 'baseline', score: 80, outOf: 80, firstSession: true, current: delivery };
+        const OF_100 = { ...OF_80, score: 96, outOf: 100, current: { ...delivery, content: 80 } };
+        const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+        const note = () => screen.queryByTestId('score-partial-total');
+
+        it('is out of 80 and says why, then out of 100 once the feedback is shown', async () => {
+            load.mockResolvedValueOnce(OF_80).mockResolvedValue(OF_100);
+            const { rerender } = render(show());
+            await settle();
+            expect(value()).toHaveTextContent('80 / 80');
+            expect(note()).toHaveTextContent('Out of 80: AI feedback has not scored this transcript.');
+            rerender(show('take-1', 'owner-1', true));
+            await settle();
+            expect(value()).toHaveTextContent('96 / 100');
+            expect(note()).toBeNull();
+            await settle(60_000);
+            expect(load).toHaveBeenCalledTimes(2);
+        });
+
+        it('a read already on its way when the feedback arrives cannot leave the old total on screen', async () => {
+            let answerOld: (r: unknown) => void = () => {};
+            load.mockReturnValueOnce(new Promise((r) => { answerOld = r; })).mockResolvedValue(OF_100);
+            const { rerender } = render(show());
+            await settle();
+            rerender(show('take-1', 'owner-1', true));
+            answerOld(OF_80);
+            await settle();
+            expect(value()).toHaveTextContent('96 / 100');
+        });
+
+        it.each([['the feedback did not score the transcript', () => load.mockResolvedValue(OF_80)], ['the second read fails', () => load.mockRejectedValue(new Error('offline'))]])(
+            'NEGATIVE CONTROL: when %s it stays out of 80, with the reason', async (_n, second) => {
+                load.mockResolvedValueOnce(OF_80);
+                const { rerender } = render(show());
+                await settle();
+                second();
+                rerender(show('take-1', 'owner-1', true));
+                await settle(60_000);
+                expect(value()).toHaveTextContent('80 / 80');
+                expect(note()).toBeVisible();
+                expect(detail()).toHaveTextContent('First session sets your baseline');
+            });
+
+        it('NEGATIVE CONTROL: a take already reviewed when it appears is read once, and the next take waits for its own feedback', async () => {
+            load.mockResolvedValue(OF_100);
+            const { rerender } = render(show('take-1', 'owner-1', true));
+            await settle();
+            rerender(show('take-2', 'owner-1', false));
+            await settle();
+            expect(load.mock.calls.map(([s]) => s)).toEqual(['take-1', 'take-2']);
+        });
     });
 });

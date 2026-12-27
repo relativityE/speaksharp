@@ -162,7 +162,7 @@ describe('finding 51: Session improvement after recording = the saved session = 
 describe('the in-page reads', () => {
     it('reads one visible root with its state, value and sentence; a thrown query is unread (null)', () => {
         const r = readImprovementBlocksInPage(AFTER_TAKE_IMPROVEMENT, page([V4_AFTER('measured', '+4.2%', 'L.')], 'after'));
-        expect(r).toEqual({ roots: 1, state: 'measured', value: '+4.2%', text: 'L.', persistedId: C });
+        expect(r).toEqual({ roots: 1, state: 'measured', busy: false, value: '+4.2%', text: 'L.', persistedId: C });
         const broken = { querySelectorAll: () => { throw new Error('detached'); }, documentElement: null } as unknown as Document;
         expect(readImprovementBlocksInPage(AFTER_TAKE_IMPROVEMENT, broken)).toBeNull();
         expect(shownImprovementOf(null)).toBeNull();
@@ -177,18 +177,33 @@ describe('the in-page reads', () => {
         expect(no('unavailable', 'Checking…', '')).toEqual({ kind: 'checking' });
         expect(no('measured', '+4.2%', 'L.')).toEqual({ kind: 'score', label: '+4.2%', change: 'L.' });
         expect(no('measured', SCORE, CHANGE)).toEqual({ kind: 'score', label: SCORE, change: CHANGE });
+        expect(no('measured', '48 / 80', CHANGE)).toEqual({ kind: 'score', label: '48 / 80', change: CHANGE });
+        expect(no('measured', '48 / 90', CHANGE)).toEqual({ kind: 'text', text: CHANGE });
+    });
+    it('Open Mic: a score out of 80 being read again for its transcript points is not the answer; the one out of 100 is', async () => {
+        const read = (value: string, busy: boolean) => ({ roots: 1, state: 'measured', busy, value, text: CHANGE, persistedId: C });
+        const of = async (...reads: ReturnType<typeof read>[]) => {
+            let n = 0;
+            return (await readImprovementScreen({ evaluate: async () => reads[Math.min(n++, reads.length - 1)], waitForTimeout: async () => undefined } as never,
+                AFTER_TAKE_IMPROVEMENT, OWNER, { timeoutMs: 2000 })).shown;
+        };
+        // The feedback is on screen and the second read has started, or starts between two looks.
+        expect(await of(read('80 / 80', true), read('96 / 100', false))).toMatchObject({ label: '96 / 100' });
+        expect(await of(read('80 / 80', false), read('80 / 80', true), read('96 / 100', false))).toMatchObject({ label: '96 / 100' });
+        // CONTROL: a score that stays out of 80 is reported as shown.
+        expect(await of(read('80 / 80', false))).toMatchObject({ label: '80 / 80' });
     });
     it('authStorageEntriesInPage lists every key', () => {
         const store = { length: 2, key: (i: number) => ['a', 'sb-x-auth-token'][i], getItem: (k: string) => `v-${k}` };
         expect(authStorageEntriesInPage(store)).toEqual([{ key: 'a', value: 'v-a' }, { key: 'sb-x-auth-token', value: 'v-sb-x-auth-token' }]);
     });
-    it('readImprovementScreen returns at once when settled, polls a checking block until the bound, binds the take', async () => {
+    it('readImprovementScreen returns once two reads in a row agree, polls a checking block until the bound, binds the take', async () => {
         let n = 0;
         const docs = [page([V4_AFTER('checking', '—', CHECKING)], 'after'), page([V4_AFTER('measured', SCORE, CHANGE)], 'after')];
         const fake = { evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) => fn(arg, docs[Math.min(n++, 1)]), waitForTimeout: async () => undefined };
         const s = await readImprovementScreen(fake as never, AFTER_TAKE_IMPROVEMENT, OWNER, { timeoutMs: 1000 });
         expect(s).toEqual({ takeDigest: d(C), ownerDigest: d(OWNER), shown: { kind: 'score', label: SCORE, change: CHANGE } });
-        expect(n).toBe(2);
+        expect(n).toBe(3);
         let t = 0;
         const stuck = { evaluate: async (fn: (a: unknown, doc?: unknown) => unknown, arg: unknown) => fn(arg, docs[0]), waitForTimeout: async () => { t += 250; } };
         const held = await readImprovementScreen(stuck as never, SAVED_IMPROVEMENT, OWNER, { boundTakeId: 'take-x', timeoutMs: 500, now: () => t });
