@@ -132,6 +132,11 @@ describe('#1258 coaching → feedback adapter', () => {
             ['not readable, answered 403', refused({ reason: 'consent_unavailable' }, 403)],
             ['not given, answered 503', refused({ reason: 'consent_required' })],
             ['not readable, answered 500', refused({ reason: 'consent_unavailable' }, 500)],
+            ['HTTP 500 although its record says 503', [{ ...refused({ provider_status: 503 })[0], status: 500 }]],
+            ['HTTP 503 although its record says 500', refused({ provider_status: 503, status: 500 })],
+            ['HTTP 503 although its record says 403', [{ ...refused({ provider_status: 503 }, 403)[0], status: 503 }]],
+            ['a provider call without its duration', refused({ provider_status: 503, provider_duration_ms: null })],
+            ['a provider call without its duration, called unknown', refused({ provider_status: null, provider_duration_ms: null, source: 'unknown' })],
             ['another server reason after a provider 503 is still refused', refused({ reason: 'internal_error', provider_status: 503 })],
             ['another server reason after a timeout is still refused', refused({ reason: 'internal_error', provider_status: null })],
         ])('CASUALTY: %s', (_label, ex) => {

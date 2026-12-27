@@ -98,41 +98,56 @@ describe('shortStopRow: the real oracle on what the step observed', () => {
 });
 
 describe('stopFacts / shownFacts / shortStopTakeOf', () => {
-    const probe = (o: Partial<ShortStopProbeState> = {}): ShortStopProbeState => ({ startAt: 100, recorderAt: 1_200, stopAt: 1_900, stopWhileRecording: true, saved: false,
+    const probe = (o: Partial<ShortStopProbeState> = {}): ShortStopProbeState => ({ startAt: 100, notRecordingAt: 1_184, recordingAt: 1_200, timerSeconds: 0, stopAt: 1_900, stopWhileRecording: true, saved: false,
         settledMessage: true, unsettledMessage: false, ...o });
     it('a Stop on the recording recorder inside the bound is a short Stop', () => {
-        expect(stopFacts(probe())).toEqual({ startPressed: true, stopPressedWhileRecording: true, startToStopMs: 1_800, startToRecorderMs: 1_100, recorderToStopMs: 700, stopRange: 'clear', stopTooLate: false });
-        expect(stopFacts(probe({ recorderAt: null }))).toMatchObject({ stopPressedWhileRecording: true, startToRecorderMs: null, recorderToStopMs: null });
+        expect(stopFacts(probe())).toEqual({ startPressed: true, stopPressedWhileRecording: true, startToStopMs: 1_800, startToRecordingMs: 1_100, recordedAtMostMs: 716, stopRange: 'clear', stopTooLate: false });
+        expect(stopFacts(probe({ recordingAt: null }))).toMatchObject({ stopPressedWhileRecording: true, startToRecordingMs: null, recordedAtMostMs: null });
     });
     it('CASUALTY: a slow Stop, a Stop off the recorder, a missing click or an unreadable probe is never a short Stop', () => {
-        // Without a recorder time nothing shows that only the start was slow, so the whole interval must be inside.
-        expect(stopFacts(probe({ recorderAt: null, stopAt: 100 + SHORT_STOP_MAX_MS })).stopPressedWhileRecording).toBe(false);
-        expect(stopFacts(probe({ recorderAt: null, stopAt: 100 + SHORT_STOP_MAX_MS - 1 })).stopPressedWhileRecording).toBe(true);
-        expect(stopFacts(probe({ recorderAt: 9_000, stopAt: 8_000 })).stopPressedWhileRecording).toBe(false);
+        // Without its marks nothing shows that only the start was slow, so the whole interval must be inside.
+        const unmarked = { notRecordingAt: null, recordingAt: null };
+        expect(stopFacts(probe({ ...unmarked, stopAt: 100 + SHORT_STOP_MAX_MS }))).toMatchObject({ stopPressedWhileRecording: false, stopRange: 'unproven', stopTooLate: false });
+        expect(stopFacts(probe({ ...unmarked, stopAt: 100 + SHORT_STOP_MAX_MS - 1 })).stopPressedWhileRecording).toBe(true);
         expect(stopFacts(probe({ stopWhileRecording: false })).stopPressedWhileRecording).toBe(false);
         expect(stopFacts(probe({ stopWhileRecording: null })).stopPressedWhileRecording).toBe(false);
         expect(stopFacts(probe({ stopAt: 50 })).stopPressedWhileRecording).toBe(false);
-        expect(stopFacts(probe({ stopAt: null }))).toEqual({ startPressed: true, stopPressedWhileRecording: false, startToStopMs: null, startToRecorderMs: null, recorderToStopMs: null, stopRange: null, stopTooLate: null });
-        expect(stopFacts(probe({ startAt: null }))).toEqual({ startPressed: false, stopPressedWhileRecording: false, startToStopMs: null, startToRecorderMs: null, recorderToStopMs: null, stopRange: null, stopTooLate: null });
-        expect(stopFacts(null)).toEqual({ startPressed: null, stopPressedWhileRecording: null, startToStopMs: null, startToRecorderMs: null, recorderToStopMs: null, stopRange: null, stopTooLate: null });
+        expect(stopFacts(probe({ stopAt: null }))).toEqual({ startPressed: true, stopPressedWhileRecording: false, startToStopMs: null, startToRecordingMs: null, recordedAtMostMs: null, stopRange: null, stopTooLate: null });
+        expect(stopFacts(probe({ startAt: null }))).toEqual({ startPressed: false, stopPressedWhileRecording: false, startToStopMs: null, startToRecordingMs: null, recordedAtMostMs: null, stopRange: null, stopTooLate: null });
+        expect(stopFacts(null)).toEqual({ startPressed: null, stopPressedWhileRecording: null, startToStopMs: null, startToRecordingMs: null, recordedAtMostMs: null, stopRange: null, stopTooLate: null });
     });
     it('PO 2026-12-26, a range and not one exact cutoff: a slow start still counts while the recording itself is short, and is named', () => {
         // Nightly 52052101790: about 4.5 s from the Start click, of which about 2.1 s was recording. The app calls that too short, and so does this.
-        const slow = stopFacts(probe({ recorderAt: 2_400, stopAt: 4_569 }));
-        expect(slow).toEqual({ startPressed: true, stopPressedWhileRecording: true, startToStopMs: 4_469, startToRecorderMs: 2_300, recorderToStopMs: 2_169, stopRange: 'slow-start', stopTooLate: false });
+        const slow = stopFacts(probe({ notRecordingAt: 2_384, recordingAt: 2_400, timerSeconds: 2, stopAt: 4_569 }));
+        expect(slow).toEqual({ startPressed: true, stopPressedWhileRecording: true, startToStopMs: 4_469, startToRecordingMs: 2_300, recordedAtMostMs: 2_185, stopRange: 'slow-start', stopTooLate: false });
         const row = judge(good({ ...slow }));
-        expect([row.verdict, row.evidence?.stopRange, row.evidence?.startToRecorderMs, row.evidence?.recorderToStopMs]).toEqual(['PASS', 'slow-start', 2_300, 2_169]);
+        expect([row.verdict, row.evidence?.stopRange, row.evidence?.startToRecordingMs, row.evidence?.recordedAtMostMs]).toEqual(['PASS', 'slow-start', 2_300, 2_185]);
         // A slow start never excuses the product: a take that was saved still fails.
         expect(judge(good({ ...slow, acceptedCompletingSaves: 1 })).verdict).toBe('FAIL');
     });
     it('CASUALTY: a recording past the range is too late by its own code, and never passes', () => {
-        const late = stopFacts(probe({ recorderAt: 2_400, stopAt: 2_400 + SHORT_STOP_MAX_MS }));
+        const late = stopFacts(probe({ notRecordingAt: 2_384, recordingAt: 2_400, timerSeconds: 3, stopAt: 2_384 + SHORT_STOP_MAX_MS }));
         expect(late).toMatchObject({ stopPressedWhileRecording: false, stopRange: 'too-late', stopTooLate: true });
         const row = judge(good({ ...late }));
         expect([row.verdict, row.evidence?.codes]).toEqual(['HOLD', 'stop-too-late']);
         // Off the recorder is not "too late", however long it took.
         expect(judge(good({ ...stopFacts(probe({ stopWhileRecording: false, stopAt: 9_000 })) })).evidence?.codes).toBe('stop-not-exercised');
         expect(SHORT_STOP_MAX_MS).toBe(4_000);
+    });
+    it('CASUALTY (Sam 2026-12-26): the recording is timed from before it can have begun; a late, missing or disordered mark never makes a take short', () => {
+        const slow = { startAt: 100, notRecordingAt: 2_384, recordingAt: 2_400, timerSeconds: 2, stopAt: 5_000 };
+        expect(stopFacts(probe(slow)).stopRange).toBe('slow-start');
+        // The page was slow to show RECORDING: it may have begun any time after 900, so the take may be 4.1 s, whatever the later mark says.
+        expect(stopFacts(probe({ ...slow, notRecordingAt: 900, recordingAt: 4_900, timerSeconds: 0 }))).toMatchObject({ stopPressedWhileRecording: false, recordedAtMostMs: 4_100, stopRange: 'too-late' });
+        for (const [label, o] of Object.entries<Partial<ShortStopProbeState>>({
+            'never seen before recording': { notRecordingAt: null }, 'never seen recording': { recordingAt: null },
+            'not-recording mark before Start': { notRecordingAt: 50 }, 'marks swapped': { notRecordingAt: 2_400, recordingAt: 2_384 }, 'recording seen after Stop': { recordingAt: 5_001 },
+            'timer not shown': { timerSeconds: null }, 'timer older than the take': { timerSeconds: 3 },
+        })) {
+            const facts = stopFacts(probe({ ...slow, ...o }));
+            expect({ label, short: facts.stopPressedWhileRecording, range: facts.stopRange }).toEqual({ label, short: false, range: 'unproven' });
+            expect(judge(good({ ...facts })), label).toMatchObject({ verdict: 'HOLD', evidence: { codes: 'stop-not-exercised' } });
+        }
     });
     it('what the page said comes from the probe, and is unknown without one', () => {
         expect(shownFacts(probe({ saved: true, unsettledMessage: true }))).toEqual({ savedConfirmationShown: true, notSavedShown: true, unsettledDiscardShown: true });
@@ -152,9 +167,11 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
     /** `page.evaluate` runs the probe's own function in this document, as the browser would. */
     const page = { evaluate: async (fn: (a?: unknown) => unknown, arg?: unknown) => fn(arg) } as never;
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const runtime = (word: string | null) => { if (word === null) document.documentElement.removeAttribute('data-runtime-state'); else document.documentElement.setAttribute('data-runtime-state', word); };
     const render = (recording: boolean, stopDisabled = false) => {
+        runtime(recording ? 'RECORDING' : 'READY');
         document.body.innerHTML = `<div data-testid="live-session-header" data-session-saved="false"><span data-testid="status-message-text">Ready</span></div>
-            <button data-testid="mic-start">Start</button>${recording ? `<div data-testid="recorder-bar"><button data-testid="recorder-stop" ${stopDisabled ? 'disabled' : ''}>Stop</button></div>` : ''}`;
+            <button data-testid="mic-start">Start</button>${recording ? `<div data-testid="recorder-bar"><button data-testid="recorder-stop" ${stopDisabled ? 'disabled' : ''}>Stop</button><span data-testid="recorder-timer">00:01</span></div>` : ''}`;
     };
     const say = (text: string) => { document.querySelector('[data-testid="status-message-text"]')!.textContent = text; };
     const click = (id: string) => (document.querySelector(`[data-testid="${id}"]`) as HTMLButtonElement).dispatchEvent(new MouseEvent('click', { bubbles: true }));
@@ -162,34 +179,41 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
     it('times both clicks on the page clock, reads the recorder at the Stop click, and sees a "too short" shown after Stop', async () => {
         render(false);
         await armShortStopProbe(page);
-        const clock = vi.spyOn(performance, 'now').mockReturnValueOnce(1_000).mockReturnValueOnce(2_500);
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(1_000);
         click('mic-start');
+        clock.mockReturnValue(2_500);
         render(true);
         click('recorder-stop');
         clock.mockRestore();
         render(false);
         say('Session too short (1s). Minimum 5s required.');
         await tick();
-        expect(await readShortStopProbe(page)).toEqual({ startAt: 1_000, recorderAt: null, stopAt: 2_500, stopWhileRecording: true, saved: false, settledMessage: true, unsettledMessage: false });
+        expect(await readShortStopProbe(page)).toEqual({ startAt: 1_000, notRecordingAt: 1_000, recordingAt: null, timerSeconds: 1, stopAt: 2_500, stopWhileRecording: true, saved: false, settledMessage: true, unsettledMessage: false });
     });
-    it('times the first moment the Stop can be used, once, and never from a disabled Stop or before Start', async () => {
-        render(true);
-        await armShortStopProbe(page);
-        document.body.append('x');
-        await tick();
-        expect((await readShortStopProbe(page))?.recorderAt).toBeNull();
-        render(false);
-        click('mic-start');
-        render(true, true);
-        await tick();
-        expect((await readShortStopProbe(page))?.recorderAt).toBeNull();
-        render(true);
-        await tick();
-        const at = (await readShortStopProbe(page))?.recorderAt;
-        expect(at).toEqual(expect.any(Number));
-        document.body.append('y');
-        await tick();
-        expect((await readShortStopProbe(page))?.recorderAt).toBe(at);
+    it('marks the last moment before RECORDING on every frame, then the first moment of it, once, from the app\'s own state', async () => {
+        const frames: Array<() => void> = [];
+        const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((fn) => { frames.push(fn as () => void); return 1; });
+        const clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+        const frame = (at: number) => { clock.mockReturnValue(at); const due = frames.splice(0); due.forEach((fn) => fn()); return due.length; };
+        const marks = async () => { const s = await readShortStopProbe(page); return [s?.notRecordingAt, s?.recordingAt]; };
+        try {
+            render(false);
+            await armShortStopProbe(page);
+            await tick();
+            expect(await marks(), 'nothing before Start').toEqual([null, null]);
+            clock.mockReturnValue(100);
+            click('mic-start');
+            expect(await marks()).toEqual([100, null]);
+            runtime('INITIATING');
+            expect([frame(116), await marks()]).toEqual([1, [116, null]]);
+            // The recorder shown late or early changes nothing: only the app's own state counts.
+            runtime('RECORDING');
+            expect([frame(132), await marks()]).toEqual([1, [116, 132]]);
+            render(true);
+            clock.mockReturnValue(900);
+            await tick();
+            expect([frame(916), await marks()], 'marked once, and no frame is asked for again').toEqual([0, [116, 132]]);
+        } finally { raf.mockRestore(); clock.mockRestore(); runtime(null); }
     });
     it('the wait before Stop needs the visible recorder, a usable Stop, no Start control and no other recording state', async () => {
         const asked: Array<{ polling?: unknown; timeout?: unknown }> = [];
@@ -201,11 +225,10 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
         try {
             render(true); noStart();
             expect(await check()).toBe(true);
-            document.documentElement.setAttribute('data-recording-state', 'recording');
-            expect(await check()).toBe(true);
-            document.documentElement.setAttribute('data-recording-state', 'stopping');
-            expect(await check()).toBe(false);
-            document.documentElement.removeAttribute('data-recording-state');
+            for (const word of ['STOPPING', 'INITIATING', 'recording', null]) {
+                runtime(word);
+                expect(await check(), String(word)).toBe(false);
+            }
             render(true);
             expect(await check(), 'Start still shown').toBe(false);
             render(true, true); noStart();
@@ -217,7 +240,7 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
             expect(await check(), 'recorder not visible').toBe(false);
         } finally {
             shown.mockRestore();
-            document.documentElement.removeAttribute('data-recording-state');
+            runtime(null);
         }
         expect(asked.every((o) => o.polling === 'raf' && o.timeout === 15_000)).toBe(true);
     });
@@ -254,15 +277,15 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
         await tick();
         expect(await readShortStopProbe(page)).toMatchObject({ startAt: null, stopAt: null, saved: false, settledMessage: false });
         render(true);
-        document.documentElement.setAttribute('data-recording-state', 'stopping');
+        runtime('STOPPING');
         click('recorder-stop');
-        document.documentElement.removeAttribute('data-recording-state');
+        runtime(null);
         expect(await readShortStopProbe(page)).toMatchObject({ stopWhileRecording: false });
     });
     it('an unarmed or malformed probe reads as unknown', async () => {
         delete (window as unknown as { __rwtShortStop?: unknown }).__rwtShortStop;
         expect(await readShortStopProbe(page)).toBeNull();
-        (window as unknown as { __rwtShortStop?: unknown }).__rwtShortStop = { startAt: 'x', stopAt: null, stopWhileRecording: null, saved: false, settledMessage: false, unsettledMessage: false };
+        (window as unknown as { __rwtShortStop?: unknown }).__rwtShortStop = { startAt: null, notRecordingAt: 'x', recordingAt: null, timerSeconds: null, stopAt: null, stopWhileRecording: null, saved: false, settledMessage: false, unsettledMessage: false };
         expect(await readShortStopProbe(page)).toBeNull();
         const failing = { evaluate: async () => { throw new Error('page closed'); } } as never;
         expect(await readShortStopProbe(failing)).toBeNull();

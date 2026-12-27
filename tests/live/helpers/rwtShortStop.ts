@@ -27,7 +27,9 @@ export const J1C_ROW = 'short-stop-no-save';
  * leaves a full second inside the 5 s minimum for the Stop handler to run.
  *
  * PO 2026-12-26: a range, not one exact cutoff. Under it from the Start click is a clear short Stop. Over it, only because the app
- * was slow to start, still counts while the RECORDING itself is under it, and is recorded as `slow-start`. A longer recording is not short.
+ * was slow to start, still counts while the RECORDING itself is proven under it, and is recorded as `slow-start`. The product sets its
+ * clock when it enters RECORDING or later, so the time since the page was last seen NOT recording can only overstate the take
+ * (Sam 2026-12-26: the Stop button appearing is too late a mark). A missing or out-of-order mark proves nothing and is never short.
  */
 export const SHORT_STOP_MAX_MS = 4_000;
 /** How long the page has after Stop to stop recording, answer its save requests and tell the user. */
@@ -58,11 +60,11 @@ export interface ShortStopObservation {
     pendingSaves: number | null;
     stopPressedWhileRecording: boolean | null;
     startToStopMs: number | null;
-    /** The two parts of `startToStopMs`, on the same page clock: Start click to a usable Stop, and from there to the Stop click. */
-    startToRecorderMs?: number | null;
-    recorderToStopMs?: number | null;
-    /** Where the Stop fell in the range: a clear short Stop, one after a slow start, or too long a recording to be short. */
-    stopRange?: 'clear' | 'slow-start' | 'too-late' | null;
+    /** On the same page clock: Start click to the first sight of RECORDING, and the longest the take can have recorded before Stop. */
+    startToRecordingMs?: number | null;
+    recordedAtMostMs?: number | null;
+    /** Where the Stop fell in the range: a clear short Stop, one after a slow start, too long a recording, or one whose length is not proven. */
+    stopRange?: 'clear' | 'slow-start' | 'too-late' | 'unproven' | null;
     /** Stop was pressed on the recording recorder, but past the whole range: not a short Stop, and it says why. */
     stopTooLate?: boolean | null;
     savedConfirmationShown: boolean | null;
@@ -102,8 +104,11 @@ export const UNSETTLED_DISCARD_TEXT = /Session too short \(\d+s\)\. It wasn't sa
 /** What the in-page probe recorded. Times are the page's own clock (performance.now), so both clicks share one clock. */
 export interface ShortStopProbeState {
     startAt: number | null;
-    /** The first moment after Start that the recorder was up with a usable Stop. */
-    recorderAt?: number | null;
+    /** After Start: the last moment the page was seen not yet RECORDING, and the first moment it was seen RECORDING (`data-runtime-state`). */
+    notRecordingAt: number | null;
+    recordingAt: number | null;
+    /** The recorder's own timer at the Stop click, in whole seconds; null when it was not shown as m:ss. */
+    timerSeconds: number | null;
     stopAt: number | null;
     stopWhileRecording: boolean | null;
     saved: boolean;
@@ -117,19 +122,22 @@ export interface ShortStopProbeState {
  * message that is shown and then replaced is still seen.
  */
 export async function armShortStopProbe(page: Page): Promise<void> {
-    await page.evaluate(({ start, stop, bar, settled, unsettled }) => {
+    await page.evaluate(({ start, stop, bar, timer, settled, unsettled }) => {
         const settledRe = new RegExp(settled);
         const unsettledRe = new RegExp(unsettled);
-        const state = { startAt: null as number | null, recorderAt: null as number | null, stopAt: null as number | null, stopWhileRecording: null as boolean | null,
+        const state = { startAt: null as number | null, notRecordingAt: null as number | null, recordingAt: null as number | null,
+            timerSeconds: null as number | null, stopAt: null as number | null, stopWhileRecording: null as boolean | null,
             saved: false, settledMessage: false, unsettledMessage: false };
         (window as unknown as { __rwtShortStop?: typeof state }).__rwtShortStop = state;
-        const recording = () => {
-            const button = document.querySelector<HTMLButtonElement>(stop);
-            const runtime = document.documentElement.getAttribute('data-recording-state');
-            return button !== null && !button.disabled && document.querySelector(bar) !== null && (runtime === null || runtime === 'recording');
+        const inRecording = () => document.documentElement.getAttribute('data-runtime-state') === 'RECORDING';
+        const mark = () => {
+            if (state.startAt === null || state.recordingAt !== null || state.stopAt !== null) return;
+            if (inRecording()) state.recordingAt = performance.now(); else state.notRecordingAt = performance.now();
         };
+        // Every frame until RECORDING is seen, so the last "not yet recording" is at most about a frame old.
+        const everyFrame = () => { mark(); if (state.recordingAt === null && state.stopAt === null) requestAnimationFrame(everyFrame); };
         const scan = () => {
-            if (state.startAt !== null && state.recorderAt === null && state.stopAt === null && recording()) state.recorderAt = performance.now();
+            mark();
             if (state.stopAt === null) return;
             const header = document.querySelector('[data-testid="live-session-header"]');
             if (header?.getAttribute('data-session-saved') === 'true') state.saved = true;
@@ -140,18 +148,22 @@ export async function armShortStopProbe(page: Page): Promise<void> {
         document.addEventListener('click', (e) => {
             const t = e.target as Element | null;
             if (!t || typeof t.closest !== 'function') return;
-            if (state.startAt === null && t.closest(start)) state.startAt = performance.now();
+            if (state.startAt === null && t.closest(start)) {
+                state.startAt = performance.now();
+                mark();
+                requestAnimationFrame(everyFrame);
+            }
             const stopControl = t.closest(stop);
             if (stopControl && state.stopAt === null) {
                 state.stopAt = performance.now();
-                const runtime = document.documentElement.getAttribute('data-recording-state');
-                state.stopWhileRecording = !(stopControl as HTMLButtonElement).disabled && document.querySelector(bar) !== null
-                    && (runtime === null || runtime === 'recording');
+                state.stopWhileRecording = !(stopControl as HTMLButtonElement).disabled && document.querySelector(bar) !== null && inRecording();
+                const shown = /^(\d+):([0-5]\d)$/.exec(document.querySelector(timer)?.textContent?.trim() ?? '');
+                state.timerSeconds = shown ? Number(shown[1]) * 60 + Number(shown[2]) : null;
                 scan();
             }
         }, true);
         new MutationObserver(scan).observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true });
-    }, { start: START_CONTROL, stop: RECORDER_STOP_SELECTOR, bar: RECORDER_BAR_SELECTOR, settled: SETTLED_DISCARD_TEXT.source, unsettled: UNSETTLED_DISCARD_TEXT.source });
+    }, { start: START_CONTROL, stop: RECORDER_STOP_SELECTOR, bar: RECORDER_BAR_SELECTOR, timer: '[data-testid="recorder-timer"]', settled: SETTLED_DISCARD_TEXT.source, unsettled: UNSETTLED_DISCARD_TEXT.source });
 }
 
 export async function readShortStopProbe(page: Page): Promise<ShortStopProbeState | null> {
@@ -162,7 +174,7 @@ export async function readShortStopProbe(page: Page): Promise<ShortStopProbeStat
 function isProbeState(s: unknown): s is ShortStopProbeState {
     const o = s as Record<string, unknown> | null;
     const time = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v));
-    return !!o && typeof o === 'object' && time(o.startAt) && time(o.recorderAt ?? null) && time(o.stopAt) && (o.stopWhileRecording === null || typeof o.stopWhileRecording === 'boolean')
+    return !!o && typeof o === 'object' && time(o.startAt) && time(o.notRecordingAt) && time(o.recordingAt) && time(o.stopAt) && time(o.timerSeconds) && (o.stopWhileRecording === null || typeof o.stopWhileRecording === 'boolean')
         && typeof o.saved === 'boolean' && typeof o.settledMessage === 'boolean' && typeof o.unsettledMessage === 'boolean';
 }
 
@@ -171,34 +183,35 @@ function isProbeState(s: unknown): s is ShortStopProbeState {
  * recording, and the interval inside the range at SHORT_STOP_MAX_MS. An unreadable probe is unknown (null), never true.
  */
 export function stopFacts(probe: ShortStopProbeState | null): Pick<ShortStopObservation, 'startPressed' | 'stopPressedWhileRecording' | 'startToStopMs'
-    | 'startToRecorderMs' | 'recorderToStopMs' | 'stopRange' | 'stopTooLate'> {
-    const untimed = { startToStopMs: null, startToRecorderMs: null, recorderToStopMs: null, stopRange: null, stopTooLate: null };
+    | 'startToRecordingMs' | 'recordedAtMostMs' | 'stopRange' | 'stopTooLate'> {
+    const untimed = { startToStopMs: null, startToRecordingMs: null, recordedAtMostMs: null, stopRange: null, stopTooLate: null };
     if (!probe) return { startPressed: null, stopPressedWhileRecording: null, ...untimed };
     const startPressed = probe.startAt !== null;
     if (probe.startAt === null || probe.stopAt === null) return { startPressed, stopPressedWhileRecording: false, ...untimed };
     const startToStopMs = Math.round(probe.stopAt - probe.startAt);
-    const recorderAt = probe.recorderAt ?? null;
-    const recorderToStopMs = recorderAt === null ? null : Math.round(probe.stopAt - recorderAt);
+    const { startAt, notRecordingAt, recordingAt, stopAt, timerSeconds } = probe;
+    // Both marks, in the order they must have happened; anything else proves nothing about how long the take recorded.
+    const ordered = notRecordingAt !== null && recordingAt !== null && startAt <= notRecordingAt && notRecordingAt <= recordingAt && recordingAt <= stopAt;
+    const recordedAtMostMs = ordered ? Math.ceil(stopAt - notRecordingAt) : null;
     const onRecorder = probe.stopWhileRecording === true && startToStopMs >= 0;
-    const stopRange = !onRecorder ? null : startToStopMs < SHORT_STOP_MAX_MS ? 'clear' as const
-        : recorderToStopMs !== null && recorderToStopMs >= 0 && recorderToStopMs < SHORT_STOP_MAX_MS ? 'slow-start' as const : 'too-late' as const;
+    const shortTake = recordedAtMostMs !== null && recordedAtMostMs < SHORT_STOP_MAX_MS && timerSeconds !== null && timerSeconds * 1_000 <= recordedAtMostMs;
+    const stopRange = !onRecorder ? null : startToStopMs < SHORT_STOP_MAX_MS ? 'clear' as const : shortTake ? 'slow-start' as const
+        : recordedAtMostMs !== null && recordedAtMostMs >= SHORT_STOP_MAX_MS ? 'too-late' as const : 'unproven' as const;
     return { startPressed, startToStopMs, stopPressedWhileRecording: stopRange === 'clear' || stopRange === 'slow-start',
-        startToRecorderMs: recorderAt === null ? null : Math.round(recorderAt - probe.startAt),
-        recorderToStopMs, stopRange, stopTooLate: stopRange === 'too-late' };
+        startToRecordingMs: ordered ? Math.round(recordingAt - startAt) : null, recordedAtMostMs, stopRange, stopTooLate: stopRange === 'too-late' };
 }
 
 /**
- * Wait until the take is recording and its Stop can be pressed: the same four facts as `expectBenchmarkRecordingStarted`, checked
- * inside the page on every frame. Nightly 52052101790: that helper's polling and page snapshot, which no person makes, ran between
- * recording and Stop, and the Stop came 4.5 s after Start. Never recording in time throws.
+ * Wait until the take is recording and its Stop can be pressed: the recorder shown, Stop usable, Start gone and the app's own
+ * state RECORDING, checked inside the page on every frame. Nightly 52052101790: the shared
+ * start check's polling and page snapshot, which no person makes, ran between recording and Stop, and the Stop came 4.5 s after Start. Never recording in time throws.
  */
 export async function awaitStopUsable(page: Page, timeoutMs = 15_000): Promise<void> {
     await page.waitForFunction(({ stop, bar, start }) => {
         const button = document.querySelector<HTMLButtonElement>(stop);
         const recorder = document.querySelector(bar);
-        const runtime = document.documentElement.getAttribute('data-recording-state');
         return button !== null && !button.disabled && recorder !== null && recorder.getClientRects().length > 0
-            && document.querySelector(start) === null && (runtime === null || runtime === 'recording');
+            && document.querySelector(start) === null && document.documentElement.getAttribute('data-runtime-state') === 'RECORDING';
     }, { stop: RECORDER_STOP_SELECTOR, bar: RECORDER_BAR_SELECTOR, start: `[data-testid="${MIC_CONTROL_BY_STATUS.ready}"]` }, { polling: 'raf', timeout: timeoutMs });
 }
 
@@ -406,7 +419,7 @@ export function shortStopRow(receipt: RowSink, o: ShortStopObservation, judge: O
     const codes = Array.isArray(v?.codes) && v.codes.every((c) => typeof c === 'string' && /^[a-z][a-z-]{0,47}$/.test(c)) ? v.codes.join(',') : '';
     receipt.row(J1C_ROW, outcome, detail, {
         leg: J1C_LEG, codes, settled: o.settled, startPressed: o.startPressed, stopPressedWhileRecording: o.stopPressedWhileRecording,
-        startToStopMs: o.startToStopMs, startToRecorderMs: o.startToRecorderMs ?? null, recorderToStopMs: o.recorderToStopMs ?? null, stopRange: o.stopRange ?? null, rowsBefore: o.rowsBefore?.length ?? null, rowsAfter: o.rowsAfter?.length ?? null,
+        startToStopMs: o.startToStopMs, startToRecordingMs: o.startToRecordingMs ?? null, recordedAtMostMs: o.recordedAtMostMs ?? null, stopRange: o.stopRange ?? null, rowsBefore: o.rowsBefore?.length ?? null, rowsAfter: o.rowsAfter?.length ?? null,
         acceptedCompletingSaves: o.acceptedCompletingSaves, acceptedFailedMarks: o.acceptedFailedMarks, acceptedUnreadableSaves: o.acceptedUnreadableSaves,
         pendingSaves: o.pendingSaves, savedConfirmationShown: o.savedConfirmationShown, notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown, coachingRequests: o.coachingRequests, liveTracksAfterStop: o.liveTracksAfterStop,

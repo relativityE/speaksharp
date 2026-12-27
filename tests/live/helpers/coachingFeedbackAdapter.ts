@@ -46,9 +46,10 @@ export function contractOutcome(exchange: CoachingExchange): AiRequestOutcome | 
     if (d.reason === 'provider_transport') return 'transport_error';
     if (INVALID_RESPONSE.has(d.reason)) return 'invalid_response';
     if (d.reason === 'quota_exceeded') return 'rate_limited';
-    // A consent refusal has one exact answer each; any other status with that reason is a contradiction.
-    if (d.reason === 'consent_unavailable' && d.status !== 503) return 'unmappable';
-    if (d.reason === 'consent_required' && d.status !== 403) return 'unmappable';
+    // A consent refusal has one exact answer each, on the wire and in its own record, and times any provider call it followed.
+    const consentStatus = d.reason === 'consent_unavailable' ? 503 : d.reason === 'consent_required' ? 403 : null;
+    if (consentStatus !== null && (exchange.status !== consentStatus || d.status !== consentStatus
+        || (Number(d.provider_attempts) > 0 && nonNegInt(d.provider_duration_ms) === null))) return 'unmappable';
     if (SERVER_ERROR.has(d.reason)) return 'server_error';
     return 'unmappable';
 }
