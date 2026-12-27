@@ -30,7 +30,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { SavedSessionReturn } from '@/components/session/SavedSessionReturn';
 import { restorableSession, restoreRefused } from '@/components/session/restorableSession';
 import { ObjectiveSetupDialog } from '@/components/practice/ObjectiveSetupDialog';
-import { chooseFocusPoints, chooseOpenMic } from '@/services/practiceProductSelection';
+import { chooseFocusPoints, chooseOpenMic, isTakeInFlight } from '@/services/practiceProductSelection';
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -554,9 +554,25 @@ export const SessionPage: React.FC = () => {
             return next;
         }, { replace: true, state }); // the save must not add a history entry (§4.1)
     }, [setSearchParams, locationState]);
+    // The history entry the review on screen was named on.
+    const reviewEntry = useRef<{ sessionId: string; key: string } | null>(null);
     // §4.1: the confirmed save puts the saved session's id in the URL.
     useEffect(() => {
+        if (showAnalyticsPrompt && completedSessionId && reviewParam === completedSessionId) {
+            reviewEntry.current = { sessionId: completedSessionId, key: location.key };
+        }
         if (showAnalyticsPrompt && completedSessionId && reviewParam !== completedSessionId) {
+            // PO human test 2026-12-27: choosing Open Mic in the product menu over a finished Focus Points take opened plain
+            // `/session`, and naming the review again put it straight back, so the menu looked dead. A new entry without the
+            // review, once it was named, is the person leaving it: the page returns to its start, as for a new set. Back
+            // still reopens the saved session. Never over a take that is still settling; its product choice waits too.
+            if (reviewParam === null && reviewEntry.current?.sessionId === completedSessionId
+                && reviewEntry.current.key !== location.key && !isTakeInFlight()) {
+                reviewEntry.current = null;
+                useSessionStore.getState().resetForNewObjectiveSet();
+                setShowAnalyticsPrompt(false);
+                return;
+            }
             if (localTranscriptReview?.sessionId === completedSessionId && localTranscriptReview.locationKey === location.key) {
                 if (ownReviewReplace.current?.fromKey === location.key) return;
                 // Do not reshape non-record state. No secure marker or mergeable state means no handoff.
@@ -571,7 +587,7 @@ export const SessionPage: React.FC = () => {
             }
             setReviewParam(completedSessionId);
         }
-    }, [showAnalyticsPrompt, completedSessionId, reviewParam, setReviewParam, localTranscriptReview, location, locationState, navigationState]);
+    }, [showAnalyticsPrompt, setShowAnalyticsPrompt, completedSessionId, reviewParam, setReviewParam, localTranscriptReview, location, locationState, navigationState]);
     // The in-memory after state wins: only a page that never showed it (Back, reload) restores from the URL. Leaving the
     // live after state in place ("Practice again?", a new set) is a fresh take, so it drops the parameter.
     const sawAfterStateRef = useRef(false);
@@ -581,6 +597,7 @@ export const SessionPage: React.FC = () => {
         if (wasAfterStateRef.current && !showAnalyticsPrompt) {
             clearLocalTranscriptReview();
             if (reviewParam !== null) setReviewParam(null);
+            else sawAfterStateRef.current = false; // left by navigation: Back may restore it from its URL
         }
         wasAfterStateRef.current = showAnalyticsPrompt;
     }, [showAnalyticsPrompt, reviewParam, setReviewParam, clearLocalTranscriptReview]);
