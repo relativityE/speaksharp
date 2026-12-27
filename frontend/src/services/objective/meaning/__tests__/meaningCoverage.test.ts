@@ -862,3 +862,24 @@ describe('a sentence still being said needs a surer answer (Sam, 2026-12-27)', (
         expect(await judge('A finished clause', false)).toBe('covered');
     });
 });
+
+describe('taken back in a later sentence (Sam, 2026-12-27)', () => {
+    const POINT = 'Pilot the board with one team for two weeks.';
+    const said = 'We will pilot the board with one team for two weeks.';
+    const rules: Rule[] = [{ premise: /not pilot|in August/i, entail: 0.01, contradict: 0.99 }, { premise: /pilot the board/i, entail: 0.98 }];
+    it.each(['Actually, we decided not to do it.', 'Scratch that.', 'We dropped that.', 'Actually, we will not pilot the board.', 'Never mind, we start in August.'])('NC: no credit after "%s"', async (back) => {
+        expect((await one(POINT, [seg(2, `${said} ${back}`)], rules)).status).not.toBe('covered');
+        expect((await one(POINT, [seg(2, said), seg(8, back)], rules)).status).not.toBe('covered');
+    });
+    it.each(['With the board, we will not pilot anything else.', 'Actually, everyone likes the plan.', 'No one team will do it alone.'])('CONTROL: "%s" takes nothing back', async (next) => {
+        expect((await one(POINT, [seg(2, `${said} ${next}`)], rules)).status).toBe('covered');
+    });
+    it('said again after the correction, it counts from there', async () => {
+        expect(await one(POINT, [seg(2, said), seg(6, 'Scratch that.'), seg(9, `In the end, ${said}`)], rules)).toMatchObject({ status: 'covered', evidence: { timestampSec: 9 } });
+    });
+    it('only a live check reports it, so the saved result keeps its shape', async () => {
+        const judge = async (live: boolean) => (await computeMeaningCoverage([POINT], [seg(2, `${said} Scratch that.`)], fakeNli(rules), { live }))[0];
+        expect(await judge(true)).toMatchObject({ takenBack: true });
+        expect(await judge(false)).not.toHaveProperty('takenBack');
+    });
+});

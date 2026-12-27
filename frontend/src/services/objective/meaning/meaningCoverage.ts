@@ -19,7 +19,10 @@
  *   - A window that gives the claim's duration or date a DIFFERENT value is never evidence for it, at any model score.
  *     One that names only times of another kind ("in June" for "for two weeks") can show the action, never the whole claim.
  *   - A claim TAKEN BACK in the same sentence ("... for two weeks, but we rejected that") is not support: when "but" or "however"
- *     follows the supporting clause, the whole sentence must not contradict the claim (2026-12-27).
+ *     follows the supporting clause, the whole sentence must not contradict the claim (2026-12-27). The same goes for a correction in
+ *     a later sentence: a refusal of what was just said ("Scratch that", "We decided not to do it"), or a sentence that opens as a
+ *     correction ("Actually, ...") and contradicts the claim. A plain later negative is NOT one: "With the board, updates won't get
+ *     lost" is how a speaker answers "Updates get lost". Said again properly afterwards, the claim counts from there.
  *   - While recording, the last clause heard is usually cut off mid-sentence, so it needs LIVE_TAIL_THRESHOLD to turn a point green;
  *     the next words, or the saved check, judge it as usual (2026-12-27).
  *   - Point COVERED when every claim is supported — it landed at the moment the LAST claim is first supported;
@@ -74,6 +77,12 @@ interface Window {
     parts?: string[];
     /** The whole sentence, when "but" or "however" follows this clause: it may take the clause back. */
     contrast?: string;
+    /** The next clause plainly refuses this one ("Scratch that."). */
+    refused?: boolean;
+    /** Later clauses that open as a correction, without the opening words. */
+    corrections?: string[];
+    /** What this clause itself says, when it opens as a correction. */
+    said?: string;
     /** The last clause heard so far in a recording that is still going. */
     tail?: boolean;
 }
@@ -87,6 +96,8 @@ interface ClaimState {
     window?: Window;
     /** Entailed only by windows the subject/attribution guards reject (another party, a reported view). */
     guardRejected?: boolean;
+    /** Something that supported the claim was taken back later. */
+    takenBack?: boolean;
 }
 
 // Sentence boundaries split too (Codex P2 on #1995): the Private post-Stop path hands over ONE whole-take segment, so
@@ -96,6 +107,24 @@ const CLAUSE_SPLIT = /(?<=[.!?])\s+(?=\S)|\s*;\s*|,?\s+but\s+|,?\s+while\s+|,?\s
 const TAKES_BACK = /\b(but|however)\b/i;
 /** Plain refusals of what was just said, which the model often reads as no contradiction at all. */
 const RETRACTION = /^(we|i|they)('ve| have)? (rejected|dropped|cancell?ed|abandoned|scrapped) (it|that|this)\b|\bdecided (not to do|against) (it|that|this)\b|^(we|i) (will not|won't)[.]?$|^(it|that|this) (will not|won't|is not going to|isn't going to) happen\b/i;
+/** Words that cancel the clause before them, whatever follows. */
+const CANCEL = /\b(scratch|strike|forget) that\b|\bnever ?mind\b|\bi take that back\b/i;
+const CORRECTION = /^((no|sorry|wait|ok|okay|well)[,.]\s*|(actually|sorry|correction|on second thought|scratch that|strike that|forget that|never ?mind|i take that back)\b[\s,.:;-]*)+/i;
+/** Whether the latest words may take back something said before, so a live check should look at confirmed points again. */
+export const mayTakeBack = (text: string): boolean => text.slice(-200).split(CLAUSE_SPLIT)
+    .some((t) => CORRECTION.test(t.trim()) || CANCEL.test(t) || RETRACTION.test(t.trim())) || TAKES_BACK.test(text.slice(-200));
+
+/** Tie each correction to the clauses it can take back: a refusal to the one before it, an "Actually, ..." to all before it. */
+function markCorrections(wins: Window[]): Window[] {
+    wins.forEach((win, i) => {
+        const opening = CORRECTION.exec(win.text)?.[0] ?? '';
+        const said = win.text.slice(opening.length).trim();
+        if (i > 0 && (CANCEL.test(opening) || RETRACTION.test(said))) wins[i - 1].refused = true;
+        if (opening && said) win.said = said;
+        if (opening && said) for (const earlier of wins.slice(0, i)) (earlier.corrections ??= []).push(said);
+    });
+    return wins;
+}
 
 /** Split every segment into clauses; each clause keeps its segment's start time and index. */
 function toClauses(segments: TranscriptSegment[]): Window[] {
@@ -144,6 +173,7 @@ interface ClaimSearch {
     singles: { win: Window; e: number }[];
     maxE: number;
     guardRejected: boolean;
+    takenBack: boolean;
 }
 
 /**
@@ -159,8 +189,18 @@ async function searchWindows(claim: string, hypothesis: string, wins: Window[], 
     const singles: { win: Window; e: number }[] = [];
     const bar = (win: Window) => (win.tail ? LIVE_TAIL_THRESHOLD : ENTAIL_THRESHOLD);
     // Asked only about a clause that would otherwise count, so an ordinary take costs no extra question.
-    const takenBack = async (win: Window) => win.contrast !== undefined && (RETRACTION.test(win.contrast.slice(win.text.length).replace(/^\W*(but|however)\W*/i, ''))
+    let dropped = false;
+    const contrasted = async (win: Window) => win.contrast !== undefined && (RETRACTION.test(win.contrast.slice(win.text.length).replace(/^\W*(but|however)\W*/i, ''))
         || (await nli(win.contrast, hypothesis)).contradict >= TAKEN_BACK_THRESHOLD);
+    const corrected = async (win: Window) => {
+        for (const said of [...(win.corrections ?? []), ...(win.said ? [win.said] : [])]) if ((await nli(said, hypothesis)).contradict >= TAKEN_BACK_THRESHOLD) return true;
+        return false;
+    };
+    const takenBack = async (win: Window) => {
+        const back = win.refused === true || await contrasted(win) || await corrected(win);
+        dropped ||= back;
+        return back;
+    };
     for (const win of wins) {
         const e = (await nli(win.text, hypothesis)).entail;
         singles.push({ win, e: e >= bar(win) && await takenBack(win) ? 0 : e });
@@ -173,7 +213,7 @@ async function searchWindows(claim: string, hypothesis: string, wins: Window[], 
     // Earliest evidence (deferred Codex P2 on #1995): a pair completing the claim before a later single repeats it is the
     // first coverage. Pairs after the earliest FULLY attributed single cannot beat it, so the search stops there.
     for (let i = 1; i < wins.length && wins[i].startSec < (fullSingle?.win.startSec ?? Infinity); i++) {
-        if (singles[i - 1].e >= bar(wins[i - 1]) || singles[i].e >= bar(wins[i]) || wins[i - 1].contrast !== undefined && await takenBack(wins[i - 1])) continue;
+        if (singles[i - 1].e >= bar(wins[i - 1]) || singles[i].e >= bar(wins[i]) || wins[i - 1].refused || await contrasted(wins[i - 1])) continue;
         const [first, second] = [wins[i - 1].text, wins[i].text];
         const text = first + ' ' + second;
         const e = (await nli(text, hypothesis)).entail;
@@ -185,7 +225,7 @@ async function searchWindows(claim: string, hypothesis: string, wins: Window[], 
             guardRejected = true;
             continue;
         }
-        if (e >= bar(wins[i])) {
+        if (e >= bar(wins[i]) && !await takenBack(wins[i])) {
             const sources = Array.from(new Set([...wins[i - 1].sources, ...wins[i].sources]));
             // Stamped at the start of the clause that completes the claim (prototype v2).
             const win = { text, startSec: wins[i].startSec, sources, parts: ownObject ? [first] : [first, second] };
@@ -197,7 +237,7 @@ async function searchWindows(claim: string, hypothesis: string, wins: Window[], 
     // be capped by an earlier "They do that…"); within the same level the earliest window wins.
     const candidates = [...allowedSingles, ...pairHits].sort((a, b) => a.win.startSec - b.win.startSec);
     const hit = candidates.find((x) => full(x.win)) ?? candidates[0];
-    return { hit, singles, maxE: Math.max(0, ...singles.map((x) => x.e), pairHits[0]?.e ?? 0), guardRejected };
+    return { hit, singles, maxE: Math.max(0, ...singles.map((x) => x.e), pairHits[0]?.e ?? 0), guardRejected, takenBack: dropped };
 }
 
 /** The same search over several runs of neighbouring clauses, read as one: the best fully attributed window, else the earliest. */
@@ -207,10 +247,10 @@ async function searchRuns(claim: string, runs: Window[][], nli: NliFn, verdict: 
     const hits = found.flatMap((x) => x.hit ?? []);
     const full = (win: Window) => [win.text, ...(win.parts ?? [])].every((text) => verdict(text) === null);
     return { hit: hits.find((x) => full(x.win)) ?? hits[0], singles: found.flatMap((x) => x.singles),
-        maxE: Math.max(0, ...found.map((x) => x.maxE)), guardRejected: found.some((x) => x.guardRejected) };
+        maxE: Math.max(0, ...found.map((x) => x.maxE)), guardRejected: found.some((x) => x.guardRejected), takenBack: found.some((x) => x.takenBack) };
 }
 
-async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claimsOf>[number], wins: Window[], nli: NliFn,
+async function judgeClaim({ text: claim, verbAdded }: ReturnType<typeof claimsOf>[number], wins: Window[], nli: NliFn,
     verdict: (text: string) => 'missing' | 'partial' | null): Promise<ClaimState> {
     const allowed = (text: string) => verdict(text) !== 'missing';
     // A window (or a fragment right after it) that gives the claim another duration or date is a wrong detail, so it is left out
@@ -224,10 +264,10 @@ async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claim
     const NOTHING = { entail: 0, contradict: 0 };
     const wholeClaim: NliFn = async (premise, hypothesis) =>
         (namesOnlyOtherTimes(claim, premise) || saysOnlySomeTimes(claim, premise) ? NOTHING : nli(premise, hypothesis));
-    const { hit, singles, maxE, guardRejected } = await searchRuns(claim, runs, wholeClaim, verdict);
+    const { hit, singles, maxE, guardRejected, takenBack } = await searchRuns(claim, runs, wholeClaim, verdict);
     if (numberOrMonthVeto(claim, wins)) return { claim, state: 'contradicted', atSec: null, entail: maxE };
     if (hit) return { claim, state: 'supported', atSec: hit.win.startSec, entail: hit.e, window: hit.win };
-    if (guardRejected) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true };
+    if (guardRejected) return { claim, state: 'absent', atSec: null, entail: maxE, guardRejected: true, takenBack };
     // Weak evidence passes the same attribution guards (Codex P2 on #1995): someone else's tentative view is never
     // partial coverage of the speaker's point, because any evidence is persisted as detected.
     // A claim that was given the shared verb must also share a word specific to it (2026-12-24). Below the support threshold the
@@ -237,14 +277,14 @@ async function evaluateClaim({ text: claim, verbAdded }: ReturnType<typeof claim
     const maxAllowed = Math.max(0, ...weakCandidates.map((x) => x.e));
     if (maxAllowed >= WEAK_THRESHOLD) {
         const best = weakCandidates.find((x) => x.e === maxAllowed);
-        return { claim, state: 'weak', atSec: best?.win.startSec ?? null, entail: maxAllowed, window: best?.win };
+        return { claim, state: 'weak', atSec: best?.win.startSec ?? null, entail: maxAllowed, window: best?.win, takenBack };
     }
     // The action without its closing duration or date. With one of the claim's two times said, this is what the model can confirm:
     // it never accepts the whole claim from half of it.
     const core = claimWithoutTime(claim);
     const action = core === null ? null : (await searchRuns(core, runs, nli, verdict)).hit;
-    if (action) return { claim, state: 'weak', atSec: action.win.startSec, entail: action.e, window: action.win };
-    return { claim, state: 'absent', atSec: null, entail: maxE };
+    if (action) return { claim, state: 'weak', atSec: action.win.startSec, entail: action.e, window: action.win, takenBack };
+    return { claim, state: 'absent', atSec: null, entail: maxE, takenBack };
 }
 
 // ── Subject / attribution guards (prototype v3) ─────────────────────────────────────────────────────────────
@@ -324,15 +364,19 @@ function quoteFor(win: Window, segments: TranscriptSegment[]): string {
     return win.sources.map((i) => segments[i]?.text.trim() ?? '').filter(Boolean).join(' ');
 }
 
+/** While recording, a point that is not (or no longer) made because the speaker took it back says so. */
+export type LiveCoverage = TalkingPointCoverage & { takenBack?: boolean };
+
 /** Score ONE point. `segments` must already be sorted and non-empty-text. */
-async function scorePoint(point: string, segments: TranscriptSegment[], wins: Window[], nli: NliFn): Promise<TalkingPointCoverage> {
-    const missing = (): TalkingPointCoverage => ({ point, status: 'missing', matchRatio: 0 });
+async function scorePoint(point: string, segments: TranscriptSegment[], wins: Window[], nli: NliFn, live: boolean): Promise<LiveCoverage> {
+    const claims: ClaimState[] = [];
+    // Only a live check says so: the saved result keeps its exact shape.
+    const missing = (): LiveCoverage => ({ point, status: 'missing', matchRatio: 0, ...(live && claims.some((c) => c.takenBack) ? { takenBack: true } : {}) });
     const claimTexts = claimsOf(point);
     if (claimTexts.length === 0 || wins.length === 0) return missing();
 
-    const claims: ClaimState[] = [];
     for (const claim of claimTexts) {
-        claims.push(await evaluateClaim(claim, wins, nli, (text) => windowVerdict(point, claim.text, text)));
+        claims.push(await judgeClaim(claim, wins, nli, (text) => windowVerdict(point, claim.text, text)));
     }
     // A claim entailed only by rejected windows (another party, a reported view) still rejects the point, as before.
     if (claims.some((c) => c.guardRejected)) return missing();
@@ -364,7 +408,8 @@ async function scorePoint(point: string, segments: TranscriptSegment[], wins: Wi
     if (!anchor?.window || anchor.atSec === null) return { ...missing(), matchRatio };
     const quote = quoteFor(anchor.window, segments);
     if (!quote) return { ...missing(), matchRatio };
-    return { point, status, matchRatio, evidence: { quote, timestampSec: anchor.atSec } };
+    return { point, status, matchRatio, evidence: { quote, timestampSec: anchor.atSec },
+        ...(live && status !== 'covered' && claims.some((c) => c.takenBack) ? { takenBack: true } : {}) };
 }
 
 /**
@@ -376,9 +421,9 @@ export async function computeMeaningCoverage(
     segments: TranscriptSegment[],
     nli: NliFn,
     { live = false }: { live?: boolean } = {},
-): Promise<TalkingPointCoverage[]> {
+): Promise<LiveCoverage[]> {
     const segs = usableSegments(segments);
-    const wins = toClauses(segs);
+    const wins = markCorrections(toClauses(segs));
     if (live && wins.length > 0) wins[wins.length - 1].tail = true;
     const cache = new Map<string, Promise<NliScores>>();
     const memo: NliFn = (premise, hypothesis) => {
@@ -387,7 +432,7 @@ export async function computeMeaningCoverage(
         if (!hit) { hit = nli(premise, hypothesis); cache.set(key, hit); }
         return hit;
     };
-    const out: TalkingPointCoverage[] = [];
-    for (const point of points) out.push(await scorePoint(point, segs, wins, memo));
+    const out: LiveCoverage[] = [];
+    for (const point of points) out.push(await scorePoint(point, segs, wins, memo, live));
     return out;
 }

@@ -23,7 +23,7 @@
 import logger from '@/lib/logger';
 import { emitMeaningSetup } from '@/services/telemetry/focusMeaningTelemetry';
 import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehearsal/outcomeScorecard';
-import { computeMeaningCoverage, type NliScores } from './meaningCoverage';
+import { computeMeaningCoverage, type LiveCoverage, type NliScores } from './meaningCoverage';
 import { MEANING_MODEL_ID, meaningModelResponsePins, meaningModelScope } from './meaningAssetPins';
 import {
     keepMeaningReceipt,
@@ -355,7 +355,7 @@ export class MeaningMatcher {
         points: string[],
         segments: TranscriptSegment[],
         { known, cancelled }: { known: Map<string, NliScores>; cancelled: () => boolean },
-    ): Promise<TalkingPointCoverage[] | null> {
+    ): Promise<LiveCoverage[] | null> {
         if (!this.isReady() || cancelled()) return null;
         try {
             return await computeMeaningCoverage(points, segments, async (premise, hypothesis) => {
