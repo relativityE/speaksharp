@@ -84,7 +84,7 @@ export interface IssueReportMetadata {
 export interface SubmitIssueReportInput {
   /**
    * The submitter's account id (Option B): attached for ALL authenticated reports so support can
-   * follow up. It is an opaque auth UUID — no email/name is stored in the row. Nullable only as a
+   * follow up. It is an opaque auth UUID — no email/name is stored in the row unless the sender types a reply address. Nullable only as a
    * defensive fallback (e.g. no active session); callers on authenticated surfaces always pass it.
    * The insert runs under an authenticated session (RLS `TO authenticated`), so reports are not
    * internet-spammable.
@@ -101,6 +101,8 @@ export interface SubmitIssueReportInput {
   // own typed title/description + an optional audio-debug note cross the boundary.
   includeAudio: boolean;
   audioAttachmentNote?: string | null;
+  /** Optional address the sender typed for our reply. Stored with the report only; never in metadata, logs or analytics. */
+  replyEmail?: string | null;
   /** Stable per-draft key. The database deduplicates repeated delivery of the same draft. */
   idempotencyKey?: string | null;
 }
@@ -275,6 +277,7 @@ export const issueReportService = {
     // what let them disagree.
     const persistedSessionId = input.sessionId ?? null;
 
+    const replyEmail = sanitizeOptionalText(input.replyEmail);
     const row = {
         user_id: input.userId ?? null,
         session_id: persistedSessionId,
@@ -287,6 +290,7 @@ export const issueReportService = {
         include_audio: input.includeAudio,
         audio_attachment_note: audioAttachmentNote,
         idempotency_key: input.idempotencyKey ?? null,
+        ...(replyEmail ? { reply_email: replyEmail } : {}),
       };
     // #1258 — A PLAIN INSERT, NOT AN UPSERT. `upsert(..., { onConflict: 'idempotency_key' })` executes
     // `INSERT … ON CONFLICT (idempotency_key)`, and Postgres requires SELECT privilege on a conflict-target column.

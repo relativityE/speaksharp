@@ -57,6 +57,43 @@ describe('#1404 Share feedback redesign', () => {
     setCurrentLogin(null, null);
   });
 
+  it('sends an optional reply address with the message, and nothing when the box is left blank', async () => {
+    const user = await open();
+    await user.click(screen.getByTestId('feedback-type-confused'));
+    await user.type(screen.getByTestId('issue-report-description'), 'How do I export?');
+    expect(screen.getByLabelText('Where should we reply? Optional')).toHaveAccessibleDescription('Leave blank if you don’t need a reply.');
+    await user.type(screen.getByTestId('feedback-reply-email'), ' person@customer-mail.test ');
+    expect(sessionStorage.getItem(FEEDBACK_DRAFT_KEY)).not.toContain('person@');
+    await user.click(screen.getByTestId('issue-report-submit'));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit.mock.calls[0][0].replyEmail).toBe('person@customer-mail.test');
+    expect(JSON.stringify([submit.mock.calls[0][0].metadata, emitted])).not.toContain('person@');
+
+    // CONTROL: the box starts empty again, and blank sends no address.
+    await user.click(screen.getByTestId('nav-report-issue-button'));
+    expect(screen.getByTestId('feedback-reply-email')).toHaveValue('');
+    await user.click(screen.getByTestId('feedback-type-praise'));
+    await user.type(screen.getByTestId('issue-report-description'), 'Works well.');
+    await user.click(screen.getByTestId('issue-report-submit'));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(2));
+    expect(submit.mock.calls[1][0].replyEmail).toBeNull();
+  });
+
+  it('a mistyped reply address is pointed out before sending, and the message is kept', async () => {
+    const user = await open();
+    await user.click(screen.getByTestId('feedback-type-idea'));
+    await user.type(screen.getByTestId('issue-report-description'), 'My idea');
+    await user.type(screen.getByTestId('feedback-reply-email'), 'person@nowhere');
+    await user.click(screen.getByTestId('issue-report-submit'));
+    expect(screen.getByRole('alert')).toHaveTextContent('Check this email address, or leave it blank.');
+    expect(screen.getByTestId('feedback-reply-email')).toHaveFocus();
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('issue-report-description')).toHaveValue('My idea');
+    await user.type(screen.getByTestId('feedback-reply-email'), '.test');
+    await user.click(screen.getByTestId('issue-report-submit'));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  });
+
   it('renders only the accepted questions and removes the old ticket-filing form', async () => {
     await open();
     expect(screen.getByText('What would you like to share?')).toBeInTheDocument();
@@ -806,12 +843,14 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     expect(screen.getByRole('combobox', { name: 'Which session is this about? Optional' })).toBe(select());
     await user.click(screen.getByTestId('feedback-type-idea'));
     await user.type(screen.getByTestId('issue-report-description'), 'Keyboard only.');
-    // Spec §10 Tab order: … textarea → (severity, for "broke" only) → session select → What's included → Cancel → Send.
+    // Spec §10 Tab order: … textarea → (severity, for "broke" only) → session select → reply email → What's included → Cancel → Send.
     await user.tab();
     expect(select()).toHaveFocus();
     // jsdom does not implement a native select's arrow keys; the browser does (spec §13 rehearsal check). Change it as the
     // native picker would, then continue by keyboard alone.
     await user.selectOptions(select(), B);
+    await user.tab();
+    expect(screen.getByRole('textbox', { name: 'Where should we reply? Optional' })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole('button', { name: "What's included" })).toHaveFocus();
     screen.getByTestId('issue-report-submit').focus();

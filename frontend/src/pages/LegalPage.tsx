@@ -97,7 +97,7 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'Control',
-        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
+        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. If you add an email address for our reply, it is stored with your message and removed if your account is deleted. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
       },
     ]}
   />
