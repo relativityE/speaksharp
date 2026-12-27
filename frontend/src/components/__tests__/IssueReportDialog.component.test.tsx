@@ -60,7 +60,8 @@ describe('#1404 Share feedback redesign', () => {
   it('renders only the accepted questions and removes the old ticket-filing form', async () => {
     await open();
     expect(screen.getByText('What would you like to share?')).toBeInTheDocument();
-    expect(screen.getAllByRole('radio', { name: /Something broke|Unclear or confusing|I have an idea|This worked well/ })).toHaveLength(4);
+    expect(screen.getByText('This is how to contact us. Report a problem, ask a question, or share an idea.')).toBeTruthy();
+    expect(screen.getAllByRole('radio', { name: /Something broke|I have a question or need help|I have an idea|This worked well/ })).toHaveLength(4);
     expect(screen.getByTestId('issue-report-description')).toBeEnabled();
     for (const removed of ['Message', 'Where in the app?', 'Category', 'Impact', 'Title', 'Short description']) {
       expect(screen.queryByText(removed, { exact: true })).not.toBeInTheDocument();

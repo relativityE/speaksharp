@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { isUuid } from '@/lib/sessionRoute';
 import { currentLogin, readLoginSessions } from '@/services/loginSessionLog';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { toast } from '@/lib/toast';
 import {
   buildIssueReportMetadata,
@@ -45,14 +45,14 @@ interface IssueReportDialogProps {
 const SELECTED_CHOICE = 'border-signature bg-signature-ground';
 const TYPE_OPTIONS: Array<{ value: FeedbackType; label: string; selectedClass: string }> = [
   { value: 'broke', label: 'Something broke', selectedClass: SELECTED_CHOICE },
-  { value: 'confused', label: 'Unclear or confusing', selectedClass: SELECTED_CHOICE },
+  { value: 'confused', label: 'I have a question or need help', selectedClass: SELECTED_CHOICE },
   { value: 'idea', label: 'I have an idea', selectedClass: 'border-focus-points bg-focus-points-ground' },
   { value: 'praise', label: 'This worked well', selectedClass: SELECTED_CHOICE },
 ];
 
 const BODY_COPY: Record<FeedbackType, { label: string; placeholder: string; helper: string }> = {
   broke: { label: 'What happened?', placeholder: 'What you did, and what happened instead.', helper: 'Steps, or what you expected instead — whatever you have.' },
-  confused: { label: 'What was confusing?', placeholder: 'The part that didn’t read clearly.', helper: 'Where you got stuck is enough.' },
+  confused: { label: 'What do you need help with?', placeholder: 'Your question, or the part that was unclear.', helper: 'Anything unclear or confusing counts. Where you got stuck is enough.' },
   idea: { label: 'What would you add?', placeholder: 'The thing you wish it did.', helper: 'Rough is fine.' },
   praise: { label: 'What worked?', placeholder: 'The part that landed for you.', helper: 'A sentence is plenty.' },
 };
@@ -558,7 +558,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
           }
         }}
       >
-        <DialogHeader><DialogTitle className="text-[24px] font-extrabold tracking-[-0.03em] text-neutral-heading">Share feedback</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-[24px] font-extrabold tracking-[-0.03em] text-neutral-heading">Share feedback</DialogTitle>
+          <DialogDescription className="text-sm text-neutral-body">This is how to contact us. Report a problem, ask a question, or share an idea.</DialogDescription></DialogHeader>
 
         <div className="space-y-5">
           <div>

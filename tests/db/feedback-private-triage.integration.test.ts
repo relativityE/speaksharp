@@ -50,7 +50,7 @@ it('private query returns all four exact types and messages and pages through ol
   expect(query).not.toBe('');
   const db = new PGlite();
   const types = ['broke', 'confused', 'idea', 'praise'];
-  const labels = ['Something broke', 'Unclear or confusing', 'I have an idea', 'This worked well'];
+  const labels = ['Something broke', 'I have a question or need help', 'I have an idea', 'This worked well'];
   try {
     await db.exec('CREATE TABLE user_issue_reports (id uuid PRIMARY KEY, created_at timestamptz NOT NULL, metadata jsonb, category text, description text)');
     for (let i = 0; i < 56; i++) {
