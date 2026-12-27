@@ -15,6 +15,10 @@ const results = (leg, o = 'PASS') => Object.fromEntries(rowsForLeg(leg).map((r) 
 const prior = (...vs) => new Map(vs.map((v) => [v.leg, v]));
 const pass = (leg) => legVerdict(leg, { prior: new Map(), satisfiedGates: ALL_GATES, results: results(leg) });
 describe('leg verdict', () => {
+    it('a leg whose run budget could not be read is HOLD, never PASS', () => {
+        const v = rawLegVerdict('J6', { prior: new Map(), satisfiedGates: ALL_GATES, results: results('J6'), budget: { ...ALLOCATED, hold: 'budget journal unreadable' } });
+        expect(v.outcome).toBe('HOLD');
+    });
     it('passes a leg only when every required row passed', () => {
         expect(pass('J1.a').outcome).toBe('PASS');
         const r = results('J1.a');

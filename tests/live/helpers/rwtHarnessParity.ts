@@ -293,7 +293,7 @@ export async function probeSaveIsolationRow(receipt: RowSink, admin: SessionsAdm
 }
 
 /**
- * same-target-numeric (catalog AHT-01..03): the harness's OWN check (tools/cloud-test/nightly/progress-numeric/progress-numeric.cjs),
+ * same-target-numeric (catalog AHT-01..03): the harness's OWN check (tools/cloud-test/progress-numeric/progress-numeric.cjs),
  * not a copy — it reads the persisted recommendation, the linked repeat attempt and both evaluations, and compares the rendered
  * `progress-attempt-values` text with the exact formatted before → after values. Its result maps PASS/FAIL/NOT RUN to
  * PASS/FAIL/HOLD; only its closed reason code and booleans reach the row.

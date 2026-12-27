@@ -12,7 +12,7 @@ const SOURCE_DIR=path.join(__dirname,'source');
 const sha256=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
 const CONSUMERS=Object.freeze(JSON.parse(fs.readFileSync(path.join(SOURCE_DIR,'receiving-numeric-source.json'),'utf8')).files
  .map(f=>Object.freeze({path:f.path,snapshotSha256:sha256(fs.readFileSync(path.join(SOURCE_DIR,'d100',f.snapshot)))})));
-const REPO_ROOT=path.resolve(__dirname,'../../../..');
+const REPO_ROOT=path.resolve(__dirname,'../../..');
 /** Git blob bytes of `file` at full commit `sha` in this checkout; throws if the object is absent. */
 function gitBlob(sha,file){return execFileSync('git',['show',`${sha}:${file}`],{cwd:REPO_ROOT,stdio:['ignore','pipe','ignore'],maxBuffer:32*1024*1024});}
 const verifiedByGit=new Map();

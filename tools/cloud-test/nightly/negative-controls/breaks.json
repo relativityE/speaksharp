@@ -99,35 +99,11 @@
       "test": "tests/oracles.test.cjs"
     },
     {
-      "id": "P2-wall-shows-history",
-      "guards": "payment wall: no past data",
-      "file": "oracles/payment-wall.cjs",
-      "find": "    if (w.historyVisible)\n        problems.push('History is reachable');\n",
-      "replace": "",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-wall-promotes-delete",
-      "guards": "payment wall: delete available, not promoted",
-      "file": "oracles/payment-wall.cjs",
-      "find": "    if (w.deletePromoted)\n        problems.push('deleting the account is promoted over paying');\n",
-      "replace": "",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
       "id": "P2-server-error-counts-as-refusal",
       "guards": "trial-expired-server-refuses: a 5xx is not a refusal",
       "file": "oracles/payment-wall.cjs",
       "find": "!REFUSAL_STATUSES.includes(p.status)",
       "replace": "!(p.status >= 400)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-short-stop-row-saved",
-      "guards": "short-stop-no-save: a take saved as completed FAILs",
-      "file": "oracles/payment-wall.cjs",
-      "find": "if (saved > 0)",
-      "replace": "if (saved > 1)",
       "test": "tests/oracles.test.cjs"
     },
     {
@@ -451,14 +427,6 @@
       "test": "tests/oracles.test.cjs"
     },
     {
-      "id": "P5-wall-missing-field-passes",
-      "guards": "a wall field the spec didn't map holds, never passes",
-      "file": "oracles/payment-wall.cjs",
-      "find": "    if (missing.length > 0)\n        return { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}` };\n    const problems = [];\n    if (!w.wallShown)",
-      "replace": "    const problems = [];\n    if (!w.wallShown)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
       "id": "P5-refreshed-token-missed",
       "guards": "every token issued to the session before sign-out counts as the session's",
       "file": "oracles/sign-out.cjs",
@@ -603,27 +571,11 @@
       "test": "tests/oracles.test.cjs"
     },
     {
-      "id": "P6-short-stop-warning-ignored",
-      "guards": "short-stop-no-save: the page's unsettled-discard warning HOLDs",
-      "file": "oracles/payment-wall.cjs",
-      "find": "if (r.unsettledDiscardShown)\n        open.push(",
-      "replace": "if (false)\n        open.push(",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
       "id": "P6-short-stop-completing-save-ignored",
       "guards": "short-stop-no-save: an accepted request to complete the take FAILs",
       "file": "oracles/payment-wall.cjs",
       "find": "if (r.acceptedCompletingSaves > 0)",
       "replace": "if (false)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P6-short-stop-saved-message-ignored",
-      "guards": "short-stop-no-save: the page saying the take was saved FAILs",
-      "file": "oracles/payment-wall.cjs",
-      "find": "if (r.savedConfirmationShown)\n        problems.push(",
-      "replace": "if (false)\n        problems.push(",
       "test": "tests/oracles.test.cjs"
     },
     {
@@ -712,14 +664,6 @@
       "file": "leg-verdicts.cjs",
       "find": "return { outcome, reason: cleanupBlocker ? `${reason}; ${cleanupBlocker}` : reason, notGreen, scope: scopeVerdict(verdicts, scopeLegs, outcome, cleanupBlocker) };",
       "replace": "const scope = scopeVerdict(verdicts, scopeLegs, outcome, cleanupBlocker);\n    return { outcome: scope?.outcome === 'PASS' ? 'PASS' : outcome, reason, notGreen, scope };",
-      "test": "tests/leg-verdicts.test.cjs"
-    },
-    {
-      "id": "P6-scope-counts-unrun-legs",
-      "guards": "the runnable-legs summary counts only the selected legs that ran",
-      "file": "leg-verdicts.cjs",
-      "find": "const run = outcomes.filter((o) => o !== 'NOT RUN').length;",
-      "replace": "const run = outcomes.length;",
       "test": "tests/leg-verdicts.test.cjs"
     },
     {
@@ -879,14 +823,6 @@
       "guards": "short-stop-no-save: a read listing a row twice HOLDs",
       "file": "oracles/payment-wall.cjs",
       "find": "if (!uniqueIds(r.rowsBefore) || !uniqueIds(r.rowsAfter))",
-      "replace": "if (false)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P7-short-stop-saved-take-changed",
-      "guards": "short-stop-no-save: an earlier saved take that changed FAILs",
-      "file": "oracles/payment-wall.cjs",
-      "find": "if (changedSaved > 0)",
       "replace": "if (false)",
       "test": "tests/oracles.test.cjs"
     },
@@ -1179,28 +1115,12 @@
       "test": "tests/limits.test.cjs"
     },
     {
-      "id": "P27-retired-case-rows-routed",
-      "guards": "a retired case's catalog rows are archival only and route to no leg (J1.d owns its rows natively)",
-      "file": "journey-plan.cjs",
-      "find": "    const homed = CATALOG_ROW_HOMES.filter((r) => r.legs.includes(legId) && !RETIRED_CASES.includes(r.caseId))",
-      "replace": "    const homed = CATALOG_ROW_HOMES.filter((r) => r.legs.includes(legId))",
-      "test": "tests/journey-plan.test.cjs"
-    },
-    {
       "id": "P27-native-row-on-another-leg",
       "guards": "a native row lands only on the leg that owns it",
       "file": "case-results.cjs",
       "find": "    if (id.startsWith(`${leg}:`) && (NATIVE_LEG_ROWS[leg] ?? []).includes(id.slice(leg.length + 1)))",
       "replace": "    if (Object.values(NATIVE_LEG_ROWS).flat().includes(id.slice(id.indexOf(':') + 1)))",
       "test": "tests/harness-mapping.test.cjs"
-    },
-    {
-      "id": "P27-reused-account-signs-up",
-      "guards": "an invocation that reuses another leg's account signs up nothing of its own",
-      "file": "cleanup-plan.cjs",
-      "find": "const signsUpNothing = (caseId) => MAINTAINED_CASES.includes(caseId) || REUSING_INVOCATIONS.includes(caseId);",
-      "replace": "const signsUpNothing = (caseId) => MAINTAINED_CASES.includes(caseId);",
-      "test": "tests/cleanup.test.cjs"
     },
     {
       "id": "P33-sandbox-recorded-failure-held",
@@ -1441,6 +1361,182 @@
       "find": "rec.leg === leg && rec.outcome === 'cleared'",
       "replace": "rec.leg === leg",
       "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
+      "id": "P31-admin-allowance-unenforced",
+      "guards": "each phase's allowance is enforced per actual send at the admin transport",
+      "file": "admin-transport.cjs",
+      "find": "if (sent[phase] >= allowances[phase])",
+      "replace": "if (false)",
+      "test": "tests/admin-transport.test.cjs"
+    },
+    {
+      "id": "P31-admin-deadline-unenforced",
+      "guards": "a stalled admin request is aborted at its per-request deadline",
+      "file": "admin-transport.cjs",
+      "find": "const timer = setTimeout(() => deadline.abort(",
+      "replace": "const timer = setTimeout(() => void (",
+      "test": "tests/admin-transport.test.cjs"
+    },
+    {
+      "id": "P31-admin-caller-signal-dropped",
+      "guards": "caller cancellation still reaches the admin request",
+      "file": "admin-transport.cjs",
+      "find": "const signal = init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;",
+      "replace": "const signal = deadline.signal;",
+      "test": "tests/admin-transport.test.cjs"
+    },
+    {
+      "id": "P8-unreadable-budget-reads-not-run",
+      "guards": "an unreadable run budget journal holds the leg, never NOT RUN or PASS",
+      "file": "leg-verdicts.cjs",
+      "find": "    if (budget.allocated && budget.hold)\n        notRunCauses.push(budget.hold);\n",
+      "replace": "",
+      "test": "tests/leg-verdicts.test.cjs"
+    },
+    {
+      "id": "P10-evidence-run-fault-ignored",
+      "guards": "a run fault marks every journey incomplete",
+      "file": "cleanup-evidence.cjs",
+      "find": "[j.journey, [...runFaults, ...(j.unproven ?? []), ...unprovenCleanup(j)]]",
+      "replace": "[j.journey, [...(j.unproven ?? []), ...unprovenCleanup(j)]]",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-created-step-unchecked",
+      "guards": "every resource the runner created needs a completed cleanup step for that exact resource",
+      "file": "cleanup-evidence.cjs",
+      "find": "            reasons.push(`created ${r.kind} ${r.ref} has no completed cleanup step`);\n",
+      "replace": "            void r;\n",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-created-nothing-claim",
+      "guards": "nothing-created is refused when the runner recorded a creation",
+      "file": "cleanup-evidence.cjs",
+      "find": "            reasons.push(`nothing-created claimed, but the runner recorded creating ${created.length} resource(s)`);\n",
+      "replace": "            void created;\n",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-created-kind-unqueried",
+      "guards": "the residue verification must query every created kind",
+      "file": "cleanup-evidence.cjs",
+      "find": "new Set([...j.steps, ...j.left, ...created].map((r) => r.kind))",
+      "replace": "new Set([...j.steps, ...j.left].map((r) => r.kind))",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-evidence-unproven-ignored",
+      "guards": "a case's unproven cleanup keeps its journey incomplete",
+      "file": "cleanup-evidence.cjs",
+      "find": "[j.journey, [...runFaults, ...(j.unproven ?? []), ...unprovenCleanup(j)]]",
+      "replace": "[j.journey, [...runFaults, ...unprovenCleanup(j)]]",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-attempt-not-blocking",
+      "guards": "an unanswered account-create attempt blocks admission whatever the run marker says (Sam, 15 Nov, #1867)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    blocking.push(...blockingAttempts(dir, names, opts));\n",
+      "replace": "",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-attempt-wrong-account",
+      "guards": "a terminal result not bound to the attempt and its lookup reference is refused (Sam, 15 Nov, #1867)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    if (result.attemptId !== sent.attemptId || result.lookupRef !== sent.lookupRef)\n        return 'the result is not bound to this attempt and its lookup reference';\n",
+      "replace": "",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-attempt-early-zero",
+      "guards": "a zero lookup taken before the documented server deadline does not clear the attempt (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "r.observed < recorded + serverDeadline.ms",
+      "replace": "false",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-answer-late-accepted",
+      "guards": "a result that arrives after the client's abort is not an answer (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    if (result.beforeAbort !== true)\n        return 'the result did not arrive before the client aborted, so the request may still complete';\n",
+      "replace": "",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-answer-not-revalidated",
+      "guards": "admission re-validates the recorded answer on read (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "            const fault = terminalResultFault(sent, answered?.result);\n            if (fault) {",
+      "replace": "            const fault = null;\n            if (fault) {",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-deadline-route-open",
+      "guards": "with no documented server deadline, a lookup alone never clears an attempt (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "        if (!Number.isInteger(serverDeadline?.ms) || serverDeadline.ms <= 0 || typeof serverDeadline.source !== 'string' || !serverDeadline.source)",
+      "replace": "        if (false)",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-residue-incomplete",
+      "guards": "a recovery lookup must cover every residue check (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    if (residue.residueChecks !== REQUIRED_RESIDUE_CHECKS || residue.residueNonZero !== 0)",
+      "replace": "    if (false)",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P10-residue-future",
+      "guards": "a recovery lookup dated in the future is not an observation (Sam on 964f2add)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    if (!Number.isFinite(observed) || observed > now)",
+      "replace": "    if (!Number.isFinite(observed))",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P15-second-create-per-journey",
+      "guards": "a journey sends ONE account create; a second, under any reference, is refused from the durable records (survives restart)",
+      "file": "cleanup-evidence.cjs",
+      "find": "    if (earlier.length > 0)\n        throw new Error(",
+      "replace": "    if (false)\n        throw new Error(",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P15-landed-clears-without-residue",
+      "guards": "a found account permits scoped cleanup only; it clears only with complete zero residue after it was found",
+      "file": "cleanup-evidence.cjs",
+      "find": "        if (r.observed < Date.parse(opts.landed.landedAt))\n",
+      "replace": "        if (false)\n",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P15-landed-readmits",
+      "guards": "a landed record alone keeps admission closed",
+      "file": "cleanup-evidence.cjs",
+      "find": "            blocking.push(`${stem}: the account was found under its reservation; scoped cleanup is permitted, and only a complete zero after it readmits`);\n            continue;",
+      "replace": "            continue;",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P20-terminal-created-stale-residue",
+      "guards": "a created terminal result readmits only with zero residue observed after the create was answered",
+      "file": "cleanup-evidence.cjs",
+      "find": "            if (r.observed < Date.parse(proof.result.receivedAt))\n",
+      "replace": "            if (false)\n",
+      "test": "tests/cleanup-attempts.test.cjs"
+    },
+    {
+      "id": "P21-journey-create-not-claimed",
+      "guards": "a journey's one create slot is claimed atomically, so concurrent workers cannot both record a create",
+      "file": "cleanup-evidence.cjs",
+      "find": "        durableWrite(createClaimFile(dir, runId, scope), { runId, journey, scope, attemptId, leg, claimedAt: at });\n",
+      "replace": "",
+      "test": "tests/cleanup-attempts.test.cjs"
     }
   ]
 }

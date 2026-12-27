@@ -99,26 +99,15 @@ export function assertProvenance(actual, expected) {
 
 // No inherited tokens, proxy settings, NODE_OPTIONS/NODE_PATH, package-manager hooks or PATH.
 // Fixed mock values match frontend/tests/setup.ts; they are not credentials.
-export function testEnvironment(directory, binding, envelopeFile, sourceEnvironment=process.env) {
+export function testEnvironment(directory, binding, envelopeFile) {
   const home=path.join(directory,'.efficacy-home');
   const temp=path.join(directory,'.efficacy-tmp');
   fs.mkdirSync(home,{recursive:true});fs.mkdirSync(temp,{recursive:true});
-  const proofCases=sourceEnvironment.CT_PROOF_CASES_DIR;
-  if(proofCases) {
-    try {if(!path.isAbsolute(proofCases)||fs.realpathSync(proofCases)!==proofCases||!fs.statSync(proofCases).isDirectory())throw new Error();}
-    catch{throw new Error('Invalid CT_PROOF_CASES_DIR');}
-  }
-  const pdfjs=sourceEnvironment.CT_EXISTING_PDFJS_DIR;
-  if(pdfjs) {
-    try {if(!path.isAbsolute(pdfjs)||fs.realpathSync(pdfjs)!==pdfjs||!fs.statSync(pdfjs).isDirectory())throw new Error();}
-    catch{throw new Error('Invalid CT_EXISTING_PDFJS_DIR');}
-  }
   return {PATH:[path.dirname(process.execPath),'/usr/bin','/bin'].join(path.delimiter),
     HOME:home,USERPROFILE:home,TMPDIR:temp,TMP:temp,TEMP:temp,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',
     CI:'true',NODE_ENV:'test',NODE_V8_COVERAGE:'',VITEST_MAX_FORKS:'1',
     VITE_SUPABASE_URL:'https://test.supabase.co',VITE_SUPABASE_ANON_KEY:'test-anon-key',
-    TEST_EFFICACY_BINDING:JSON.stringify(binding),TEST_EFFICACY_ENVELOPE:envelopeFile,
-    ...(proofCases?{CT_PROOF_CASES_DIR:proofCases}:{}),...(pdfjs?{CT_EXISTING_PDFJS_DIR:pdfjs}:{})};
+    TEST_EFFICACY_BINDING:JSON.stringify(binding),TEST_EFFICACY_ENVELOPE:envelopeFile};
 }
 
 // One immutable data input, not a generic exemption for fixtures. Its consumer must actually
@@ -390,8 +379,7 @@ export function changedEvidencePaths(root, base) {
   // tests is allowed; still-registered inputs must not disappear from proof.
   // lstat retains malformed existing entries (including dangling links) for refusal.
   // Python unittest modules are named test_*.py; outside tests/ they were silently omitted, not reported UNCOVERED.
-  // A registered native helper is evidence input by registration, wherever it lives: without this a change to
-  // tools/cloud-test/scripts/prerequisite_preflight.cjs alone never reached its node:test consumer (#1787).
+  // A registered native helper is evidence input by registration, wherever it lives (#1787).
   const changed=changedPaths(root,base);
   for (const file of changed) {
     if (isRegisteredEvidenceInput(file) && fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})===undefined) {
@@ -769,8 +757,7 @@ export function validateVitestBatches(receipts,expected,root,{base,kind}={}) {
   return files;
 }
 
-export function pythonExecutionClaim(route, sourceCallObserved) {
-  if (sourceCallObserved) return 'exact registered Python method and source call observed; not browser/database/live acceptance';
+export function pythonExecutionClaim(route) {
   if (route.runner==='python-unittest-input') return 'registered input bytes read by its Python test module; not a behavioral verdict';
   return 'actual Python unittest collection and execution only; not browser/database/live acceptance';
 }
@@ -810,16 +797,13 @@ export function executionCoverage(files, {root,expected,pilot,execution,native,p
   const smokeFiles=smoke ? validateSmokeExecution(smoke,{root,expected,requiredFiles:selectedSmoke}) : new Set();
   const nativeFiles=native?validateNativeExecution(native,{root,expected,base,files}):new Set();
   const pythonFiles=python?validatePythonReceipt(python,{root,base:base||null,provenance:expected,files}):new Set();
-  // Only read call bindings after validatePythonReceipt independently revalidates each phase.
-  const pythonSourceCallFiles=new Set((Array.isArray(python)?python:python?[python]:[])
-    .flatMap(receipt=>receipt.tests.flatMap(test=>(test.phase.binding.sourceCalls??[]).map(call=>call.file))));
   if ([...executed].some(file=>!files.includes(file))) throw new Error('Unexpected execution outside changed test selection');
   const rows=files.map(file=> {
     const route=executionRoute(file,root);
     const browserSmoke=smokeFiles.has(file) || (smokeFiles.size>0 && SMOKE_HELPERS.includes(file));
     return {file,route,status:executed.has(file) && registeredSourceContract(file)?'SOURCE QUALIFIED':semanticFiles.has(file) || executed.has(file) || browser.has(file)||browserSmoke||nativeFiles.has(file)||pythonFiles.has(file)?'EXECUTED':route?'NOT RUN':'UNCOVERED',
       ...(registeredSourceContract(file)?{liveExecution:'NOT RUN'}:{}),
-      claim:browserSmoke?'disposable stack smoke execution only; no live acceptance':semanticFiles.has(file)?'registered semantic faults only':pythonFiles.has(file)?pythonExecutionClaim(route,pythonSourceCallFiles.has(file))
+      claim:browserSmoke?'disposable stack smoke execution only; no live acceptance':semanticFiles.has(file)?'registered semantic faults only':pythonFiles.has(file)?pythonExecutionClaim(route)
         :nativeFiles.has(file)?route.claim??'actual native test collection and execution only; not database/live acceptance':browser.has(file)?
         file===INFRA_PROBE_FILE?'dedicated browser health collection and execution only; not live acceptance':'ordinary CI shard collection and execution only; not live acceptance':executed.has(file)
         ?registeredSourceContract(file)?'fault-sensitive wiring/fixture contract only; live test body not executed'

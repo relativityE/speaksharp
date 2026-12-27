@@ -121,10 +121,8 @@ describe('#1430 fix-forward `3991325303` — executable control files are substa
       'tsconfig.json',
       'playwright.config.ts',
       'frontend/tailwind.config.js',
-      'tools/cloud-test/harness-adapter/build_plan.py',
-      'tools/cloud-test/harness/bundle/harness/campaign-core.cjs',
-      'tools/cloud-test/report/workflow_report.py',
-      'tools/cloud-test/scripts/verify_release.py',
+      'tools/cloud-test/progress-numeric/progress-numeric.cjs',
+      'tools/cloud-test/scripts/install_browser.py',
     ]) {
       expect({ path, substantive: isSubstantiveImplementationFile(path) }).toEqual({ path, substantive: true });
     }
@@ -147,8 +145,6 @@ describe('#1430 fix-forward `3991325303` — executable control files are substa
       'tools/cloud-test/tests/test_release_gate.py',
       'tools/cloud-test/tests/fixtures/full-request.json',
       'tools/cloud-test/scripts/fixtures/example.py',
-      'tools/cloud-test/report/fixture/example.cjs',
-      'tools/cloud-test/harness/PACKET-MANIFEST.sha256',
     ]) {
       expect({ path, substantive: isSubstantiveImplementationFile(path) }).toEqual({ path, substantive: false });
     }

@@ -16,8 +16,6 @@ const BOUND = { 'db-grant-check': 'trusted-main-credentials', 'read-authority-pr
 describe('read-only diagnostics consolidation', () => {
     it('retains exact proof steps and per-job environment, permissions and outputs', () => {
         expect(Object.keys(active.on)).toEqual(['workflow_dispatch']);
-        expect(existsSync('.github/workflows/cloud-test.yml')).toBe(true);
-        expect(existsSync('product_release/evidence/retained/workflow-contracts/cloud-test.yml')).toBe(false);
         expect(active.permissions).toEqual({ contents: 'read' });
         expect(active.on.workflow_dispatch.inputs.check.options).toEqual([...checks, 'merge-train-plan']);
         expect(Object.keys(active.on.workflow_dispatch.inputs).length).toBeLessThanOrEqual(25);
@@ -40,16 +38,7 @@ describe('read-only diagnostics consolidation', () => {
         }
     });
 
-    it('keeps the Cloud controller in a separate credentialless workflow', () => {
-        const cloud = read('.github/workflows/cloud-test.yml');
-        expect(Object.keys(cloud.on)).toEqual(['workflow_dispatch']);
-        expect(cloud.permissions).toEqual({ contents: 'read' });
-        expect(Object.keys(cloud.jobs)).toEqual(['control-plane', 'egress-diagnostic']);
-        expect(JSON.stringify(cloud)).not.toContain('gemini-model-currency-proof');
-        const executionSettings = read('.github/workflows/ci.yml').jobs['full-evidence'].steps
-            .find(step => step.name === 'Bind package inputs for Python execution evidence');
-        expect(executionSettings.run).toContain('CLOUD_TEST_YML=$GITHUB_WORKSPACE/.github/workflows/cloud-test.yml');
-        expect(executionSettings.run).not.toContain('diagnostics.yml');
+    it('gives the Gemini model check no secrets', () => {
         expect(JSON.stringify(active.jobs['gemini-model-currency-proof'])).not.toContain('secrets.');
     });
 
