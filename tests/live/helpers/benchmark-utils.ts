@@ -401,134 +401,18 @@ async function resolvedRuntimeMode(page: Page): Promise<string | null> {
 }
 
 export async function selectBenchmarkMode(page: Page, mode: 'native' | 'cloud' | 'private') {
-    const select = page.getByTestId('stt-mode-select');
-    if (await select.count() === 0) {
-        // RETRY, do not single-read. The runtime resolves its preferred mode asynchronously during
-        // session boot, so an immediate read returns null and would fail a perfectly healthy run —
-        // which is exactly what happened on production dispatch 32788632021. `assertPreStartMode`
-        // polls these same fields for 15s; this must be equally patient or it becomes a race that
-        // reports a product failure for a timing artifact.
-        await expect(async () => {
-            const resolved = await resolvedRuntimeMode(page);
-            expect(resolved,
-                `mode selector is absent (Private-only product), so the runtime must resolve to ${mode}`,
-            ).toBe(mode);
-        }).toPass({ timeout: 30_000, intervals: [500, 1_000, 2_000] });
-        await logBenchmarkPhase(page, `SELECT_MODE_SELECTOR_ABSENT_RUNTIME_${mode.toUpperCase()}`);
-        return;
-    }
-    try {
-        await expect(select).toBeVisible({ timeout: 15_000 });
-    } catch (error) {
-        const snapshot = await collectBenchmarkPreconditionSnapshot(page, `select-${mode}-selector-missing`);
-        throw new Error(`Benchmark mode selection precondition failed for ${mode}: stt-mode-select missing\n${JSON.stringify(snapshot, null, 2)}\n${error instanceof Error ? error.message : String(error)}`);
-    }
-    await select.scrollIntoViewIfNeeded();
-
-    // DIAGNOSTIC HARDENING (NOT the Gate-3 fix): make the 45s loop deadline real and classify the
-    // failure mode. Previously `option.click()` had no per-action timeout, so a hung click let the
-    // global 420s test timeout kill the page first (opaque "page closed"). Now: bound the click,
-    // capture console errors + before/after option diagnostics, and distinguish
-    // OPTION_NEVER_VISIBLE_OR_ENABLED vs CLICK_ACTIONABILITY_FAILED vs APP_NO_DATA_STATE_TRANSITION.
-    const consoleErrors: string[] = [];
-    const onConsole = (m: { type(): string; text(): string }) => {
-        if (m.type() === 'error') consoleErrors.push(m.text().slice(0, 300));
-    };
-    const onPageError = (e: Error) => consoleErrors.push(`pageerror: ${e.message.slice(0, 300)}`);
-    page.on('console', onConsole);
-    page.on('pageerror', onPageError);
-
-    const option = page.getByTestId(`stt-mode-${mode}`);
-    const captureOptionDiag = async () => option.evaluate((element) => {
-        const el = element as HTMLElement;
-        const rect = el.getBoundingClientRect();
-        const active = document.activeElement as HTMLElement | null;
-        const banner = document.querySelector(
-            '[data-testid="status-message-text"], [role="dialog"], [data-testid="private-first-run-note"]'
-        ) as HTMLElement | null;
-        return {
-            text: el.textContent?.replace(/\s+/g, ' ').trim().slice(0, 80) ?? null,
-            ariaDisabled: el.getAttribute('aria-disabled'),
-            hasDisabled: el.hasAttribute('disabled'),
-            hasDataDisabled: el.hasAttribute('data-disabled'),
-            boundingBox: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) },
-            selectState: document.querySelector('[data-testid="stt-mode-select"]')?.getAttribute('data-state') ?? null,
-            activeElement: active ? (active.getAttribute('data-testid') ?? active.tagName) : null,
-            bannerOrModal: banner?.textContent?.replace(/\s+/g, ' ').trim().slice(0, 160) ?? null,
-            url: window.location.href,
-        };
-    }).catch(() => null);
-
-    try {
-        const deadline = Date.now() + 45_000;
-        let attempt = 0;
-        let lastOptionState: unknown = null;
-
-        while (Date.now() < deadline) {
-            attempt++;
-            await select.click({ force: true, timeout: 3_000 }).catch(() => undefined);
-
-            const visible = await option.isVisible({ timeout: 2_000 }).catch(() => false);
-            const enabled = visible
-                ? await option.evaluate((element) => {
-                    const htmlElement = element as HTMLElement;
-                    return (
-                        htmlElement.getAttribute('aria-disabled') !== 'true' &&
-                        !htmlElement.hasAttribute('disabled') &&
-                        !htmlElement.hasAttribute('data-disabled')
-                    );
-                }).catch(() => false)
-                : false;
-
-            lastOptionState = { attempt, visible, enabled };
-
-            if (visible && enabled) {
-                const preClick = await captureOptionDiag();
-
-                // Bounded click: a hung click fails in 3s with diagnostics instead of consuming
-                // the 420s global test budget.
-                try {
-                    await option.click({ force: true, timeout: 3_000 });
-                } catch (clickError) {
-                    const snapshot = await collectBenchmarkPreconditionSnapshot(page, `select-${mode}-click-failed`);
-                    throw new Error(`Benchmark mode selection CLICK failed for ${mode}\n${JSON.stringify({
-                        classification: 'CLICK_ACTIONABILITY_FAILED',
-                        attempt, preClick, consoleErrors, snapshot,
-                        error: clickError instanceof Error ? clickError.message : String(clickError),
-                    }, null, 2)}`);
-                }
-
-                // Bounded transition: the click landed; if the app never flips data-state, that is
-                // an APP-side transition failure (distinct from a click failure) — fail fast and
-                // classified with before/after diagnostics, do NOT silently retry.
-                try {
-                    await expect(select).toHaveAttribute('data-state', mode, { timeout: 5_000 });
-                    await logBenchmarkPhase(page, `SETUP_STT_MODE_SELECTED_${mode.toUpperCase()}`);
-                    return;
-                } catch (transitionError) {
-                    const postClick = await captureOptionDiag();
-                    const snapshot = await collectBenchmarkPreconditionSnapshot(page, `select-${mode}-no-transition`);
-                    throw new Error(`Benchmark mode selection clicked but app did NOT transition to ${mode}\n${JSON.stringify({
-                        classification: 'APP_NO_DATA_STATE_TRANSITION',
-                        attempt, preClick, postClick, consoleErrors, snapshot,
-                        error: transitionError instanceof Error ? transitionError.message : String(transitionError),
-                    }, null, 2)}`);
-                }
-            }
-
-            await page.keyboard.press('Escape').catch(() => undefined);
-            await page.waitForTimeout(1_000);
-        }
-
-        const snapshot = await collectBenchmarkPreconditionSnapshot(page, `select-${mode}-option-unavailable`);
-        throw new Error(`Benchmark mode selection precondition failed for ${mode}: option was not selectable before 45s deadline\n${JSON.stringify({
-            classification: 'OPTION_NEVER_VISIBLE_OR_ENABLED',
-            lastOptionState, consoleErrors, optionDiag: await captureOptionDiag(), snapshot,
-        }, null, 2)}`);
-    } finally {
-        page.off('console', onConsole);
-        page.off('pageerror', onPageError);
-    }
+    // RETRY, do not single-read. The runtime resolves its preferred mode asynchronously during
+    // session boot, so an immediate read returns null and would fail a perfectly healthy run —
+    // which is exactly what happened on production dispatch 32788632021. `assertPreStartMode`
+    // polls these same fields for 15s; this must be equally patient or it becomes a race that
+    // reports a product failure for a timing artifact.
+    await expect(async () => {
+        const resolved = await resolvedRuntimeMode(page);
+        expect(resolved,
+            `mode selector is absent (Private-only product), so the runtime must resolve to ${mode}`,
+        ).toBe(mode);
+    }).toPass({ timeout: 30_000, intervals: [500, 1_000, 2_000] });
+    await logBenchmarkPhase(page, `SELECT_MODE_SELECTOR_ABSENT_RUNTIME_${mode.toUpperCase()}`);
 }
 
 export async function waitForPrivateEngineReady(page: Page, timeout = 180_000) {
