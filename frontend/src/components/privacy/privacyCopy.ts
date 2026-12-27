@@ -5,7 +5,7 @@
 /**
  * #2172 (R8), Product Owner launch payload decision 1A (12 Dec 2026): what opted-in coaching sends, in the PO's exact
  * words, shown at opt-in and in Account → Privacy & data. It names the Focus Points data and no AI provider (the
- * "Who provides it" link carries that). Do not edit without PO approval; consentWording1A.r8.test.tsx pins it.
+ * "What we share for coaching" link carries that). Do not edit without PO approval; consentWording1A.r8.test.tsx pins it.
  */
 export const AI_COACHING_CONSENT =
   'If you turn on AI coaching, we send your transcript and speaking measurements to a third-party AI service. For Focus Points, we also send your topic, point labels, and the results and timing for each point. Your audio is never sent.';

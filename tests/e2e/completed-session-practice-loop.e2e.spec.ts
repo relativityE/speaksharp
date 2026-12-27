@@ -72,7 +72,7 @@ test.describe('#1422 P7 — a completed session offers coaching and a way to go 
       // attached to a button they never pressed.
       const disclosure = page.getByTestId('ai-suggestions-disclosure');
       await expect(disclosure).toBeVisible({ timeout: 15_000 });
-      await expect(disclosure).toHaveText("Your transcript is sent to an AI service for coaching. Your filler counts and pace go with it; audio is never sent. Who provides it");
+      await expect(disclosure).toHaveText("Your transcript is sent to an AI service for coaching. Your filler counts and pace go with it; audio is never sent. What we share for coaching");
 
       // P1 — the desktop control that starts another take. This is the assertion that would have caught
       // the review evicting the verdict: at `md` and above the mobile action bar is hidden, so this is
