@@ -190,13 +190,25 @@ const openMicRepeatSlowAudioFixture = Object.freeze({
   sha256:'8afe873b071e9e7077a837229224ccb65a757c4ec445b14e903f70f9972d1502', consumerSha256:'b4a4b0058db071f1872b18fae2fb01834dc1f107181f34ba99075e58df4f71fd',
   readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'9cad133dfe6b3a817eca51297da9d33f5a0fea6893c7a3dd010bac7411f9d0a5'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
-export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
-  : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
-    : file === deployedCoachingFixture.fixtureFile ? deployedCoachingFixture
-      : file === rwtRepeatAudioFixture.fixtureFile ? rwtRepeatAudioFixture
-        : file === openMicRepeatAudioFixture.fixtureFile ? openMicRepeatAudioFixture
-          : file === openMicSaveFastAudioFixture.fixtureFile ? openMicSaveFastAudioFixture
-            : file === openMicRepeatSlowAudioFixture.fixtureFile ? openMicRepeatSlowAudioFixture : null;
+// PO 2026-12-27: the full Focus Points recording — every point made, reworded and out of order, no counting words. Same protocol and readers as the repeat.
+const focusPointsAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/focus_points_tts.wav', testFile:'tests/unit/rwtFocusPointsAudioFixtureExecution.test.ts', protocol:'rwt-repeat-audio',
+  key:'focus_points_tts',
+  assertion:'full Focus Points recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'4157ace0a6f71641fe2920cce0a29bc70d830ab1d269e30e5fd6a688012a99aa', consumerSha256:'d6a33cfc1cf704426ce8c03d9e6f6f42b6adaa56bfcc382007eeecc53a04aad0',
+  readers:rwtRepeatAudioFixture.readers,
+});
+// PO 2026-12-27: the partial Focus Points recording — points partly made, left out and contradicted, no counting words. Same protocol and readers as the repeat.
+const focusPointsPartialAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/focus_points_partial_tts.wav', testFile:'tests/unit/rwtFocusPointsPartialAudioFixtureExecution.test.ts', protocol:'rwt-repeat-audio',
+  key:'focus_points_partial_tts',
+  assertion:'partial Focus Points recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'8f5740f16780120dc26f59b02b997b408e35c9dbb0a8d832637b5359bb848937', consumerSha256:'2532d893e43dff427ece038a0c4e98ee8d7badbb980e2d9d2c4e14405e356c78',
+  readers:rwtRepeatAudioFixture.readers,
+});
+const REGISTERED_FIXTURES = Object.freeze([workflowFixture, retentionPinsFixture, deployedCoachingFixture, rwtRepeatAudioFixture,
+  openMicRepeatAudioFixture, openMicSaveFastAudioFixture, openMicRepeatSlowAudioFixture, focusPointsAudioFixture, focusPointsPartialAudioFixture]);
+export const registeredFixture = file => REGISTERED_FIXTURES.find(fixture => fixture.fixtureFile === file) ?? null;
 
 export function fixturePackageManagerIdentity(root, env=process.env) {
   const pin=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).packageManager;

@@ -1,5 +1,5 @@
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { billingAccount, refusesLiveBilling } from './testAccount.ts';
+import { billingAccount, refusesLiveBilling } from './billingAccount.ts';
 
 const person = { email: 'person@customer-mail.com', email_confirmed_at: '2026-12-27T00:00:00Z', app_metadata: { provider: 'email' } };
 

@@ -5,7 +5,7 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode, type StripeMode } from '../_shared/accountClosureConfigProbe.ts';
 import { isApprovedLocalBillingSandbox } from './localSandbox.ts';
-import { refusesLiveBilling } from '../_shared/testAccount.ts';
+import { refusesLiveBilling } from '../_shared/billingAccount.ts';
 
 // Port configuration for local development fallback (inlined to avoid bundler issues)
 const DEV_PORT = 5174;

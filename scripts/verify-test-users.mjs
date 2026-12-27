@@ -355,7 +355,7 @@ async function main() {
     const authUser = authByEmail.get(candidate.email.toLowerCase());
     const profile = authUser ? profileById.get(authUser.id) : null;
     const subscriptionStatus = profile?.subscription_status || null;
-    // PO 2026-12-27: a test account must carry the claim that keeps it out of LIVE Stripe (functions/_shared/testAccount.ts).
+    // PO 2026-12-27: a test account must carry the claim that keeps it out of LIVE Stripe (functions/_shared/billingAccount.ts).
     const markedAsTest = authUser?.app_metadata?.test_account === true;
     const pass = Boolean(authUser && profile && subscriptionStatus === candidate.expectedTier && markedAsTest);
 

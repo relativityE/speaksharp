@@ -179,7 +179,7 @@ async function createUserWithTier(email, tier) {
         email,
         password,
         email_confirm: true,
-        app_metadata: { test_account: true } // never served by LIVE Stripe (functions/_shared/testAccount.ts)
+        app_metadata: { test_account: true } // never served by LIVE Stripe (functions/_shared/billingAccount.ts)
     });
 
     if (error) {
