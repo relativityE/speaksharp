@@ -5297,6 +5297,13 @@ Deno.test('J1.b: one consent read that does not answer is read once more before 
         [status, code, code, undefined, null, 5]);
     });
   }
+  await t.step('the refusal keeps the provider call it followed, and claims none when there was none', async () => {
+    const record = (r: Awaited<ReturnType<typeof run>>) => [r.d.reason, r.d.source, r.d.provider_attempts, r.d.provider_status];
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, YES, NO_ANSWER, NO_ANSWER] })), ['consent_unavailable', 'fresh', 1, null]);
+    assertEquals(record(await run({ gemini: [{ status: 503 }], consentReads: [YES, YES, DENIED] })), ['consent_required', 'fresh', 1, 503]);
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, NO_ANSWER, NO_ANSWER] })), ['consent_unavailable', 'unknown', 0, null]);
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, DENIED] })), ['consent_required', 'unknown', 0, null]);
+  });
   await t.step('a clear "off" or a newer choice is final at once: never read again', async () => {
     for (const first of [DENIED, CHANGED]) {
       const r = await run({ gemini: [{ hang: true }], consentReads: [YES, YES, first, YES] });

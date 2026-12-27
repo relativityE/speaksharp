@@ -46,6 +46,9 @@ export function contractOutcome(exchange: CoachingExchange): AiRequestOutcome | 
     if (d.reason === 'provider_transport') return 'transport_error';
     if (INVALID_RESPONSE.has(d.reason)) return 'invalid_response';
     if (d.reason === 'quota_exceeded') return 'rate_limited';
+    // A consent refusal has one exact answer each; any other status with that reason is a contradiction.
+    if (d.reason === 'consent_unavailable' && d.status !== 503) return 'unmappable';
+    if (d.reason === 'consent_required' && d.status !== 403) return 'unmappable';
     if (SERVER_ERROR.has(d.reason)) return 'server_error';
     return 'unmappable';
 }

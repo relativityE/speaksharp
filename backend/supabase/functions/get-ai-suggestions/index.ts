@@ -955,7 +955,9 @@ export async function handler(
       provider: (providerAttempts > 0 || (diagnosticSource === 'cache' && observedProviderModel)) && diagnosticProvider ? diagnosticProvider : 'none',
       configured_model: configuredProviderModel,
       observed_model: observedProviderModel,
-      source: diagnosticSource,
+      // A consent refusal before the first provider call has no fresh answer to claim; after one, the call it followed stays on record.
+      source: providerAttempts === 0 && diagnosticSource === 'fresh' && (rawReason === 'consent_unavailable' || rawReason === 'consent_required')
+        ? 'unknown' : diagnosticSource,
       provider_attempts: providerAttempts,
       retry_count: Math.max(0, providerAttempts - 1),
       provider_duration_ms: Math.min(600_000, Math.max(0, Math.round(providerDurationMs))),
@@ -1499,8 +1501,8 @@ export async function handler(
     // Auto: a provider attempt needs its usual 10 s AND the whole after-answer window still ahead of it (it is cut where that
     // window starts), so an answer that arrives in time can still be checked, saved and settled inside the 45 s.
     const autoAdmitsAttempt = () => budgetLeft() - AUTO_AFTER_ANSWER_MS >= MIN_ATTEMPT_MS;
-    // The user's choice, re-read before each provider call and before the save. J1.b (nightly 52052101790): one read that did not
-    // answer ended a request whose Claude call had not been tried. In Auto that read is repeated once, only while a full second
+    // The user's choice, re-read before each provider call and before the save. J1.b (nightly 52052101790, inferred by
+    // elimination, its reason was not recorded): one read that did not answer ended a request before Claude was asked. In Auto that read is repeated once, only while a full second
     // read and everything after it still fit. No answer is never a yes: a second failure, "off" or a changed choice refuses.
     const recheckConsent = async (stillFits: () => boolean): Promise<Response | null> => {
       const read = () => readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS));

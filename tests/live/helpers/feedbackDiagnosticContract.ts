@@ -174,6 +174,18 @@ function reportValid(r: FeedbackReportDiagnostic): boolean {
  * an invalid provider answer, or a server failure after the provider answered); `unknown` only for a validated pre-provider
  * or no-response shape (rate limit, a server refusal before the provider, client network loss).
  */
+/** The two consent refusals and the one endpoint status class each answers with (503 not readable, 403 not given). */
+const CONSENT_REFUSAL: Readonly<Record<string, string>> = { consent_unavailable: '5xx', consent_required: '4xx' };
+/**
+ * A consent refusal can come before any provider call or after one that failed, and keeps that call's own status. So it is `fresh`
+ * exactly when a provider attempt is proven (`providerMs`), and without one it can carry no provider status.
+ */
+function consentRefusalHolds(q: AiRequestDiagnostic): boolean {
+    const attempted = q.providerMs !== null;
+    return q.statusClass === CONSENT_REFUSAL[q.serverReason!] && q.source === (attempted ? 'fresh' : 'unknown')
+        && (attempted ? ['none', '2xx', '4xx', '5xx'].includes(q.providerStatusClass) : q.providerStatusClass === 'none');
+}
+
 function expectedSource(q: AiRequestDiagnostic): AiRequestDiagnostic['source'] | null {
     switch (q.outcome) {
         case 'success': return q.providerStatusClass === 'none' ? 'cache' : 'fresh';
@@ -187,6 +199,7 @@ function expectedSource(q: AiRequestDiagnostic): AiRequestDiagnostic['source'] |
 function shapeHolds(q: AiRequestDiagnostic): boolean {
     const shape = OUTCOME_SHAPE[q.outcome];
     if (!shape) return false;
+    if (q.outcome === 'server_error' && q.serverReason !== null && Object.hasOwn(CONSENT_REFUSAL, q.serverReason)) return consentRefusalHolds(q);
     return shape.status.includes(q.statusClass) && shape.provider.includes(q.providerStatusClass)
         && shape.reasons.includes(q.serverReason) && q.source === expectedSource(q);
 }
