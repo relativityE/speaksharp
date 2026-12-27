@@ -142,7 +142,7 @@ const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same
 const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_generation_per_take.sql',version:'20261224230000',sha256:'a1aced43e977b83ca4bc0643b11b65cfc47bc0b2c8de2ea62227bd1253f9f406'});
 const COACHING_CHARGED_DAY=Object.freeze({name:'20261225100000_coaching_quota_charged_day.sql',version:'20261225100000',sha256:'0feb78e884c99bf49f822e474d6d37d0bde15659409e84584b517b203d4eaf96'});
 const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5'});
-const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'16da70fcdb793d729f7875a3ded62a52dc3b9296af166fda3c487ce9ca4eeb92'});
+const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'92bcc97fcdf7f6b853de67d52947c4fefbec21d551d69be65f03bc4a9ed99b9d'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
   && row.name!==FOCUS_DECIDED_BY.name && row.name!==TRANSCRIPT_POINTS.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',

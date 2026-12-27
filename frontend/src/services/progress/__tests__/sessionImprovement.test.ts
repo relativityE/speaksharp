@@ -231,25 +231,35 @@ describe('Session improvement, v1', () => {
             expect(await readSessionImprovement(id(1), 'owner', { evaluation: async () => ({ ...evalFor(1, null), eligible: false }), sessions: async () => [] })).toEqual({ status: 'unavailable' });
         });
         it('the latest scored session is shown, bound to its own id, with the newest one\u2019s reason', async () => {
-            const load = vi.fn(async (key: string): Promise<SessionImprovement> => key === 'new' ? tooShort : key === 'mid' ? { status: 'unavailable' } : scored);
+            const load = vi.fn(async (key: string, _owner: string): Promise<SessionImprovement> => key === 'new' ? tooShort : key === 'mid' ? { status: 'unavailable' } : scored);
             const history = [{ id: 'new', duration: 35 }, { id: 'tiny', duration: 5 }, { id: 'mid', duration: 60 }, { id: 'old', duration: 60 }, { id: 'older', duration: 60 }];
-            expect(await loadLatestImprovement(history, 'owner', load)).toEqual({ sessionId: 'old', improvement: scored, newest: tooShort });
+            const search = vi.fn(async (_ids: string[], owner: string) => (key: string) => load(key, owner));
+            expect(await loadLatestImprovement(history, 'owner', load, search)).toEqual({ sessionId: 'old', improvement: scored, newest: tooShort });
             expect(load.mock.calls.map(([key]) => key)).toEqual(['new', 'mid', 'old']);
+            expect(search).toHaveBeenCalledExactlyOnceWith(['mid', 'old', 'older'], 'owner');
         });
-        it('a scored newest session is the answer; with none scored the newest reason stays; the search is bounded', async () => {
+        it('a scored newest session is the answer; with none scored the newest reason stays', async () => {
             const one = vi.fn(async () => scored);
             expect(await loadLatestImprovement([{ id: 'a', duration: 60 }, { id: 'b', duration: 60 }], 'owner', one)).toEqual({ sessionId: 'a', improvement: scored, newest: null });
             expect(one).toHaveBeenCalledTimes(1);
             const none = vi.fn(async () => tooShort);
-            expect(await loadLatestImprovement(Array.from({ length: 20 }, (_, i) => ({ id: `${i}`, duration: 60 })), 'owner', none)).toEqual({ sessionId: '0', improvement: tooShort, newest: null });
-            expect(none).toHaveBeenCalledTimes(5);
+            const history = Array.from({ length: 20 }, (_, i) => ({ id: `${i}`, duration: 60 }));
+            expect(await loadLatestImprovement(history, 'owner', none, async () => none)).toEqual({ sessionId: '0', improvement: tooShort, newest: null });
+            expect(none).toHaveBeenCalledTimes(20);
             expect(await loadLatestImprovement([], 'owner', none)).toBeNull();
+        });
+        it('a score older than many unscored sessions is still found, never reported as no score', async () => {
+            const history = Array.from({ length: 12 }, (_, i) => ({ id: `${i}`, duration: 60 }));
+            const read = async (key: string): Promise<SessionImprovement> => key === '11' ? scored : { status: 'unavailable' };
+            expect(await loadLatestImprovement(history, 'owner', read, async () => read))
+                .toEqual({ sessionId: '11', improvement: scored, newest: { status: 'unavailable' } });
         });
     });
 
     describe('CR-6: a read that failed is a failure, never "not enough takes"', () => {
-        const reply = vi.hoisted(() => ({ evaluation: {} as { data?: unknown; error?: unknown }, sessions: {} as { data?: unknown; error?: unknown } }));
+        const reply = vi.hoisted(() => ({ evaluation: {} as { data?: unknown; error?: unknown }, sessions: {} as { data?: unknown; error?: unknown }, reads: 0 }));
         vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: (table: string) => {
+            reply.reads += 1;
             const answer = () => (table === 'sessions' ? reply.sessions : reply.evaluation);
             const chain: Record<string, unknown> = { then: (done: (v: unknown) => unknown) => Promise.resolve(answer()).then(done) };
             for (const step of ['select', 'eq', 'in', 'limit', 'order']) chain[step] = () => chain;
@@ -264,6 +274,19 @@ describe('Session improvement, v1', () => {
             reply.evaluation = { data: evalFor(1, null), error: null };
             reply.sessions = failure;
             await expect(loadSessionImprovement(id(1), 'owner')).rejects.toThrow('SESSION_IMPROVEMENT_READ_FAILED');
+        });
+        it('the search reads the whole history in two reads and works out each session from those rows; a failed one rejects', async () => {
+            const row = (n: number) => ({ ...sessionFor(n), pause_metrics: n === 1 ? sessionFor(n).pause_metrics : null });
+            const newest = async () => ({ status: 'unavailable' }) as const;
+            const history = [7, 6, 5, 4, 3, 2, 1].map(n => ({ id: id(n), duration: 60 }));
+            reply.evaluation = { data: [1, 2, 3, 4, 5, 6].map(n => evalFor(n, n === 1 ? null : n - 1)), error: null };
+            reply.sessions = { data: [1, 2, 3, 4, 5, 6].map(row), error: null };
+            reply.reads = 0;
+            const found = await loadLatestImprovement(history, 'owner', newest);
+            expect(found).toMatchObject({ sessionId: id(1), improvement: { status: 'baseline' }, newest: { status: 'unavailable' } });
+            expect(reply.reads).toBe(2);
+            reply.sessions = failure;
+            await expect(loadLatestImprovement(history, 'owner', newest)).rejects.toThrow('SESSION_IMPROVEMENT_READ_FAILED');
         });
         it('CONTROL: a read that finds no evaluation is still "unavailable"', async () => {
             reply.evaluation = { data: null, error: null };

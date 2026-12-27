@@ -12,7 +12,7 @@
 export const HERO_LINE = 'Speak. See what to fix. Say it again. Your audio never leaves the browser.';
 
 /** L1 mention 1 — one line beside the hero CTA; `price` renders in the money role. */
-export const HERO_TERMS = Object.freeze({ lead: 'Free for 30 days, ', price: '$10/month', tail: ' after.' });
+export const HERO_TERMS = Object.freeze({ lead: '1st 30 days free, ', price: '$10/month', tail: ' after.' });
 
 /** L5 — the ONE trial-CTA label on the route (Designer 2026-09-19: says what happens when you press it). */
 export const LANDING_TRIAL_CTA = 'Start your session';

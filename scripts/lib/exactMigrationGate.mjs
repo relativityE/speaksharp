@@ -283,7 +283,7 @@ export const FOCUS_DECIDED_BY_MIGRATION = Object.freeze({
 // replaces nothing. It reads the privacy choices, so it depends on the migration that made that table and nothing else.
 export const TRANSCRIPT_POINTS_MIGRATION = Object.freeze({
     version: '20261227180000', file: '20261227180000_transcript_points.sql',
-    sha256: '16da70fcdb793d729f7875a3ded62a52dc3b9296af166fda3c487ce9ca4eeb92',
+    sha256: '92bcc97fcdf7f6b853de67d52947c4fefbec21d551d69be65f03bc4a9ed99b9d',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 

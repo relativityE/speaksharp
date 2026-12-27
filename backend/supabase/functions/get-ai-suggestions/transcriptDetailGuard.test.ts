@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
+import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { DETAIL_SAFE_TEMPLATES, figures, guardUnsaidDetails, unsaidDetails, type UnsaidDetail } from './transcriptDetailGuard.ts';
 import { buildFocusCoachingText } from './index.ts';
 import set from './evaluation/transcripts.json' with { type: 'json' };

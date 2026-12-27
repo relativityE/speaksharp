@@ -33,10 +33,10 @@ vi.mock('@/lib/storage', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/storage')>()),
     getSessionById: (id: string) => sessionDetailRead(id),
 }));
-const improvementRead = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ status: 'unavailable' })));
+const improvementRead = vi.hoisted(() => vi.fn(async (..._args: string[]): Promise<unknown> => ({ status: 'unavailable' })));
 vi.mock('@/services/progress/sessionImprovement', async (original) => {
     const real = await original<typeof import('@/services/progress/sessionImprovement')>();
-    return { ...real, loadLatestImprovement: (history: { id: string }[], owner: string) => real.loadLatestImprovement(history, owner, improvementRead as never) };
+    return { ...real, loadLatestImprovement: (history: { id: string }[], owner: string) => real.loadLatestImprovement(history, owner, improvementRead as never, async (_ids, id) => key => improvementRead(key, id) as never) };
 });
 vi.mock('@/services/reviewSurfaceTelemetry', () => ({ trackSessionPdfDownloaded: (...args: unknown[]) => pdfDownloaded(...args) }));
 // #1258 G20: the saved review has its own tests; here only its placement and ownership of the next action matter.

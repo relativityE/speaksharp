@@ -10,7 +10,8 @@
 -- Privacy choices: nothing is saved unless transcript saving and AI coaching are both on, at the exact choice the request ran under.
 -- Turning coaching off later stops new answers; it does not rewrite past scores, exactly as it leaves past coaching in place.
 -- Old rows stay NULL ("not scored", a score out of 80) and are never filled in afterwards. Saved once per session, never replaced.
--- Forward only. An older app or coaching function keeps working with this in place, and a newer one keeps working without it.
+-- Forward only. An older app or coaching function keeps working with this in place. The app that shows these points reads this column,
+-- so it does NOT work without it: apply this and read it back first, then the coaching function, then the app.
 BEGIN;
 -- Adding the column locks the table: give up quickly instead of queueing saves behind it. Nothing is applied on a timeout.
 SET LOCAL lock_timeout = '3s';

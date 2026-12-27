@@ -236,20 +236,25 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     return hasScore(result) && newest ? { ...result, measured: measuredOf(chain[0], newest) } : result;
 }
 
-/** Rejects when a read fails: a failed read says nothing about how many comparable takes there are. */
-export function loadSessionImprovement(sessionId: string, ownerId: string): Promise<SessionImprovement> {
+const EVALUATION_COLUMNS = 'session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id';
+const SESSION_COLUMNS = 'id,user_id,created_at,status,product,pause_metrics,filler_counts,transcript_points';
+
+/** Reads this account's own rows. `known` holds rows already read in one go; anything not in it is read on its own, never assumed. */
+function databasePorts(ownerId: string, known: { evaluations: ImprovementEvaluation[]; sessions: ImprovementSession[] } = { evaluations: [], sessions: [] }): Ports {
     const supabase = getSupabaseClient();
-    return readSessionImprovement(sessionId, ownerId, {
+    return {
         async evaluation(id) {
-            const { data, error } = await supabase.from('session_progress_evaluations')
-                .select('session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id')
+            const held = known.evaluations.find(row => row.session_id === id);
+            if (held) return held;
+            const { data, error } = await supabase.from('session_progress_evaluations').select(EVALUATION_COLUMNS)
                 .eq('user_id', ownerId).eq('session_id', id).eq('formula_version', PROGRESS_FORMULA_VERSION).maybeSingle();
             if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
             return data as ImprovementEvaluation | null;
         },
         async sessions(ids) {
-            const { data, error } = await supabase.from('sessions')
-                .select('id,user_id,created_at,status,product,pause_metrics,filler_counts,transcript_points').eq('user_id', ownerId).in('id', ids);
+            const held = known.sessions.filter(row => ids.includes(row.id));
+            if (held.length === ids.length) return held;
+            const { data, error } = await supabase.from('sessions').select(SESSION_COLUMNS).eq('user_id', ownerId).in('id', ids);
             if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
             return data as ImprovementSession[] | null;
         },
@@ -258,11 +263,27 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
             if (saved.kind === 'error') throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
             return saved.kind === 'coverage' ? pointsMade(saved.points) : null;
         },
-    });
+    };
 }
 
-/** How many sessions before the newest are tried when the newest has no score. */
-const LATEST_SCORED_TRIES = 4;
+/** Rejects when a read fails: a failed read says nothing about how many comparable takes there are. */
+export function loadSessionImprovement(sessionId: string, ownerId: string): Promise<SessionImprovement> {
+    return readSessionImprovement(sessionId, ownerId, databasePorts(ownerId));
+}
+
+/** Two reads for a whole list of sessions, then each one is worked out from those rows. */
+async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: string) => Promise<SessionImprovement>> {
+    const supabase = getSupabaseClient();
+    const [evaluations, sessions] = await Promise.all([
+        supabase.from('session_progress_evaluations').select(EVALUATION_COLUMNS)
+            .eq('user_id', ownerId).eq('formula_version', PROGRESS_FORMULA_VERSION).in('session_id', ids),
+        supabase.from('sessions').select(SESSION_COLUMNS).eq('user_id', ownerId).in('id', ids),
+    ]);
+    if (evaluations.error || sessions.error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
+    const ports = databasePorts(ownerId, { evaluations: (evaluations.data ?? []) as ImprovementEvaluation[], sessions: (sessions.data ?? []) as ImprovementSession[] });
+    return id => readSessionImprovement(id, ownerId, ports);
+}
+
 export type LatestImprovement = {
     /** The session the result belongs to. */
     sessionId: string; improvement: SessionImprovement;
@@ -271,18 +292,20 @@ export type LatestImprovement = {
 };
 
 /**
- * PO 2026-12-27: Progress shows the newest session that has a score, not a dash because the last take was short. The newest one is
- * always read first and its own reason is kept, so the score is never mistaken for that session's. Rejects when a read fails.
+ * PO 2026-12-27: Progress shows the newest session that has a score, not a dash because the last take was short. Every session in the
+ * history it is given is tried, newest first. The newest one is always read first and its own reason is kept, so the score is never
+ * mistaken for that session's. Rejects when a read fails.
  */
 export async function loadLatestImprovement(newestFirst: readonly { id: string; duration?: number | null }[], ownerId: string,
-    load: typeof loadSessionImprovement = loadSessionImprovement): Promise<LatestImprovement | null> {
+    load: typeof loadSessionImprovement = loadSessionImprovement, search: typeof searchIn = searchIn): Promise<LatestImprovement | null> {
     if (!newestFirst.length) return null;
     const [first, ...rest] = newestFirst;
     const newest = await load(first.id, ownerId);
-    if (!hasScore(newest)) {
-        const longEnough = rest.filter(s => (s.duration ?? 0) >= PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS).slice(0, LATEST_SCORED_TRIES);
+    const longEnough = hasScore(newest) ? [] : rest.filter(s => (s.duration ?? 0) >= PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS);
+    if (longEnough.length) {
+        const read = await search(longEnough.map(s => s.id), ownerId);
         for (const { id } of longEnough) {
-            const improvement = await load(id, ownerId);
+            const improvement = await read(id);
             if (hasScore(improvement)) return { sessionId: id, improvement, newest };
         }
     }

@@ -1271,7 +1271,7 @@ const COACHING_CHARGED_DAY=Object.freeze({name:'20261225100000_coaching_quota_ch
 // The deciding check of each Focus point is digest-pinned inventory only; its own finalize test proves it separately.
 const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5'});
 // Transcript points are digest-pinned inventory only; their own save test proves them separately.
-const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'16da70fcdb793d729f7875a3ded62a52dc3b9296af166fda3c487ce9ca4eeb92'});
+const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'92bcc97fcdf7f6b853de67d52947c4fefbec21d551d69be65f03bc4a9ed99b9d'});
 const COMMON_WITHHELD_MIGRATIONS=Object.freeze([
   PAYMENT_WALL_MIGRATION,
   ...REVIEWED_UNRELATED_MIGRATIONS,

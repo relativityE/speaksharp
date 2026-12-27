@@ -120,8 +120,8 @@ describe('Private-only public product copy contract (#1254)', () => {
   it('#1470 / G17: the hero pairs the trial with its price; the closing band states neither', async () => {
     const { HERO_TERMS, CLOSING_VALUE } = await import('../../frontend/src/components/landing/landingOffer');
     const heroTerms = `${HERO_TERMS.lead}${HERO_TERMS.price}${HERO_TERMS.tail}`;
-    expect(heroTerms).toBe('Free for 30 days, $10/month after.');
-    expect(surfaces.landingOffer).toContain("lead: 'Free for 30 days, '");
+    expect(heroTerms).toBe('1st 30 days free, $10/month after.');
+    expect(surfaces.landingOffer).toContain("lead: '1st 30 days free, '");
     expect(surfaces.landingOffer).toContain("price: '$10/month'");
     const closingCopy = [CLOSING_VALUE, ...stringLiterals(surfaces.landingClosing)].join('\n');
     expect(closingCopy).not.toMatch(/30[ -]day/i);

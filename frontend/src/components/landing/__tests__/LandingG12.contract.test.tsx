@@ -89,7 +89,7 @@ describe('#1475 G12 Rev 2 — hero', () => {
         render(<PracticePage />);
         const hero = region(/^hero$/i);
         const terms = within(hero).getByTestId('hero-terms');
-        expect(norm(terms)).toBe('Free for 30 days, $10/month after.');
+        expect(norm(terms)).toBe('1st 30 days free, $10/month after.');
         const price = within(terms).getByText('$10/month');
         expect(price.className).toMatch(/text-money-on-ink/);
         expect(price.className).toMatch(/font-extrabold/);

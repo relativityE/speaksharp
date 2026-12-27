@@ -211,7 +211,7 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
                 displayMessage = 'Ready';
                 break;
             case 'recording': {
-                displayMessage = status.message || 'Recording - speak naturally';
+                displayMessage = status.message || 'Recording';
                 break;
             }
             case 'ready':

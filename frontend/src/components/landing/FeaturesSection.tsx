@@ -38,7 +38,7 @@ const features = [
   {
     icon: <Mic className="size-8" />,
     title: "Open Mic",
-    description: "Start a Private practice recording whenever you are ready. Speak freely, then review the transcript and coaching.",
+    description: "Start a Private practice recording whenever you are ready. Practice any presentation or speech, then review the transcript and coaching.",
     iconBgColor: "bg-primary/20",
     iconTextColor: "text-signature-text",
   },

@@ -110,7 +110,7 @@ test.describe('#1061 one canonical auth-aware page', () => {
     await expect(page.getByTestId('freeform-trial-strip')).toHaveCount(0);
     // G17 L1: one hero terms line pairs the trial with its price; the closing band states neither (supersedes #1470's
     // closing-band copy, PO + PM 2026-09-19). L2: `no card` nowhere on the route.
-    await expect(page.getByTestId('hero-terms')).toHaveText('Free for 30 days, $10/month after.');
+    await expect(page.getByTestId('hero-terms')).toHaveText('1st 30 days free, $10/month after.');
     await expect(page.getByRole('region', { name: /call to action/i })).not.toContainText(/30 day|\$10/i);
     await expect(page.locator('body')).not.toContainText(/no card/i);
     await expect(page.getByRole('region', { name: /pricing/i })).toBeVisible();
