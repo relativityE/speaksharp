@@ -225,6 +225,12 @@ const BARE_PRONOUN = /^(they|them|it)\b/i;
 
 type ClaimSubject = { kind: 'first' } | { kind: 'group'; group: string } | { kind: 'party'; party: string } | { kind: 'other' };
 
+/** Boards of directors aside, a board can be the subject a point is about ("A shared board assigns an owner"). For that claim
+ *  "On the board, every task has an owner" is the same subject, not another party. A first-person or imperative claim ("Pilot the
+ *  board") keeps the guard: the board acting is not the speaker doing it. */
+const boardIsOwnSubject = (point: string, claim: string, subj: ClaimSubject): boolean => subj.kind === 'other'
+    && [claim, point].some((text) => /\bboard\b/i.test(text.trim().split(/\s+/).slice(0, 3).join(' ')));
+
 /** "Engineers" and "engineer" are the same actor. */
 const partyKey = (text: string): string => text.toLowerCase().split(/\s+/).map((w) => w.replace(/s$/, '')).join(' ');
 
@@ -254,7 +260,7 @@ function windowVerdict(point: string, claim: string, text: string): 'missing' | 
     const own = claimSubject(claim);
     const subj = own.kind === 'other' ? claimSubject(point) : own;
     const quote = text.trim();
-    const lead = leadOf(quote);
+    const lead = boardIsOwnSubject(point, claim, subj) ? leadOf(quote).replace(/\bthe board\b/gi, 'it') : leadOf(quote);
     if (BARE_PRONOUN.test(quote)) return 'partial';
     if (REPORTED.test(quote) && !REPORTED.test(claim.trim())) return 'missing';
     // An imperative clause ("Hire two engineers…") is the speaker's own plan, as `toHypothesis` reads it: a third party

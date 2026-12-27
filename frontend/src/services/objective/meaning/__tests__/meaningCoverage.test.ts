@@ -806,3 +806,21 @@ describe('the action was said but its time detail was not', () => {
         expect(new Set(calls.map(([, h]) => h)).size).toBe(1);
     });
 });
+
+describe('a point about a board that is a thing, not a board of directors (PO 2026-12-27)', () => {
+    const agree: Rule[] = [{ premise: /./, entail: 0.99 }];
+    const POINT = 'A shared board assigns an owner and deadline.';
+    it.each(['On the board, every task has an owner and a due date.', 'The board gives every task an owner and a deadline.'])('counts "%s"', async (said) => {
+        expect(await one(POINT, [seg(2, 'We will use one shared board.'), seg(5, said)], [{ premise: /owner/, entail: 0.99 }]))
+            .toMatchObject({ status: 'covered', evidence: { quote: said, timestampSec: 5 } });
+    });
+    it.each([
+        ['the model does not agree', POINT, 'On the board, everyone can see the work.', [{ premise: /owner/, entail: 0.99 }] as Rule[]],
+        ['somebody else\u2019s board', POINT, 'A competitor says the board assigns an owner and deadline.', agree],
+        ['another party', POINT, 'Some companies use the board to assign an owner and deadline.', agree],
+        ['the directors, for a point that never names a board', 'Travel spending falls by half.', 'The board wants travel spending to fall by half.', agree],
+        ['the board acting on the speaker\u2019s own plan', 'Pilot the board with one team.', 'The board pilots with one team.', agree],
+    ])('NC: no credit when it is %s', async (_name, point, said, rules) => {
+        expect((await one(point, [seg(5, said)], rules)).status).toBe('missing');
+    });
+});
