@@ -25,6 +25,15 @@ import type { TranscriptionPolicy } from '../TranscriptionPolicy';
 import { pageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 import { useSessionStore } from '@/stores/useSessionStore';
 
+// The speech engine's own files are not part of this check; without this the test cannot load where packages are linked in (CI's evidence run).
+vi.mock('../engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
 vi.mock('../STTStrategyFactory');
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 vi.mock('@/lib/toast', () => ({
