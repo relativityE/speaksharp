@@ -58,9 +58,6 @@ const KNOWN_STALE = {
     + 'rendered-component tests (MicCard/RecorderBar). The ~14 OTHER live specs still using it are '
     + 'separately owned and each needs its own journey correction — tracked, not fixed here.',
 
-  'take-over-recording': 'account-wide-recording-mutex proof; selector not rendered. Post-MVP.',
-  'account-lease-take-over': 'account-wide-recording-mutex proof; selector not rendered. Post-MVP.',
-  'lease-take-over': 'account-wide-recording-mutex proof; selector not rendered. Post-MVP.',
 
   // ---- Nightly audit Dec 24 (wall anchors): ids that are absent ON PURPOSE. Each read below must stay a NEGATIVE read
   // (absent = healthy, present = the old bug back), never evidence that something is shown. ----

@@ -173,7 +173,6 @@ describe('#1306 proof selector coverage — the class-level guard', () => {
         'tests/live/stt-accuracy-integration.live.spec.ts',
         'tests/live/benchmark-cpu.live.spec.ts',
         'tests/live/analytics-journey.live.spec.ts',
-        'tests/live/filler-source-comparison.live.spec.ts',
         'tests/live/driver-dependent/private-stt.live.spec.ts',
     ];
 
