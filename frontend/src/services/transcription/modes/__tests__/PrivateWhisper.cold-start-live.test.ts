@@ -275,6 +275,8 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
     // [what is heard, seconds of real speech first, loudness after it, the decoder's words on decode n]
     ['the same words again and again over room noise', 0, SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 0.7, () => 'invented words over noise'],
     ['the same words over room noise, after real speech put a draft on screen', 1.5, SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 0.7, () => 'invented words over noise'],
+    ['one phrase again and again over sustained noise at speech level', 0, 0.035, () => 'invented words over noise'],
+    ['one phrase in a growing loop over sustained noise at speech level', 0, 0.035, (n: number) => Array(1 + (n % 5)).fill('invented words over noise').join(' ')],
     ['different words every time over louder noise', 0, 0.035, (n: number) => [0, 7, 14, 1, 9].map((step) => WORDS[(n * 3 + step) % WORDS.length]).join(' ')],
   ])('never confirms invented words: %s', async (_why, spokenSeconds, loudness, invent) => {
     let decodes = 0;

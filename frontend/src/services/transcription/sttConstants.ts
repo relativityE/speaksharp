@@ -151,7 +151,7 @@ export const PRIV_STT = {
   PRE_TRANSCRIPT_METADATA_RETRY_LIMIT: 2,
   FIRST_TRANSCRIPT_LOCAL_AGREEMENT_ROUNDS: 2,
   // A first transcript that never reaches agreement is confirmed after this many held live decodes that heard speech and
-  // repeated words of the decode before them.
+  // carried the words of the decode before them on.
   FIRST_TRANSCRIPT_MAX_HELD_DECODES: 3,
   FIRST_TRANSCRIPT_MIN_WORDS: 4,
   FIRST_TRANSCRIPT_PARTIAL_MIN_RMS: 0.04,

@@ -144,7 +144,9 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         const session = matches[0];
         const date = Date.parse(session.created_at ?? '');
         if (!Number.isFinite(date) || (current && (date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
-        // PO human test 2026-12-27: one old take without this take's product label used to hide the whole score.
+        // A mode that was not read, or is not one we know, is ambiguous: no result. Only a mode the row positively states (or states it
+        // never recorded) can be left out. PO human test 2026-12-27: one such old take used to hide the whole score.
+        if (session.product !== null && session.product !== 'open_mic' && session.product !== 'focus_points') return unavailable;
         const delivery = current && session.product !== current.product ? null : assessAvailableDelivery(row, session);
         if (!current) newestMeasurements = session.pause_metrics;
         // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.

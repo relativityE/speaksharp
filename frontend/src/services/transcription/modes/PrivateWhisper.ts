@@ -539,11 +539,12 @@ function canEmitFirstPartial(
   return words.length >= 2 && energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
 }
 
-/** Whether `next` repeats `run` words in a row from `previous`. */
-function sharesWordRun(previous: string, next: string, run: number): boolean {
+/** Whether `next` carries `previous` on: it repeats `run` words in a row from it and adds a word it did not have. */
+function continuesWords(previous: string, next: string, run: number): boolean {
   const words = (text: string) => getTranscriptWords(normalizeTranscriptForGate(text));
   const before = ` ${words(previous).join(' ')} `;
   const after = words(next);
+  if (after.every((word) => before.includes(` ${word} `))) return false;
   return after.some((_, i) => i + run <= after.length && before.includes(` ${after.slice(i, i + run).join(' ')} `));
 }
 
@@ -1994,11 +1995,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // all. After this many held decodes of real words the draft already on screen is confirmed. Live text only: the
         // saved transcript is decoded from the whole take at Stop. Words invented over noise must never be confirmed this way,
         // so a decode counts only when its newest second is at speech level (older speech in the window does not vouch for it)
-        // and it repeats a run of words from the decode before it, as a sliding window over real speech does.
+        // and it carries the decode before it on, repeating a run of its words and adding new ones, as a sliding window over real
+        // speech does. A phrase the model invents again and again adds nothing, so it is never confirmed here.
         const heldSpeech = !force && canEmitPartial
           && processedDurationSec >= PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS
           && summarizeAudioEnergy(processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE)).rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD
-          && sharesWordRun(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
+          && continuesWords(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
         this.lastHeldDecodeText = newText;
         if (heldSpeech) this.firstTranscriptHeldDecodes += 1;
         const holdSpent = heldSpeech && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;

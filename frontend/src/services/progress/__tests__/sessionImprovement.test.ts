@@ -142,6 +142,12 @@ describe('Session improvement, v1', () => {
         expect(await read([2])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
         expect(await read([1, 2])).toMatchObject({ status: 'baseline', firstSession: false });
     });
+    it.each([['was not read', undefined], ['is not one the app knows', 'other']])('NC: an earlier take whose product %s is never silently left out', async (_name, product) => {
+        const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
+        const evaluation = async (key: string) => rows.get(key) ?? null;
+        const sessions = async () => [{ ...sessionFor(1), product } as unknown as ImprovementSession, sessionFor(2), sessionFor(3)];
+        expect(await readSessionImprovement(id(3), 'owner', { evaluation, sessions })).toEqual({ status: 'unavailable' });
+    });
     it('does not substitute another take for a missing stored reference', async () => {
         const evaluation = async (key: string) => key === id(2) ? evalFor(2, 1) : null;
         expect(await readSessionImprovement(id(2), 'owner', { evaluation, sessions: async () => [sessionFor(2)] })).toEqual({ status: 'unavailable' });
