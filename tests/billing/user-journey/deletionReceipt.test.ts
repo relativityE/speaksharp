@@ -115,7 +115,8 @@ test('Sam on a718da25: DB deletion and cleanup green but the browser journey fai
 
 test('each leg needs its own observed entry, Mailpit verification and terminal "deleted" page, even with the backend green', () => {
   for (const [field, value, defect] of [['entryReached', false, 'entry_not_reached'], ['verificationObserved', false, 'verification_not_observed'],
-    ['terminalUi', 'deleted_cleanup_unverified', 'terminal_ui_not_deleted'], ['terminalUi', 'none', 'terminal_ui_not_deleted']] as const) {
+    ['terminalUi', 'deleted_cleanup_unverified', 'terminal_ui_not_deleted'], ['terminalUi', 'none', 'terminal_ui_none_seen'], ['terminalUi', 'pending', 'terminal_ui_not_deleted'],
+    ['authUserAbsent', null, 'auth_user_unread'], ['residueVerified', null, 'residue_unread'], ['signInRefused', null, 'sign_in_unread']] as const) {
     const out = score(receipt([account('J1.f', 'trial_wall', 'u1'), account('J7.d', 'account_page', 'u2', { [field]: value })]));
     assert.deepEqual(out.legs, { 'J1.f': 'PASSED', 'J7.d': 'NOT_PROVEN' }, `${field}=${String(value)}`);
     assert.deepEqual(out.defects['J7.d'], [defect]);

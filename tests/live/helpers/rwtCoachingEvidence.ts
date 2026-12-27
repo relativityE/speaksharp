@@ -475,8 +475,8 @@ function alignedDeliverySignals(metrics: Record<string, JsonValue>, originalTran
     `;
 }
 
-/** Independently reconstruct the exact Edge prompt from a run-owned saved-row and saved-Focus readback. */
-export function recomputeCoachingPromptSha256(
+/** What the coach was given beside the transcript, rebuilt from a run-owned saved-row and saved-Focus readback; null when it can't be. */
+export function savedCoachingContext(
   readback: RwtCoachingTakeEvidence['savedInputReadback'],
   format: CoachingPromptFormat = 'aligned',
 ): string | null {
@@ -486,9 +486,6 @@ export function recomputeCoachingPromptSha256(
   if ((readback.product === 'open_mic' && context.focusContext.kind !== 'none')
     || (readback.product === 'focus_points' && context.focusContext.kind !== 'focus')) return null;
 
-  const transcript = readback.transcript.length > PROMPT_INPUT_MAX_CHARS
-    ? `${readback.transcript.slice(0, PROMPT_INPUT_MAX_CHARS)}\n\n[Transcript truncated for coaching request length.]`
-    : readback.transcript;
   const metrics = readback.metrics as Record<string, JsonValue>;
   let metricsText: string | null;
   if (format === 'aligned') {
@@ -533,7 +530,19 @@ export function recomputeCoachingPromptSha256(
     const anyPartial = context.focusContext.points.some((point) => point.verdict === 'partial');
     focusText = `\n      Focus Points session. The speaker chose these points to cover, in this order${context.focusContext.topic ? `, for the topic ${promptQuoteLabel(context.focusContext.topic)}` : ''}. The app's point checker checked the transcript for each:\n${lines.join('\n')}\n\n      Focus Points coaching rules:\n      - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.\n      - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.\n${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
   }
-  const fullMetricsText = `${metricsText}${focusText}`;
+  return `${metricsText}${focusText}`;
+}
+
+/** Independently reconstruct the exact Edge prompt from the same readback. */
+export function recomputeCoachingPromptSha256(
+  readback: RwtCoachingTakeEvidence['savedInputReadback'],
+  format: CoachingPromptFormat = 'aligned',
+): string | null {
+  const fullMetricsText = savedCoachingContext(readback, format);
+  if (fullMetricsText === null) return null;
+  const transcript = readback.transcript.length > PROMPT_INPUT_MAX_CHARS
+    ? `${readback.transcript.slice(0, PROMPT_INPUT_MAX_CHARS)}\n\n[Transcript truncated for coaching request length.]`
+    : readback.transcript;
   const prompt = (format === 'aligned' ? readAlignedCoachingContract() : coachingContract).promptTemplate.replace(
     /\{\{(TRANSCRIPT|METRICS)\}\}/g,
     (_marker, name: string) => name === 'TRANSCRIPT' ? transcript : fullMetricsText,

@@ -31,7 +31,8 @@ import type { Verdict } from './rwtAcceptance';
 import type { CoachingExchange } from './coachingGenerationTap';
 import { providerAttemptsSummary, type CoachingFailureEvidence } from './coachingExternal';
 import { readSavedPromptObservation } from './rwtCoachingCollector';
-import { recomputeCoachingPromptSha256 } from './rwtCoachingEvidence';
+import { recomputeCoachingPromptSha256, savedCoachingContext } from './rwtCoachingEvidence';
+import { unsaidDetails, type DetailSources } from '../../../backend/supabase/functions/get-ai-suggestions/transcriptDetailGuard';
 
 /** The app's own pin list for the served meaning model (one authority; never copied). */
 const pins = JSON.parse(readFileSync(
@@ -420,6 +421,47 @@ export function unsupportedNameOrNumber(praise: string, transcript: string): boo
         if (!(opens && plain && (isPraise(word.toLowerCase()) || SIGNPOST_COMMENTARY.has(w)))) return true;
     }
     return false;
+}
+
+/**
+ * PO 2026-12-26: coaching that states a name, number or quote the speech does not hold is a BUG, so this FAILs (J1.a, J1.b, J3.a, J3.b;
+ * both phrases). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
+ * the pair the person was shown as saved, against the transcript, measurements and points read back from the database for this exact take,
+ * so an answer the app's guard never saw, or let through on other inputs, still FAILs. Inputs that can't be read are HOLD.
+ */
+export const INVENTED_DETAIL_ROWS = Object.freeze({ first: 'coaching invents no name or number', repeat: 'repeat coaching invents no name or number',
+    focus: 'Focus coaching invents no name or number' });
+const plainQuotes = (text: string) => text.replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
+/** This take's saved transcript and everything else the coach was given, read back by owner and take, bounded; null when either is unavailable. */
+export async function readDetailSources(admin: Parameters<typeof readSavedPromptObservation>[0], take: { userId: string; sessionId: string; product: 'open_mic' | 'focus_points' },
+    ms = TRANSCRIPT_READ_MS): Promise<DetailSources | null> {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((done) => { timer = setTimeout(() => { active = false; done(null); }, ms); });
+    const read = Promise.resolve().then(() => readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => active)).then((observed) => {
+        if (observed.state !== 'available') return null;
+        const given = savedCoachingContext({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
+        return given === null ? null : { transcript: observed.saved.transcript, given };
+    }).catch(() => null);
+    try { return await Promise.race([read, timeout]); } finally { if (timer) clearTimeout(timer); }
+}
+export function inventedDetailVerdict(o: { well: string; next: string; sources: DetailSources | null }): { verdict: Verdict; detail: string; evidence: { inventedWell: string; inventedNext: string } | { reason: string } } {
+    if (!o.sources?.transcript.trim()) return { verdict: 'HOLD', detail: 'the saved transcript and measurements were not read, so the coaching cannot be checked against them', evidence: { reason: 'saved_inputs_unavailable' } };
+    if (!o.well.trim() || !o.next.trim()) return { verdict: 'HOLD', detail: 'no saved coaching pair to check', evidence: { reason: 'no_phrases' } };
+    const well = unsaidDetails(o.well, 'what_worked', o.sources), next = unsaidDetails(o.next, 'what_to_try_next', o.sources);
+    const evidence = { inventedWell: well.join(',') || 'none', inventedNext: next.join(',') || 'none' };
+    return well.length + next.length === 0 ? { verdict: 'PASS', detail: 'no unsupported name, number or quote was detected in the coaching', evidence }
+        : { verdict: 'FAIL', detail: 'the coaching states a name, number or quote this take does not contain', evidence };
+}
+
+/**
+ * J3.a and J3.b run in separate jobs whose results hold no text. Each publishes one digest of its whole pair, salted with the run, beside
+ * the digest of the prompt it answered, so the nightly report can tell the identical coaching for two different speeches (hosted-nightly-report-cli.cjs repeatedCoaching). Only the
+ * whole pair: two speeches may rightly need the same advice, and one digest gives away no word.
+ */
+export function coachingPairDigest(pair: { well: string; next: string }, run: string | null): string | null {
+    const [well, next] = [pair.well, pair.next].map((text) => (plainQuotes(text).toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)*/gu) ?? []).join(' '));
+    return run === null || !well || !next ? null : createHash('sha256').update(JSON.stringify([run, well, next])).digest('hex');
 }
 
 /** Whether every unsupported word (as counted above) is on the praise list. A number is left to the rule above. */

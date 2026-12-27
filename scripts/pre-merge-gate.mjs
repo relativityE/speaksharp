@@ -30,6 +30,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { buildReviewReceipt, collectLiveReviewReceipt, hasLiveReviewSurfaces, readPullRequest as readPullRequestLive } from './collect-review-qualification.mjs';
 import { carryForwardBound } from './review-carry-forward.mjs';
+import { specializedGitHubReader, verifySpecializedQualification } from './ci-merge-qualification.mjs';
 
 export const PRE_MERGE_RECEIPT_MAX_AGE_MS = 60 * 60 * 1000;
 
@@ -82,6 +83,7 @@ export const PRE_MERGE_HOLD = Object.freeze({
   UP_TO_DATE_NOT_ENFORCED: 'pre_merge_base_up_to_date_not_enforced',
   UP_TO_DATE_UNREADABLE: 'pre_merge_base_up_to_date_enforcement_unreadable',
   MERGE_REJECTED: 'pre_merge_merge_rejected_by_github',
+  SPECIALIZED_NOT_QUALIFIED: 'pre_merge_specialized_not_qualified',
 });
 
 /**
@@ -147,6 +149,7 @@ export async function guardedMerge({
   collectDefaultReceipt,
   readPullRequest,
   readBaseProtection,
+  readSpecializedQualification,
   mergeExecutor,
   now,
   maxAgeMs = PRE_MERGE_RECEIPT_MAX_AGE_MS,
@@ -301,6 +304,16 @@ export async function guardedMerge({
       }
     } catch { holds.push(PRE_MERGE_HOLD.LIVE_READ_FAILED); }
   }
+  // The real CLI always supplies this final read. Pure unit callers may omit it
+  // when exercising unrelated receipt logic with an injected non-merging executor.
+  // A newly pending or failed independent workflow must never reuse stale green CI.
+  if (holds.length === 0 && readSpecializedQualification !== undefined) {
+    try {
+      const qualification = await readSpecializedQualification({ repository, prNumber, expectedHeadSha, expectedBaseSha, token });
+      if (qualification?.qualified !== true) holds.push(PRE_MERGE_HOLD.SPECIALIZED_NOT_QUALIFIED);
+    } catch { holds.push(PRE_MERGE_HOLD.SPECIALIZED_NOT_QUALIFIED); }
+    holds.push(...receiptAgeHolds());
+  }
   if (holds.length > 0) {
     // The executor is NEVER reached on a hold. That is the whole contract.
     return { merged: false, holds, mergeInvoked: false };
@@ -409,6 +422,9 @@ export async function main(argv = process.argv.slice(2)) {
     collectDefaultReceipt: collectLiveReviewReceipt,
     readPullRequest: readPullRequestLive,
     readBaseProtection: readBaseProtectionLive,
+    readSpecializedQualification: ({ repository, prNumber, expectedHeadSha, expectedBaseSha, token }) =>
+      verifySpecializedQualification({ repository, prNumber, headSha: expectedHeadSha,
+        baseSha: expectedBaseSha, read: specializedGitHubReader(token) }),
     mergeExecutor: ghMergeExecutor,
   });
 

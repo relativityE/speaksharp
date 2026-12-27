@@ -14,6 +14,7 @@ const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
 const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
+const {isCoachingPair}=require('./hosted-coaching-entry.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -26,6 +27,14 @@ const RETENTION_FACTS=Object.freeze({
         recovered:false,transcript:false,completedRows:0,chargeUnchanged:true,laterNoticeShown:false,
         laterHistoryInterruptedItems:0,savingOffCheckpoints:0},
 });
+/**
+ * J3.a and J3.b are different speeches with different open points, so the identical pair for both is generic coaching: a FAIL, the rule two
+ * takes already have. Similar advice alone is not one, since two speeches may need the same thing. Null when either side published nothing,
+ * or when the coach was not demonstrably asked two different things.
+ */
+function repeatedCoaching(a,b){
+    return isCoachingPair(a)&&isCoachingPair(b)&&a.promptSha256!==b.promptSha256?a.pairDigest===b.pairDigest:null;
+}
 async function exactFile(root,artifact,file,max=8192){
     const target=path.join(root,artifact);
     try{
@@ -94,6 +103,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // Evidence only (planned-checks.cjs): one result per planned row of its legs, from each leg's own bound files.
     const checks={},human={};
     let j8Telemetry=null;
+    const pairs={};
     for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const bytes=await exactFile(root,'nightly-coaching-'+dispatch+'-'+suffix,dispatch==='J8'?
             'nightly-j8-disposition.json':'nightly-coaching-disposition.json');
@@ -114,6 +124,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
             j8Telemetry=projectTelemetryEnvelope(report.j8Diagnostic,{runId:binding.runId,attempt:binding.attempt,release:binding.servedSha})?.diagnostic??null;
         }
         Object.assign(checks,readChecks(dispatch,report.plannedChecks));
+        pairs[dispatch]=report.coachingPair;
         // The questions a person still has to answer, beside the automated rows (planned-checks.cjs humanOpen).
         const coachingDiagnostics=readDiagnostics(report.diagnostics,{allowlist:ROW_ALLOWLIST,dispatchSuites:DISPATCHES.find(d=>d.id===dispatch).suites});
         for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
@@ -138,6 +149,14 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 // These legs' verdicts in the report also need every planned row (hosted-nightly-report.cjs).
                 ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
         }
+    }
+    // J3.b carries the result: its coaching must not be J3.a's pair word for word. With both green and no comparable digests, nothing was
+    // compared, so it is held, never passed quietly.
+    const [full,partial]=['J3.a','J3.b'].map(id=>rows.find(r=>r.id===id));
+    if(full&&partial){
+        const repeated=repeatedCoaching(pairs['J3.a'],pairs['J3.b']);
+        if(repeated===true)Object.assign(partial,{outcome:'FAIL',reason:'coaching-repeats-other-speech'});
+        else if(repeated===null&&full.outcome==='PASS'&&partial.outcome==='PASS')Object.assign(partial,{outcome:'HOLD',reason:'coaching-comparison-not-published'});
     }
     let trialBrowser=null;
     const trial=await exactFile(root,'nightly-trial-J1e-'+suffix,'nightly-trial-browser-disposition.json');
@@ -248,6 +267,10 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
         'stack_run_mismatch','accounts_not_distinct']);
     const unwitnessedDeletionLeg=new Set(['leg_account_count','account_shape','route_mismatch','account_ref','entry_not_reached']);
+    // The app got the deletion wrong: read, and wrong, after the person opened the deletion link. Before that link the account
+    // is still there by design, and a check that was never read has its own code, so neither is ever a FAIL.
+    const failedDeletion=new Set(['auth_user_present','residue_not_zero','sign_in_not_refused','terminal_ui_not_deleted',
+        'retained_data_violation','resignup_failed']);
     if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
         !deleted.defects.run.some(defect=>unboundDeletionRun.has(defect))){
         for(const id of ['J1.f','J7.d']){
@@ -255,7 +278,8 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
             // Teardown and a combined diagnostic can exist without a browser
             // receipt. Credit only a leg with its own observed pre-teardown entry.
             if(['PASSED','NOT_PROVEN'].includes(deleted.legs?.[id])&&Array.isArray(defects)&&
-                !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id]);
+                !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id],
+                !defects.includes('verification_not_observed')&&defects.some(defect=>failedDeletion.has(defect)));
             else notExecuted[id]='sandbox-leg-entry-not-reached';
         }
     }
@@ -299,4 +323,4 @@ if(require.main===module){
         process.exitCode=r?0:78;
     });
 }
-module.exports={exactFile,reportFromHostedArtifacts,readPlan};
+module.exports={exactFile,repeatedCoaching,reportFromHostedArtifacts,readPlan};

@@ -26,7 +26,7 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  *   product's, so the leg can never pass (Sam: fallback cleanup never earns a PASS).
  * And what the BROWSER observed for that account (Sam on a718da25: backend deletion alone is not the journey):
  * - entryReached: the leg's own entry (wall or Account page) opened /account/delete;
- * - verificationObserved: the one deletion link arrived in Mailpit for this address and was opened;
+ * - verificationObserved: the one deletion link arrived in Mailpit for this address, was opened, and the final delete was pressed;
  * - terminalUi: the page's own final message; only 'deleted' passes.
  * And both sides of the retention promise, read before any fallback (accountDeletionJourney.ts RETENTION_POLICY):
  * - signInRefused: a real password sign-in with the account's own credentials was refused by Auth after deletion;
@@ -37,6 +37,7 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - resignupPath: how the second account was made. 'admin_create' proves what the signup trigger writes, not the person's
  *   own signup form, and the combined receipt says which one this run proved (resignupProof).
  * J1.f must carry 'NOT_RUN', 'none' and no reasons.
+ * authUserAbsent, residueVerified and signInRefused are true, false (read, and wrong) or null (never read).
  */
 export const DELETION_ACCOUNT_KEYS = Object.freeze(['accountRef', 'authUserAbsent', 'closurePhase', 'entryReached', 'fallbackCleanup', 'leg',
   'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
@@ -57,13 +58,13 @@ function accountDefects(account, leg) {
   if (account.route !== DELETION_LEGS[leg]) defects.push('route_mismatch');
   if (!SHA256.test(`${account.accountRef ?? ''}`)) defects.push('account_ref');
   if (account.closurePhase !== 'completed') defects.push('deletion_not_terminal');
-  if (account.authUserAbsent !== true) defects.push('auth_user_present');
-  if (account.residueVerified !== true) defects.push('residue_not_zero');
+  if (account.authUserAbsent !== true) defects.push(account.authUserAbsent === false ? 'auth_user_present' : 'auth_user_unread');
+  if (account.residueVerified !== true) defects.push(account.residueVerified === false ? 'residue_not_zero' : 'residue_unread');
   if (account.fallbackCleanup !== 'NOT_RUN') defects.push('fallback_cleanup_ran');
   if (account.entryReached !== true) defects.push('entry_not_reached');
   if (account.verificationObserved !== true) defects.push('verification_not_observed');
-  if (account.terminalUi !== 'deleted') defects.push('terminal_ui_not_deleted');
-  if (account.signInRefused !== true) defects.push('sign_in_not_refused');
+  if (account.terminalUi !== 'deleted') defects.push(account.terminalUi === 'none' ? 'terminal_ui_none_seen' : 'terminal_ui_not_deleted');
+  if (account.signInRefused !== true) defects.push(account.signInRefused === false ? 'sign_in_not_refused' : 'sign_in_unread');
   if (account.retainedData !== 'PASS') defects.push(Object.hasOwn(RETAINED_DEFECT, `${account.retainedData}`) ? RETAINED_DEFECT[account.retainedData] : 'retained_data_unread');
   // A GAP must name its types and a PASS names none (a FAIL may also carry gaps); each is a schema.table.column name only.
   if (!Array.isArray(account.retainedGaps) || !account.retainedGaps.every((t) => /^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$/.test(`${t}`))
@@ -74,7 +75,8 @@ function accountDefects(account, leg) {
   if (leg === RESIGNUP_LEG) {
     if (!reasonsOk || !['PASS', 'FAIL', 'HOLD', 'NOT_RUN'].includes(account.resignup)
       || (account.resignup === 'PASS' && reasons.length > 0) || ((account.resignup === 'FAIL' || account.resignup === 'HOLD') && reasons.length === 0)) defects.push('resignup_shape');
-    else if (account.resignup === 'FAIL') defects.push('resignup_failed');
+    // reuseVerdict lists product failures before its own second account's cleanup: cleanup first means nothing else failed.
+    else if (account.resignup === 'FAIL') defects.push(reasons[0] === 'resignup_cleanup_unverified' ? 'resignup_cleanup_unverified' : 'resignup_failed');
     else if (account.resignup !== 'PASS') defects.push('resignup_not_proven');
     // A PASS must say how the second account was made; an unnamed path proves neither the trigger nor the signup form.
     if (account.resignup === 'PASS' && !RESIGNUP_PATHS.includes(account.resignupPath)) defects.push('resignup_path_unrecorded');

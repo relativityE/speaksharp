@@ -42,18 +42,20 @@ const FORBIDDEN = [
 ];
 
 /**
- * The single exception to the edge-source rule. The `@shared` alias sentinel imports this module in a
+ * The exceptions to the edge-source rule. The `@shared` alias sentinel imports this module in a
  * TYPE position so the mapping is falsifiable at all; without it, breaking `@shared/*` changed nothing
  * and the claim "the alias resolves" was untestable.
  *
  * The invariant the FORBIDDEN rule actually protects is "nothing that needs Deno globals", not "no
- * backend file ever" — so the exception is verified rather than trusted: this module must contain no
+ * backend file ever" — so each exception is verified rather than trusted: the module must contain no
  * reference to `Deno`, checked below. A broad path ban with no exception would have forced deleting
  * the sentinel and losing the falsification.
  */
 const EDGE_SOURCE_EXCEPTIONS = [
     'backend/supabase/functions/_shared/constants.ts',   // @shared alias sentinel
     'backend/supabase/functions/_shared/test-fixtures.ts', // imported through the live spec graph
+    // The one rule for coaching details the talk never held: pure, no imports. The nightly applies it to the saved answer itself.
+    'backend/supabase/functions/get-ai-suggestions/transcriptDetailGuard.ts',
 ];
 
 function fail(message) {

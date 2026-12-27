@@ -60,7 +60,7 @@ describe('the disposable stack writes no completion coverage or configuration of
         expect(loop).not.toContain('execFileSync');
         expect(spec).toContain("expect(completionLive(), 'general completion is live for this stack\\'s served worker scope').toBe('live');");
         expect(spec.indexOf("expect(completionLive()")).toBeLessThan(spec.indexOf('const { facts, reuse } = await runLeg(leg, browser);'));
-        expect(spec).toContain('confirmAndComplete(page)');
+        expect(spec).toContain('await confirmAndComplete(page, () => { facts.deletionConfirmed = true; })');
     });
 });
 

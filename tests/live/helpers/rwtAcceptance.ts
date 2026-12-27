@@ -173,7 +173,7 @@ const FOCUS_EXTERNAL_SCOPE: ExternalScope = Object.freeze({
     absence: Object.freeze(['Focus coaching provenance', 'Focus coaching visible = saved']),
     telemetry: 'Focus coaching telemetry sent',
     dependents: Object.freeze([
-        'Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching server receipt',
+        'Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching invents no name or number', 'Focus coaching server receipt',
         'Focus coaching within the character ceiling', 'Focus coaching refers to an open point', 'Focus coaching praises no undetected point',
         'Focus coaching provenance', 'Focus coaching visible = saved', 'Focus coaching telemetry sent', ...COACHING_DEPENDENT_ANALYTICS_ROWS,
     ]),
@@ -187,6 +187,7 @@ const EXTERNAL_SCOPES: Readonly<Record<string, ExternalScope>> = Object.freeze({
         // Nightly audit Dec 23 M1/M2: 'coaching length' and 'coaching within the character ceiling' merged into 'coaching visible = saved'.
         dependents: Object.freeze([
             'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt', 'coaching telemetry sent',
+            'coaching invents no name or number', 'repeat coaching invents no name or number',
             'coaching consistent with saved fillers', 'coaching differs between takes',
             ...COACHING_DEPENDENT_ANALYTICS_ROWS,
         ]),
@@ -521,6 +522,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'coaching rendered', 'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt',
     // #1258 R4: the coaching checks text can prove — no contradiction with saved fillers, not identical across takes.
     'coaching consistent with saved fillers', 'coaching differs between takes',
+    // PO 2026-12-26: a name or number the speech does not hold is a bug (rwtCoachingJudge.ts inventedDetailVerdict): the first take and the repeat.
+    'coaching invents no name or number', 'repeat coaching invents no name or number',
     // #1258 (Codex P2 r4274573839, PM 6175763509 §3): request provenance is mandatory evidence on every path.
     'coaching request bound to this take',
     // Ordinary saved/reopened persistence only; this row does not qualify the separate after-B causal case.
@@ -562,7 +565,7 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'final point verdicts', 'coverage count', 'average per point', 'final rail colours and words',
     'persisted verdicts', 'Focus coaching rendered', 'Focus coaching request marked focus_points', 'Focus coaching request bound to this take',
     'Focus coaching length',
-    'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching provenance',
+    'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching invents no name or number', 'Focus coaching provenance',
     'Focus coaching within the character ceiling', 'Focus coaching refers to an open point',
     // #16 (nightly audit Dec 23): written in rwtJourney.ts by the journey author's hunk E01; required with it (E02).
     'Focus coaching praises no undetected point',

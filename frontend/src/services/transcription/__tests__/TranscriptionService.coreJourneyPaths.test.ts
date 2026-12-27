@@ -25,6 +25,15 @@ import type { TranscriptionPolicy } from '../TranscriptionPolicy';
 import { pageModelStatus, resetPageModelStatusForTests } from '../pageModelStatus';
 import { useSessionStore } from '@/stores/useSessionStore';
 
+// The speech engine's own files are not part of this check; without this the test cannot load where packages are linked in (CI's evidence run).
+vi.mock('../engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
 vi.mock('../STTStrategyFactory');
 vi.mock('../utils/audioUtils', () => ({ createMicStream: vi.fn() }));
 vi.mock('@/lib/toast', () => ({
@@ -78,6 +87,7 @@ describe('TranscriptionService — core journey paths', () => {
   let onModelLoadProgress: ReturnType<typeof vi.fn>;
   let onAudioData: ReturnType<typeof vi.fn>;
   let onCaptureLimitReached: ReturnType<typeof vi.fn>;
+  let onMicrophoneLost: ReturnType<typeof vi.fn>;
   let services: TranscriptionService[];
 
   const createdCallbacks = (): TranscriptionModeOptions[] =>
@@ -92,6 +102,7 @@ describe('TranscriptionService — core journey paths', () => {
       onReady,
       onAudioData,
       onCaptureLimitReached,
+      onMicrophoneLost,
       onStatusChange: (s: SttStatus) => statuses.push(s),
       session: null,
       navigate: vi.fn() as unknown as NavigateFunction,
@@ -112,6 +123,7 @@ describe('TranscriptionService — core journey paths', () => {
     onModelLoadProgress = vi.fn();
     onAudioData = vi.fn();
     onCaptureLimitReached = vi.fn();
+    onMicrophoneLost = vi.fn();
     vi.mocked(createMicStream).mockResolvedValue(okMic());
   });
 
@@ -120,6 +132,71 @@ describe('TranscriptionService — core journey paths', () => {
     for (const service of services) {
       await service.destroy().catch(() => {});
     }
+  });
+
+  it('passes the recording-limit signal to the callback the service was created with', async () => {
+    vi.mocked(STTStrategyFactory.create).mockReturnValueOnce(fakeStrategy() as unknown as ReturnType<typeof STTStrategyFactory.create>);
+    const service = makeService({ policy: privatePolicy, mockMic: okMic() });
+    await service.init();
+    const info = { bufferedSeconds: 900, limitSeconds: 900 };
+    createdCallbacks()[0].onCaptureLimitReached?.(info);
+    expect(onCaptureLimitReached).toHaveBeenCalledExactlyOnceWith(info);
+  });
+
+  describe('the microphone disconnects', () => {
+    /** A microphone whose track ends the way the browser ends it: `ended` fires for a lost device, never for our own stop(). */
+    const trackedMic = () => {
+      const track = Object.assign(new EventTarget(), { readyState: 'live' as MediaStreamTrackState, stop: vi.fn() });
+      track.stop.mockImplementation(() => { track.readyState = 'ended'; });
+      const mic = { ...okMic(), _mediaStream: { getTracks: () => [track], getAudioTracks: () => [track] } } as unknown as MicStream;
+      return { mic, unplug: () => { track.readyState = 'ended'; track.dispatchEvent(new Event('ended')); } };
+    };
+    const start = async (mic: MicStream) => {
+      vi.mocked(STTStrategyFactory.create).mockReturnValue(fakeStrategy() as unknown as ReturnType<typeof STTStrategyFactory.create>);
+      const service = makeService({ policy: privatePolicy, mockMic: mic });
+      await service.init();
+      await service.startTranscription(privatePolicy);
+      expect(service.getState()).toBe('RECORDING');
+      return service;
+    };
+
+    it('tells the app once when it is lost during a take', async () => {
+      const { mic, unplug } = trackedMic();
+      await start(mic);
+      unplug();
+      unplug();
+      expect(onMicrophoneLost).toHaveBeenCalledTimes(1);
+    });
+
+    it('tells the app when the microphone it was handed had already ended, since no event will follow', async () => {
+      const { mic, unplug } = trackedMic();
+      unplug();
+      vi.mocked(createMicStream).mockResolvedValueOnce(mic);
+      vi.mocked(STTStrategyFactory.create).mockReturnValue(fakeStrategy() as unknown as ReturnType<typeof STTStrategyFactory.create>);
+      await makeService({ policy: privatePolicy }).init();
+      expect(onMicrophoneLost).toHaveBeenCalledTimes(1);
+    });
+
+    it('says nothing when the take is stopped by the app, or when a finished take\'s microphone ends later', async () => {
+      const { mic, unplug } = trackedMic();
+      const service = await start(mic);
+      await service.stopTranscription();
+      unplug();
+      expect(onMicrophoneLost).not.toHaveBeenCalled();
+    });
+
+    it('opens the microphone available now when the one it held was unplugged before Start', async () => {
+      const [gone, now] = [trackedMic(), trackedMic()];
+      vi.mocked(createMicStream).mockResolvedValueOnce(gone.mic).mockResolvedValueOnce(now.mic);
+      const engine = fakeStrategy();
+      vi.mocked(STTStrategyFactory.create).mockReturnValue(engine as unknown as ReturnType<typeof STTStrategyFactory.create>);
+      const service = makeService({ policy: privatePolicy });
+      await service.init();
+      gone.unplug();
+      await service.startTranscription(privatePolicy);
+      expect(service.getState()).toBe('RECORDING');
+      expect(vi.mocked(engine.start).mock.calls[0][0]).toBe(now.mic);
+    });
   });
 
   describe('one recording, one engine', () => {

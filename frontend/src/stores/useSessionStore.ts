@@ -160,6 +160,10 @@ export interface SessionState {
      * Carries only durations — no transcript, no audio, no identity.
      */
     captureLimitReached: { bufferedSeconds: number; limitSeconds: number } | null;
+    /** This take's microphone disconnected, so no more speech can arrive: the app stops and saves what was said. */
+    microphoneLost: boolean;
+    /** Why the app stopped the last saved take by itself; the saved screen shows it. Its own field, because the runtime resets `sttStatus` after a stop. */
+    automaticStopReason: string | null;
     /**
      * #1089: the SPOKEN length of the most recently completed recording (start -> stop), published by
      * the controller at stop entry from the same value that is persisted to the DB.
@@ -326,6 +330,8 @@ interface SessionActions {
     freezeTranscriptAtStop: (transcript: string | null) => void;
     setTranscriptFinalizing: (finalizing: boolean) => void;
     setCaptureLimitReached: (info: { bufferedSeconds: number; limitSeconds: number } | null) => void;
+    setMicrophoneLost: (microphoneLost: boolean) => void;
+    setAutomaticStopReason: (reason: string | null) => void;
     setCompletedSessionDuration: (seconds: number | null) => void;
     setActiveObjectiveBrief: (brief: { projectId: string; briefId: string; points?: string[]; topic?: string; paceGuideSecPerPoint?: number | null } | null) => void;
     setPracticeFocus: (focus: PracticeFocus | null) => void;
@@ -404,6 +410,8 @@ const initialState: SessionState = {
     isTranscriptFinalizing: false,
     finishingTake: null,
     captureLimitReached: null,
+    microphoneLost: false,
+    automaticStopReason: null,
     completedSessionDurationSeconds: null,
     completedSessionId: null,
     recoveredSaveSessionId: null,
@@ -695,6 +703,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             isTranscriptFinalizing: false,
             finishingTake: null,
             captureLimitReached: null,
+            microphoneLost: false,
+            automaticStopReason: null,
             completedSessionDurationSeconds: null,
             completedSessionId: null,
             recoveredSaveSessionId: null,
@@ -759,6 +769,8 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         }),
 
     setCaptureLimitReached: (captureLimitReached) => set({ captureLimitReached }),
+    setMicrophoneLost: (microphoneLost) => set({ microphoneLost }),
+    setAutomaticStopReason: (automaticStopReason) => set({ automaticStopReason }),
 
     setCompletedSessionDuration: (completedSessionDurationSeconds) => set({ completedSessionDurationSeconds }),
     setCompletedSessionId: (completedSessionId) => set({ completedSessionId }),

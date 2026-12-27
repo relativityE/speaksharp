@@ -89,7 +89,7 @@ describe('deletionLoopStep: after confirming, act as the user would until the pa
 
 describe('leg receipt', () => {
     const facts: DeletionLegFacts = { leg: 'J7.d', route: ENTRY_ROUTE['J7.d'], accountSha: 'a'.repeat(16), entryReached: true, verificationRequested: true,
-        verificationLinkFound: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent', residueClear: true, retainedData: CLEAN,
+        verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent', residueClear: true, retainedData: CLEAN,
         signInAfterDeletion: 'refused', fallbackCleanup: 'not_run' };
     it('each leg is its own route and carries only fixed words and a hash', () => {
         expect(ENTRY_ROUTE).toEqual({ 'J1.f': 'trial_wall', 'J7.d': 'account_page' });
@@ -101,7 +101,7 @@ describe('leg receipt', () => {
 
 describe('the journeys\' combined receipt is exactly what the scorer (deletionReceipt.mjs) reads', () => {
     const leg = (l: 'J1.f' | 'J7.d', over: Partial<DeletionLegFacts> = {}): DeletionLegFacts => ({ leg: l, route: ENTRY_ROUTE[l], accountSha: 'a'.repeat(16),
-        entryReached: true, verificationRequested: true, verificationLinkFound: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
+        entryReached: true, verificationRequested: true, verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
         residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run',
         ...(l === 'J7.d' ? { reuse: { verdict: 'PASS' as const, reasons: [], signupPath: 'admin_create' as const } } : {}), ...over });
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45355779902-1' };
@@ -122,11 +122,14 @@ describe('the journeys\' combined receipt is exactly what the scorer (deletionRe
     it('the browser facts reach the scorer: a failed entry, an unseen link or a non-deleted page fails that leg', () => {
         expect(score(leg('J1.f', { entryReached: false }), leg('J7.d')).defects['J1.f']).toContain('entry_not_reached');
         expect(score(leg('J1.f'), leg('J7.d', { verificationLinkFound: false })).defects['J7.d']).toContain('verification_not_observed');
+        expect(score(leg('J1.f', { deletionConfirmed: false, terminal: 'none', authUser: 'present', residueClear: false }), leg('J7.d')).defects['J1.f'],
+            'a link found but never opened and confirmed is not a wrong deletion').toContain('verification_not_observed');
         expect(score(leg('J1.f', { terminal: 'deleted_cleanup_unverified' }), leg('J7.d')).defects['J1.f']).toContain('terminal_ui_not_deleted');
     });
     it('both sides of the retention promise reach the scorer: an accepted or unread sign-in, and a retained-data GAP, FAIL or UNREAD', () => {
         expect(score(leg('J1.f', { signInAfterDeletion: 'accepted' }), leg('J7.d')).defects['J1.f']).toEqual(['sign_in_not_refused']);
-        expect(score(leg('J1.f'), leg('J7.d', { signInAfterDeletion: 'unread' })).defects['J7.d']).toEqual(['sign_in_not_refused']);
+        expect(score(leg('J1.f'), leg('J7.d', { signInAfterDeletion: 'unread' })).defects['J7.d']).toEqual(['sign_in_unread']);
+        expect(score(leg('J1.f', { authUser: 'unread', residueClear: null }), leg('J7.d')).defects['J1.f'], 'never read is not read-and-wrong').toEqual(['auth_user_unread', 'residue_unread']);
         const gap = classifyRetainedData(lines('public.account_closure_attempts.user_id|1|1'));
         expect(score(leg('J1.f', { retainedData: gap }), leg('J7.d')).defects['J1.f']).toEqual(['retained_data_gap']);
         expect(score(leg('J1.f', { retainedData: classifyRetainedData(lines('public.sessions.user_id|2|0', 'public.trial_entitlements.email|0|0',
@@ -216,7 +219,7 @@ describe('signInOutcome: only Auth\'s own refusal of the real credentials counts
 describe('each route runs on its own (run 45407419238): per-leg scorer files, rebuilt into one receipt', () => {
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45407419238-1' };
     const facts = (leg: 'J1.f' | 'J7.d'): DeletionLegFacts => ({ leg, route: ENTRY_ROUTE[leg], accountSha: 'a'.repeat(16), entryReached: true,
-        verificationRequested: true, verificationLinkFound: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
+        verificationRequested: true, verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
         residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run' });
     const file = (leg: 'J1.f' | 'J7.d', r = run) => legScorerFile(scorerAccount(facts(leg), (leg === 'J1.f' ? '1' : '2').repeat(64)), r);
     it('combines this run\'s files in leg order, whichever finished first', () => {

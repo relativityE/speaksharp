@@ -238,8 +238,8 @@ describe('PM 6173420642 §1 — Focus success-dependent rows read the exact save
     });
     it('a confirmed ABSENCE lets every success-dependent row be "not exercised"', async () => {
         const rows = await focusExternalDependentRows(parent(provider503), async () => ({ ok: true, raw: null }), true);
-        // Six, plus the two #1258 R4 rows (character ceiling, open-point reference) and #16 (praises no undetected point).
-        expect(rows).toHaveLength(9);
+        // Six, plus the two #1258 R4 rows (character ceiling, open-point reference) #16 (praises no undetected point) and PO 2026-12-26 (invents no name or number).
+        expect(rows).toHaveLength(10);
         expect(rows.every((r) => r.verdict === 'EXTERNAL')).toBe(true);
     });
     it('no EXTERNAL parent → no rows are written here (the success path judges them)', async () => {

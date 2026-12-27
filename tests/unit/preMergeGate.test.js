@@ -114,7 +114,7 @@ const runGate = async ({
   threads, priorReceipt, expectedHeadSha = HEAD, expectedBaseSha = BASE, repository = REPOSITORY, reader, live,
   // GitHub's up-to-date enforcement as the operator's credentials read it. Enforced unless a case says otherwise.
   protection = async () => 'enforced',
-  executor,
+  executor, specialized,
 }) => {
   const mergeExecutor = executor ?? vi.fn(async () => ({ sha: 'merged' }));
   const readPullRequest = reader ?? vi.fn(async () => livePull(threads, live));
@@ -128,10 +128,31 @@ const runGate = async ({
     priorReceipt,
     readPullRequest,
     readBaseProtection,
+    readSpecializedQualification: specialized,
     mergeExecutor,
   });
   return { outcome, mergeExecutor, readPullRequest, readBaseProtection };
 };
+
+describe('specialized evidence at the trusted merge boundary', () => {
+  it.each([null, { qualified: false }, { qualified: false, pending: true }])('refuses unavailable or non-green evidence: %j', async decision => {
+    const specialized = vi.fn(async () => decision);
+    const { outcome, mergeExecutor } = await runGate({ threads: [], priorReceipt: receiptAgedMinutes(1), specialized });
+    expect(specialized).toHaveBeenCalledWith({ repository: REPOSITORY, prNumber: 1430, expectedHeadSha: HEAD, expectedBaseSha: BASE, token: 't' });
+    expect(outcome.holds).toContain(PRE_MERGE_HOLD.SPECIALIZED_NOT_QUALIFIED);
+    expect(mergeExecutor).not.toHaveBeenCalled();
+  });
+  it('refuses a thrown read', async () => {
+    const { outcome, mergeExecutor } = await runGate({ threads: [], priorReceipt: receiptAgedMinutes(1), specialized: async () => { throw new Error('unreadable'); } });
+    expect(outcome.holds).toContain(PRE_MERGE_HOLD.SPECIALIZED_NOT_QUALIFIED);
+    expect(mergeExecutor).not.toHaveBeenCalled();
+  });
+  it('allows qualified evidence', async () => {
+    const { outcome, mergeExecutor } = await runGate({ threads: [], priorReceipt: receiptAgedMinutes(1), specialized: async () => ({ qualified: true }) });
+    expect(outcome.mergeInvoked).toBe(true);
+    expect(mergeExecutor).toHaveBeenCalledTimes(1);
+  });
+});
 
 describe('#1430 P1 — the pre-merge boundary rereads live state and revalidates the receipt', () => {
   it('CASUALTY: a thread REOPENED after the green run refuses the merge', async () => {

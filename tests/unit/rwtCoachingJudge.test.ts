@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+    INVENTED_DETAIL_ROWS, coachingPairDigest, inventedDetailVerdict, readDetailSources,
     FOCUS_COACHING_HELPS_ROW, FOCUS_COACHING_OPEN_POINT_ROW, REVIEW_ONLY_FIXTURES, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, recordNoAnswerPacket, coachingRubricFor, discoverMeaningWorkerUrl,
     focusCoachingJudgeRows, judgeFocusCoaching, judgeQuestions, meaningModelPins, phraseGrounding, scoreWithServedMeaningModel, unsupportedDetailCount, orderedSignpostPraise, writeCoachingReview,
     OPEN_MIC_REVIEW_ROW, OPEN_MIC_REVIEW_RUBRICS, TRANSCRIPT_READ_MS, canonicalPairSha256, evidenceRunId, exchangeProvenance, readReviewEvidence, groundingQuestions, openMicAdvisoryRows, openMicReviewRubricFor, readTakeTranscript,
@@ -805,5 +806,115 @@ describe('PO 2026-11-30 J3.b: praise for ordered signposts is grounded only by t
         const invented = 'Clear "First" and "Second" signposting and the red status labels made it easy to follow.';
         expect(phraseGrounding(rubric, 'well', invented, 0.01, SPOKEN)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
         expect(phraseGrounding(rubric, 'well', PRAISE, rubric.grounding.contradictionFail, SPOKEN)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
+    });
+});
+
+describe('PO 2026-12-26: coaching that states a name, number or quote the take does not hold is a FAIL, in either phrase', () => {
+    const SPEECH = 'Good morning, today I want to explain a change to how our team schedules work. Um, deadlines live in different places. '
+        + 'I propose a shared board showing each task\'s owner and due date. We will pilot it with one team for two weeks. '
+        + 'Every Friday we will review which reminders helped. It costs $1,200, and Maria moved it in twenty twenty-four.';
+    const WELL = 'Clear proposal arc: problem, shared board, two-week pilot, Friday reviews.';
+    const NEXT = 'Pause briefly after each signpost, then state the point plainly.';
+    const TAKE = { userId: '11111111-1111-4111-8111-111111111111', sessionId: '22222222-2222-4222-8222-222222222222', product: 'open_mic' as const };
+    const SAVED = { id: TAKE.sessionId, user_id: TAKE.userId, product: 'open_mic', transcript: SPEECH, transcript_state: 'available', total_words: 60, wpm: 142, filler_counts: { um: 1 },
+        filler_words: null, next_action_signal: null, duration: 60, pause_metrics: { silencePercentage: 12, transitionPauses: 2, extendedPauses: 1, longestPause: 2.3 } };
+    const POINTS = [{ id: 'p1', label: 'Launch Atlas in spring', sort_order: 0 }];
+    /** The saved rows as the nightly reads them; records which take and owner were asked for. */
+    const database = (session: Record<string, unknown> | null = SAVED, asked: unknown[] = []) => ({ from: (table: string) => {
+        const rows: Record<string, unknown> = { sessions: session, objective_session: { id: 'o1', brief_id: 'b1' }, objective_brief: { event_goal: 'Clearing the backlog' }, objective_brief_point: POINTS,
+            objective_evidence: [{ brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 32, coverage: null, decided_by: 'matcher' }] };
+        const query = { select: () => query, eq: (key: string, value: unknown) => { if (table === 'sessions') asked.push([key, value]); return query; }, order: () => query, limit: () => query,
+            maybeSingle: () => Promise.resolve({ data: rows[table], error: null }), then: (done: (v: unknown) => unknown) => Promise.resolve({ data: rows[table], error: null }).then(done) };
+        return query;
+    } });
+    const read = (session?: Record<string, unknown> | null, product: 'open_mic' | 'focus_points' = 'open_mic') => readDetailSources(database(session) as never, { ...TAKE, product });
+    const judged = async (o: { well?: string; next?: string }) => inventedDetailVerdict({ well: WELL, next: NEXT, sources: await read(), ...o });
+
+    it('reads the transcript, measurements and points of exactly this owner\'s take', async () => {
+        const asked: unknown[] = [];
+        const sources = await readDetailSources(database(SAVED, asked) as never, TAKE);
+        expect(asked).toEqual([['id', TAKE.sessionId], ['user_id', TAKE.userId]]);
+        expect(sources).toMatchObject({ transcript: SPEECH, given: expect.stringContaining('(WPM): 142') });
+        expect(sources!.given).toContain('12% measured silence; 1 extended pauses; longest 2.3s');
+        const focus = await read({ ...SAVED, product: 'focus_points' }, 'focus_points');
+        expect(focus!.given).toContain('"Launch Atlas in spring": detected at 0:32');
+        // A chosen point and the time the app saved for it were given to the coach.
+        for (const well of ['Your Atlas point was easy to follow.', 'The point at 0:32 landed well.']) expect(inventedDetailVerdict({ well, next: NEXT, sources: focus })).toMatchObject({ verdict: 'PASS' });
+        expect(inventedDetailVerdict({ well: 'The point at 0:45 landed well.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'FAIL' });
+    });
+    it('real past coaching, right readings in the coach\'s own words and rounded measurements pass', async () => {
+        for (const well of [WELL, 'Clear First, Second, Third, Fourth signposts made your four points easy to follow.',
+            'Clear problem-to-pilot structure: scattered deadlines, shared board, two-week test, Friday review.',
+            'You gave three concrete results and a fourteen-day trial.', 'A steady 142 words per minute kept it clear.', 'Your pace of 138 to 145 felt calm.',
+            'Clear Three-Part Structure With Strong Supporting Evidence', 'Naming the 1200 dollar cost made it concrete.', 'Dating the move to 2024 gave it context.',
+            "Maria's move made it real.", "It's clear who owns each task.", 'You showed why nobody knew whose job it was.', 'About 12% silence gave it room.', 'Your two-second pause before the cost worked.']) {
+            expect({ well, ...await judged({ well }) }).toMatchObject({ well, verdict: 'PASS' });
+        }
+        for (const next of [NEXT, 'Pause for two seconds before each point.', 'Aim for 20 words or fewer per sentence.', 'Aim for 130 to 150 words per minute.',
+            'Vary sentence openings with clear signposts like \'First\' or \'Next\'.', 'Open with "Setup now takes 90% less time, says Priya".',
+            'Add one real example, such as Priya saving 40,000 dollars.', 'Use the STAR method for your example.', 'Try this: Open with the result. Then pause.']) {
+            expect({ next, ...await judged({ next }) }).toMatchObject({ next, verdict: 'PASS' });
+        }
+    });
+    // These are saved answers handed straight to the check: the app's guard is not in the way, as if it had been missing or had failed.
+    it('a fabricated saved answer fails, and the receipt says only which kind', async () => {
+        for (const [well, kind] of [['Your story about Priya made it personal.', 'name'], ["Priya's story made it personal.", 'name'], ['Citing 500 renters gave it weight.', 'number'],
+            ['The five percent drop was persuasive.', 'number'], ['Your three-month pilot was specific.', 'number'], ['Naming the $2 million saving worked.', 'number'],
+            ['Telling us Priya saved 40,000 dollars worked.', 'number,name'], ['You said "customers love it" with energy.', 'quote'],
+            // The app's pace range is a target, not what this take measured (142).
+            ['Your pace of 150 WPM was good.', 'number'], ['Your pace of 130 WPM was good.', 'number'],
+            // Its own measurements are no longer waved through, and none of them supports another kind of figure.
+            ['A brisk 190 words per minute kept it lively.', 'number'], ['Only 40% silence kept it moving.', 'number'], ['You held a 9-second pause before the cost.', 'number'],
+            ['The 142 dollars saved was clear.', 'number'], ['You said "Words Per Minute" in the speech.', 'quote']]) {
+            expect({ well, ...await judged({ well }) }).toEqual({ well, verdict: 'FAIL', detail: expect.any(String), evidence: { inventedWell: kind, inventedNext: 'none' } });
+        }
+        for (const [next, kind] of [['Explain what Priya decided before the plan.', 'name'], ['Explain how Sarah decided.', 'name'], ['Repeat the 40,000 dollars saved.', 'number'],
+            ['Say again that late work fell 30%.', 'number'], ['Return to Priya saving 40,000 dollars.', 'number,name'], ['Slow your 190 words per minute pace.', 'number'],
+            ['Your pace of 150 WPM needs work.', 'number'], ['You said "We finished early"; explain it.', 'quote']]) {
+            expect({ next, ...await judged({ next }) }).toMatchObject({ next, verdict: 'FAIL', evidence: { inventedWell: 'none', inventedNext: kind } });
+        }
+        expect(JSON.stringify(await judged({ well: 'Your story about Priya made it personal.' }))).not.toContain('Priya');
+    });
+    it('inputs that were not read, or belong to another take, are held, never passed', async () => {
+        for (const session of [null, { ...SAVED, id: 'another' }, { ...SAVED, user_id: 'another' }, { ...SAVED, product: 'focus_points' }, { ...SAVED, transcript: ' ' }, { ...SAVED, transcript: null, transcript_state: 'expired' }]) {
+            const sources = await read(session);
+            expect(sources).toBeNull();
+            expect(inventedDetailVerdict({ well: WELL, next: NEXT, sources })).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'saved_inputs_unavailable' } });
+        }
+        // A pace that was never measured supports no pace claim.
+        expect(inventedDetailVerdict({ well: 'A steady 142 words per minute kept it clear.', next: NEXT, sources: await read({ ...SAVED, wpm: null }) })).toMatchObject({ verdict: 'FAIL' });
+        const stalled = { from: () => { const q = { select: () => q, eq: () => q, maybeSingle: () => new Promise(() => undefined) }; return q; } };
+        expect(await readDetailSources(stalled as never, TAKE, 20)).toBeNull();
+        for (const o of [{ well: '' }, { next: ' ' }]) expect(await judged(o)).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no_phrases' } });
+    });
+    it('KNOWN LIMIT: an invented ordinary word is not judged here (issue #2322)', async () => {
+        expect(await judged({ well: "The board's red labels made it clear." })).toMatchObject({ verdict: 'PASS' });
+    });
+    it('the pair digest is one hash of both phrases, differs by run, and needs a run and both phrases', () => {
+        const pair = { well: 'You opened with the price.', next: 'Pause after each point.' };
+        const a = coachingPairDigest(pair, '126-1');
+        expect(a).toMatch(/^[a-f0-9]{64}$/);
+        expect(coachingPairDigest({ well: ' you opened with the PRICE', next: 'pause after each point' }, '126-1'), 'case and punctuation are not a difference').toBe(a);
+        expect(coachingPairDigest({ ...pair, well: 'You named the owner.' }, '126-1'), 'the same advice for another speech is not a repeat').not.toBe(a);
+        expect(coachingPairDigest(pair, '127-1')).not.toBe(a);
+        expect([coachingPairDigest(pair, null), coachingPairDigest({ ...pair, next: ' ' }, '126-1')]).toEqual([null, null]);
+    });
+    it('all four legs write the row from the saved pair and the take\'s own saved transcript, and it is required', () => {
+        const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
+        expect(spec).toContain("sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null });");
+        expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });");
+        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources });");
+        expect(spec).toContain("repeatSources = await readDetailSources(admin as never, { userId: capturedUid, sessionId: repeatTakeId, product: 'open_mic' });");
+        expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });");
+        const journey = readFileSync(path.resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
+        expect(journey).toContain("inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) });");
+        // The report may only compare two fresh answers, each with the prompt it answered.
+        expect(journey).toContain('pairDigest: fresh ? coachingPairDigest({ well, next }, evidenceRunId()) : null, promptSha256: fresh ? answered.promptSha256 : null });');
+        const answered = journey.slice(journey.indexOf('const omission = omissionClaimVerdict('));
+        // One bounded transcript read for an answered take.
+        expect(answered.split('await readTakeTranscript(').length).toBe(2);
+        const rows = (suite: string) => requiredAutomatedRows(suite)!.product;
+        expect(rows('open-mic-first-session')).toEqual(expect.arrayContaining([INVENTED_DETAIL_ROWS.first, INVENTED_DETAIL_ROWS.repeat]));
+        for (const suite of ['focus-points-session', 'focus-points-partial']) expect(rows(suite)).toContain(INVENTED_DETAIL_ROWS.focus);
     });
 });

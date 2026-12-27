@@ -63,6 +63,7 @@ function fakeGraphql({
   liveBase = BASE, liveRepository = REPOSITORY,
   // `main`'s classic branch protection as the REST API would return it to the operator's token.
   protection = { status: 200, strict: true, enforceAdmins: true },
+  specializedPath = 'scripts/pre-merge-gate.mjs',
 }) {
   const pullRequest = {
     number: 1430,
@@ -123,6 +124,20 @@ globalThis.fetch = async (url, init) => {
   // #1438 PM RETURN 5639978861 — the branch activity log: pushed at 19:59, marked ready at 20:00:30, no move since.
   if (String(url).includes('/activity?')) {
     return { ok: true, status: 200, json: async () => ([{ activity_type: 'push', after: ${JSON.stringify(headRefOid)}, timestamp: '2026-09-10T19:59:00Z' }]) };
+  }
+  // The final specialist check reads REST PR identity and the actual file list.
+  // No mocked call may escape to the network; an applicable absent run holds.
+  if (String(url).includes('/pulls/1430/files?')) {
+    return { ok: true, status: 200, json: async () => [{ filename: ${JSON.stringify(specializedPath)}, status: 'modified' }] };
+  }
+  if (String(url).endsWith('/pulls/1430')) {
+    const repo = { id: 42, full_name: ${JSON.stringify(REPOSITORY)} };
+    return { ok: true, status: 200, json: async () => ({ number: 1430, state: 'open', draft: false,
+      changed_files: 1, head: { sha: ${JSON.stringify(headRefOid)}, repo },
+      base: { sha: ${JSON.stringify(liveBase)}, ref: 'main', repo } }) };
+  }
+  if (String(url).includes('/actions/workflows/')) {
+    return { ok: true, status: 200, json: async () => ({ total_count: 0, workflow_runs: [] }) };
   }
   const { query = '' } = JSON.parse(init?.body ?? '{}');
   const payload = JSON.parse(body);
@@ -218,10 +233,10 @@ const receipt = (minutesOld, extra = {}, omit = []) => {
 function runCli({
   threads, receiptPath, sha = HEAD, headRefOid = HEAD, truncatedThreads = false, cleanResultOnly = false,
   repository = REPOSITORY, baseSha = BASE, liveBase = BASE, liveRepository = REPOSITORY,
-  protection, ghExitCode = 0,
+  protection, ghExitCode = 0, specializedPath,
 }) {
   const stub = fakeGraphql({
-    threads, headRefOid, truncatedThreads, cleanResultOnly, liveBase, liveRepository, protection,
+    threads, headRefOid, truncatedThreads, cleanResultOnly, liveBase, liveRepository, protection, specializedPath,
   });
   // `null` omits the flag entirely, so a case can model an operator who never supplied it.
   const run = spawnSync(process.execPath, ['--import', stub, CLI,
@@ -315,6 +330,13 @@ describe('#1430 P1 — privileged execution comes only from the authorized base'
 });
 
 describe('#1430 P1 — the guarded merge CLI never invokes gh on a hold', () => {
+  it('CASUALTY: applicable specialist evidence missing at merge time — gh is never invoked', () => {
+    const { run, mergeAttempted } = runCli({ threads: [], receiptPath: receipt(1), specializedPath: 'scripts/stt-corpus-lane.ts' });
+    expect(mergeAttempted).toBe(false);
+    expect(run.status).not.toBe(0);
+    expect(run.stderr).toContain('pre_merge_specialized_not_qualified');
+  });
+
   it('CASUALTY: a REOPENED P0/P1 thread — gh is never invoked', () => {
     /**
      * The defect. The receipt is fresh and says qualified: it was written before the reopen and cannot

@@ -429,7 +429,9 @@ describe('product-row inventory: a receipt missing any product outcome can never
             // Nightly audit Dec 23: J1.a's script-retention and review-vs-saved rows are named in their own helpers.
             'live/helpers/rwtScriptRetention.ts', 'live/helpers/rwtJ1aReviewChecks.ts',
             // F9 (PO human test 24 Dec): J1's Open Mic → Focus Points row is named in its own helper.
-            'live/helpers/rwtColdSwitch.ts'].map(src).join('\n');
+            'live/helpers/rwtColdSwitch.ts',
+            // PO 2026-12-26: the invented name or number rows (J1.a, J1.b, J3.a, J3.b) are named beside their rule.
+            'live/helpers/rwtCoachingJudge.ts'].map(src).join('\n');
         for (const s of SUITES) for (const step of requiredAutomatedRows(s.suite)!.product) {
             expect({ step, written: writers.includes(`'${step}'`) }).toEqual({ step, written: true });
         }

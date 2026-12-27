@@ -44,6 +44,7 @@ const OPEN_MIC = [
     ['filler display matches saved (all words)', 'filler-display-saved', 'J1.a'],
     ['coachable filler headline', 'coachable-filler-headline', 'J1.a'],
     ['coaching consistent with saved fillers', 'coaching-filler-consistent', 'J1.a'],
+    ['coaching invents no name or number', 'coaching-invents-nothing', 'J1.a'],
     // Nightly audit Dec 23: #36 script retention, #8 review word count, #1 the first take's Try again (error path only).
     ['known script retained', 'known-script-retained', 'J1.a'],
     ['review word count matches saved', 'review-word-count-saved', 'J1.a'],
@@ -82,6 +83,7 @@ const OPEN_MIC = [
     ['review Practice again starts after the gate clears', 'review-practice-again-gate', 'J1.b'],
     ['repeated take stopped, microphone off', 'repeat-take-stopped', 'J1.b'],
     ['coaching differs between takes', 'coaching-differs-between-takes', 'J1.b'],
+    ['repeat coaching invents no name or number', 'repeat-coaching-invents-nothing', 'J1.b'],
     ['saved product marker', 'saved-product-marker', 'J1.b'],
     ['next Start', 'next-start', 'J1.b'],
     ['next take stopped, microphone off', 'next-take-stopped', 'J1.b'],
@@ -213,6 +215,7 @@ const FOCUS_COMMON = Object.freeze([
     ['Focus coaching length', 'focus-coaching-length'],
     ['Focus coaching distinct', 'focus-coaching-distinct'],
     ['Focus coaching makes no omission claim', 'focus-coaching-makes-no-omission-claim'],
+    ['Focus coaching invents no name or number', 'focus-coaching-invents-nothing'],
     // #16 (nightly audit Dec 23): its writer is rwtJourney.ts (the journey author's hunk E01).
     ['Focus coaching praises no undetected point', 'focus-coaching-praises-no-undetected-point'],
     ['Focus coaching provenance', 'focus-coaching-provenance'],

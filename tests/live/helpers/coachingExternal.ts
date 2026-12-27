@@ -394,7 +394,7 @@ export async function focusExternalDependentRows(
             { step: 'Focus coaching visible = saved', ...visible, evidence: { savedCoachingAbsent, visibleCoachingAbsent } },
         ];
     };
-    const answerRows = ['Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching server receipt',
+    const answerRows = ['Focus coaching length', 'Focus coaching distinct', 'Focus coaching makes no omission claim', 'Focus coaching invents no name or number', 'Focus coaching server receipt',
         'Focus coaching within the character ceiling', 'Focus coaching refers to an open point',
         // Nightly audit Dec 23 (#16): judged from the same answer, so not exercised when the provider was unavailable.
         'Focus coaching praises no undetected point']

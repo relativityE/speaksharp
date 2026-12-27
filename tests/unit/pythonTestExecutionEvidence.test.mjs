@@ -423,8 +423,64 @@ test('nightly count-only and reporter-only changes select and execute the existi
     const files=[count],options={root:f.root,base,provenance:f.provenance,files,environment:f.environment,runtimeOptions:realRuntimeOptions(f)};
     const receipt=producePythonReceipt({...options,batch:0,drain:()=>({status:'drained'})});
     assert.deepEqual([...validatePythonReceipt(receipt,options)],[count]);
-    // A deleted count file (its test file removed too) is no longer an input: it is neither required nor credited.
+    const changedScorer=path.join(f.root,'tools/cloud-test/nightly/hosted-nightly-report-cli.cjs');
+    fs.writeFileSync(changedScorer,'module.exports={};\n');
+    const mixed=changedEvidencePaths(f.root,base);
+    assert.deepEqual(mixed,[count],'count plus source change still selects the single bound consumer');
+    assert.deepEqual(selectPythonContracts(mixed),[{testFile:suite,sourceFiles:[count],batch:0}]);
+    fs.rmSync(changedScorer);
+    // A deleted count file is no longer an input to credit, but the nightly suite must check whether its removal was valid.
     fs.rmSync(path.join(f.root,count));
-    assert.deepEqual(changedEvidencePaths(f.root,base),[]);
+    assert.deepEqual(changedEvidencePaths(f.root,base),[suite]);
+    assert.throws(()=>producePythonReceipt({...options,files:[suite],batch:0,drain:()=>({status:'drained'})}),/Python execution failed/);
+  } finally {fs.rmSync(f.root,{recursive:true,force:true});}
+});
+
+
+test('nightly source-only changes require its whole executed suite, without claiming a source read',async()=>{
+  const {changedEvidencePaths}=await import('../../scripts/lib/testExecutionEvidence.mjs');
+  const suite='tools/cloud-test/tests/test_nightly_suite.py';
+  const scorer='tools/cloud-test/nightly/hosted-nightly-report-cli.cjs';
+  const rowMap='tools/cloud-test/nightly/coaching-row-allowlist.cjs';
+  const reason='tools/cloud-test/nightly/hold-codes.cjs';
+  const near='tools/cloud-test/nightly-lookalike/hosted-nightly-report-cli.cjs';
+  const f=fixture();
+  try {
+    const git=(...args)=>execFileSync('git',['-C',f.root,...args],{encoding:'utf8'}).trim();
+    git('init','-q');git('config','user.email','fixture@example.test');git('config','user.name','Fixture');
+    const write=(file,bytes)=>{const target=path.join(f.root,file);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,bytes);};
+    // A miniature consumer executes the changed CommonJS source in a real Node subprocess. Production uses the pinned full nightly Node suite.
+    const consumer=`import unittest, subprocess\nfrom pathlib import Path\nROOT=Path(__file__).resolve().parents[3]\nclass Nightly(unittest.TestCase):\n def test_runs_nightly(self):\n  actual=subprocess.run(['node','-p', 'require(' + repr(str(ROOT/${JSON.stringify(scorer)})) + ')()'],capture_output=True,text=True,check=True)\n  self.assertEqual(actual.stdout.strip(), 'pass')\n`;
+    write(scorer,"module.exports=()=> 'pass';\n");write(rowMap,'module.exports={};\n');write(reason,'module.exports=[];\n');
+    write(near,'module.exports={};\n');write(suite,consumer);
+    git('add','.');git('commit','-qm','baseline');const base=git('rev-parse','HEAD');
+    write(scorer,"module.exports=()=> 'fail';\n");
+    const files=changedEvidencePaths(f.root,base);
+    assert.deepEqual(files,[suite]);
+    assert.deepEqual(selectPythonContracts(files),[{testFile:suite,consumerExecution:true,batch:0}]);
+    const options={root:f.root,base,provenance:f.provenance,files,environment:f.environment,runtimeOptions:realRuntimeOptions(f)};
+    assert.throws(()=>producePythonReceipt({...options,batch:0,drain:()=>({status:'drained'})}),/Python execution failed/);
+    write(scorer,"module.exports=()=> 'pass'; // reviewed repair\n");
+    const receipt=producePythonReceipt({...options,batch:0,drain:()=>({status:'drained'})});
+    assert.deepEqual([...validatePythonReceipt(receipt,options)],[suite]);
+    assert.deepEqual(receipt.tests[0].phase.report.sourceReads,[],'Node executes the changed module; no fabricated Python direct-read claim');
+    git('checkout','--',scorer);
+    for(const changed of [rowMap,reason]) {
+      write(changed,'module.exports={changed:true};\n');
+      assert.deepEqual(changedEvidencePaths(f.root,base),[suite],changed);
+      git('checkout','--',changed);
+    }
+    fs.rmSync(path.join(f.root,reason));
+    assert.deepEqual(changedEvidencePaths(f.root,base),[suite],'removed tracked module still requires full suite');
+    git('checkout','--',reason);
+    const newModule='tools/cloud-test/nightly/subdir/new-scorer.cjs';
+    write(newModule,'module.exports=1;\n');
+    assert.deepEqual(changedEvidencePaths(f.root,base),[suite],'untracked added module requires full suite');
+    fs.rmSync(path.join(f.root,newModule));
+    git('mv',rowMap,'tools/cloud-test/nightly/new-row-map.cjs');
+    assert.deepEqual(changedEvidencePaths(f.root,base),[suite],'renamed tracked module still requires full suite');
+    git('reset','-q','HEAD');git('checkout','--',rowMap);fs.rmSync(path.join(f.root,'tools/cloud-test/nightly/new-row-map.cjs'));
+    write(near,'module.exports={unrelated:true};\n');
+    assert.deepEqual(changedEvidencePaths(f.root,base),[],'similarly named sibling folder does not trigger the suite');
   } finally {fs.rmSync(f.root,{recursive:true,force:true});}
 });

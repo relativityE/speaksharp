@@ -189,3 +189,195 @@ describe('CI-GATE merge qualification', () => {
   });
 
 });
+
+import { applicableSpecializedJobs, verifySpecializedQualification, DB_JOB_NAMES, STT_JOB_NAMES } from '../../scripts/ci-merge-qualification.mjs';
+import { SHARED_PATHS as DB_SHARED, SUITE_PATHS } from '../../scripts/db-contract-matrix-scope.mjs';
+import { SHARED_SCOPE_PATHS as STT_SHARED, LANE_PATHS } from '../../scripts/stt-evidence-workflow-scope.mjs';
+
+describe('applicable independent DB/STT workflows are load-bearing', () => {
+  const repository = 'example/speak';
+  const repositoryId = 1030860260;
+  const prNumber = 2324;
+  const headSha = 'a'.repeat(40);
+  const baseSha = 'b'.repeat(40);
+  const args = { repository, prNumber, headSha, baseSha };
+  const repo = { full_name: repository, id: repositoryId };
+  const create = (files = [{ filename: 'frontend/src/services/SpeechRuntimeController.ts' }]) => ({
+    pull: {
+      number: prNumber, state: 'open', draft: false, changed_files: files.length,
+      head: { sha: headSha, repo }, base: { sha: baseSha, ref: 'main', repo },
+    },
+    files,
+  });
+  const time = ['2026-12-26T22:05:13Z', '2026-12-26T22:06:13Z', '2026-12-26T22:09:04Z'];
+  function fixture(file, id, expected) {
+    const run = {
+      id, path: '.github/workflows/' + file, run_attempt: 1, repository: repo, head_repository: repo, event: 'pull_request',
+      head_sha: headSha, status: 'completed', conclusion: 'success', created_at: time[0], run_started_at: time[0], updated_at: time[2],
+      pull_requests: [{ number: prNumber, head: { sha: headSha, repo }, base: { sha: baseSha, ref: 'main', repo } }],
+    };
+    return { file, run, list: [run], jobs: expected.map((name, index) => ({
+      id: id * 100 + index, name, run_id: id, run_attempt: 1, head_sha: headSha,
+      status: 'completed', conclusion: 'success', started_at: time[1], completed_at: time[2],
+    })) };
+  }
+  const response = (key, values) => ({ total_count: values.length, [key]: values });
+  const baseUrl = '/repos/' + repository;
+  const pullPath = baseUrl + '/pulls/' + prNumber;
+  function fake(overrides = {}) {
+    const context = create(overrides.files);
+    const scopes = applicableSpecializedJobs(context.files.flatMap(f => [f.filename, ...(f.previous_filename ? [f.previous_filename] : [])]));
+    const records = Object.entries(scopes).map(([file, names], index) => fixture(file, index+42, names));
+    const reads = [];
+    return {
+      context, records, reads,
+      read: async path => {
+        reads.push(path);
+        if (path === pullPath) return context.pull;
+        if (path.startsWith(pullPath + '/files?')) return context.files;
+        for (const record of records) {
+          const listPath = baseUrl + '/actions/workflows/' + record.file + '/runs?event=pull_request&head_sha=' + headSha + '&per_page=100';
+          if (path === listPath) return response('workflow_runs', record.list);
+          const attemptPath = baseUrl + '/actions/runs/' + record.run.id + '/attempts/' + record.run.run_attempt;
+          if (path === attemptPath) return record.run;
+          if (path === attemptPath + '/jobs?per_page=100') return response('jobs', record.jobs);
+        }
+        throw new Error('unexpected endpoint');
+      },
+    };
+  }
+  const runCheck = f => verifySpecializedQualification({ ...args, read: f.read });
+
+  it('separates non-applicable paths, DB-only, STT-only, and both', () => {
+    expect(applicableSpecializedJobs(['USER_GUIDE.md'])).toEqual({});
+    expect(Object.keys(applicableSpecializedJobs(['scripts/lib/testExecutionEvidence.mjs']))).toEqual(['db-contract-matrix.yml']);
+    expect(applicableSpecializedJobs(['frontend/src/services/transcription/TranscriptionService.ts'])).toEqual({
+      'stt-evidence.yml': ['scope', 'private-v2-production-worker-one-thread-request-config'],
+    });
+    expect(Object.keys(applicableSpecializedJobs(['frontend/src/services/SpeechRuntimeController.ts']))).toEqual(['db-contract-matrix.yml','stt-evidence.yml']);
+    expect(() => applicableSpecializedJobs([])).toThrow('specialized-scope-unknown');
+  });
+
+  it('scope trigger unions and selected job names are in parity with existing YAML (no skipped/missing matrix members)', () => {
+    const db = parse(readFileSync('.github/workflows/db-contract-matrix.yml', 'utf8'));
+    const stt = parse(readFileSync('.github/workflows/stt-evidence.yml', 'utf8'));
+    expect(new Set(db.on.pull_request.paths)).toEqual(new Set([...DB_SHARED, ...Object.values(SUITE_PATHS).flat()]));
+    expect(new Set(stt.on.pull_request.paths)).toEqual(new Set([...STT_SHARED, ...Object.values(LANE_PATHS).flat()]));
+    const allJobNames = (jobs, id) => {
+      const job = jobs[id];
+      if (!job.strategy?.matrix) return [job.name ?? id];
+      const [key, values] = Object.entries(job.strategy.matrix)[0];
+      expect(Object.keys(job.strategy.matrix)).toHaveLength(1);
+      return values.map(value => job.name.replace('${{ matrix.' + key + ' }}', String(value)));
+    };
+    const dbGroups = Object.fromEntries(Object.keys(SUITE_PATHS).map(lane => [lane,
+      lane === 'account_closure' ? ['account_closure_proof','account_closure_save-journal-cleanup','account_closure_run-owned-auth'] : [lane],
+    ]));
+    expect(Object.keys(db.jobs).sort()).toEqual(['scope', ...Object.values(dbGroups).flat()].sort());
+    for (const [lane, ids] of Object.entries(dbGroups))
+      expect(DB_JOB_NAMES[lane]).toEqual(ids.flatMap(id => allJobNames(db.jobs, id)));
+    expect(STT_JOB_NAMES).toEqual({corpus:allJobNames(stt.jobs, 'corpus-lane'), worker:allJobNames(stt.jobs, 'private-v2-production-worker')});
+  });
+
+  it('irrelevant source does not wait for or require unrelated workflow runs', async () => {
+    const f = fake({ files: [{filename:'USER_GUIDE.md'}] });
+    expect(await runCheck(f)).toMatchObject({qualified:true, scopes:[]});
+    expect(f.reads.every(path => path.startsWith(pullPath))).toBe(true);
+  });
+
+  it('uses both exact current PR workflows and each selected job only', async () => {
+    const f = fake();
+    expect(await runCheck(f)).toMatchObject({qualified:true, scopes:['db-contract-matrix.yml','stt-evidence.yml']});
+    expect(f.reads.some(path=>path.includes('/attempts/1/jobs?'))).toBe(true);
+  });
+
+  it('uses old rename path for scope (GitHub path filtering cannot silently omit an applicable test)', async () => {
+    const f = fake({files:[{filename:'archive/old.ts',status:'renamed',previous_filename:'frontend/src/services/SpeechRuntimeController.ts'}]});
+    expect(await runCheck(f)).toMatchObject({qualified:true, scopes:['db-contract-matrix.yml','stt-evidence.yml']});
+  });
+
+  it.each(['skipped','cancelled','failure','neutral','timed_out'])('success run with selected job %s refuses', async bad => {
+    const f = fake();
+    f.records[0].jobs[1].conclusion = bad;
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-required-job-not-green'});
+  });
+  it.each(['missing','wrong attempt','wrong head','all lanes skipped'])('does not accept successful wrapper with %s', async issue => {
+    const f = fake();
+    if (issue === 'missing') f.records[0].jobs.pop();
+    if (issue === 'wrong attempt') f.records[0].jobs[0].run_attempt = 2;
+    if (issue === 'wrong head') f.records[0].jobs[0].head_sha = baseSha;
+    if (issue === 'all lanes skipped') for (const job of f.records[0].jobs.slice(1)) job.conclusion = 'skipped';
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-required-job-not-green'});
+  });
+  it('a job that omits run_attempt is bound by the attempt it was asked for; any other value refuses', async () => {
+    const omitted = fake();
+    for (const record of omitted.records) for (const job of record.jobs) delete job.run_attempt;
+    expect(await runCheck(omitted)).toMatchObject({qualified:true});
+    for (const attempt of [2, 0, null, '1', undefined]) {
+      const f = fake();
+      f.records[0].jobs[0].run_attempt = attempt;
+      expect({ attempt, ...await runCheck(f) }).toMatchObject({attempt,qualified:false,reason:'specialized-required-job-not-green'});
+    }
+  });
+  it.each(['head','base','branch','PR','repository','attempt'])('refuses a run bound to wrong %s', async issue => {
+    const f = fake();
+    const record = f.records[0];
+    if (issue === 'head') record.run.head_sha = baseSha;
+    if (issue === 'base') record.run.pull_requests[0].base.sha = headSha;
+    if (issue === 'branch') record.run.pull_requests[0].base.ref = 'other';
+    if (issue === 'PR') record.run.pull_requests[0].number += 1;
+    if (issue === 'repository') record.run.head_repository = {...repo,id:42};
+    if (issue === 'attempt') record.run.run_attempt = null;
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-run-misbound'});
+  });
+  it('refuses newest failed run even when older exact success exists', async () => {
+    const f = fake();
+    const record = f.records[0];
+    record.list.push({...record.run,id:99,created_at:time[1],conclusion:'failure'});
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-run-not-green'});
+  });
+  it('fails closed on missing or malformed PR file list', async () => {
+    const f = fake();
+    f.context.pull.changed_files = 2;
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-evidence-unreadable'});
+  });
+  it('fails closed on missing applicable workflow, with bounded wait', async () => {
+    const f = fake(); f.records[0].list = [];
+    let timeMs = 0;
+    let sleeps = 0;
+    const d = await verifySpecializedQualification({...args, read:f.read, waitMs:100, intervalMs:50,
+      now:()=>timeMs, sleep:async ms=>{ timeMs += ms; sleeps++; }});
+    expect(d).toMatchObject({qualified:false,reason:'specialized-run-missing'});
+    expect(sleeps).toBe(2);
+  });
+  it('does not approve pending relevant workflow, even if an older run passed', async () => {
+    const f = fake();
+    const past = f.records[0].run;
+    f.records[0].list.push({...past,id:99,created_at:time[1],status:'in_progress',conclusion:null});
+    expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-run-pending'});
+  });
+  it('waits for current pending workflow and proceeds only after exact green', async () => {
+    const f = fake();
+    f.records[0].run.status='in_progress';
+    let timeMs=0, sleeps=0;
+    const d = await verifySpecializedQualification({...args,read:f.read,waitMs:100,intervalMs:50,now:()=>timeMs,
+      sleep:async ms=>{timeMs+=ms;sleeps++;f.records[0].run.status='completed';}});
+    expect(d).toMatchObject({qualified:true});
+    expect(sleeps).toBe(1);
+  });
+  it('full PR gate and base-only reuse are both downstream of specialized verifier', () => {
+    const gate = parse(readFileSync('.github/workflows/ci.yml', 'utf8')).jobs['merge-qualification'];
+    const selected = gate.steps.findIndex(step => step.name === 'Verify applicable exact PR DB and STT evidence');
+    const evaluate = gate.steps.findIndex(step => step.name === 'Evaluate merge qualification (fail closed)');
+    expect(selected).toBeGreaterThan(-1);
+    expect(selected).toBeLessThan(evaluate);
+    expect(gate.steps[selected].if).toContain("full_required == 'true'");
+    expect(gate.steps[selected].if).not.toContain('base_only_proof');
+    expect(gate.steps[selected].run).toContain('verifySpecializedQualification');
+    expect(gate.steps[selected].run).toContain('process.exit(1)');
+    expect(gate.steps[selected]['continue-on-error']).toBeUndefined();
+    expect(gate.permissions.actions).toBe('read');
+    expect(evaluate).toBeGreaterThanOrEqual(1);
+  });
+});
+

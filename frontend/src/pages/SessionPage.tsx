@@ -101,6 +101,7 @@ export const SessionPage: React.FC = () => {
     const engineSelectionLocked = useSessionStore(state => state.engineSelectionLocked);
     const pendingResolutionKind = useSessionStore(state => state.pendingResolutionKind);
     const leftTakeSaving = useSessionStore(state => state.leftTakeSaving);
+    const automaticStopReason = useSessionStore(state => state.automaticStopReason);
     const sessionSaved = useSessionStore(state => state.sessionSaved);
     const isTranscriptFinalizing = useSessionStore(state => state.isTranscriptFinalizing);
     // #1089: the duration of the session under review. Falls back to the live timer while recording
@@ -816,7 +817,8 @@ export const SessionPage: React.FC = () => {
         // left-side status once BOTH finalization tracks succeed (finalizedAnalysis published). It
         // supersedes the generic save-feedback message but NOT the FAILED/download guards above.
         if (postSaveReady && reconciliationCopy) {
-            return { type: 'ready', message: reconciliationCopy } as SttStatus;
+            // A take the app stopped by itself also says why; the saved line alone would leave the person guessing.
+            return { type: 'ready', message: reconciliationCopy, ...(automaticStopReason ? { detail: automaticStopReason } : {}) } as SttStatus;
         }
 
         // 2c. Persistence-degraded: the controller set a warning (e.g. filler/metrics persistence failed).

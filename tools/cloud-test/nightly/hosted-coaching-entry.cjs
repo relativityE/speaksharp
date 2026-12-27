@@ -48,6 +48,19 @@ function sentMinutes(files,suites){
     return out.length<=MAX_SENT?out.sort((a,b)=>a-b):null;
 }
 
+/** Digests, never text, of J3.a's or J3.b's fresh saved pair and of the prompt it answered (rwtJourney.ts); null unless both were recorded once. */
+const COACHING_DIGEST=/^[a-f0-9]{64}$/;
+const isCoachingPair=x=>[x?.pairDigest,x?.promptSha256].every(d=>typeof d==='string'&&COACHING_DIGEST.test(d));
+function coachingPair(files,suites){
+    const suite=suites.find(s=>s==='focus-points-session'||s==='focus-points-partial');
+    if(!suite)return null;
+    try{
+        const rows=JSON.parse(files.get(suite+'.receipt.json')).rows.filter(r=>r?.step==='Focus coaching invents no name or number');
+        const {pairDigest,promptSha256}=rows.length===1?rows[0].evidence??{}:{};
+        return isCoachingPair({pairDigest,promptSha256})?{pairDigest,promptSha256}:null;
+    }catch{return null;}
+}
+
 async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
     const required=['readGithub','discoverServed','isAncestor','readAuthorization','reserve','launchBrowser','launchJ8','readServedSha','settle'];
     if(!required.every(name=>typeof ports?.[name]==='function'))return early('coaching-hosted-ports-not-installed');
@@ -111,13 +124,14 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // `coaching request budget` row (exchangeTimeline field 3, sentAt epoch ms). Report-only: the nightly report's lane
         // timing step computes the run's coaching peak per minute from it. Never verdict-changing.
         const coachingSentMinutes=sentMinutes(settled,budgetSuites(Object.keys(expected.suites)));
+        const pair=coachingPair(settled,Object.keys(expected.suites));
         const j8Diagnostic=dispatch==='J8'?projectTelemetryEnvelope(launched.j8Diagnostic,{runId:reservation.runId,attempt:1,release:servedSha}):null;
         // G9: the legs that were not reached because the leg that owns their account stopped first (a true setup dependency).
         // Named so the report reads the run INVALID for them with that reason; they never count as executed.
         const notReached=plan.legs.filter(id=>score.legs.get(id)?.notReached===true&&!executedLegs.includes(id));
         // Evidence only: one result per planned row of this dispatch's legs, from the same scored checks (planned-checks.cjs).
         const plannedChecks=publishedChecks(dispatchChecks({dispatchId:dispatch,suites:score.suites}));
-        return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),
+        return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),...(pair?{coachingPair:pair}:{}),
             qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
@@ -127,4 +141,4 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
             plannedChecks:plannedChecks?[plannedChecks,bareChecks(plannedChecks)]:[null]});
     } catch {return reserved?{...deny('coaching-hosted-runtime-unreadable'),admitted:true,stop:true}:early('coaching-hosted-runtime-unreadable');}
 }
-module.exports={runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};
+module.exports={coachingPair,isCoachingPair,runHostedCoaching,sentMinutes,budgetSuites,BUDGET_SUITES};

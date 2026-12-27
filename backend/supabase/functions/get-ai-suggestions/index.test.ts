@@ -42,6 +42,7 @@ const ADOPTED_DEFAULT = {
   auto: () => false,
 };
 import { classifyOmission, isServableOmissionForm } from './focusOmissionGuard.ts';
+import { DETAIL_SAFE_TEMPLATES } from './transcriptDetailGuard.ts';
 import { assertEquals, assertNotEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { type EvaluationItem, evaluationPrompt } from './evaluation/prompt.ts';
 import evaluationSet from './evaluation/transcripts.json' with { type: 'json' };
@@ -2183,7 +2184,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
    * About 8-10 words is asked for; any phrase within the character ceiling is served intact, never a 502 and never
    * truncated. Each served answer is measured content-free: word counts, within_target, metric_recital.
    */
-  const phraseOf = (n: number) => Array.from({ length: n }, (_, i) => ['Lead', 'with', 'the', 'customer', 'risk'][i % 5]).join(' ') + '.';
+  const phraseOf = (n: number) => Array.from({ length: n }, (_, i) => [i ? 'lead' : 'Lead', 'with', 'the', 'customer', 'risk'][i % 5]).join(' ') + '.';
   for (const words of [7, 10, 13, 16, 18, 25]) {
     await t.step(`#1258: a ${words}-word phrase in each field is SERVED intact — 200, exact text, measured`, async () => {
       resetProvider();
@@ -2409,7 +2410,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     await t.step(`#1258: a long ${field} (21+ words) with the other field short is served whole`, async () => {
       resetProvider();
       const long = field === 'what_worked'
-        ? 'You clearly identified the problem in your opening and then proposed a direct, practical solution to it in under twenty seconds'
+        ? 'You clearly identified the problem in your opening and then proposed a direct, practical solution to it without losing the thread'
         : 'Replace tentative phrasing and filler words with one strong, dated commitment that your audience can actually act on before the next review';
       geminiText = JSON.stringify({ what_worked: field === 'what_worked' ? long : 'Clear opening.', what_to_try_next: field === 'what_to_try_next' ? long : 'Pause first.' });
       const response = await handler(request(), mockSupabase({ session: savedSession() }).create);
@@ -2732,6 +2733,32 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       assertEquals(/pilot|never mentioned|scattered/i.test(guardLines[0]), false);
     } finally {
       console.info = info;
+    }
+  });
+
+  await t.step('PO 2026-12-26: a fresh answer naming a detail that is not in the talk is never saved or returned; the other phrase is kept', async () => {
+    for (const product of ['focus_points', 'open_mic'] as const) {
+      resetProvider();
+      const next = 'Pause before your request.';
+      geminiText = JSON.stringify({ what_worked: 'Your story about Zebulon and 740 sensors made it vivid.', what_to_try_next: next });
+      const logged: string[] = [];
+      const info = console.info;
+      console.info = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+      try {
+        const mock = product === 'focus_points' ? mockSupabase({ session: focusSession(), focus: FOCUS }) : mockSupabase();
+        const res = await handler(request({ sessionId: 'session-a', product, accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+        const body = await res.json();
+        assertEquals(res.status, 200, JSON.stringify(body));
+        const persisted = (mock.state.updated as { ai_suggestions?: Record<string, string> })?.ai_suggestions;
+        assertEquals(body.suggestions, persisted, 'returned = saved');
+        assertEquals(persisted?.what_worked, DETAIL_SAFE_TEMPLATES[product === 'focus_points' ? 'focus' : 'open_mic'].what_worked);
+        assertEquals(persisted?.what_to_try_next, next);
+        assertEquals(fetchCount, 1);
+        const lines = logged.filter((line) => line.startsWith('AI_COACHING_UNSAID_DETAIL_GUARD'));
+        assertEquals(lines, ['AI_COACHING_UNSAID_DETAIL_GUARD {"replaced":"what_worked","what_worked":"number,name","what_to_try_next":""}']);
+      } finally {
+        console.info = info;
+      }
     }
   });
 
