@@ -14,7 +14,7 @@ on:
       operation:
         description: 'One separately authorized release operation'
         type: choice
-        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, enable-account-deletion, disable-account-deletion]
+        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, retire-obsolete-edge, enable-account-deletion, disable-account-deletion]
         required: true
       authorize_coaching_drain_invalidation:
         description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
@@ -67,7 +67,7 @@ jobs:
           AUTHORIZE_COACHING_DRAIN: ${{ inputs.authorize_coaching_drain_invalidation }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
+          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|retire-obsolete-edge|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
           if [ "$OPERATION" = coaching-only ]; then
             [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
@@ -102,7 +102,7 @@ jobs:
   # Read-only check shared by narrow operations requiring the existing reviewed main-only environment.
   verify-coaching-readiness-release-gate:
     needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'enable-coaching-readiness' || inputs.operation == 'claude-test-grant' || inputs.operation == 'coaching-only') }}
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'enable-coaching-readiness' || inputs.operation == 'claude-test-grant' || inputs.operation == 'coaching-only' || inputs.operation == 'retire-obsolete-edge') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -117,6 +117,53 @@ jobs:
               and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
           gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
             jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
+
+  # One-time PO-approved retirement; only the three exact legacy deployments.
+  retire-obsolete-edge:
+    needs: [verify-coaching-readiness-release-gate]
+    if: ${{ inputs.deploy_production == true && inputs.operation == 'retire-obsolete-edge' && needs.verify-coaching-readiness-release-gate.result == 'success' && github.run_attempt == 1 }}
+    environment: production-db
+    concurrency:
+      group: production-database-migrations
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.expected_head_sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+      - name: Recheck exact qualified main immediately before retiring obsolete functions
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD_SHA"
+          node scripts/production-release-policy.mjs authorize |
+            jq -e --arg sha "$EXPECTED_HEAD_SHA" '.allowed == true and .state == "QUALIFIED" and .releaseSha == $sha' >/dev/null
+      - name: Retire exactly the three approved function versions
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          OPERATION: ${{ inputs.operation }}
+          CONFIRM: ${{ inputs.confirm }}
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+        run: node scripts/retire-obsolete-edge.mjs "$RUNNER_TEMP/retired-edge-reconciliation.json"
+      - name: Keep exact retirement readback
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: retired-edge-reconciliation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retired-edge-reconciliation.json
+          retention-days: 30
+          if-no-files-found: warn
 
   # Fixed-target publication, not the ten-function reusable workflow. Existing deletion drain invalidation also applies.
   release-coaching-only:
