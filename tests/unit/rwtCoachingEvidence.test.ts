@@ -14,6 +14,7 @@ import {
   coachingTakeContractVerdict,
   coachingSessionBindingSha256,
   evaluateCoachingPromptBinding,
+  askingTranscriptLevels,
   recomputeCoachingPromptSha256,
   writeRwtCoachingEvidenceArtifact,
   type RwtCoachingTakeEvidence,
@@ -231,7 +232,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
     `;
     const expectedPrompt = template.replace(/\{\{(TRANSCRIPT|METRICS)\}\}/g,
       (_marker, name: string) => name === 'TRANSCRIPT' ? readback.transcript : expectedSignals);
-    const expectedDigest = createHash('sha256').update(expectedPrompt, 'utf8').digest('hex');
+    const expectedDigest = createHash('sha256').update(askingTranscriptLevels(expectedPrompt), 'utf8').digest('hex');
     expect(digest(metrics)).toBe(expectedDigest);
     const noAction = digest({ ...metrics, next_action_signal: null });
     expect(noAction).not.toBe(expectedDigest);

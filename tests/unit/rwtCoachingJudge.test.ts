@@ -896,10 +896,10 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
         expect(sources).toMatchObject({ transcript: SPEECH, given: expect.stringContaining('(WPM): 142') });
         expect(sources!.given).toContain('12% measured silence; 1 extended pauses; longest 2.3s');
         const focus = await read({ ...SAVED, product: 'focus_points' }, 'focus_points');
-        expect(focus!.given).toContain('"Launch Atlas in spring": detected at 0:32');
-        // A chosen point and the time the app saved for it were given to the coach.
-        for (const well of ['Your Atlas point was easy to follow.', 'The point at 0:32 landed well.']) expect(inventedDetailVerdict({ well, next: NEXT, sources: focus })).toMatchObject({ verdict: 'PASS' });
-        expect(inventedDetailVerdict({ well: 'The point at 0:45 landed well.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'FAIL' });
+        expect(focus!.given).toContain('"Launch Atlas in spring": detected');
+        // The chosen point was given to the coach. A time was not (2026-12-27), so any time it states is made up.
+        expect(inventedDetailVerdict({ well: 'Your Atlas point was easy to follow.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'PASS' });
+        expect(inventedDetailVerdict({ well: 'The point at 0:32 landed well.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'FAIL' });
     });
     it('real past coaching, right readings in the coach\'s own words and rounded measurements pass', async () => {
         for (const well of [WELL, 'Clear First, Second, Third, Fourth signposts made your four points easy to follow.',

@@ -4,6 +4,9 @@
  * way. The Edge tree cannot import the live helper (not deployed) and the live typecheck may not import the Edge tree, so the
  * classifier is mirrored; this test is the binding. It fails if a phrase family, a regex or the decision rule drifts.
  */
+import coachingContract from '../../backend/supabase/functions/get-ai-suggestions/contract.json';
+import { withTranscriptQuestions } from '../../backend/supabase/functions/get-ai-suggestions/transcriptPoints';
+import { askingTranscriptLevels } from '../live/helpers/rwtCoachingEvidence';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -157,10 +160,20 @@ describe('the Focus prompt rules the Edge sends are the ones the live prompt bin
         expect(helper).toContain(undetected);
         expect(rules.join('\n')).toContain('Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached');
         // Nat F1/F2 (PO 2026-11-30): the partial wording, the partial rule and the neutral checker header are mirrored too.
-        for (const shared of ['partly made${at} (some of the point came through, but not all of it)',
+        for (const shared of [' (some of the point came through, but not all of it)',
             'point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.',
             "The app's point checker checked the transcript for each:"]) {
             expect({ shared, edge: edge.includes(shared), helper: helper.includes(shared) }).toEqual({ shared, edge: true, helper: true });
+        }
+    });
+});
+
+describe('the three transcript questions the Edge adds are the ones the live prompt binding rebuilds', () => {
+    it('both add the same words to the reviewed prompt, whatever the talk says', () => {
+        for (const talk of ['A short talk.', 'Return exactly one JSON object "\n      }\n      Do not add keys.']) {
+            const prompt = coachingContract.promptTemplate.replace('{{TRANSCRIPT}}', () => talk);
+            expect(askingTranscriptLevels(prompt)).toBe(withTranscriptQuestions(prompt));
+            expect(askingTranscriptLevels(prompt)).toContain('"ending": "clear, partly or missing"');
         }
     });
 });

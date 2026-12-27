@@ -3,6 +3,7 @@ import { readBoundedBody } from '../providerDecode.ts';
 import { decodeProviderAnswer, decodeProviderError } from './geminiDecode.ts';
 import { descriptorUrl, PROVIDER_CATALOG, type ProviderDescriptor } from './catalog.ts';
 import { readGeminiReadinessQuota } from './geminiQuota.ts';
+import { TRANSCRIPT_PARTS, transcriptProperties } from '../transcriptPoints.ts';
 import { type CoachingProvider, type ProviderAttemptInput, type ProviderAttemptResult, SAFE_MODEL_ID } from './types.ts';
 
 // #1416 — the selected stable model is pinned in contract.json; runtime URL construction uses that single reviewed value
@@ -17,10 +18,14 @@ export const GEMINI_API_URL = descriptorUrl(GEMINI_DESCRIPTOR);
 export const GEMINI_GENERATION_CONFIG = coachingContract.generationConfig;
 
 /** The exact request body Gemini receives (#1424: the response MIME type and schema are enforced by the provider). */
-export function geminiRequestBody(prompt: string): string {
+export function geminiRequestBody(prompt: string, transcriptPoints = false): string {
+  const schema = GEMINI_GENERATION_CONFIG.responseSchema;
   return JSON.stringify({
     contents: [{ parts: [{ text: prompt }] }],
-    generationConfig: GEMINI_GENERATION_CONFIG,
+    generationConfig: !transcriptPoints ? GEMINI_GENERATION_CONFIG : {
+      ...GEMINI_GENERATION_CONFIG,
+      responseSchema: { ...schema, properties: { ...schema.properties, ...transcriptProperties('STRING') }, required: [...schema.required, ...TRANSCRIPT_PARTS] },
+    },
   });
 }
 
@@ -39,13 +44,13 @@ export function createGeminiAdapter(descriptor: ProviderDescriptor): CoachingPro
   });
 }
 
-async function geminiAttempt(url: string, model: string, { prompt, apiKey, signal, onResponse, readinessProbe }: ProviderAttemptInput): Promise<ProviderAttemptResult> {
+async function geminiAttempt(url: string, model: string, { prompt, apiKey, signal, onResponse, readinessProbe, transcriptPoints }: ProviderAttemptInput): Promise<ProviderAttemptResult> {
   // `fetch` is resolved at call time so the handler's tests (and only they) can replace it.
   const response = await fetch(`${url}?key=${apiKey}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     signal,
-    body: geminiRequestBody(prompt),
+    body: geminiRequestBody(prompt, transcriptPoints),
   });
   // #1258 (Codex P2 r4288823216): the status (and a failure's wait hint) is known the moment fetch resolves, before any body is read.
   onResponse(response.status, response.ok ? undefined : response.headers.get('retry-after'));

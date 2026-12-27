@@ -42,6 +42,8 @@ export interface ProviderAttemptInput {
   apiKey: string;
   /** The caller's abort composed with this attempt's timeout. */
   signal: AbortSignal;
+  /** The prompt also asks for the three transcript levels, so the answer schema must allow them (../transcriptPoints.ts). */
+  transcriptPoints?: boolean;
   /** Synthetic readiness call; asks the adapter for closed quota scope only. */
   readinessProbe?: true;
   /**
@@ -57,11 +59,11 @@ export interface CoachingProvider {
   readonly id: string;
   /**
    * Metered providers (Claude) reserve spend before EVERY outbound attempt and settle it afterwards; the handler refuses to send
-   * when no reservation is granted. `reservationNano(bodyBytes)` is the worst case for one billed attempt; `bodyBytes(prompt)` is
+   * when no reservation is granted. `reservationNano(bodyBytes)` is the worst case for one billed attempt; `bodyBytes(prompt, transcriptPoints)` is
    * the exact request body size the adapter will send; `costNano(usage)` prices reported usage.
    */
   readonly metered?: {
-    bodyBytes(prompt: string): number;
+    bodyBytes(prompt: string, transcriptPoints?: boolean): number;
     reservationNano(bodyBytes: number): number;
     costNano(usage: { inputTokens: number; outputTokens: number; cacheWriteTokens: number; cacheReadTokens: number }): number;
   };

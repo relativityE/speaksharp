@@ -28,7 +28,7 @@
 import { type CoachingFailureReason, classifyGeneratedSuggestions, measureCoachingQuality } from '../index.ts';
 import { attemptTimeoutMs } from '../providerRetry.ts';
 import { type CoachingProvider, type ProviderAttemptResult, SAFE_MODEL_ID } from '../providers/types.ts';
-import { EVALUATION_MAX_TRANSCRIPT_CHARS, type EvaluationItem, evaluationPrompt } from './prompt.ts';
+import { asksTranscriptLevels, EVALUATION_MAX_TRANSCRIPT_CHARS, type EvaluationItem, evaluationPrompt } from './prompt.ts';
 
 export { EVALUATION_MAX_TRANSCRIPT_CHARS, type EvaluationItem, evaluationPrompt };
 
@@ -138,7 +138,7 @@ export interface ItemRecord {
 }
 
 /** The handler's mapping of one attempt to a closed reason (index.ts, the provider attempt loop), for a single attempt. */
-export function outcomeOf(result: ProviderAttemptResult, timedOut: boolean): { outcome: EvaluationOutcome; phrases: string[] | null; modelVersion: string | null } {
+export function outcomeOf(result: ProviderAttemptResult, timedOut: boolean, transcriptAsked = false): { outcome: EvaluationOutcome; phrases: string[] | null; modelVersion: string | null } {
   if (!result.ok) return { outcome: result.status >= 500 ? 'provider_http_5xx' : 'provider_http_4xx', phrases: null, modelVersion: null };
   // The handler classifies an answer that arrived even when the body is also marked unreadable, and serves it if valid
   // (review of 1c83108c); only an unreadable body with no answer is a timeout or malformed response.
@@ -149,7 +149,7 @@ export function outcomeOf(result: ProviderAttemptResult, timedOut: boolean): { o
   }
   // Only a safe model id is kept, whatever the adapter returned, so the report never carries free text (review of 1c83108c).
   const modelVersion = typeof result.answer.modelVersion === 'string' && SAFE_MODEL_ID.test(result.answer.modelVersion) ? result.answer.modelVersion : null;
-  const classified = classifyGeneratedSuggestions(result.answer.text);
+  const classified = classifyGeneratedSuggestions(result.answer.text, transcriptAsked);
   if (!('suggestions' in classified)) return { outcome: classified.reason, phrases: null, modelVersion };
   const phrases = [classified.suggestions.what_worked, classified.suggestions.what_to_try_next];
   return { outcome: modelVersion ? 'none' : 'missing_model_version', phrases, modelVersion };
@@ -171,8 +171,8 @@ export async function evaluateItem(provider: CoachingProvider, apiKey: string, i
   let answerChars: number | null = null;
   let tokens: ItemRecord['tokens'] = null;
   try {
-    const result = await provider.attempt({ prompt, apiKey, signal, onResponse: (s) => { status = s; } });
-    mapped = outcomeOf(result, signal.aborted);
+    const result = await provider.attempt({ prompt, transcriptPoints: asksTranscriptLevels(item), apiKey, signal, onResponse: (s) => { status = s; } });
+    mapped = outcomeOf(result, signal.aborted, asksTranscriptLevels(item));
     answerChars = typeof result.answer?.text === 'string' ? result.answer.text.length : null;
     if (result.answer) tokens = { prompt: result.answer.codes.prompt_tokens, output: result.answer.codes.output_tokens, thinking: result.answer.codes.thinking_tokens };
   } catch (error) {

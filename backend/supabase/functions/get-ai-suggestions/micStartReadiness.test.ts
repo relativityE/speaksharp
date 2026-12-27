@@ -63,7 +63,11 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     attempted.push(id);
     const posted = JSON.parse(String(init && 'body' in init ? init.body : undefined));
     prompts.push(posted.contents[0].parts[0].text);
-    assert.deepEqual(posted.generationConfig, contract.generationConfig);
+    // The check asks exactly what a real take asks: an Open Mic one also for its three transcript levels.
+    const base = contract.generationConfig, level = { type: 'STRING', enum: ['clear', 'partly', 'missing'] };
+    assert.deepEqual(posted.generationConfig, /Focus Points session/.test(prompts.at(-1)!) ? base : { ...base, responseSchema: { ...base.responseSchema,
+      properties: { ...base.responseSchema.properties, main_idea: level, support: level, ending: level },
+      required: [...base.responseSchema.required, 'main_idea', 'support', 'ending'] } });
     const status = id === contract.model ? answerStatus : id === next && !newerAvailable ? 404 : 200;
     if (id === contract.model && status === 429 && knownQuota) {
       return Response.json({ error: { status: 'RESOURCE_EXHAUSTED', details: [
