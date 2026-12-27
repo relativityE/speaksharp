@@ -897,7 +897,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
     });
 
-    it('stops and saves the take after 5 minutes of silence, not before, and new words restart the wait', async () => {
+    it('asks for the stop, with its reason, after 5 minutes without new transcript, not before, and new words restart the wait', async () => {
         vi.useFakeTimers();
         try {
             vi.mocked(useUsageLimit).mockReturnValue({
@@ -906,7 +906,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             } as unknown as UseQueryResult<UsageLimitCheck, Error>);
             const mockStore = createTestSessionStore({
                 sttMode: 'private', isListening: true, runtimeState: 'RECORDING',
-                elapsedTime: 0,                   // the test ends at 401 s, under the 600 s cap: only silence can stop this take
+                elapsedTime: 0,                   // the test ends at 401 s, under the 600 s cap: only the missing transcript can stop this take
                 startTime: Date.now(),
             });
             (useSessionStore as unknown as Mock).mockImplementation(mockStore);
@@ -933,7 +933,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             await wait(299);
             expect(speechRuntimeController.stopRecording, 'still recording 299 s after the last words').not.toHaveBeenCalled();
             await wait(2); // the first one-second check past 300 s; the stand-in stop never ends the take, so do not wait longer
-            expect(speechRuntimeController.stopRecording, 'stopped once, just after 300 s of silence').toHaveBeenCalledTimes(1);
+            expect(speechRuntimeController.stopRecording, 'asked to stop once, just after 300 s without new transcript').toHaveBeenCalledTimes(1);
             expect(mockStore.getState().automaticStopReason, 'the saved screen can say why').toContain('5 minutes of inactivity');
         } finally {
             vi.useRealTimers();

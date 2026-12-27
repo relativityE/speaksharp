@@ -492,7 +492,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
   helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',
-  callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","shownFacts","awaitShortStopSettled",
+  callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","awaitStopUsable","shownFacts","awaitShortStopSettled",
     "sessionRowsReader","shortStopInput","shortStopRow","shortStopTakeOf","ShortStopSaveTap#attach","ShortStopSaveTap#detach",
     "readPersistedId","sentFrom","sessionSavedSince"],
 }, {
