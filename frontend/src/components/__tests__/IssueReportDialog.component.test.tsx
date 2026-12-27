@@ -61,7 +61,7 @@ describe('#1404 Share feedback redesign', () => {
     const user = await open();
     await user.click(screen.getByTestId('feedback-type-confused'));
     await user.type(screen.getByTestId('issue-report-description'), 'How do I export?');
-    expect(screen.getByLabelText('Where should we reply? Optional')).toHaveAccessibleDescription('Leave blank if you don’t need a reply.');
+    expect(screen.getByLabelText('Email for follow-up Optional')).toHaveAccessibleDescription('We may follow up, but can’t promise a reply.');
     await user.type(screen.getByTestId('feedback-reply-email'), ' person@customer-mail.test ');
     expect(sessionStorage.getItem(FEEDBACK_DRAFT_KEY)).not.toContain('person@');
     await user.click(screen.getByTestId('issue-report-submit'));
@@ -850,7 +850,7 @@ describe('Share feedback — which session is this about? (spec S-1…S-16)', ()
     // native picker would, then continue by keyboard alone.
     await user.selectOptions(select(), B);
     await user.tab();
-    expect(screen.getByRole('textbox', { name: 'Where should we reply? Optional' })).toHaveFocus();
+    expect(screen.getByRole('textbox', { name: 'Email for follow-up Optional' })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole('button', { name: "What's included" })).toHaveFocus();
     screen.getByTestId('issue-report-submit').focus();

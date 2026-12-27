@@ -9,10 +9,10 @@ BEGIN;
 --   * Checkout and deletion exclude each other PER ACCOUNT, through the locks and fence both already take.
 --   * An account with a bound Stripe customer is eligible. Its worker cancels, settles and deletes the customer before the
 --     account itself; those stages already existed and were unreachable.
---   * A worker cannot outlive the platform's wall-clock limit (400 seconds on every paid plan). Activation therefore requires
---     each billing and deletion worker to have been deployed at least 15 minutes ago, and recovery of an interrupted
---     deletion waits 15 minutes past that execution's own deadline. The per-account fence, not the clock, is what stops a
---     new payment; the clock only proves that no older worker is still running.
+--   * Activation requires all four billing and deletion workers to run one released commit, deployed at least 15 minutes ago,
+--     and recovery of an interrupted deletion waits 15 minutes past that execution's own deadline. The per-account fence, not
+--     the clock, is what stops a new payment. The wait is only a minimum: an effect whose result is unknown stays held until
+--     its own record and Stripe settle it.
 DO $guard$
 BEGIN
   PERFORM 1 FROM public.account_completion_configuration WHERE singleton AND NOT enabled AND scope_digest IS NULL FOR UPDATE;
@@ -21,6 +21,16 @@ BEGIN
     THEN RAISE EXCEPTION 'no activation or execution may exist before paid deletion apply'; END IF;
 END;
 $guard$;
+
+-- Billing-portal openings in flight: one row from just before the Stripe call until its result is known. No Stripe data.
+CREATE TABLE public.account_portal_operations (
+  operation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  opened_at timestamptz NOT NULL DEFAULT clock_timestamp()
+);
+CREATE INDEX account_portal_operations_user ON public.account_portal_operations(user_id);
+ALTER TABLE public.account_portal_operations ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.account_portal_operations FROM PUBLIC, anon, authenticated, service_role;
 
 -- 1. Eligible: the account's billing identity is unambiguous. Either nothing was ever billed, or exactly one Stripe customer is
 --    bound to this profile and to no other. Paid status without a customer, a customer another profile also claims, or a
@@ -42,10 +52,14 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
       WHERE o.user_id=p_user_id AND o.phase<>'settled'))
     AND NOT EXISTS(SELECT 1 FROM public.account_checkout_snapshot_permits sp WHERE sp.user_id=p_user_id)
     AND NOT EXISTS(SELECT 1 FROM public.account_closure_billing_permits bp WHERE bp.user_id=p_user_id)
+    AND NOT EXISTS(SELECT 1 FROM public.account_portal_operations po WHERE po.user_id=p_user_id
+      AND po.opened_at>clock_timestamp()-interval '15 minutes')
 $$;
 
--- 2. Every worker that can write billing or deletion state, as the platform's own deployment record lists it, was deployed at
---    least 15 minutes ago. A missing, extra, malformed or future entry answers false.
+-- 2. The cutoff that rejects old admission paths: all four workers that can write billing or deletion state run ONE released
+--    commit, which the activation tool has shown to contain the per-account checkout and portal reservations, and each has been
+--    deployed for at least 15 minutes. The wait is a minimum, never evidence that an earlier effect did not happen: anything
+--    unresolved stays held by its own account's fence. A missing, extra, malformed or future entry answers false.
 CREATE FUNCTION public._account_workers_settled_v1(p_workers jsonb)
 RETURNS boolean LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $$
 DECLARE names text[]:=ARRAY['account-closure','stripe-billing-portal','stripe-checkout','stripe-webhook']; n text;
@@ -54,6 +68,8 @@ BEGIN
     OR (SELECT array_agg(k ORDER BY k) FROM jsonb_object_keys(p_workers) k) IS DISTINCT FROM names THEN RETURN false; END IF;
   FOREACH n IN ARRAY names LOOP
     IF coalesce(p_workers->n->>'version','') !~ '^[1-9][0-9]{0,8}$'
+      OR coalesce(p_workers->n->>'release','') !~ '^[a-f0-9]{40}$'
+      OR p_workers->n->>'release' IS DISTINCT FROM p_workers->names[1]->>'release'
       OR coalesce(p_workers->n->>'deployedAt','') !~ '^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,12}Z$'
       OR (p_workers->n->>'deployedAt')::timestamptz>clock_timestamp()-interval '15 minutes' THEN RETURN false; END IF;
   END LOOP;
@@ -432,18 +448,31 @@ BEGIN
 END;
 $$;
 
--- 7. The billing portal asks this before opening a session. It waits on the account's billing lock, so a deletion request that
---    is committing now is seen. Service role only.
-CREATE FUNCTION public.account_billing_open_v1(p_user_id uuid)
+-- 7. Opening the billing portal is recorded BEFORE Stripe is called, under the account's billing lock. A deletion that is being
+--    requested or running refuses it; a deletion cannot start closing while an opening is unfinished (see eligibility). An
+--    opening whose end was never recorded holds the deletion for 15 minutes, longer than any worker can live. After that no
+--    call can still be on its way, and a session it may have made dies with the Stripe customer, whose deletion is read back.
+CREATE FUNCTION public.begin_account_portal_v1(p_user_id uuid)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE op uuid;
+BEGIN
+  PERFORM 1 FROM public.user_profiles WHERE id=p_user_id FOR SHARE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
+  IF EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND phase IN ('pending','closing'))
+    OR EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=p_user_id AND phase<>'failed') THEN RETURN NULL; END IF;
+  DELETE FROM public.account_portal_operations WHERE user_id=p_user_id AND opened_at<=clock_timestamp()-interval '15 minutes';
+  INSERT INTO public.account_portal_operations(user_id) VALUES(p_user_id) RETURNING operation_id INTO op;
+  RETURN op;
+END $$;
+CREATE FUNCTION public.finish_account_portal_v1(p_user_id uuid, p_operation_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
-  PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
-  RETURN EXISTS(SELECT 1 FROM public.user_profiles WHERE id=p_user_id)
-    AND NOT EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND phase IN ('pending','closing'))
-    AND NOT EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=p_user_id AND phase<>'failed');
+  DELETE FROM public.account_portal_operations WHERE operation_id=p_operation_id AND user_id=p_user_id;
+  RETURN FOUND;
 END $$;
-REVOKE ALL ON FUNCTION public.account_billing_open_v1(uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.account_billing_open_v1(uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.begin_account_portal_v1(uuid), public.finish_account_portal_v1(uuid,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid), public.finish_account_portal_v1(uuid,uuid) TO service_role;
 
 DROP FUNCTION public._account_never_billed_v1(uuid,uuid);
 

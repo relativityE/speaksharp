@@ -31,7 +31,7 @@ type HandlerDeps = {
   getEnv?: EnvGetter;
   createSupabase?: SupabaseFactory;
   stripeClient?: StripeLike | null;
-  /** The service client that reads this account's deletion fence. */
+  /** The service client that records this opening against the account's deletion fence. */
   createAdmin?: () => BillingFence;
 };
 
@@ -177,12 +177,16 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
     if (!deps.createAdmin && !serviceKey) throw new Error("billing coordination unavailable");
     const admin: BillingFence = deps.createAdmin?.() ?? createClient(getEnv("SUPABASE_URL")!, serviceKey!,
       { auth: { persistSession: false, autoRefreshToken: false } }) as unknown as BillingFence;
-    const open = await admin.rpc("account_billing_open_v1", { p_user_id: user.id });
-    if (open.error || typeof open.data !== "boolean") throw new Error("billing coordination unavailable");
-    if (!open.data) {
+    const begun = await admin.rpc("begin_account_portal_v1", { p_user_id: user.id });
+    if (begun.error || (begun.data !== null && typeof begun.data !== "string")) throw new Error("billing coordination unavailable");
+    if (begun.data === null) {
       return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS,
         "This account is being deleted, so billing management is closed.", responseHeaders);
     }
+    // The opening is now recorded, so a deletion waits for it. It is cleared only once Stripe's answer is known.
+    const finish = async () => {
+      try { await admin.rpc("finish_account_portal_v1", { p_user_id: user.id, p_operation_id: begun.data }); } catch { /* stays held */ }
+    };
 
     const siteUrl = getEnv("SITE_URL")!;
     const returnUrl = `${siteUrl}/account?billing=returned`;
@@ -196,7 +200,13 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
           after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
         },
       } : {}),
+    }).catch(async (error: unknown) => {
+      // Stripe refusing the request (4xx) means nothing was opened. A lost or 5xx answer leaves the outcome unknown: stay held.
+      const status = (error as { statusCode?: unknown } | null)?.statusCode;
+      if (typeof status === "number" && status >= 400 && status < 500) await finish();
+      throw error;
     });
+    await finish();
 
     if (!session.url) {
       return createErrorResponse(

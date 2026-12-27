@@ -712,7 +712,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
 
           <div>
             <label htmlFor="feedback-reply-email" className="mb-2 flex items-baseline gap-2 text-sm font-extrabold">
-              Where should we reply?{' '}
+              Email for follow-up{' '}
               <span className="text-xs font-semibold text-neutral-muted">Optional</span>
             </label>
             <input
@@ -732,7 +732,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
             />
             <p id="feedback-reply-email-help" role={replyEmailError ? 'alert' : undefined}
               className={`mt-2 text-xs font-semibold ${replyEmailError ? 'text-destructive' : 'text-neutral-muted'}`}>
-              {replyEmailError ? 'Check this email address, or leave it blank.' : 'Leave blank if you don’t need a reply.'}
+              {replyEmailError ? 'Check this email address, or leave it blank.' : 'We may follow up, but can’t promise a reply.'}
             </p>
           </div>
 
@@ -757,7 +757,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
             <button type="button" onClick={() => setShowDisclosure((value) => !value)} className="font-extrabold text-neutral-heading underline-offset-2 hover:underline">What&apos;s included</button>
             {showDisclosure && (
               <p className="mt-2 leading-relaxed" data-testid="issue-report-disclosure">
-                We attach an internal account reference, this screen, the app version, and basic browser and operating-system details. We don&rsquo;t automatically attach your email, name, credentials, transcript, or audio. Anything you type in the feedback box is included in your report. If you add an email address for our reply, we store it with your message and remove it if your account is deleted. If you pick a session, we include a link to it so support can find it. The recording and transcript are not sent.
+                We attach an internal account reference, this screen, the app version, and basic browser and operating-system details. We don&rsquo;t automatically attach your email, name, credentials, transcript, or audio. Anything you type in the feedback box is included in your report. If you add an email address for follow-up, we store it with your message and remove it if your account is deleted. If you pick a session, we include a link to it so support can find it. The recording and transcript are not sent.
               </p>
             )}
           </div>

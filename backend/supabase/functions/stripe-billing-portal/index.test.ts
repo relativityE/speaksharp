@@ -44,32 +44,45 @@ const createSupabase = (stripeCustomerId: string | null, stripeSubscriptionId: s
     }),
   }) as any;
 
-/** The deletion fence as the database answers it; `error` is an unreadable one. */
-const fence = (open: unknown, error: unknown = null, asked: unknown[] = []) => () =>
-  ({ rpc: (name: string, args: unknown) => { asked.push([name, args]); return Promise.resolve({ data: open, error }); } }) as any;
+const OPENING = "11111111-1111-4111-8111-111111111111";
+/** The database's answer to an opening: its id, null while the account is being deleted, or an error. */
+const fence = (answer: unknown = OPENING, error: unknown = null, asked: unknown[] = []) => () =>
+  ({ rpc: (name: string, args: unknown) => { asked.push([name, args]); return Promise.resolve({ data: answer, error }); } }) as any;
+const BEGAN = ["begin_account_portal_v1", { p_user_id: "user-123" }];
+const FINISHED = ["finish_account_portal_v1", { p_user_id: "user-123", p_operation_id: OPENING }];
 
 Deno.test("stripe-billing-portal edge function", async (t) => {
   await t.step("an account being deleted, or an unreadable fence, opens no billing session", async () => {
-    for (const [admin, status] of [[fence(false), 403], [fence(null), 500], [fence(true, { code: "x" }), 500]] as const) {
+    for (const [admin, status] of [[fence(null), 403], [fence(true), 500], [fence(OPENING, { code: "x" }), 500]] as const) {
       let stripeCalled = false;
       const res = await handler(request(), { getEnv: env, createSupabase: createSupabase("cus_123"), createAdmin: admin,
         stripeClient: { billingPortal: { sessions: { create: async () => { stripeCalled = true; return { url: "https://billing.stripe.com/unexpected" }; } } } } });
       assertEquals(res.status, status);
       assertEquals(stripeCalled, false);
     }
-    // CONTROL: the question is asked about the signed-in account only, and an open account goes on to Stripe.
+    // CONTROL: recorded for the signed-in account before Stripe is asked, and cleared once Stripe has answered.
     const asked: unknown[] = [];
-    const ok = await handler(request(), { getEnv: env, createSupabase: createSupabase("cus_123"), createAdmin: fence(true, null, asked),
-      stripeClient: { billingPortal: { sessions: { create: async () => ({ url: "https://billing.stripe.com/session/test" }) } } } });
+    const ok = await handler(request(), { getEnv: env, createSupabase: createSupabase("cus_123"), createAdmin: fence(OPENING, null, asked),
+      stripeClient: { billingPortal: { sessions: { create: async () => { asked.push("stripe"); return { url: "https://billing.stripe.com/session/test" }; } } } } });
     assertEquals(ok.status, 200);
-    assertEquals(asked, [["account_billing_open_v1", { p_user_id: "user-123" }]]);
+    assertEquals(asked, [BEGAN, "stripe", FINISHED]);
+  });
+
+  await t.step("an opening is cleared when Stripe refuses it, and stays held when Stripe's answer is lost", async () => {
+    for (const [error, cleared] of [[{ statusCode: 400 }, true], [{ statusCode: 500 }, false], [new Error("connection lost"), false]] as const) {
+      const asked: unknown[] = [];
+      const res = await handler(request(), { getEnv: env, createSupabase: createSupabase("cus_123"), createAdmin: fence(OPENING, null, asked),
+        stripeClient: { billingPortal: { sessions: { create: () => Promise.reject(error) } } } });
+      assertEquals(res.status, 500);
+      assertEquals(asked, cleared ? [BEGAN, FINISHED] : [BEGAN]);
+    }
   });
 
   await t.step("creates a billing portal session for an existing Stripe customer", async () => {
     let capturedParams: Record<string, unknown> | undefined;
     const res = await handler(request(), {
       getEnv: env,
-      createAdmin: fence(true), createSupabase: createSupabase("cus_123"),
+      createAdmin: fence(), createSupabase: createSupabase("cus_123"),
       stripeClient: {
         billingPortal: {
           sessions: {
@@ -93,7 +106,7 @@ Deno.test("stripe-billing-portal edge function", async (t) => {
   await t.step("a paid owner enters Stripe's cancellation flow for their own subscription", async () => {
     let capturedParams: Record<string, unknown> | undefined;
     const res = await handler(request("POST", JSON.stringify({ flow: "cancel" })), {
-      getEnv: env, createAdmin: fence(true), createSupabase: createSupabase("cus_123"),
+      getEnv: env, createAdmin: fence(), createSupabase: createSupabase("cus_123"),
       stripeClient: { billingPortal: { sessions: { create: async (params) => {
         capturedParams = params; return { url: "https://billing.stripe.com/session/cancel" };
       } } } },
@@ -111,7 +124,7 @@ Deno.test("stripe-billing-portal edge function", async (t) => {
   await t.step("no subscription cannot open a cancellation flow", async () => {
     let stripeCalled = false;
     const res = await handler(request("POST", JSON.stringify({ flow: "cancel" })), {
-      getEnv: env, createAdmin: fence(true), createSupabase: createSupabase("cus_123", null),
+      getEnv: env, createAdmin: fence(), createSupabase: createSupabase("cus_123", null),
       stripeClient: { billingPortal: { sessions: { create: async () => {
         stripeCalled = true; return { url: "https://billing.stripe.com/unexpected" };
       } } } },
@@ -123,7 +136,7 @@ Deno.test("stripe-billing-portal edge function", async (t) => {
   await t.step("unknown portal requests fail before opening Stripe", async () => {
     let stripeCalled = false;
     const res = await handler(request("POST", JSON.stringify({ flow: "unknown" })), {
-      getEnv: env, createAdmin: fence(true), createSupabase: createSupabase("cus_123"),
+      getEnv: env, createAdmin: fence(), createSupabase: createSupabase("cus_123"),
       stripeClient: { billingPortal: { sessions: { create: async () => {
         stripeCalled = true; return { url: "https://billing.stripe.com/unexpected" };
       } } } },
@@ -136,7 +149,7 @@ Deno.test("stripe-billing-portal edge function", async (t) => {
     let stripeCalled = false;
     const res = await handler(request(), {
       getEnv: env,
-      createAdmin: fence(true), createSupabase: createSupabase(null),
+      createAdmin: fence(), createSupabase: createSupabase(null),
       stripeClient: {
         billingPortal: {
           sessions: {
