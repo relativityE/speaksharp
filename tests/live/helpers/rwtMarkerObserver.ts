@@ -334,12 +334,12 @@ export function bindTakeAcquisition(log: readonly { id: number; outcome: string 
 
 /**
  * When the last detail a point needs has been spoken, where that is before its sentence ends; seconds from audio start, by fixture and point index.
- * Measured by giving the shipped meaning model each recording word by word: a point is complete at the word where it first counts,
- * and that word's end comes from offline whisper-base.en word timestamps. Full take: "...spread over too many tools | and keep getting lost",
- * "...for two weeks | before anyone else uses it", "...how much time | goes into asking for status". Every other point ends its window.
+ * Set by what the words mean, never by when the model happens to agree (Sam, 2026-12-27): in "One team will try the shared board for
+ * two weeks | before anyone else uses it" the point is made at "weeks" (offline whisper-base.en word timestamps). Every other point
+ * needs its sentence's last words ("keep getting lost", "asking for status"), so it is complete where its window ends.
  */
 const LAST_DETAIL_ENDS_AT: Readonly<Record<string, Readonly<Record<number, number>>>> = {
-    focus_points_tts: { 0: 10.46, 2: 5.32, 3: 30.64 }, focus_points_partial_tts: { 0: 12.68 },
+    focus_points_tts: { 2: 5.32 },
 };
 export const pointCompleteAt = (fixtureKey: string, windows: MarkerTimingInput['windows']): (number | null)[] =>
     windows.map((w, i) => (w === null ? null : LAST_DETAIL_ENDS_AT[fixtureKey]?.[i] ?? w[1]));

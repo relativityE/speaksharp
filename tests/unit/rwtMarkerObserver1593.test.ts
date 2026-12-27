@@ -755,8 +755,8 @@ describe('PO 2026-12-25: green only when fully made; a correct late green passes
     });
     it('a point is complete at the word where its meaning is, else at the end of its sentence, in both recordings', () => {
         const fixtures = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures;
-        expect(pointCompleteAt('focus_points_tts', fixtures.focus_points_tts.pointAudioWindows)).toEqual([10.46, 21.07, 5.32, 30.64]);
-        expect(pointCompleteAt('focus_points_partial_tts', fixtures.focus_points_partial_tts.pointAudioWindows)).toEqual([12.68, 6.85, 17.58, null]);
+        expect(pointCompleteAt('focus_points_tts', fixtures.focus_points_tts.pointAudioWindows)).toEqual([11.92, 21.07, 5.32, 32.67]);
+        expect(pointCompleteAt('focus_points_partial_tts', fixtures.focus_points_partial_tts.pointAudioWindows)).toEqual([14.14, 6.85, 17.58, null]);
         expect(readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8')).toContain('completeAtSec: pointCompleteAt(fixtureKey, windows),');
     });
     it.each([

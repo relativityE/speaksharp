@@ -824,3 +824,41 @@ describe('a point about a board that is a thing, not a board of directors (PO 20
         expect((await one(point, [seg(5, said)], rules)).status).toBe('missing');
     });
 });
+
+describe('taken back in the same sentence (Sam, 2026-12-27)', () => {
+    const POINT = 'Pilot the board with one team for two weeks.';
+    const said = 'We will pilot the board with one team for two weeks';
+    const rules = (contradict: number): Rule[] => [{ premise: /\bbut\b|however/i, entail: 0.2, contradict }, { premise: /pilot the board/i, entail: 0.98 }];
+    it.each([
+        ['the model reads the whole sentence as the opposite', `${said}, but that is off the table.`, 0.92],
+        ['a plain refusal the model does not see', `${said}, but we rejected that idea.`, 0.001],
+        ['decided against it', `${said}, but we decided not to do it.`, 0.001],
+        ['however', `${said}, however we dropped it.`, 0.001],
+    ])('NC: no full credit: %s', async (_name, text, contradict) => {
+        expect((await one(POINT, [seg(2, text)], rules(contradict))).status).not.toBe('covered');
+    });
+    it.each([`${said}, but the old process stays available.`, `${said}, but not in December.`, `${said}, but we will not add a second team yet.`])('CONTROL: a harmless "but" keeps the point: %s', async (text) => {
+        expect((await one(POINT, [seg(2, text)], rules(0.7))).status).toBe('covered');
+    });
+    it('said again properly later, it counts from there', async () => {
+        const again = 'In the end we will pilot the board with one team for two weeks.';
+        expect(await one(POINT, [seg(2, `${said}, but we rejected that.`), seg(9, again)], rules(0.001))).toMatchObject({ status: 'covered', evidence: { quote: again, timestampSec: 9 } });
+    });
+});
+
+describe('a sentence still being said needs a surer answer (Sam, 2026-12-27)', () => {
+    const POINT = 'Measure time spent on status requests.';
+    const rules: Rule[] = [{ premise: /how much time$/, entail: 0.83 }, { premise: /asking for status/, entail: 0.99 }];
+    const check = async (text: string, live: boolean) => (await computeMeaningCoverage([POINT], [seg(3, text)], fakeNli(rules), { live }))[0].status;
+    it('while recording, a cut-off sentence at 0.83 is not green; the finished one is, at once', async () => {
+        expect(await check('We will track how much time', true)).not.toBe('covered');
+        expect(await check('We will track how much time goes into asking for status', true)).toBe('covered');
+    });
+    it('CONTROL: once more words follow, and in the saved check, the usual threshold decides', async () => {
+        const later = [{ premise: /finished clause/, entail: 0.83 }];
+        const judge = async (text: string, live: boolean) => (await computeMeaningCoverage([POINT], [seg(3, text)], fakeNli(later), { live }))[0].status;
+        expect(await judge('A finished clause. Then something else', true)).toBe('covered');
+        expect(await judge('A finished clause', true)).not.toBe('covered');
+        expect(await judge('A finished clause', false)).toBe('covered');
+    });
+});

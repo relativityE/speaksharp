@@ -366,7 +366,7 @@ export class MeaningMatcher {
                 const scores = await this.ask(premise, hypothesis);
                 known.set(key, scores);
                 return scores;
-            });
+            }, { live: true });
         } catch {
             return null;
         }
