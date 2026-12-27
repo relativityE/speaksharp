@@ -43,6 +43,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   testFile: 'tests/unit/coachingFeedbackAdapter1258.test.ts',
   callables: ['feedbackDiagnosticChainRow'],
 }, {
+  // The support-correlation rules, incl. the two consent refusals, through the adapter test that feeds them real response shapes.
+  helperFile: 'tests/live/helpers/feedbackDiagnosticContract.ts',
+  testFile: 'tests/unit/coachingFeedbackAdapter1258.test.ts',
+  callables: ['validateFeedbackDiagnostics'],
+}, {
   helperFile: 'tests/live/helpers/rwtMarkerObserver.ts',
   testFile: 'tests/unit/rwtMarkerObserver1593.test.ts',
   callables: ['armMarkerObserverInPage', 'freezeMarkerObserverInPage', 'classifyMarkerTiming'],
