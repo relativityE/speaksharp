@@ -772,7 +772,6 @@ async function main() {
                 if (!fs.existsSync(resultsDir) || fs.readdirSync(resultsDir).filter(f => f.endsWith('-report.json')).length === 0) {
                     throw new Error(`Lighthouse audit reports not found in ${resultsDir}`);
                 }
-                await runCommand('node', ['scripts/process-lighthouse-report.js'], { label: 'LH-PRC' });
                 ciTelemetry.lighthouse = parseLighthouse(rootDir);
             });
         }

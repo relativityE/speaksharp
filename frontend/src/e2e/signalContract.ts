@@ -522,7 +522,7 @@ export const SIGNAL_CONTRACT = [
     status: 'active',
     audience: ['manual-proof', 'diagnostic'],
     owner: 'Private STT engines and TranscriptionService',
-    writers: ['TransformersJSEngine', 'TransformersJSV4Engine', 'TranscriptionService'],
+    writers: ['TransformersJSEngine', 'TranscriptionService'],
     readers: ['manual Private STT proof scripts'],
     intent: 'Captures Private STT transcript/finalization diagnostics.',
     waitGuidance: 'Diagnostic only.',

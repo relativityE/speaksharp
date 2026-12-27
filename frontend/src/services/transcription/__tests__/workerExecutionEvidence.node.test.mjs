@@ -39,7 +39,7 @@ async function engineFor(name) {
   return { engine, deliver, loaded };
 }
 
-for (const family of ['TransformersJSEngine', 'TransformersJSV4Engine']) {
+for (const family of ['TransformersJSEngine']) {
   test(`${family}: stale/duplicate load cannot replace evidence, cached load needs no receipt`, async () => {
     const { engine, deliver, loaded } = await engineFor(family);
     deliver(loaded(1, 'webgpu'));
