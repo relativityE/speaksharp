@@ -945,9 +945,9 @@ const coachingConsentRereadProfiles=coachingAccessRefusalProfiles.map(item=>({..
 // its test, the new transcriptPoints.ts, the provider bodies, the evaluator and the golden change; retain every historical profile, the
 // selected model and synthetic-only permissions.
 const coachingTranscriptPointsProfiles=coachingConsentRereadProfiles.map(item=>({...item,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'93d797ecbd697449bd6b7531f2a00bf388a87752d858f6543f369e830e5740be',
-    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'a22deedfd19ca5b755eff9a1c3b113a20b45e0682b5a1f70a81cd1cc9452ea1b',
-    'backend/supabase/functions/get-ai-suggestions/transcriptPoints.ts':'4eb698855c41a265ecdda4b4c0c52dc1b414341ebd131d4540948aa5d1749a6f',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'cd166270896d71b8d5ce9135cf481e9075e53fadb3910ec49bede6d0a6e8fd39',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'b3c99bf6237c3fcc3edf51c3370bed8dc6aec0227ff0f938b56cf50045bdc521',
+    'backend/supabase/functions/get-ai-suggestions/transcriptPoints.ts':'64b2a921b22fe3fcfb5866667fdcbb2aea08ce222fe87b954b4f7023fda290bb',
     'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'0a72164337f18660564b8e49f858174c4835039a8bcf6cfb67cf157ddc14bd3b',
     'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'ee928e5cf4531f8dd9901419190341884a6d54aa3fe0dedeadaf897cd12469a4',
     'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'3f2e80489ec4cc5ac357959cadbcbc2c28dcde1d82410ceafd6bff8f32ebc4d7',

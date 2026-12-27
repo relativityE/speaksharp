@@ -27,7 +27,7 @@ import readinessFixtures from './evaluation/transcripts.json' with { type: 'json
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
 import { guardUnsaidDetails } from './transcriptDetailGuard.ts';
-import { readTranscriptPoints, saveTranscriptPoints, TRANSCRIPT_PARTS, type TranscriptPoints, withTranscriptQuestions } from './transcriptPoints.ts';
+import { coachingBeforeCutLevels, readTranscriptPoints, saveTranscriptPoints, TRANSCRIPT_PARTS, type TranscriptPoints, withTranscriptQuestions } from './transcriptPoints.ts';
 import {
   evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, REVIEW_EVIDENCE_WRITE_MS, type GuardDecision, type SuggestionPair,
 } from './reviewEvidence.ts';
@@ -385,7 +385,7 @@ type GeneratedCoaching = Omit<AISuggestions, 'version'>;
 export function classifyGeneratedSuggestions(rawText: unknown, transcriptAsked = false): { suggestions: GeneratedCoaching; transcriptPoints: TranscriptPoints | null } | { reason: CoachingFailureReason } {
   if (typeof rawText !== 'string' || !rawText.trim()) return { reason: 'missing_text' };
   let parsed: unknown;
-  try { parsed = JSON.parse(rawText); } catch { return { reason: 'invalid_shape' }; }
+  try { parsed = JSON.parse(rawText); } catch { parsed = transcriptAsked ? coachingBeforeCutLevels(rawText) : null; }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'invalid_shape' };
   const row = { ...parsed as Record<string, unknown> };
   // The transcript levels are extra: whatever they hold, they never refuse the coaching beside them.
