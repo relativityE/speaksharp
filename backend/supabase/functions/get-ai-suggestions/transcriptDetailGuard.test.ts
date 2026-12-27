@@ -95,6 +95,41 @@ Deno.test('advice: a name in a short sentence, or a wrong measurement stated as 
   for (const phrase of ['Ease your 142 words per minute down.', 'Bring your pace to 135 words per minute.', 'Hold a 3-second pause before the ask.', 'Signpost Each Point Before Moving On', 'Cut the opening by 20%.', 'Pause 50% longer.', 'Clear Opening Then Pause'])
     assertEquals(next(phrase), [], phrase);
 });
+// Review of #2324: the app's 130 to 150 range is what a pace is compared with, never what this take measured.
+Deno.test('the pace range is a target, not a measurement of this take', () => {
+  const at = (pace: number) => ({ ...SPOKE, given: SPOKE.given.replace('142', String(pace)) });
+  for (const pace of [142, 220]) {
+    for (const phrase of ['Your pace of 150 WPM was good.', 'Your pace of 130 WPM was good.', 'Your 130 words per minute kept the talk easy to follow.', 'A steady 150 words per minute kept it clear.'])
+      assertEquals(unsaidDetails(phrase, 'what_worked', at(pace)), ['number'], `${pace}: ${phrase}`);
+    for (const phrase of ['Your pace of 150 WPM needs work.', 'You spoke at 150 words per minute; slow down.', 'Your pace was 130, so add energy.', 'Your pace averaged about 130 WPM, so add energy.', 'At 190 words per minute you rushed; slow down.'])
+      assertEquals(unsaidDetails(phrase, 'what_to_try_next', at(pace)), ['number'], `${pace}: ${phrase}`);
+  }
+  for (const [pace, phrase] of [[142, 'Your 142 WPM pace sat inside the 130 to 150 range.'], [142, 'Your pace stayed between 130 and 150 words per minute.'], [142, 'At 142 WPM you stayed under the 150 WPM limit.'],
+    [220, 'Your 220 WPM pace ran above the 130 to 150 range.'], [118, 'Your 118 WPM pace sat below the 130–150 WPM target.']] as const) assertEquals(unsaidDetails(phrase, 'what_worked', at(pace)), [], phrase);
+  // The comparison itself is a fact too.
+  for (const [pace, phrase] of [[220, 'Your pace sat inside the 130 to 150 range.'], [142, 'Your pace ran above the 130 to 150 range.'], [220, 'You stayed under the 150 WPM limit.']] as const)
+    assertEquals(unsaidDetails(phrase, 'what_worked', at(pace)), ['number'], phrase);
+  for (const phrase of ['Aim for 130 to 150 words per minute.', 'Slow your 220 words per minute to 150.', 'Bring your pace of 220 to 140.', 'Keep your pace at 135.', 'Hold your pace around 140 words per minute.',
+    'Slow from 220 to the 130 to 150 range.', 'Aim for a pace of 150 WPM.']) assertEquals(unsaidDetails(phrase, 'what_to_try_next', at(220)), [], phrase);
+});
+Deno.test('advice: a quote stated as already said must be in the talk; a line offered to try is the coach\'s own', () => {
+  const next = (phrase: string) => unsaidDetails(phrase, 'what_to_try_next', SPOKE);
+  for (const phrase of ['You said "We finished early"; explain it.', 'Explain why you said "we finished early".', 'When you told us "we finished early", pause.', 'You opened with "we finished early"; add a number.',
+    '"We finished early," you said; explain it.', 'Pause after your line "we finished early".', 'Expand on "we finished early" with one example.', 'You said “We finished early”; explain it.'])
+    assertEquals(next(phrase), ['quote'], phrase);
+  for (const phrase of ['You said "the team planned a pilot"; explain it.', 'Try saying "We finished early" to open.', 'Open with "We finished early".', 'Say "we finished early" before the plan.',
+    'Make your opening line "We finished early".', 'Open with your strongest line: "We finished early".', 'Change your close to "We finished early".', 'It would land harder if you said "We finished early".', 'Add an example, such as "We finished early".',
+    'Replace your line "the team planned a pilot" with "We finished early".']) assertEquals(next(phrase), [], phrase);
+});
+Deno.test('"a hundred", "half a million" and "a dozen" in the talk are figures', () => {
+  assertEquals(figures('a hundred, a hundred and fifty, a thousand two hundred, half a million, a dozen, two dozen, a couple hundred, a couple of thousand'), [100, 150, 1200, 500_000, 12, 24, 200, 2000]);
+  assertEquals(figures('a few hundred, several thousand'), [], 'no exact figure was said');
+  const talked = (transcript: string, phrase: string) => unsaidDetails(phrase, 'what_worked', { transcript, given: '' });
+  for (const [transcript, phrase] of [['It saves a hundred dollars every month.', 'Your $100 saving made the ask concrete.'], ['We reached a thousand customers.', 'Your 1,000 customers gave it weight.'],
+    ['A dozen people came.', 'Your 12 people made it real.'], ['It costs half a million dollars.', 'Naming $500,000 was clear.'], ['It costs a couple hundred dollars.', 'Naming $200 was clear.']]) assertEquals(talked(transcript, phrase), [], phrase);
+  for (const [transcript, phrase] of [['It saves a hundred dollars every month.', 'Your $1,000 saving made the ask concrete.'], ['We reached a hundred customers.', 'Your $100 saving was clear.']])
+    assertEquals(talked(transcript, phrase), ['number'], phrase);
+});
 Deno.test('a chosen point may be named; its label is not proof the speaker said those words', () => {
   const label = 'Pilot the board with one team';
   const sources = (verdict: 'detected' | 'not_detected') => ({ transcript: 'Start small with a single squad.', given: buildFocusCoachingText({ kind: 'focus', topic: 'Clearing the backlog',
@@ -107,7 +142,7 @@ Deno.test('a chosen point may be named; its label is not proof the speaker said 
 });
 
 Deno.test('advice: targets, methods and examples are the coach\'s own; a figure or name stated as already in the talk is not', () => {
-  for (const right of ['Aim for 130 to 150 words per minute.', 'Add a figure, such as 40% fewer calls.', 'Try the STAR method for your example.', 'Name a customer, for example Priya at Acme.'])
+  for (const right of ['Aim for 130 to 150 words per minute.', 'Add a figure, such as 40% fewer calls.', 'Try the STAR method for your example.', 'Use the PREP method: Point, Reason, Example, Point.', 'Name a customer, for example Priya at Acme.'])
     assertEquals(unsaidDetails(right, 'what_to_try_next', PILOT), [], right);
   for (const wrong of ['Explain how the 40% saving was measured.', 'Say why 500 customers matter.']) assertEquals(unsaidDetails(wrong, 'what_to_try_next', PILOT), ['number'], wrong);
 });

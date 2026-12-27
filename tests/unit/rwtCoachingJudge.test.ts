@@ -861,13 +861,16 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
         for (const [well, kind] of [['Your story about Priya made it personal.', 'name'], ["Priya's story made it personal.", 'name'], ['Citing 500 renters gave it weight.', 'number'],
             ['The five percent drop was persuasive.', 'number'], ['Your three-month pilot was specific.', 'number'], ['Naming the $2 million saving worked.', 'number'],
             ['Telling us Priya saved 40,000 dollars worked.', 'number,name'], ['You said "customers love it" with energy.', 'quote'],
+            // The app's pace range is a target, not what this take measured (142).
+            ['Your pace of 150 WPM was good.', 'number'], ['Your pace of 130 WPM was good.', 'number'],
             // Its own measurements are no longer waved through, and none of them supports another kind of figure.
             ['A brisk 190 words per minute kept it lively.', 'number'], ['Only 40% silence kept it moving.', 'number'], ['You held a 9-second pause before the cost.', 'number'],
             ['The 142 dollars saved was clear.', 'number'], ['You said "Words Per Minute" in the speech.', 'quote']]) {
             expect({ well, ...await judged({ well }) }).toEqual({ well, verdict: 'FAIL', detail: expect.any(String), evidence: { inventedWell: kind, inventedNext: 'none' } });
         }
         for (const [next, kind] of [['Explain what Priya decided before the plan.', 'name'], ['Explain how Sarah decided.', 'name'], ['Repeat the 40,000 dollars saved.', 'number'],
-            ['Say again that late work fell 30%.', 'number'], ['Return to Priya saving 40,000 dollars.', 'number,name'], ['Slow your 190 words per minute pace.', 'number']]) {
+            ['Say again that late work fell 30%.', 'number'], ['Return to Priya saving 40,000 dollars.', 'number,name'], ['Slow your 190 words per minute pace.', 'number'],
+            ['Your pace of 150 WPM needs work.', 'number'], ['You said "We finished early"; explain it.', 'quote']]) {
             expect({ next, ...await judged({ next }) }).toMatchObject({ next, verdict: 'FAIL', evidence: { inventedWell: 'none', inventedNext: kind } });
         }
         expect(JSON.stringify(await judged({ well: 'Your story about Priya made it personal.' }))).not.toContain('Priya');

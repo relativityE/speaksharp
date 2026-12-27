@@ -450,7 +450,7 @@ export function inventedDetailVerdict(o: { well: string; next: string; sources: 
     if (!o.well.trim() || !o.next.trim()) return { verdict: 'HOLD', detail: 'no saved coaching pair to check', evidence: { reason: 'no_phrases' } };
     const well = unsaidDetails(o.well, 'what_worked', o.sources), next = unsaidDetails(o.next, 'what_to_try_next', o.sources);
     const evidence = { inventedWell: well.join(',') || 'none', inventedNext: next.join(',') || 'none' };
-    return well.length + next.length === 0 ? { verdict: 'PASS', detail: 'every name, number and quote in the coaching is in this take', evidence }
+    return well.length + next.length === 0 ? { verdict: 'PASS', detail: 'no unsupported name, number or quote was detected in the coaching', evidence }
         : { verdict: 'FAIL', detail: 'the coaching states a name, number or quote this take does not contain', evidence };
 }
 
