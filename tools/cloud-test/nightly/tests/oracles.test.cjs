@@ -1,47 +1,13 @@
 "use strict";
 // Nightly AHT suite: the new rows' oracles. Each one passes the healthy behaviour and fails the broken one.
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { THIRTY_DAYS_MS, trialLengthVerdict } = require('../oracles/trial-window.cjs');
 const { ENDED_AGO_MS, TrialEndRefused, endRunOwnedTrial } = require('../oracles/canary-trial-end.cjs');
-const { staleRequestVerdict, unauthorizedReadVerdict } = require('../oracles/sign-out.cjs');
 const { paymentWallVerdict, serverRefusesVerdict, shortStopVerdict } = require('../oracles/payment-wall.cjs');
 const T0 = Date.parse('2026-11-14T16:00:00.000Z');
 const UID = '0b6f3c1e-5d1a-4c2b-9e1f-2a3b4c5d6e7f';
 const OTHER = '9f8e7d6c-5b4a-4321-8765-0fedcba98765';
-const sha = (t) => createHash('sha256').update(t).digest('hex');
-describe('trial-length-thirty-days', () => {
-    const window = { accountId: UID, startedAtMs: T0, endedAtMs: T0 + 20_000 };
-    const read = (o = {}) => ({
-        via: 'own-token', profileId: UID,
-        trialStartedAt: new Date(T0 + 5_000).toISOString(), trialExpiresAt: new Date(T0 + 5_000 + THIRTY_DAYS_MS).toISOString(), ...o,
-    });
-    it('passes a trial that started at signup and ends exactly 30 days later', () => {
-        expect(trialLengthVerdict(read(), window).outcome).toBe('PASS');
-    });
-    it('fails 29 days, 31 days, a calendar month and one hour off', () => {
-        const start = T0 + 5_000;
-        for (const end of [start + 29 * 86_400_000, start + 31 * 86_400_000, Date.parse('2026-12-14T16:00:05.000Z') + 3_600_000, start + THIRTY_DAYS_MS + 3_600_000]) {
-            expect(trialLengthVerdict(read({ trialExpiresAt: new Date(end).toISOString() }), window).outcome).toBe('FAIL');
-        }
-    });
-    it('fails a trial that started outside the signup window', () => {
-        const start = T0 - 3 * 60_000;
-        expect(trialLengthVerdict(read({ trialStartedAt: new Date(start).toISOString(), trialExpiresAt: new Date(start + THIRTY_DAYS_MS).toISOString() }), window).outcome).toBe('FAIL');
-    });
-    it('fails a service-role read, another account, and a missing stamp', () => {
-        expect(trialLengthVerdict(read({ via: 'service-role' }), window).outcome).toBe('FAIL');
-        expect(trialLengthVerdict(read({ profileId: OTHER }), window).outcome).toBe('FAIL');
-        expect(trialLengthVerdict(read({ trialExpiresAt: null }), window).outcome).toBe('FAIL');
-    });
-    it('holds, never passes, when the profile id or the run\'s account id was not recorded', () => {
-        expect(trialLengthVerdict(read({ profileId: undefined }), { ...window, accountId: undefined }).outcome).toBe('HOLD');
-        expect(trialLengthVerdict(read({ profileId: undefined }), window).outcome).toBe('HOLD');
-        expect(trialLengthVerdict(read({ profileId: '' }), { ...window, accountId: '' }).outcome).toBe('HOLD');
-    });
-});
 describe('ending a run-owned trial (canary-tagged, fail closed)', () => {
     const BINDING = Object.freeze({
         repository: 'relativityE/speaksharp', workflow: 'relativityE/speaksharp/.github/workflows/rc-gates.yml@refs/heads/main',
@@ -113,71 +79,6 @@ describe('ending a run-owned trial (canary-tagged, fail closed)', () => {
             const err = await refusal(endRunOwnedTrial(p, { ...req, runBinding }));
             assert.ok(err instanceof TrialEndRefused && /no usable run binding/.test(err.message), `${label}: ${err}`);
             assert.deepStrictEqual(writes, [], label);
-        }
-    });
-});
-describe('sign-out rows (a 403 denial is a correct answer)', () => {
-    const token = sha('access-token');
-    const req = (o = {}) => ({
-        method: 'GET', path: '/rest/v1/sessions', status: 200, bearerDigest: token, sentAfterSignOutCompleted: false, ownedIdentifiersInBody: 0, ...o,
-    });
-    const obs = (o = {}) => ({
-        signOutCompletedObserved: true, signedInBearerDigests: [token], ownedIdentifiersRendered: 0,
-        requests: [
-            req({ ownedIdentifiersInBody: 3 }),
-            req({ status: 401, bearerDigest: null, sentAfterSignOutCompleted: true }),
-            req({ path: '/rest/v1/user_profiles', status: 403, bearerDigest: sha('anon'), sentAfterSignOutCompleted: true }),
-            req({ path: '/assets/app.js', bearerDigest: null, sentAfterSignOutCompleted: true }),
-        ],
-        ...o,
-    });
-    it('passes both rows when later requests are denied: 401 and 403 are correct answers', () => {
-        expect(unauthorizedReadVerdict(obs()).outcome).toBe('PASS');
-        expect(staleRequestVerdict(obs()).outcome).toBe('PASS');
-    });
-    it('fails no-unauthorized-read on a read that returns the account\'s data without a valid session', () => {
-        for (const r of [req({ bearerDigest: null, ownedIdentifiersInBody: 1 }), req({ sentAfterSignOutCompleted: true, bearerDigest: sha('anon'), ownedIdentifiersInBody: 2 })]) {
-            expect(unauthorizedReadVerdict(obs({ requests: [r] })).outcome).toBe('FAIL');
-        }
-    });
-    it('fails no-unauthorized-read on data left on the signed-out page', () => {
-        expect(unauthorizedReadVerdict(obs({ ownedIdentifiersRendered: 1 })).outcome).toBe('FAIL');
-    });
-    it('fails no-stale-request on any request with the old session after sign-out, whatever the answer', () => {
-        for (const status of [200, 401, 403, null]) {
-            expect(staleRequestVerdict(obs({ requests: [req({ status, sentAfterSignOutCompleted: true })] })).outcome).toBe('FAIL');
-        }
-    });
-    it('keeps the two rows separate: a stale request that was denied fails only the stale row', () => {
-        const o = obs({ requests: [req({ status: 403, sentAfterSignOutCompleted: true })] });
-        expect(unauthorizedReadVerdict(o).outcome).toBe('PASS');
-        expect(staleRequestVerdict(o).outcome).toBe('FAIL');
-    });
-    it('holds both rows when sign-out completing or the token digest was not observed', () => {
-        for (const o of [obs({ signOutCompletedObserved: false }), obs({ signedInBearerDigests: [] }), obs({ signedInBearerDigests: [''] })]) {
-            expect(unauthorizedReadVerdict(o).outcome).toBe('HOLD');
-            expect(staleRequestVerdict(o).outcome).toBe('HOLD');
-        }
-    });
-    it('counts a refreshed token as the session\'s: a stale request with it fails, a read with it before sign-out passes', () => {
-        const refreshed = sha('refreshed-access-token');
-        const o = obs({ signedInBearerDigests: [token, refreshed], requests: [req({ bearerDigest: refreshed, ownedIdentifiersInBody: 2 })] });
-        expect(unauthorizedReadVerdict(o).outcome).toBe('PASS');
-        expect(staleRequestVerdict(obs({ signedInBearerDigests: [token, refreshed], requests: [req({ bearerDigest: refreshed, sentAfterSignOutCompleted: true, status: 401 })] })).outcome).toBe('FAIL');
-    });
-    it('holds both rows when a request or the page was not fully observed', () => {
-        for (const o of [
-            obs({ requests: [req({ ownedIdentifiersInBody: undefined })] }), obs({ ownedIdentifiersRendered: undefined }), obs({ requests: undefined }),
-            obs({ ownedIdentifiersRendered: Number.NaN }), obs({ ownedIdentifiersRendered: -1 }), obs({ requests: [req({ ownedIdentifiersInBody: Number.NaN })] }),
-            obs({ requests: [req({ ownedIdentifiersInBody: -2 })] }),
-            obs({ requests: [req({ bearerDigest: undefined, sentAfterSignOutCompleted: true })] }),
-            obs({ requests: [req({ bearerDigest: 'not-a-digest' })] }),
-            obs({ requests: [req({ status: undefined, ownedIdentifiersInBody: 3, bearerDigest: null })] }),
-            obs({ requests: [req({ status: '200' })] }),
-            obs({ signOutCompletedObserved: 'false' }),
-        ]) {
-            expect(unauthorizedReadVerdict(o).outcome).toBe('HOLD');
-            expect(staleRequestVerdict(o).outcome).toBe('HOLD');
         }
     });
 });

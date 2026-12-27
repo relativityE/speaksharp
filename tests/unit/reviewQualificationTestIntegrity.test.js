@@ -80,7 +80,7 @@ describe('test-integrity review scope', () => {
     const reporter = 'tools/cloud-test/tests/nightly_test_counts.mjs';
     const count = 'tools/cloud-test/nightly/test-counts/nightly-offline-module-contracts.count';
     // #2227's real change set: the suite, the reporter and its count sidecars, and nothing else.
-    expect(receipt([python, reporter, count, 'tools/cloud-test/nightly/test-counts/billing.count']))
+    expect(receipt([python, reporter, count, 'tools/cloud-test/nightly/test-counts/oracles.count']))
       .toMatchObject({ qualified: true, reviewScope: 'test_integrity', substantiveFiles: [] });
     for (const path of [reporter, count]) expect({ path, test: isTestIntegrityFile(path) }).toEqual({ path, test: true });
     for (const path of ['tools/cloud-test/tests/other_reporter.mjs', './' + reporter, reporter + ' ',

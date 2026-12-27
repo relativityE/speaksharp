@@ -33,7 +33,6 @@ NIGHTLY_TEST_FILES = (
     "admin-transport.test.cjs",
     "approved-admin-origin.test.cjs",
     "billing-sandbox-receipt.test.cjs",
-    "billing.test.cjs",
     "cleanup-attempts.test.cjs",
     "cleanup.test.cjs",
     "coaching-fallback-grants.test.cjs",

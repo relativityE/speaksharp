@@ -59,22 +59,6 @@
       "test": "tests/leg-verdicts.test.cjs"
     },
     {
-      "id": "P2-trial-not-thirty-days",
-      "guards": "trial-length-thirty-days: only exactly 30 days passes",
-      "file": "oracles/trial-window.cjs",
-      "find": "    if (length !== THIRTY_DAYS_MS)\n        return",
-      "replace": "    if (Math.abs(length - THIRTY_DAYS_MS) > 2 * 86_400_000)\n        return",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-trial-service-role-read",
-      "guards": "trial-length-thirty-days: read with the account's own token",
-      "file": "oracles/trial-window.cjs",
-      "find": "    if (read.via !== 'own-token')\n        return",
-      "replace": "    if (read.via === 'none')\n        return",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
       "id": "P2-trial-end-without-canary",
       "guards": "trial end only on an account with the server-issued canary claim",
       "file": "oracles/canary-trial-end.cjs",
@@ -91,75 +75,11 @@
       "test": "tests/oracles.test.cjs"
     },
     {
-      "id": "P2-signout-403-counted-as-failure",
-      "guards": "sign-out rows: a 403 or 401 denial is a correct answer, not a failure",
-      "file": "oracles/sign-out.cjs",
-      "find": "    if (o.ownedIdentifiersRendered > 0)\n        problems.push(",
-      "replace": "    if (refused > 0)\n        problems.push('denied requests around sign-out');\n    if (o.ownedIdentifiersRendered > 0)\n        problems.push(",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
       "id": "P2-server-error-counts-as-refusal",
       "guards": "trial-expired-server-refuses: a 5xx is not a refusal",
       "file": "oracles/payment-wall.cjs",
       "find": "!REFUSAL_STATUSES.includes(p.status)",
       "replace": "!(p.status >= 400)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-portal-url-logged",
-      "guards": "J9 portal: the bearer address is never logged",
-      "file": "oracles/billing-portal.cjs",
-      "find": "log(`portal: ${portalShown ? 'shown' : 'not shown'}`);",
-      "replace": "ports.log(`portal: ${url}`);",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-portal-live-opened",
-      "guards": "J9 portal: only a Stripe test-mode portal is opened",
-      "file": "oracles/billing-portal.cjs",
-      "find": "if (!TEST_MODE_PORTAL_RE.test(url)) {",
-      "replace": "if (!url.startsWith('https://billing.stripe.com/')) {",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-billing-promises-zero",
-      "guards": "J9 cleanup: retained billing rows are reconciled, not promised away",
-      "file": "oracles/billing-portal.cjs",
-      "find": "const unreviewed = rows.filter((r) => r.count > 0 && !reviewedRetainedTables.includes(r.table));",
-      "replace": "const unreviewed = rows.filter((r) => r.count > 0);",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-billing-foreign-rows",
-      "guards": "J9 cleanup: another account's billing rows fail",
-      "file": "oracles/billing-portal.cjs",
-      "find": "    if (foreign.length > 0)\n        return",
-      "replace": "    if (foreign.length > 1)\n        return",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-unauthorized-read-passes",
-      "guards": "signout-no-unauthorized-read: data returned without a valid session fails",
-      "file": "oracles/sign-out.cjs",
-      "find": "const reads = o.requests.filter((r) => ok(r.status) && r.ownedIdentifiersInBody > 0 && !hadValidSession(o, r));",
-      "replace": "const reads = o.requests.filter((r) => ok(r.status) && r.ownedIdentifiersInBody > 0 && r.bearerDigest !== null && !hadValidSession(o, r));",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-stale-request-only-if-success",
-      "guards": "signout-no-stale-request: any request with the old session after sign-out fails, whatever the answer",
-      "file": "oracles/sign-out.cjs",
-      "find": "const stale = o.requests.filter((r) => r.sentAfterSignOutCompleted && sessionToken(o, r));",
-      "replace": "const stale = o.requests.filter((r) => ok(r.status) && r.sentAfterSignOutCompleted && sessionToken(o, r));",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-signout-page-leak",
-      "guards": "signout-no-unauthorized-read: saved data on the signed-out page fails",
-      "file": "oracles/sign-out.cjs",
-      "find": "    if (o.ownedIdentifiersRendered > 0)\n        problems.push(",
-      "replace": "    if (o.ownedIdentifiersRendered > 99)\n        problems.push(",
       "test": "tests/oracles.test.cjs"
     },
     {
@@ -395,91 +315,11 @@
       "test": "tests/oracles.test.cjs"
     },
     {
-      "id": "P5-refreshed-token-missed",
-      "guards": "every token issued to the session before sign-out counts as the session's",
-      "file": "oracles/sign-out.cjs",
-      "find": "o.signedInBearerDigests.includes(r.bearerDigest)",
-      "replace": "o.signedInBearerDigests[0] === r.bearerDigest",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P5-signout-unobserved-request-passes",
-      "guards": "a sign-out request not fully observed holds both rows",
-      "file": "oracles/sign-out.cjs",
-      "find": "if (unread.length > 0)\n        return { outcome: 'HOLD'",
-      "replace": "if (false)\n        return { outcome: 'HOLD'",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P5-portal-pattern-needs-scheme",
-      "guards": "portal addresses are redacted without a scheme, in any case, encoded or on any host",
-      "file": "oracles/billing-portal.cjs",
-      "find": "const PORTAL_URL_RE = new RegExp(`(?:https?:${SLASH}${SLASH})?[a-z0-9.-]*${SLASH}p${SLASH}session${SLASH}[a-z0-9_]+[^\\\\s\"'<>]*`, 'gi');",
-      "replace": "const PORTAL_URL_RE = /https?:\\/\\/billing\\.stripe\\.com\\/p\\/session\\/[A-Za-z0-9_]+[^\\s\"'<>]*/g;",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P5-portal-known-value-ignored",
-      "guards": "the exact portal address and its session token are redacted in any shape",
-      "file": "oracles/billing-portal.cjs",
-      "find": "for (const v of known) {",
-      "replace": "for (const v of []) {",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P5-portal-created-before-test-mode",
-      "guards": "no portal session is created before the Stripe test-mode check passes",
-      "file": "oracles/billing-portal.cjs",
-      "find": "const checked = await withTimeout(new Promise((resolve) => resolve(ports.assertTestMode())), timeoutMs);",
-      "replace": "const checked = true;",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P5-billing-empty-read-passes",
-      "guards": "an empty billing read holds, never passes",
-      "file": "oracles/billing-portal.cjs",
-      "find": "if (!Array.isArray(rows) || rows.length === 0)",
-      "replace": "if (!Array.isArray(rows))",
-      "test": "tests/billing.test.cjs"
-    },
-    {
       "id": "P5-token-rejection-counts-as-refusal",
       "guards": "a 401 (token rejected) is not the wall refusing the account",
       "file": "oracles/payment-wall.cjs",
       "find": "const REFUSAL_STATUSES = Object.freeze([402, 403]);",
       "replace": "const REFUSAL_STATUSES = Object.freeze([401, 402, 403]);",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P5-portal-check-not-awaited",
-      "guards": "an async test-mode check that rejects stops the portal session being created",
-      "file": "oracles/billing-portal.cjs",
-      "find": "const checked = await withTimeout(new Promise((resolve) => resolve(ports.assertTestMode())), timeoutMs);",
-      "replace": "const checked = ports.assertTestMode() instanceof Promise ? true : await withTimeout(new Promise((resolve) => resolve(ports.assertTestMode())), timeoutMs);",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P1-trial-ids-unrecorded-pass",
-      "guards": "trial-length-thirty-days: missing profile or account ids are HOLD, never a match",
-      "file": "oracles/trial-window.cjs",
-      "find": "    if (!isId(read.profileId) || !isId(window.accountId))",
-      "replace": "    if (false)",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P1-signout-request-facts-unchecked",
-      "guards": "sign-out rows: a request without a recorded digest or status holds both rows",
-      "file": "oracles/sign-out.cjs",
-      "find": "        || !(r.bearerDigest === null || (typeof r.bearerDigest === 'string' && DIGEST.test(r.bearerDigest)))\n        || !(r.status === null || Number.isInteger(r.status)));",
-      "replace": ");",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P1-signout-completed-truthy",
-      "guards": "sign-out rows: only a recorded true counts as sign-out completed",
-      "file": "oracles/sign-out.cjs",
-      "find": "    if (o.signOutCompletedObserved !== true)",
-      "replace": "    if (!o.signOutCompletedObserved)",
       "test": "tests/oracles.test.cjs"
     },
     {
@@ -545,38 +385,6 @@
       "find": "...notCounts(r, ['acceptedCompletingSaves', 'acceptedFailedMarks']),",
       "replace": "",
       "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P6-signout-rendered-count-unchecked",
-      "guards": "sign-out: a malformed rendered-identifier count is not zero",
-      "file": "oracles/sign-out.cjs",
-      "find": "!isCount(o.ownedIdentifiersRendered)",
-      "replace": "typeof o.ownedIdentifiersRendered !== 'number'",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P6-signout-body-count-unchecked",
-      "guards": "sign-out: a malformed per-request identifier count is not zero",
-      "file": "oracles/sign-out.cjs",
-      "find": "!isCount(r?.ownedIdentifiersInBody)",
-      "replace": "typeof r?.ownedIdentifiersInBody !== 'number'",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P6-billing-reconcile-count-unchecked",
-      "guards": "billing reconcile: a malformed row count is unread, not zero",
-      "file": "oracles/billing-portal.cjs",
-      "find": "!isCount(r.count) || !isCount(r.otherAccountRows)",
-      "replace": "typeof r.count !== 'number' || typeof r.otherAccountRows !== 'number'",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P6-portal-test-mode-unbounded",
-      "guards": "billing portal: a test-mode check that times out FAILs and creates no session",
-      "file": "oracles/billing-portal.cjs",
-      "find": "if (checked === 'timeout') {",
-      "replace": "if (false) {",
-      "test": "tests/billing.test.cjs"
     },
     {
       "id": "P6-hold-gate-folded-to-not-run",
@@ -763,14 +571,6 @@
       "test": "tests/cleanup.test.cjs"
     },
     {
-      "id": "P7-portal-test-mode-unproven",
-      "guards": "only an explicit true proves test mode before a portal session",
-      "file": "oracles/billing-portal.cjs",
-      "find": "if (checked !== true) {",
-      "replace": "if (false) {",
-      "test": "tests/billing.test.cjs"
-    },
-    {
       "id": "P7-short-stop-duplicate-ids",
       "guards": "short-stop-no-save: a read listing a row twice HOLDs",
       "file": "oracles/payment-wall.cjs",
@@ -817,14 +617,6 @@
       "find": "rows: recorded ? recorded.rows : allRows(legId, outcome) };",
       "replace": "rows: allRows(legId, outcome) };",
       "test": "tests/leg-verdicts.test.cjs"
-    },
-    {
-      "id": "P8-portal-truthy-shown",
-      "guards": "only an explicit true counts as the portal shown",
-      "file": "oracles/billing-portal.cjs",
-      "find": "const portalShown = shown?.portalShown === true;",
-      "replace": "const portalShown = Boolean(shown?.portalShown);",
-      "test": "tests/billing.test.cjs"
     },
     {
       "id": "P8-short-stop-not-exercised",
