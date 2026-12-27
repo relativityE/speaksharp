@@ -35,7 +35,7 @@ describe('passOnResponse — a received response passes; its quality is reviewed
         const focus = src('tests/live/helpers/rwtJourney.ts');
         expect(focus).toContain("const received = well !== '' && next !== '';");
         for (const row of ["passOnResponse(received, { verdict: distinct ? 'PASS' : 'FAIL'", 'passOnResponse(received, { verdict: omission.status', 'passOnResponse(received, inventedDetailVerdict(',
-            'passOnResponse(received, { verdict: openPoint.status']) expect(focus, row).toContain(row);
+            'passOnResponse(received, { verdict: openPoint.status']) expect(focus).toContain(row);
         const judged = src('tests/live/helpers/rwtFocusPointsJourney.ts');
         expect(judged).toContain('for (const r of rows.map(asRow)) aliveReceipt(receipt, alive)');
         expect(judged).toContain("questions: { hold: 'judge_step_timeout' }, scores: null }).map(asRow))");
