@@ -451,7 +451,7 @@ export const SIGNAL_CONTRACT = [
     audience: ['e2e'],
     owner: 'E2E mock data setup',
     writers: ['tests/e2e/mock-routes.ts', 'tests/types/e2eConfig.ts'],
-    readers: ['frontend/src/lib/mockSupabase.ts', 'frontend/src/mocks/handlers.ts'],
+    readers: ['frontend/src/mocks/handlers.ts'],
     intent: 'Forces empty session history in mocked E2E.',
     waitGuidance: 'Not a readiness signal.',
     replacement: null,

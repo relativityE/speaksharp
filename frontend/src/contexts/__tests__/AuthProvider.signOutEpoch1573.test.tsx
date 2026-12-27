@@ -13,6 +13,11 @@ import { AuthProvider, useAuthProvider } from '../AuthProvider';
 import * as supabaseClient from '../../lib/supabaseClient';
 import { authEpoch, currentOwnerId, setCurrentLogin } from '@/services/loginSessionLog';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 vi.mock('posthog-js', () => ({
     default: { capture: vi.fn(), identify: vi.fn(), reset: vi.fn(), get_distinct_id: vi.fn(() => 'anon'), __loaded: true },

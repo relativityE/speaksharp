@@ -19,6 +19,11 @@ const h = vi.hoisted(() => ({
   client: null as unknown,
   token: null as string | null,
 }));
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => h.client }));
 vi.mock('@/services/accountDeletionVerification', () => ({
   accountDeletionToken: () => h.token,

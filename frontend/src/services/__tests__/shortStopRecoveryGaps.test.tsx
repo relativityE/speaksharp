@@ -33,6 +33,11 @@ import { getUnsettledDiscardRecordForUser, UNSETTLED_DISCARD_MAX_AGE_MS } from '
 import { AuthProvider, useAuthProvider } from '../../contexts/AuthProvider';
 import { currentOwnerId, setCurrentLogin } from '@/services/loginSessionLog';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 'row-1' }, usageExceeded: false }),
