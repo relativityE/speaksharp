@@ -107,6 +107,7 @@ import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } f
 import { JourneyFeedbackFence } from './feedbackFence';
 import { currentRunBinding } from './runBinding';
 import { FOCUS_TAKES_DIFFER_ROW, focusTakesDifferRow } from './rwtFocusTakesDiffer';
+import { FOCUS_TO_OPEN_MIC_ROW, focusToOpenMicVerdict, openMicAfterFocus } from './rwtFocusToOpenMic';
 import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type EditCancelObservation } from './rwtFocusEditCancel';
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
@@ -2095,6 +2096,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 receipt.row('Focus Edit', v.edit.verdict, v.edit.detail, evidence);
                 const cancelRow = editCancelVerdict(cancel);
                 receipt.row(FOCUS_EDIT_CANCEL_ROW, cancelRow.verdict, cancelRow.detail, cancelRow.evidence);
+            });
+            await test.step('Products → Open Mic from the finished Focus Points review', async () => {
+                await generations.settle(); // leaving the review aborts a coaching request still on its way
+                const back = focusToOpenMicVerdict(await openMicAfterFocus(page, () => openProductsItem(page, 'open-mic')));
+                receipt.row(FOCUS_TO_OPEN_MIC_ROW, back.status, back.detail, { reason: back.reason });
             });
         }
     } finally {

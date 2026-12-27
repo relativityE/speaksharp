@@ -132,6 +132,8 @@ const J1D = ['history-preserved', 'switches-mic-off', 'signed-out', 'return-owne
     'progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open',
     // Nightly audit Dec 24 (M6).
     'repeat-page-shows-saved-target-no-clarity',
+    // PO human test 2026-12-27.
+    'progress-keeps-latest-score-after-short-take',
     'signout-no-unauthorized-read', 'signout-no-stale-request'].map((id) => [`J1.d:${id}`, id, 'J1.d']);
 
 // G10 (Dec 25): J1.c and J1.d on their own run-owned account (rwt-j1-own-account.live.spec.ts, helpers/rwtJ1OwnAccount.ts) are
@@ -275,6 +277,8 @@ const FOCUS_FULL_ONLY = Object.freeze([
     ['a point in other words is marked by meaning before Stop', 'reworded-point-marked-by-meaning-live'],
     ['feedback diagnostic chain', 'feedback-diagnostic-chain'],
     ['Focus Edit cancel keeps the set', 'focus-edit-cancel-keeps-the-set'],
+    // PO human test 2026-12-27: back to Open Mic from a finished Focus Points take.
+    ['Open Mic opens from a finished Focus Points take', 'open-mic-from-finished-focus'],
     ['Open Mic take kept out of Focus', 'open-mic-take-kept-out-of-focus'],
 ]);
 const FOCUS_PARTIAL_ONLY = Object.freeze([

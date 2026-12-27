@@ -19,6 +19,7 @@ import { COUNTED_FILLER_KEYS, DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVer
 import { type CompareObservation, compareMeasuresVerdict, type GoalsRead, goalsVerdict, practiceSpellingVerdict, type PracticeSpellingRead,
     PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW, PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, type RuleMethodRead,
     ruleMethodVerdict } from './rwtProgressPageChecks';
+import { LATEST_SCORED_ROW, latestScoredVerdict } from './rwtLatestScored';
 import { REPEAT_ORIGIN_ROW, type RepeatObservation, repeatOriginVerdict } from './rwtRepeatOrigin';
 import { type AfterRecordingImprovement, type ExpectedShown, type ImprovementScreen, improvementAfterRecordingVerdict,
     SESSION_IMPROVEMENT_AFTER_RECORDING_ROW } from './rwtSessionImprovementShown';
@@ -38,6 +39,8 @@ export const J1D_ROWS = Object.freeze([
     PROGRESS_HEADER_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_CONTROLS_ROW,
     // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target and evidence, with no clarity.
     REPEAT_ORIGIN_ROW,
+    // PO human test 2026-12-27: a take too short to score never takes the last score off Progress.
+    LATEST_SCORED_ROW,
     SIGNOUT_UNAUTHORIZED_READ_ROW, SIGNOUT_STALE_REQUEST_ROW,
 ] as const);
 export type J1dRow = (typeof J1D_ROWS)[number];
@@ -149,6 +152,8 @@ export interface J1dObservations {
     progressControls?: ProgressControlsObservation | null;
     /** M6: each reopened known take's repeat block, its saved attempt and whether both takes measured pace and pauses. */
     repeatOrigins?: ReadonlyArray<RepeatObservation> | null;
+    /** Progress after one more take, too short to score. */
+    latestScored?: Parameters<typeof latestScoredVerdict>[0];
     /** The caller made its own repeat (J1.d: take C); the repeat row then requires that take's own stored comparison. */
     ownRepeatExpected?: boolean;
 }
@@ -455,6 +460,7 @@ export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, J1dVerd
             keptFocusVerdict({ chosen: o.chosenOverview, returned: o.progressOverview }))),
         [PROGRESS_CONTROLS_ROW]: progressRow(progressControlsVerdict(o.progressControls, 'Track Progress')),
         [REPEAT_ORIGIN_ROW]: progressRow(repeatOriginVerdict(o.repeatOrigins, { ownRepeat: o.ownRepeatExpected === true })),
+        [LATEST_SCORED_ROW]: progressRow(latestScoredVerdict(o.latestScored)),
         [SIGNOUT_UNAUTHORIZED_READ_ROW]: fromRecorder(signOutUnauthorizedReadVerdict),
         [SIGNOUT_STALE_REQUEST_ROW]: fromRecorder(signOutStaleRequestVerdict),
     } as Record<J1dRow, Verdict>);

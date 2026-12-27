@@ -955,9 +955,9 @@ describe('receipt-backed execution metrics', () => {
         const j1 = run.executionEvidence(res).rows[0];
         // G10: J1's shared receipt, plus J1.c's and J1.d's own receipts from their own dispatches.
         expect(j1.suites).toHaveLength(3);
-        // One shared product row in J1's receipt; J1.c's and J1.d's own receipts each carry their whole contract (8 and 27 rows,
+        // One shared product row in J1's receipt; J1.c's and J1.d's own receipts each carry their whole contract (8 and 28 rows,
         // G10: the owner-bound, Start-press, no-Cloud-STT and pages-closed rows on both, and J1.c's probe isolation).
-        expect(j1.assertions).toEqual({ executed: 38, reported: 38 });
+        expect(j1.assertions).toEqual({ executed: 39, reported: 39 });
         expect(j1.subtests.filter((s) => s.executed).map((s) => s.leg)).toEqual(['J1.c', 'J1.d']);
         expect(j1.subtests.find((s) => s.leg === 'J1.e').executed).toBe(false);
     });

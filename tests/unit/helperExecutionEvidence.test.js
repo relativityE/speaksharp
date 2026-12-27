@@ -81,6 +81,8 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/saveJournalDenialVerdict.ts','tests/unit/saveJournalDenialVerdict.test.ts',["journalDenialSettledVerdict","canonicalRunKey"]],
   ['tests/live/helpers/saveJournalSweepDenialVerdict.ts','tests/unit/saveJournalSweepDenialVerdict.test.ts',["sweepDenialSettledVerdict"]],
   ['tests/live/helpers/rwtRailByEngine.ts','tests/unit/rwtRailByEngine.test.ts',["legendBeforeVerdict","finalRailByEngineVerdict"]],
+  ['tests/live/helpers/rwtLatestScored.ts','tests/unit/rwtHumanTestReturn.test.ts',["readLatestScoredInPage","latestScoredVerdict"]],
+  ['tests/live/helpers/rwtFocusToOpenMic.ts','tests/unit/rwtHumanTestReturn.test.ts',["readProductScreenInPage","openMicAfterFocus","focusToOpenMicVerdict"]],
   ['tests/live/helpers/rwtAfterStop.ts','tests/unit/rwtAfterStop.test.ts',["armAfterStopInPage","readAfterStopInPage","armAfterStopWatch","afterStopVerdict"]],
   ['tests/live/helpers/rwtTrackedFillerCount.ts','tests/unit/rwtPrAReviewChecks.test.ts',["trackedCountInPage","trackedCountVerdict"]],
   // Elon's UI review Dec 24 (findings 43-51): each new helper through the unit test that calls it.

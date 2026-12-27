@@ -375,6 +375,13 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtCoachingClip.ts',testFile:'tests/unit/rwtCoachingClip.test.ts',
   callables:["collectCoachingClipInPage","readCoachingClip","coachingClipVerdict","cutShortOf"],
 }, {
+  // PO human test 2026-12-27: Progress after a short take (J1.d), and Open Mic from a finished Focus Points take (J3.a).
+  helperFile:'tests/live/helpers/rwtLatestScored.ts',testFile:'tests/unit/rwtHumanTestReturn.test.ts',
+  callables:["readLatestScoredInPage","latestScoredVerdict"],
+}, {
+  helperFile:'tests/live/helpers/rwtFocusToOpenMic.ts',testFile:'tests/unit/rwtHumanTestReturn.test.ts',
+  callables:["readProductScreenInPage","openMicAfterFocus","focusToOpenMicVerdict"],
+}, {
   // PO human test 2026-12-27: J1.a's screen between Stop and the final transcript.
   helperFile:'tests/live/helpers/rwtAfterStop.ts',testFile:'tests/unit/rwtAfterStop.test.ts',
   callables:["armAfterStopInPage","readAfterStopInPage","armAfterStopWatch","afterStopVerdict"],

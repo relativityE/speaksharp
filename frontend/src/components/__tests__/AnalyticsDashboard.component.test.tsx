@@ -487,6 +487,13 @@ describe('AnalyticsDashboard', () => {
         expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^40\s*\/ 100$/);
     });
 
+    it('PO 2026-12-27: without transcript points the card says out of 80, as the take\'s own review does', async () => {
+        const history = mockSessionHistory.map(({ next_action_signal: _signal, ...s }) => ({ ...s, id: 'session-80', status: 'completed' as const }));
+        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 48, outOf: 80, firstSession: true, current: { filler: 60, pace: 60, pause: 60 } });
+        render(<AnalyticsDashboard {...defaultProps} sessionHistory={history} />);
+        await waitFor(() => expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^48\s*\/ 80$/));
+    });
+
     // PO 2026-12-24 (#32): the menu itself says which cards each choice shows.
     it('the focus menu names the four cards of Speak Clearly and of Track Progress', async () => {
         renderComponent({ sessionHistory: mockSessionHistory });

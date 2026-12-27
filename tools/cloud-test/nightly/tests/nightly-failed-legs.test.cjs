@@ -51,7 +51,7 @@ test('the two reviewed selections plan exactly their legs, each with its full-ru
     const full = planned(record(null));
     const of = (p, leg) => p.tests.filter(t => t.split('::')[0] === leg);
     for (const [legs, count, jobs, coaching, id] of [
-        [COACHING_4, 102, ['coaching-j1', 'ordinary-j1-d', 'ordinary-j4-a', 'ordinary-j5-c', 'ordinary-j6'], { 'coaching-j1': 4 }, 'coaching-4'],
+        [COACHING_4, 103, ['coaching-j1', 'ordinary-j1-d', 'ordinary-j4-a', 'ordinary-j5-c', 'ordinary-j6'], { 'coaching-j1': 4 }, 'coaching-4'],
         [COACHING_11, 69, ['coaching-j3-a', 'coaching-j3-b'], { 'coaching-j3-a': 7, 'coaching-j3-b': 4 }, 'coaching-11']]) {
         const plan = planned(failedLegs(legs));
         assert.equal(plan.scope, 'subset');
@@ -74,7 +74,7 @@ test('the two reviewed selections plan exactly their legs, each with its full-ru
         assert.equal(planned(failedLegs([...legs].reverse())).digest, plan.digest);
     }
     // Together they are the 171 subtests the full nightly plans for the eight failed and held legs.
-    assert.equal(102 + 69, FAILED.reduce((n, leg) => n + of(full, leg).length, 0));
+    assert.equal(103 + 69, FAILED.reduce((n, leg) => n + of(full, leg).length, 0));
     assert.deepEqual(planned(failedLegs(COACHING_4)).runs.find(r => r.job === 'coaching-j1').legs, ['J1.a', 'J1.b']);
     assert.equal(DISPATCHES.find(d => d.id === 'J1.d').coaching, 0);
     assert.equal(DISPATCHES.find(d => d.id === 'J1.d').consent, 'save_on');
@@ -546,12 +546,12 @@ test("J5.c selected: its isolated checks are planned, their own stack job runs, 
     assert.deepEqual([sel.verdict, sel.invalid, sel.qualification], ['PASS', [], 'diagnostic-failed-legs']);
 });
 
-test('the full nightly and ordinary-only subsets keep their exact plan digests (same as on the repair base)', () => {
+test('the full nightly and ordinary-only subsets keep their exact plan digests (each binds the whole catalog, so a new row changes them all)', () => {
     const digest = (request, authorized) => planned(record(request, authorized)).digest;
-    assert.equal(digest(null), '9c1bc50ae82b1b30b760df5689f1e7647231806f3af06f3c624dfc6f5f05415a');
-    for (const [ids, want] of [[['J4.a'], 'f7c68142ca3b9d0efe190816f740acce24a0fef09db3d61d648e23fc14c208fe'],
-        [['J4.a', 'J5.c', 'J6'], '18a57cf7137bec89f9d3ae2bb2ed61760b23f9d29d74c95fb58f069f6a5fa3ca'],
-        [['J4.a', 'J5.c', 'J6', 'J1.d'], 'ff4a8c48b57302a51bbd8eba580a9d660922da0015b9e094479e7a3b96edb9e5']])
+    assert.equal(digest(null), '9da32666998ef684a4404ff5b09b3e2a906d4339a2749e256f378ff9ad362bd7');
+    for (const [ids, want] of [[['J4.a'], '0a270a76a627cdccb6be7114035a69ed4e3715e0b10bf25c3111186cbfb41608'],
+        [['J4.a', 'J5.c', 'J6'], '48c5d3c5609c789a012b011e1e6b1bbd8990976def5ca09471387067667df6a0'],
+        [['J4.a', 'J5.c', 'J6', 'J1.d'], '9d95d680e51d4df1c1ae7d54ad519138a36a31e86ea795054903f213bc74f7a7']])
         assert.equal(digest({ mode: 'custom', ids }, ids), want, ids.join('+'));
-    assert.equal(planned(record(null)).tests.length, 303);
+    assert.equal(planned(record(null)).tests.length, 304);
 });

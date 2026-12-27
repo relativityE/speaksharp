@@ -619,7 +619,9 @@ const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze([
     // #12: J3.a types one point in other words than the recording uses.
     'a point in other words is marked by meaning before Stop',
     // AHT-02 only (#1811): Escape keeps the set; the Open Mic take writes no Focus evidence.
-    'Focus Edit cancel keeps the set', 'Open Mic take kept out of Focus']);
+    'Focus Edit cancel keeps the set', 'Open Mic take kept out of Focus',
+    // PO human test 2026-12-27.
+    'Open Mic opens from a finished Focus Points take']);
 /**
  * #1594 (PM 6120326867) — the supplemental boundary scenarios (`rwt-feedback-association-boundaries`,
  * `rwt-pending-start-navigation`). Each list is what that suite writes on its success path; a receipt missing any of them

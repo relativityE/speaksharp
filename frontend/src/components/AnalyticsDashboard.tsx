@@ -201,6 +201,8 @@ type StatCardConfig = {
     /** #1472: `stats` is null unless the all-time aggregate is complete; an all-time card then shows no value. */
     getValue: (stats: OverallStats | null, recent: RecentWindow) => string | number | null;
     unit?: string;
+    /** A unit that depends on what was measured: a score is out of 100, or 80 without transcript points. */
+    getUnit?: (recent: RecentWindow) => string | undefined;
     description?: string;
     /** #1258 D5: the metric's colour dot on the card (TrendChart's palette). */
     metric?: TrendMetric;
@@ -304,7 +306,7 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         icon: <TrendingUp size={24} className="text-foreground/70" />,
         getValue: (_stats, recent) => recent.improvement?.status === 'comparison' || recent.improvement?.status === 'baseline'
             ? recent.improvement.score : null,
-        unit: '/ 100',
+        getUnit: (recent) => recent.improvement && 'outOf' in recent.improvement ? `/ ${recent.improvement.outOf}` : undefined,
         description: 'Your newest session\u2019s score compared with your earlier matching sessions',
         getInterpretation: (_stats, recent) => recent.improvement?.status === 'comparison' || recent.improvement?.status === 'baseline'
             ? { label: sessionImprovementChangeLabel(recent.improvement) ?? '', tone: recent.improvement.status === 'comparison' && recent.improvement.points < 0 ? 'watch' : 'good' }
@@ -1200,7 +1202,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                 icon={option.icon}
                                 label={option.getLabel?.(cardWindow) ?? option.label}
                                 value={option.getValue(overallStats, cardWindow)}
-                                unit={option.unit}
+                                unit={option.getUnit?.(cardWindow) ?? option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}
                                 detail={option.getDetail?.(overallStats, cardWindow)}
                                 wrapValue={option.id === 'session_improvement' ? (shown) => <ScoreBreakdown improvement={cardWindow.improvement}>{shown}</ScoreBreakdown> : undefined}

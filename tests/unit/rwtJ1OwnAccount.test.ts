@@ -58,8 +58,8 @@ describe('G10: J1.c and J1.d each own their account, receipt and cleanup', () =>
 
     it('the designed Start presses: J1.c two, J1.d four (A, the second normal take D, the save take B and the review repeat C)', () => {
         expect(J1C_START_PRESS_BUDGET.total).toBe(2);
-        expect(J1D_START_PRESS_BUDGET.total).toBe(4);
-        expect(J1D_START_PRESS_BUDGET.perControl).toEqual({ 'mic-download': 1, 'mic-start': 3, 'verdict-practice-again': 1 });
+        expect(J1D_START_PRESS_BUDGET.total).toBe(5);
+        expect(J1D_START_PRESS_BUDGET.perControl).toEqual({ 'mic-download': 1, 'mic-start': 4, 'verdict-practice-again': 1 });
         expect(J1D_OWN_DESIGNED_SAVES).toBe(4);
     });
 });
