@@ -49,7 +49,7 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         render(<SavedFocusPointsCoverage sessionId="s1" />);
         await waitFor(() => expect(screen.getByTestId('saved-focus-points')).toBeInTheDocument());
         expect(load).toHaveBeenCalledWith('s1');
-        expect(screen.getByTestId('saved-coverage-total')).toHaveTextContent('2/4 points detected');
+        expect(screen.getByTestId('saved-coverage-total')).toHaveTextContent('2/4 points made');
         expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
         expect(screen.getByTestId('focus-point-0')).toHaveTextContent('Detected at 0:05');
         expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Detected at 1:14');
@@ -83,7 +83,7 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
             expect(screen.getByTestId(`focus-point-${i}-verdict`)).not.toHaveClass('text-status','text-state-error');
         }
         expect(screen.queryByTestId('focus-point-2-not-detected')).not.toBeInTheDocument();
-        expect(screen.queryByText('2/3 points detected')).not.toBeInTheDocument();
+        expect(screen.queryByText(/\/3 points made/)).not.toBeInTheDocument();
     });
 
     it('renders nothing for an Open Mic session', async () => {

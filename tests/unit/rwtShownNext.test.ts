@@ -101,7 +101,7 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
     });
     it('Focus right after the take names the points its check missed, and never the AI tip', () => {
         const focus = expectedLiveFocusNext(POINTS);
-        const step = (title: string) => shown({ actionKind: 'focus_coverage', title, measure: 'This take: 2 of 3 points detected.' });
+        const step = (title: string) => shown({ actionKind: 'focus_coverage', title, measure: 'This take: 1 of 3 points made, 1 partly.' });
         expect(shownNextAgrees(step('Make this point next run: “Hiring plan”.'), ID, 'Slow down.', focus)).toBe(true);
         for (const other of [step('Make this point next run: “Costs fell”.'), step('Cover point 2 next run.'), shown(), NONE, FOUND, KEYWORDS]) {
             expect(shownNextAgrees(other, ID, 'x', focus), `${other.kind} is not this step`).toBe(false);
@@ -114,7 +114,7 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
     });
     it('REOPENED: a take decided by meaning shows what it showed after Stop; any other take stays neutral; an unread one agrees with nothing', () => {
         const all = POINTS.map((p) => ({ ...p, verdict: 'detected' }));
-        const step = shown({ actionKind: 'focus_coverage', title: 'Make this point next run: “Hiring plan”.', measure: 'This take: 2 of 3 points detected.' });
+        const step = shown({ actionKind: 'focus_coverage', title: 'Make this point next run: “Hiring plan”.', measure: 'This take: 1 of 3 points made, 1 partly.' });
         const missed = expectedReopenedFocus(POINTS, true, 'Good delivery.');
         expect(missed.well).toBe('You made “Costs fell”.');
         expect([step, NONE, FOUND].map((s) => shownNextAgrees(s, ID, 'x', missed.next))).toEqual([true, false, false]);
@@ -223,7 +223,7 @@ describe('the bound Focus review pair (rwtCoachingCollector), with the shown nex
     const a = '00000000-0000-4000-8000-000000000001';
     const b = '00000000-0000-4000-8000-000000000002';
     const c = '00000000-0000-4000-8000-000000000003';
-    const TITLE = 'Cover point 2 next run.', MEASURE = 'This take: 3 of 4 points detected.';
+    const TITLE = 'Cover point 2 next run.', MEASURE = 'This take: 3 of 4 points made.';
     const block = (id: string, title = TITLE) => `<div data-testid="review-next-action" data-next-action-session="${id}" data-next-action-kind="focus_coverage" data-next-action-source="app"><h4>What to improve</h4>
         <p data-testid="review-next-action-title">${title}</p><p data-testid="review-next-action-measure">${MEASURE}</p></div>`;
     const stepOf = (id: string) => ({ kind: 'saved_action', sessionId: id, actionKind: 'focus_coverage', source: 'app', title: TITLE, measure: MEASURE });

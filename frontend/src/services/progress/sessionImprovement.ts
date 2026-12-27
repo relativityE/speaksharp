@@ -115,8 +115,9 @@ type Ports = {
 };
 
 /**
- * Follow persisted predecessor IDs, not UI ordering. A missing, misordered or mismatched link gives no result at all; an earlier take
- * that is intact but was not fully measured, or whose fillers were counted another way, is only left out of the average.
+ * Follow persisted predecessor IDs, not UI ordering. A missing or misordered link gives no result at all; an earlier take that is
+ * intact but was not fully measured, was recorded in the other product (or before products were recorded), or whose fillers were
+ * counted another way, is only left out of the average.
  */
 export async function readSessionImprovement(sessionId: string, ownerId: string, ports: Ports): Promise<SessionImprovement> {
     if (!ownerId || !sessionId) return unavailable;
@@ -142,13 +143,13 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         if (matches.length !== 1 || matches[0].user_id !== ownerId) return unavailable;
         const session = matches[0];
         const date = Date.parse(session.created_at ?? '');
-        if (!Number.isFinite(date) || (current && (session.product !== current.product ||
-            date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
-        const delivery = assessAvailableDelivery(row, session);
+        if (!Number.isFinite(date) || (current && (date > current.date || (date === current.date && session.id >= current.id)))) return unavailable;
+        // PO human test 2026-12-27: one old take without this take's product label used to hide the whole score.
+        const delivery = current && session.product !== current.product ? null : assessAvailableDelivery(row, session);
         if (!current) newestMeasurements = session.pause_metrics;
         // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.
         evidence.push(delivery && !sameFillerMethod(newestMeasurements, session.pause_metrics) ? { ...delivery, filler: null } : delivery);
-        current = { id: session.id, date, product: session.product };
+        current = { id: session.id, date, product: current ? current.product : session.product };
     }
     return calculateSessionImprovement(evidence.reverse());
 }

@@ -1,3 +1,4 @@
+import { pointsMadeCopy } from '@/services/review/savedNextAction';
 import React, { useEffect, useState } from 'react';
 import { loadSavedFocusPointsCoverage, readSavedSessionProduct, summarizeSavedMeaning, type SavedFocusPointsCoverage as Coverage } from '@/services/objective/savedFocusPointsCoverage';
 import { fmtDuration } from '@/utils/focusPace';
@@ -41,13 +42,14 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
         );
     }
 
-    const { verifiedDetected } = summarizeSavedMeaning(coverage.points);
+    const { verifiedDetected, verifiedCovered } = summarizeSavedMeaning(coverage.points);
+    const made = verifiedCovered ?? 0;
     return (
         <section className="mt-4 rounded-lg border border-[hsl(var(--border))] p-4" data-testid="saved-focus-points" aria-label={`${PRODUCT_NAMES.objective} results`}>
             <div className="flex items-baseline justify-between gap-3">
                 <h4 className="text-sm font-extrabold text-neutral-body">{PRODUCT_NAMES.objective}</h4>
                 <p className="text-sm font-bold text-neutral-secondary" data-testid="saved-coverage-total">
-                    {verifiedDetected === null ? 'Meaning unverified' : `${verifiedDetected}/${coverage.total} points detected`}
+                    {verifiedDetected === null ? 'Meaning unverified' : pointsMadeCopy(made, verifiedDetected - made, coverage.total, '/')}
                 </p>
             </div>
             <ol className="mt-3 space-y-2.5">

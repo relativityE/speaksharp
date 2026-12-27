@@ -138,7 +138,7 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
   // "a clear point", so "What went well" comes from the results.
   value.renderedSuggestions.what_worked = 'You made “Customer impact”.';
   value.renderedSuggestions.next_step = { kind: 'saved_action', sessionId: value.sessionId, actionKind: 'focus_coverage', source: 'app',
-    title: 'Make this point next run: “Support capacity”.', measure: 'This take: 1 of 2 points detected.' };
+    title: 'Make this point next run: “Support capacity”.', measure: 'This take: 1 of 2 points made.' };
   return attachPromptGenerationReceipt(value);
 };
 

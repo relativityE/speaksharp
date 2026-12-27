@@ -102,7 +102,7 @@ describe('a reopened Focus take shows what the review showed after Stop', () => 
         expect(text('review-what-went-well')).toBe(COACH);
         expect(screen.getByTestId('review-what-went-well-source')).toBeInTheDocument();
         expect(text('review-no-measured-step')).toBe(noFocusActionReason(afterStop, undefined));
-        expect(text('saved-coverage-total')).toBe('3/3 points detected');
+        expect(text('saved-coverage-total')).toBe('3/3 points made');
     });
 
     it('a partly made point is named as partly detected, with no time, in both places', async () => {

@@ -29,7 +29,7 @@ describe('PracticeLoopReviewPair (#1258 G20 — one component, both places)', ()
     it('R3 #2176: a Focus Points action names the missed points against the whole set', () => {
         render(<PracticeLoopReviewPair whatWorked="a" whatToTryNext="b" nextAction={{ sessionId: 'take-2', action: FOCUS }} />);
         expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Make these points next run: “Our price” and “The ask”.');
-        expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 1 of 4 points detected.');
+        expect(screen.getByTestId('review-next-action-measure')).toHaveTextContent('This take: 1 of 4 points made.');
         // Item 7c: one short tip per missed point, inside the ONE action.
         expect(screen.getAllByTestId('review-next-action-tip').map((el) => el.textContent)).toEqual([
             '“Our price”: Say it right after “The need”.', '“The ask”: Say it before you close.',

@@ -1012,10 +1012,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
 
             const covered = Number(await page.getByTestId('coverage-pace-covered').innerText().catch(() => 'NaN'));
             const total = Number((await page.getByTestId('coverage-pace-total').innerText().catch(() => '')).replace('/', ''));
-            // The product persists covered OR partial evidence as detected (#1532 Codex P1 r4105978619).
+            // PO 2026-12-27: the card counts fully made points and names the partly made ones apart. Together they are the points the
+            // product persists as detected (covered OR partial, #1532 Codex P1 r4105978619).
+            const partlyShown = page.getByTestId('coverage-pace-partly');
+            const partly = await partlyShown.count() === 0 ? 0 : Number.parseInt(await partlyShown.innerText().catch(() => 'NaN'), 10);
             const detectedExpected = detectedCountExpected(expectedFinal);
-            receipt.row('coverage count', covered === detectedExpected && total === points.length ? 'PASS' : 'FAIL',
-                `${covered}/${total} detected`, { covered, total, expected: detectedExpected });
+            const madeExpected = expectedFinal.filter((status) => status === 'covered').length;
+            receipt.row('coverage count', covered === madeExpected && covered + partly === detectedExpected && total === points.length ? 'PASS' : 'FAIL',
+                `${covered}/${total} made, ${partly} partly`, { covered, partly, total, expected: madeExpected, expectedPartly: detectedExpected - madeExpected });
 
             // M4 main half (nightly audit Dec 23): read tri-state, so a missing average on the saved take FAILs the saved-timing row
             // and only a failed read HOLDs it. More than one element is read as shown-but-not-one-average (FAIL).

@@ -584,7 +584,8 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
             />,
         );
 
-        expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('2/2');
+        expect(screen.getByTestId('coverage-pace-covered')).toHaveTextContent('1');
+        expect(screen.getByTestId('coverage-pace-partly')).toHaveTextContent('1 partly made');
         expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'partial');
         expect(screen.queryByTestId('coverage-footer')).not.toBeInTheDocument();
         expect(screen.queryByText(/green marks where each point landed/i)).not.toBeInTheDocument();

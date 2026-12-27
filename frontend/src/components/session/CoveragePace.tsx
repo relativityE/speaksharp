@@ -108,9 +108,11 @@ export const CoveragePace: React.FC<CoveragePaceProps> = ({ covered, verifiedCov
                 {/* Left — the glanceable count. The numerator is the dominant element; the total is smaller. */}
                 <div className="flex items-baseline gap-2.5" data-testid="coverage-pace-count">
                     <span className="font-extrabold leading-none tracking-[-0.035em]" style={{ color: countColor }}>
-                        <span data-testid="coverage-pace-covered" className="text-[40px]">{verified ? covered : '—'}</span><span data-testid="coverage-pace-total" className="text-[26px] text-neutral-muted">/{total}</span>
+                        <span data-testid="coverage-pace-covered" className="text-[40px]">{verified ? verifiedCovered : '—'}</span><span data-testid="coverage-pace-total" className="text-[26px] text-neutral-muted">/{total}</span>
                     </span>
-                    <span className="text-[14px] font-bold leading-tight text-neutral-secondary">{verified ? <>points<br />detected</> : <>meaning<br />unverified</>}</span>
+                    <span className="text-[14px] font-bold leading-tight text-neutral-secondary">{verified
+                        ? <>points<br />made{covered > verifiedCovered && <span className="block text-[12px] text-signature-text" data-testid="coverage-pace-partly">{covered - verifiedCovered} partly made</span>}</>
+                        : <>meaning<br />unverified</>}</span>
                 </div>
 
                 {/* Right — the measured per-point dial. Absent entirely when no guide is set. */}

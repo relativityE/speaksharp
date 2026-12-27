@@ -123,16 +123,24 @@ describe('Session improvement, v1', () => {
             expect((await read([pass, pass, pass])).status).toBe('comparison');
         });
     });
-    it('uses the saved predecessor, never a future, wrong-owner or different-mode session', async () => {
+    it('uses the saved predecessor, never a future or wrong-owner session', async () => {
         const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
         const evaluation = vi.fn(async (key: string) => rows.get(key) ?? null);
         const sessions = vi.fn(async () => [sessionFor(1), sessionFor(2)]);
         expect(await readSessionImprovement(id(2), 'owner', { evaluation, sessions })).toMatchObject({ status: 'comparison' });
         expect(evaluation.mock.calls).toEqual([[id(2)], [id(1)]]);
-        for (const change of [{ user_id: 'other' }, { product: 'focus_points' }, { created_at: '2026-12-03T00:00:00Z' }]) {
+        for (const change of [{ user_id: 'other' }, { created_at: '2026-12-03T00:00:00Z' }]) {
             const wrong = async () => [{ ...sessionFor(1), ...change }, sessionFor(2)];
             expect(await readSessionImprovement(id(2), 'owner', { evaluation, sessions: wrong })).toEqual({ status: 'unavailable' });
         }
+    });
+    it.each([['the other product', 'focus_points'], ['no recorded product', null]])('an earlier take with %s is left out, and this take keeps its score', async (_name, product) => {
+        const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
+        const evaluation = async (key: string) => rows.get(key) ?? null;
+        const read = (odd: number[]) => readSessionImprovement(id(3), 'owner', { evaluation, sessions: async () => [1, 2, 3].map(n => (odd.includes(n) ? { ...sessionFor(n), product } : sessionFor(n))) });
+        expect(await read([1])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
+        expect(await read([2])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
+        expect(await read([1, 2])).toMatchObject({ status: 'baseline', firstSession: false });
     });
     it('does not substitute another take for a missing stored reference', async () => {
         const evaluation = async (key: string) => key === id(2) ? evalFor(2, 1) : null;
