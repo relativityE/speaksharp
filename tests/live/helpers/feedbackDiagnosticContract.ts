@@ -199,7 +199,7 @@ function expectedSource(q: AiRequestDiagnostic): AiRequestDiagnostic['source'] |
 function shapeHolds(q: AiRequestDiagnostic): boolean {
     const shape = OUTCOME_SHAPE[q.outcome];
     if (!shape) return false;
-    if (q.outcome === 'server_error' && q.serverReason !== null && Object.hasOwn(CONSENT_REFUSAL, q.serverReason)) return consentRefusalHolds(q);
+    if (q.outcome === 'server_error' && q.serverReason !== null && Object.prototype.hasOwnProperty.call(CONSENT_REFUSAL, q.serverReason)) return consentRefusalHolds(q);
     return shape.status.includes(q.statusClass) && shape.provider.includes(q.providerStatusClass)
         && shape.reasons.includes(q.serverReason) && q.source === expectedSource(q);
 }
