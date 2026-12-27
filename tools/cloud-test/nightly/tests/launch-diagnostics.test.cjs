@@ -14,7 +14,7 @@ const {runHostedCoaching}=require('../hosted-coaching-entry.cjs');
 const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
 const {coachingPlan}=require('../hosted-coaching-plan.cjs');
 const {classifyBrowserOutput}=require('../run-owned-browser.cjs');
-const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 
 const repo='relativityE/speaksharp',workflow='.github/workflows/nightly-node.yml';
 const checkoutSha='a'.repeat(40),servedSha='b'.repeat(40);
@@ -47,7 +47,7 @@ async function port(t,{launch,jobEnv={}}={}){
     t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(dir,'checkout-'));
     return makeCoachingBrowserPort({cwd,occurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,
-        verifyGrant:async()=>true,launch,jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
+        verifyGrant:async()=>true,launch,jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,
             SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid',...jobEnv}});
 }
 
@@ -75,7 +75,7 @@ test('FAIL-FIRST: exit 2 and a pre-existing test-results folder are told apart',
     await fs.mkdir(path.join(checkout,'test-results'));
     const stale=makeCoachingBrowserPort({cwd:checkout,occurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,
         verifyGrant:async()=>true,launch:async()=>{launched=true;return {code:0,drained:true};},
-        jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,SUPABASE_SERVICE_ROLE_KEY:'not-real',
+        jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,SUPABASE_SERVICE_ROLE_KEY:'not-real',
             LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid'}});
     const s=await stale({plan,reservation});
     assert.equal(s.reason,'run-owned-browser-checkout-not-fresh');

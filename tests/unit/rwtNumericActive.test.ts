@@ -17,7 +17,7 @@ import {
     readPersistedNumeric, type NumericActiveArgs, type ReadBlob,
 } from '../live/helpers/rwtNumericActive';
 
-const ADAPTERS = resolve(__dirname, '../../tools/cloud-test/harness/draft-adapters');
+const ADAPTERS = resolve(__dirname, '../../tools/cloud-test/nightly/progress-numeric');
 type Answer = { result?: string; facts?: Record<string, unknown>; value?: Record<string, unknown> };
 const harness = createRequire(import.meta.url)(resolve(ADAPTERS, 'progress-numeric.cjs')) as {
     SOURCE_SHA: string; CONSUMERS: Array<{ path: string; snapshotSha256: string }>;

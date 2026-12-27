@@ -19,20 +19,14 @@
 // Time: every cleanup request has its own deadline, CLEANUP_REQUEST_DEADLINE_S, which the harness handoff must enforce
 // on each call (the repo's existing bound for a cleanup-side read, runAttemptsTerminal's AbortSignal.timeout(10_000)).
 // A journey's time reserve is its requests times that deadline, so it is a ceiling, not an estimate.
-const fs = require('node:fs');
-const path = require('node:path');
 const { JOURNEYS, JOURNEY_INVOCATIONS, isInvocation } = require('./journey-plan.cjs');
 
-/**
- * Harness cases that run on a maintained, long-lived account instead of signing one up: read from each case's harness
- * template (`account.mode`), so a case that changes mode changes the count. AHT-15 needs an account with history.
- */
-const CASE_TEMPLATES = path.join(__dirname, '..', 'harness', 'bundle', 'config', 'cases');
-const caseAccountMode = (caseId) => JSON.parse(fs.readFileSync(path.join(CASE_TEMPLATES, `${caseId}.TEMPLATE.json`), 'utf8')).account?.mode;
+// Cases on a maintained, long-lived account instead of a signed-up one. AHT-15 needs an account with history; it is retired from the plan.
+const MAINTAINED_READ_ONLY = Object.freeze(['AHT-15']);
 // A journey invocation has no legacy template: its account comes from the plan (J8: one fresh run-owned account).
 const MAINTAINED_CASES = Object.freeze([...new Set(JOURNEYS.flatMap((j) => j.legs.map((l) => l.caseId)).filter(Boolean))]
     .filter((c) => !isInvocation(c))
-    .filter((c) => caseAccountMode(c) === 'maintained-read-only').sort());
+    .filter((c) => MAINTAINED_READ_ONLY.includes(c)).sort());
 // An invocation that reuses another leg's run-owned account (J1D on J1.a's, Sam 16 Nov) signs up nothing of its own.
 const REUSING_INVOCATIONS = Object.freeze(Object.keys(JOURNEY_INVOCATIONS)
     .filter((c) => String(JOURNEY_INVOCATIONS[c].account).startsWith('reuses:')).sort());

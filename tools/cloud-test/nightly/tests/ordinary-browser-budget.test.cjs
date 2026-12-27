@@ -255,7 +255,7 @@ const sha='a'.repeat(40),servedSha='b'.repeat(40),domain='nightly.example.test';
 const hostedEnv={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:`${REPO}/${PARENT}@refs/heads/main`,
     GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',
     GITHUB_RUN_ID:'501',GITHUB_SHA:sha,PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,
-    SUPABASE_URL:'https://'+require('../../harness/draft-adapters/durable-save-oracle.cjs').readbackContract.host,
+    SUPABASE_URL:'https://'+require('../approved-admin-origin.cjs').APPROVED_PROJECT_HOST,
     SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret'};
 // Hosted J7.b/c launch only with a take-witness port (hosted-ordinary-entry.cjs, Sam 15 Dec). This fake browser never asks the
 // parent to look, so the port's admin is never read.

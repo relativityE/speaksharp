@@ -10,7 +10,7 @@ const os = require('node:os');
 const {runHostedOrdinary} = require('../hosted-ordinary-entry.cjs');
 const {ordinaryReadback} = require('../ordinary-readback.cjs');
 const {publishOrdinary} = require('../hosted-ordinary-cli.cjs');
-const {readbackContract} = require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST} = require('../approved-admin-origin.cjs');
 const {DISPATCHES} = require('../regression-sequence.cjs');
 
 const REPO = 'relativityE/speaksharp';
@@ -29,7 +29,7 @@ async function split(t, {creds = true, release = servedSha, product = 'PASS', at
     const env = {GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: REPO, GITHUB_WORKFLOW_REF: `${REPO}/${WORKFLOW}@refs/heads/main`,
         GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_RUN_ATTEMPT: '1',
         GITHUB_RUN_ID: '501', GITHUB_SHA: sha, PATH: '/usr/bin', RUNNER_TEMP: cwd, LIVE_TEST_EMAIL_DOMAIN: domain,
-        SUPABASE_URL: 'https://' + readbackContract.host, SUPABASE_SERVICE_ROLE_KEY: 'fixture-service-role-not-a-secret',
+        SUPABASE_URL: 'https://' + APPROVED_PROJECT_HOST, SUPABASE_SERVICE_ROLE_KEY: 'fixture-service-role-not-a-secret',
         ...(creds ? FAKE : {})};
     const seen = {childEnvs: [], asks: [], readbackEnvs: []};
     const inject = {

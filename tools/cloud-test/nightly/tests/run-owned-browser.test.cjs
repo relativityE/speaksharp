@@ -5,7 +5,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const os=require('node:os');
 const {executeRunOwnedBrowser}=require('../run-owned-browser.cjs');
-const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 const occurrence={repo:'relativityE/speaksharp',workflow:'.github/workflows/nightly-node.yml',name:'schedule',
     ref:'refs/heads/main',refProtected:true,attempt:1,runId:'501',sha:'a'.repeat(40)};
 const servedSha='b'.repeat(40);
@@ -17,7 +17,7 @@ async function setup(t) {
     const cwd=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-ordinary-test-'));
     t.after(()=>fs.rm(cwd,{recursive:true,force:true}));
     return {occurrence,servedSha,cwd,dispatchId:'J5.b',
-        jobEnv:{PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,SUPABASE_URL:'https://'+readbackContract.host,
+        jobEnv:{PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,
             SUPABASE_SERVICE_ROLE_KEY:testCred,UNRELATED_TOKEN:'must not reach child',RWT_PRACTICE_CONSENT:'save_on_coaching_on',
             // The parent's independent readback holds these; the browser child must never receive them.
             POSTHOG_PERSONAL_API_KEY:'parent-only-read-key',POSTHOG_PROJECT_ID:'1',POSTHOG_API_HOST:'https://posthog.invalid'},

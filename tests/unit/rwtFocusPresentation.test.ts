@@ -2,7 +2,6 @@
 // FOCUS_ROWS, applied to the Focus journey's own rows by name, and the owner-bound sign-in fact. Fail closed throughout.
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { ReceiptRow } from '../live/helpers/rwtAcceptance';
@@ -48,17 +47,7 @@ describe('focusPresentationRow (harness group over the ten Focus rows)', () => {
     it('no rows at all HOLDs', () => {
         expect(focusPresentationRow([]).verdict).toBe('HOLD');
     });
-    it('the ten names match the harness FOCUS_ROWS one for one, in order', () => {
-        const req = createRequire(import.meta.url);
-        const controls = req('../../tools/cloud-test/harness/draft-adapters/presentation-controls.cjs') as { FOCUS_ROWS?: readonly unknown[] };
-        // The helper's mapping, row for row (its comments): if the harness adds, drops or reorders a row, this fails.
-        expect(controls.FOCUS_ROWS).toEqual([
-            'focus-pace-guide', 'focus-rail-before', 'focus-rail-legend', 'focus-pending-labelled', 'focus-next-point-marked',
-            'focus-no-red-before-stop', 'focus-not-detected-explained', 'focus-coverage-count', 'focus-average-per-point',
-            'focus-final-rail-colours-words',
-        ]);
-        expect(controls.FOCUS_ROWS!.length).toBe(FOCUS_PRESENTATION_SOURCE_ROWS.length);
-    });
+    it('there are exactly ten rows', () => expect(FOCUS_PRESENTATION_SOURCE_ROWS).toHaveLength(10));
     it('each of the ten rows is written by the Focus journey, the shared journey it calls, or the case helper that names it', () => {
         const shared = readFileSync(path.join(here, '../live/helpers/rwtJourney.ts'), 'utf8');
         // M4: 'saved timing matches the take' is J3_SAVED_TIMING_ROW, named in rwtJ3Evidence.ts and written by the journey through it.

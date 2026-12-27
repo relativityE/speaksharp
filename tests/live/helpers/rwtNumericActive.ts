@@ -1,7 +1,7 @@
 /**
  * G03 ACTIVE numeric check for the Open Mic (J1.b) and Focus (J3.b) journeys (PO, 2026-11-22: Option A).
  *
- * The sealed cloud-test harness check (tools/cloud-test/harness/draft-adapters/progress-numeric.cjs) qualifies a release only by
+ * The sealed cloud-test harness check (tools/cloud-test/nightly/progress-numeric/progress-numeric.cjs) qualifies a release only by
  * the historical 5a7bf6a1 consumer bytes, so every current release is NOT RUN there. This journey-only route lives OUTSIDE the
  * sealed packet (no packet, pin or nightly aggregate change) and qualifies a release by its own git bytes:
  *  1. Source: source and served must be the same exact full SHA, and the four consumer files at that SHA (git blob bytes) must equal
@@ -38,13 +38,13 @@ export type NumericActiveArgs = {
 };
 
 const load = createRequire(import.meta.url);
-const ADAPTERS = '../../../tools/cloud-test/harness/draft-adapters/';
+const ADAPTERS = '../../../tools/cloud-test/nightly/progress-numeric/';
 const harness = load(fileURLToPath(new URL(ADAPTERS + 'progress-numeric.cjs', import.meta.url))) as {
     SOURCE_SHA: string; CONSUMERS: ReadonlyArray<{ path: string; snapshotSha256: string }>;
     SELECT: { recommendation: string; attempt: string; evaluation: string };
     verify(expected: Expected, observation: unknown): Answer;
 };
-const pure = load(fileURLToPath(new URL(ADAPTERS + 'oracles/pure/progressNumericSelected.cjs', import.meta.url))) as {
+const pure = load(fileURLToPath(new URL(ADAPTERS + 'progressNumericSelected.cjs', import.meta.url))) as {
     PROGRESS_FORMULA_VERSION: string; TARGET_METRIC_LABELS: Record<string, string>;
     hasCompleteEligibleProgressEvidence(evaluation: unknown): boolean; toEvaluation(row: unknown): unknown;
     loadRepeatResult(db: unknown, sourceSessionId: string, source: Row, rec: Row, attempt: Row): Promise<Record<string, unknown>>;
