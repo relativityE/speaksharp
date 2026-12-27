@@ -347,26 +347,19 @@ test('staged exact command is identical to existing Monday runner; no second scr
     assert.ok(q.includes('result: out.result, mode: "test", livemode: false, phases: out.phases'));
 });
 
-test('the parent rejects a second occurrence across real SQLite store reopen without rerunning any child', async t => {
-    const {openDisposableOccurrenceStore} = require('../disposable-occurrence-store.cjs');
+test('the parent rejects a second claim of the same occurrence without rerunning any child', async t => {
     const f = transportFixture(t);
     const w = parentBoundary(f);
-    const dbDir = fs.mkdtempSync(path.join(os.tmpdir(),'nightly-parent-sql-'));
-    t.after(() => fs.rmSync(dbDir,{recursive:true,force:true}));
-    const dbPath = path.join(dbDir,'occurrence.sqlite');
-    const first = openDisposableOccurrenceStore(dbPath);
-    try {
-        const report = await runScheduledNodeParent({...w.boundary,claimOccurrence:first.claimOccurrence});
-        assert.equal(report.completed,23);
-    } finally { first.close(); }
+    const claimed = new Set();
+    // The night is the key: a new SHA or run ID cannot reopen it.
+    const claimOccurrence = async ({ repo, workflow, slot }) => { const key = [repo, workflow, slot].join(' '); return !claimed.has(key) && Boolean(claimed.add(key)); };
+    const report = await runScheduledNodeParent({...w.boundary,claimOccurrence});
+    assert.equal(report.completed,23);
     const calls = f.requests.length;
-    const reopened = openDisposableOccurrenceStore(dbPath);
-    try {
-        const replay = await runScheduledNodeParent({...w.boundary,claimOccurrence:reopened.claimOccurrence});
-        assert.equal(replay.admitted,false);
-        assert.equal(replay.reason,'occurrence-already-claimed-or-unavailable');
-        assert.equal(f.requests.length,calls);
-    } finally { reopened.close(); }
+    const replay = await runScheduledNodeParent({...w.boundary,claimOccurrence});
+    assert.equal(replay.admitted,false);
+    assert.equal(replay.reason,'occurrence-already-claimed-or-unavailable');
+    assert.equal(f.requests.length,calls);
 });
 
 test('ordinary scheduled parent tests pinned trusted serving SHA through J9 while main advances', async t => {

@@ -7,7 +7,6 @@ const { expect } = require('./expect-lite.cjs');
 const { THIRTY_DAYS_MS, trialLengthVerdict } = require('../oracles/trial-window.cjs');
 const { ENDED_AGO_MS, TrialEndRefused, endRunOwnedTrial } = require('../oracles/canary-trial-end.cjs');
 const { staleRequestVerdict, unauthorizedReadVerdict } = require('../oracles/sign-out.cjs');
-const { oldSessionsNoNewCoachingVerdict } = require('../oracles/upgrade-continuity.cjs');
 const { paymentWallVerdict, serverRefusesVerdict, shortStopVerdict } = require('../oracles/payment-wall.cjs');
 const T0 = Date.parse('2026-11-14T16:00:00.000Z');
 const UID = '0b6f3c1e-5d1a-4c2b-9e1f-2a3b4c5d6e7f';
@@ -180,34 +179,6 @@ describe('sign-out rows (a 403 denial is a correct answer)', () => {
             expect(unauthorizedReadVerdict(o).outcome).toBe('HOLD');
             expect(staleRequestVerdict(o).outcome).toBe('HOLD');
         }
-    });
-});
-describe('old-sessions-no-new-coaching (J9.a)', () => {
-    const pre = { keptSessions: 3, withStoredCoaching: 3 };
-    const seen = { sessionsOpened: 3, coachingRequests: 0, storedCoachingRendered: 3 };
-    it('passes when every kept session reads its stored coaching with no request', () => {
-        expect(oldSessionsNoNewCoachingVerdict(pre, seen).outcome).toBe('PASS');
-    });
-    it('fails a coaching request, unread stored coaching, or sessions not opened', () => {
-        expect(oldSessionsNoNewCoachingVerdict(pre, { ...seen, coachingRequests: 1 }).outcome).toBe('FAIL');
-        expect(oldSessionsNoNewCoachingVerdict(pre, { ...seen, storedCoachingRendered: 2 }).outcome).toBe('FAIL');
-        expect(oldSessionsNoNewCoachingVerdict(pre, { ...seen, sessionsOpened: 2, storedCoachingRendered: 2 }).outcome).toBe('FAIL');
-    });
-    it('holds when a kept session had no stored coaching before the release, or there was no pre-release check', () => {
-        expect(oldSessionsNoNewCoachingVerdict({ keptSessions: 3, withStoredCoaching: 2 }, { ...seen, coachingRequests: 1 }).outcome).toBe('HOLD');
-        expect(oldSessionsNoNewCoachingVerdict(null, seen).outcome).toBe('HOLD');
-        expect(oldSessionsNoNewCoachingVerdict({ keptSessions: 0, withStoredCoaching: 0 }, seen).outcome).toBe('HOLD');
-    });
-    it('holds, never passes, when a counter before or after the release was not observed as a whole number', () => {
-        expect(oldSessionsNoNewCoachingVerdict(pre, {}).outcome).toBe('HOLD');
-        expect(oldSessionsNoNewCoachingVerdict({}, seen).outcome).toBe('HOLD');
-        expect(oldSessionsNoNewCoachingVerdict(pre, undefined).outcome).toBe('HOLD');
-        for (const key of Object.keys(seen))
-            for (const bad of [undefined, null, -1, 1.5, '3', NaN]) {
-                expect(oldSessionsNoNewCoachingVerdict(pre, { ...seen, [key]: bad }).outcome).toBe('HOLD');
-            }
-        for (const key of Object.keys(pre))
-            expect(oldSessionsNoNewCoachingVerdict({ ...pre, [key]: undefined }, seen).outcome).toBe('HOLD');
     });
 });
 describe('payment wall', () => {

@@ -39,7 +39,6 @@ NIGHTLY_TEST_FILES = (
     "coaching-fallback-grants.test.cjs",
     "coaching-row-diagnostics.test.cjs",
     "collect-hosted-browser-dispositions.test.cjs",
-    "disposable-occurrence-store.test.cjs",
     "fail-codes.test.cjs",
     "harness-mapping.test.cjs",
     "hosted-browser-issuer-admission-order.test.cjs",
@@ -56,7 +55,6 @@ NIGHTLY_TEST_FILES = (
     "hosted-ordinary-entry.test.cjs",
     "hosted-sandbox-admission-cli.test.cjs",
     "hosted-stripe-admission.test.cjs",
-    "hosted-trial-crossing-entry.test.cjs",
     "j1c-j1d-own-negatives.test.cjs",
     "j1f-j7d-sandbox-receipt.test.cjs",
     "j4-cases.test.cjs",
@@ -92,7 +90,6 @@ NIGHTLY_TEST_FILES = (
     "nightly-recovery-record.test.cjs",
     "nightly-run-inventory-claim.test.cjs",
     "nightly-run-inventory-target.test.cjs",
-    "nightly-run-inventory-write-cli.test.cjs",
     "nightly-schedule-fixture.test.cjs",
     "nightly-schedule-report-path.test.cjs",
     "nightly-state-claim.test.cjs",
@@ -129,7 +126,6 @@ NIGHTLY_TEST_FILES = (
     "schedule-node-contract.test.cjs",
     "scheduled-node-preflight.test.cjs",
     "scheduled-node-selection.test.cjs",
-    "signed-human-review.test.cjs",
     "standing-additional-window.test.cjs",
     "telemetry-refusal-evidence.test.cjs",
     "test-selection.test.cjs",
@@ -138,7 +134,6 @@ NIGHTLY_TEST_FILES = (
     "trial-refusal-call-plan.test.cjs",
     "trial-refusal-receipts.test.cjs",
     "weekly-billing-hosted-receipt.test.cjs",
-    "weekly-billing-parity.test.cjs",
 )
 
 

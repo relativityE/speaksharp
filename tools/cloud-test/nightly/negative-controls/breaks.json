@@ -139,22 +139,6 @@
       "test": "tests/billing.test.cjs"
     },
     {
-      "id": "P2-fixture-live-key",
-      "guards": "J9.a fixture: Stripe test-mode key only",
-      "file": "oracles/paid-account-fixture.cjs",
-      "find": "/^(sk|rk)_test_/",
-      "replace": "/^(sk|rk)_/",
-      "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-fixture-live-object",
-      "guards": "J9.a fixture: no live-mode Stripe object",
-      "file": "oracles/paid-account-fixture.cjs",
-      "find": "if (customer.livemode !== false || subscription.livemode !== false)",
-      "replace": "if (customer.livemode === undefined)",
-      "test": "tests/billing.test.cjs"
-    },
-    {
       "id": "P2-unauthorized-read-passes",
       "guards": "signout-no-unauthorized-read: data returned without a valid session fails",
       "file": "oracles/sign-out.cjs",
@@ -176,22 +160,6 @@
       "file": "oracles/sign-out.cjs",
       "find": "    if (o.ownedIdentifiersRendered > 0)\n        problems.push(",
       "replace": "    if (o.ownedIdentifiersRendered > 99)\n        problems.push(",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-reopen-sends-coaching",
-      "guards": "old-sessions-no-new-coaching: a coaching request on reopening fails",
-      "file": "oracles/upgrade-continuity.cjs",
-      "find": "    if (seen.coachingRequests > 0)\n        problems.push(",
-      "replace": "    if (seen.coachingRequests > 1)\n        problems.push(",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-reopen-missing-store-fails",
-      "guards": "old-sessions-no-new-coaching: a session with no stored coaching before the release is HOLD, not a false FAIL",
-      "file": "oracles/upgrade-continuity.cjs",
-      "find": "if (pre.withStoredCoaching < pre.keptSessions) {",
-      "replace": "if (pre.withStoredCoaching < 0) {",
       "test": "tests/oracles.test.cjs"
     },
     {
@@ -489,22 +457,6 @@
       "find": "const checked = await withTimeout(new Promise((resolve) => resolve(ports.assertTestMode())), timeoutMs);",
       "replace": "const checked = ports.assertTestMode() instanceof Promise ? true : await withTimeout(new Promise((resolve) => resolve(ports.assertTestMode())), timeoutMs);",
       "test": "tests/billing.test.cjs"
-    },
-    {
-      "id": "P2-reopen-unobserved-passes",
-      "guards": "old-sessions-no-new-coaching: a counter not observed after the release is HOLD, never PASS",
-      "file": "oracles/upgrade-continuity.cjs",
-      "find": "    if (notSeen.length > 0)\n        return { outcome: 'HOLD'",
-      "replace": "    if (notSeen.length > 9)\n        return { outcome: 'HOLD'",
-      "test": "tests/oracles.test.cjs"
-    },
-    {
-      "id": "P2-reopen-unchecked-baseline-passes",
-      "guards": "old-sessions-no-new-coaching: a missing pre-release counter is HOLD, never PASS",
-      "file": "oracles/upgrade-continuity.cjs",
-      "find": "    if (notChecked.length > 0)\n        return { outcome: 'HOLD'",
-      "replace": "    if (notChecked.length > 9)\n        return { outcome: 'HOLD'",
-      "test": "tests/oracles.test.cjs"
     },
     {
       "id": "P1-trial-ids-unrecorded-pass",

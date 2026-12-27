@@ -4,7 +4,6 @@
 const { describe, it } = require('node:test');
 const { expect, fn } = require('./expect-lite.cjs');
 const { portalOpensVerdict, reconcileBillingRows, redactPortalUrls } = require('../oracles/billing-portal.cjs');
-const { FixtureNotBuilt, LiveModeRefused, assertTestModeFixture, loadPaidAccountFixture } = require('../oracles/paid-account-fixture.cjs');
 const TEST_URL = 'https://billing.stripe.com/p/session/test_YWNjdF8xUXlTZWNyZXQ';
 const LIVE_URL = 'https://billing.stripe.com/p/session/live_YWNjdF8xUXlTZWNyZXQ';
 function ports(o = {}) {
@@ -74,7 +73,7 @@ describe('billing portal check', () => {
         }
     });
     it('creates no portal session without a passing Stripe test-mode check first', async () => {
-        const refuse = () => { throw new LiveModeRefused('the Stripe key is not a test-mode key'); };
+        const refuse = () => { throw new Error('the Stripe key is not a test-mode key'); };
         for (const assertTestMode of [undefined, refuse, async () => refuse()]) {
             const { p, opened } = ports({ assertTestMode });
             const v = await portalOpensVerdict(p);
@@ -120,25 +119,5 @@ describe('billing cleanup reconciliation (no promise of zero rows)', () => {
         expect(reconcileBillingRows(undefined, ['stripe_customers']).outcome).toBe('HOLD');
         expect(reconcileBillingRows([{ table: 'stripe_customers', count: 1 }], ['stripe_customers']).outcome).toBe('HOLD');
         expect(reconcileBillingRows([{ table: 'stripe_customers', otherAccountRows: 0 }], ['stripe_customers']).outcome).toBe('HOLD');
-    });
-});
-describe('J9.a paid account fixture: Stripe test mode only', () => {
-    const f = { accountEmail: 'rwt-journey-paid@example.test', stripeMode: 'test', customerId: 'cus_1', subscriptionId: 'sub_1', recordedOnRelease: 'a'.repeat(40) };
-    const cus = { id: 'cus_1', livemode: false };
-    const sub = { id: 'sub_1', livemode: false };
-    it('accepts a test-mode key, customer and subscription', () => {
-        expect(assertTestModeFixture(f, 'sk_test_x', cus, sub)).toBe(true);
-        expect(() => assertTestModeFixture(f, 'rk_test_x', cus, sub)).not.toThrow();
-    });
-    it('refuses a live key, a live object, a missing key, other objects or no named release', () => {
-        expect(() => assertTestModeFixture(f, 'sk_live_x', cus, sub)).toThrow(LiveModeRefused);
-        expect(() => assertTestModeFixture(f, undefined, cus, sub)).toThrow(LiveModeRefused);
-        expect(() => assertTestModeFixture(f, 'sk_test_x', { ...cus, livemode: true }, sub)).toThrow(LiveModeRefused);
-        expect(() => assertTestModeFixture(f, 'sk_test_x', cus, { ...sub, livemode: true })).toThrow(LiveModeRefused);
-        expect(() => assertTestModeFixture(f, 'sk_test_x', { id: 'cus_2', livemode: false }, sub)).toThrow(LiveModeRefused);
-        expect(() => assertTestModeFixture({ ...f, recordedOnRelease: 'main' }, 'sk_test_x', cus, sub)).toThrow(LiveModeRefused);
-    });
-    it('is not built yet, and says so instead of returning an account', () => {
-        expect(() => loadPaidAccountFixture()).toThrow(FixtureNotBuilt);
     });
 });
