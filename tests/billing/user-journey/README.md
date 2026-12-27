@@ -96,8 +96,7 @@ hardware, live activation and rollback remain separate acceptance obligations.
 
 ### Broader paid acceptance remains separate and NOT PROVEN
 
-This sandbox family is not full `PAID-01` or `PAID-04` acceptance. The
-[requirements traceability matrix](../../../tools/cloud-test/harness/run-packet/requirements-traceability.matrix.json)
+This sandbox family is not full `PAID-01` or `PAID-04` acceptance. That
 requires the same genuinely paid identity to continue through successful grounded
 coaching, a deliberate same-target linked repeat, honest target-specific comparison,
 and returning-user readback, with the linked COACH-01, VALUE-01 and applicable human
