@@ -32,7 +32,7 @@ async function engineFor(name) {
     options: { resolvedCandidate: CANDIDATES['v2:base.en'] },
     worker: null, transcriber: null, runtimeEvidence: null, acquisitionReceipt: null,
     activeAttempt: { token: 'current' }, activeLoadRequestId: 2,
-    pendingWorkerRequests: new Map([[2, { resolve: noop, reject: noop, timeoutId: undefined }]]),
+    pendingWorkerRequests: new Map([[2, { resolve: noop, reject: noop, clearTimers: noop }]]),
   });
   const deliver = (response) => engine.handleWorkerMessage(response, { MODEL_ID: 'model', DTYPE: {} });
   const loaded = (id, device = 'wasm') => ({ id, type: 'loaded', model: 'model', device, loadTimeMs: 1 });
