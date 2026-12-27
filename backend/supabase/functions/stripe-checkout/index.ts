@@ -379,6 +379,12 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       if (!serviceKey) throw new Error('billing coordination unavailable');
       const admin: SupabaseClient = deps.createAdmin?.() ?? createClient(getEnv('SUPABASE_URL')!,serviceKey,
         { auth: { persistSession:false,autoRefreshToken:false } });
+      // Checkout charges at once, so nobody inside the free 30 days (or already paid) may start one, or reopen an old one. The
+      // server's own access rule decides, with its own clock; access that cannot be read refuses.
+      const access=await admin.rpc('account_has_product_access',{p_user_id:user.id});
+      if (access.error || typeof access.data!=='boolean') throw new Error('trial state unavailable');
+      if (access.data) return createErrorResponse(ErrorCodes.TRIAL_ACTIVE,
+        "This account already has full access. Payment opens when the free trial ends.",responseHeaders);
       const existing=await admin.rpc('inspect_account_checkout',{p_user_id:user.id});
       if (existing.error || !Array.isArray(existing.data) || existing.data.length>1) throw new Error('billing readback unavailable');
       if (existing.data.length===1) {

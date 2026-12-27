@@ -1,5 +1,13 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { handler } from "./index.ts";
+import { handler as checkout } from "./index.ts";
+
+/** These tests are about an account whose free trial has ended. `trialState.test.ts` covers the check itself. */
+// deno-lint-ignore no-explicit-any
+const handler = (req: Request, deps: any = {}) => checkout(req, deps.createAdmin ? { ...deps, createAdmin: () => {
+  const admin = deps.createAdmin();
+  return { ...admin, rpc: (name: string, args: unknown) => name === 'account_has_product_access'
+    ? Promise.resolve({ data: false, error: null }) : admin.rpc(name, args) };
+} } : deps);
 import Stripe from "npm:stripe@16";
 
 function request(plan?: string) {
@@ -415,7 +423,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
   await t.step("rejects Pro checkout when the Pro price is not configured", async () => {
     let stripeCalled = false;
     const res = await handler(request("pro"), {
-      getEnv: (key) => key === "STRIPE_PRO_PRICE_ID" ? undefined : env(key),
+      getEnv: (key: string) => key === "STRIPE_PRO_PRICE_ID" ? undefined : env(key),
       createAdmin,
       createSupabase: createSupabase(),
       stripeClient: stripeWith({
