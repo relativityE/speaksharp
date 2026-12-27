@@ -9,6 +9,11 @@ import { act, renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // --- controller leaf-dep mocks (so the REAL controller loads + runs in jsdom without real IO) ---
+// CI's evidence run links packages in, and Vite then refuses the speech engine's own .wasm files; no test here uses them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 's' }, usageExceeded: false }),
@@ -49,7 +54,6 @@ vi.mock('@/constants/subscriptionTiers', () => ({
     isPro: vi.fn((s?: string) => s === 'pro'), isActiveTrialProfile: vi.fn(() => false), hasPaidProEntitlement: vi.fn(() => false),
     getEffectiveSubscriptionStatus: vi.fn((u?: string, p?: { subscription_status?: string } | null) => u ?? p?.subscription_status ?? 'free'),
 }));
-vi.mock('@/config/env', () => ({ MIN_SESSION_DURATION_SECONDS: 5 }));
 
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { useProfile } from '@/hooks/useProfile';

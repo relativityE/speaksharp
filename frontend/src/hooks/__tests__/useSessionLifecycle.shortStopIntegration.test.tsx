@@ -68,7 +68,6 @@ vi.mock('@/constants/subscriptionTiers', () => ({
     isPro: vi.fn((s?: string) => s === 'pro'), isActiveTrialProfile: vi.fn(() => false), hasPaidProEntitlement: vi.fn(() => false),
     getEffectiveSubscriptionStatus: vi.fn((u?: string, p?: { subscription_status?: string } | null) => u ?? p?.subscription_status ?? 'free'),
 }));
-vi.mock('@/config/env', () => ({ MIN_SESSION_DURATION_SECONDS: 5 }));
 
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { useProfile } from '@/hooks/useProfile';

@@ -730,6 +730,27 @@ Deno.test('#1835 unknown schema or a changed choice stops new provider attempts 
   assertEquals(raced.state.updated, null);
 });
 
+Deno.test('an account without access is refused before its transcript reaches the provider', async () => {
+  // Only the FIRST access read refuses; a later read would allow it. So only the check before the provider call can pass this.
+  for (const refusal of [
+    { can_start: false, is_pro: false, error: 'trial_expired' },
+    { can_start: false, is_pro: true },
+    { can_start: true, is_pro: false },
+  ]) {
+    resetProvider();
+    const mock = mockSupabase({ entitlementReads: [{ data: refusal }] });
+    const response = await handler(request(), mock.create);
+    const body = await response.json();
+    assertEquals({
+      status: response.status, error: body.error, suggestions: body.suggestions ?? null, entitlementChecks: mock.state.entitlementChecks,
+      providerAttempts: fetchCount, quotaWrites: mock.state.quotaCount, persistCalls: mock.state.authorityRpcCount,
+    }, {
+      status: 403, error: 'Your account cannot request coaching right now.', suggestions: null, entitlementChecks: 1,
+      providerAttempts: 0, quotaWrites: 0, persistCalls: 0,
+    }, JSON.stringify(refusal));
+  }
+});
+
 Deno.test('#1899 an answer that finishes after the trial ended is neither stored nor returned', async () => {
   const entitled = { can_start: true, is_pro: true };
   const expired = { can_start: false, is_pro: false, error: 'trial_expired' };
