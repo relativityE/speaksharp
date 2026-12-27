@@ -62,7 +62,7 @@ const V4_SAVED_REASON = (reason: string, trends = ''): Node => ({ testid: 'sessi
     { testid: 'session-improvement-reason', text: reason }, ...(trends ? [{ testid: 'dl', text: trends }] : [])] });
 
 const COMPARISON = { status: 'comparison', score: 65, average: 80, points: -15, earlierTakes: 1, skipped: 0, firstSession: true } as const;
-const BASELINE = { status: 'baseline', score: 40, firstSession: true } as const;
+const BASELINE = { status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } } as const;
 const shownFor = (r: Parameters<typeof sessionImprovementReason>[0] & object): ExpectedShown =>
     ({ status: r.status, scoreLabel: sessionImprovementScoreLabel(r), changeLabel: sessionImprovementChangeLabel(r), reason: sessionImprovementReason(r) });
 const copy = { checking: CHECKING };

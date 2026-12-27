@@ -106,9 +106,9 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
         ...Object.fromEntries(DELIVERY_KEYS.map((k) => [`${k}-1`, rowOf(SAVED[TAKE_D]).markers[k]?.value ?? 'Not measured'])),
         ...Object.fromEntries(DELIVERY_KEYS.map((k) => [`${k}-2`, rowOf(SAVED[TAKE_C]).markers[k]?.value ?? 'Not measured'])),
     } as never } },
-    goalBar: { value: '4 / 5', width: '80%', tick: false, tickExplained: false },
-    goalDialog: { opened: true, title: 'Set your goals', weekly: '5', closed: true },
-    goalRoundTrip: { before: 'none', target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: { value: '4 / 4', width: '100%', tick: false, tickExplained: false, fillColor: 'rgb(22, 163, 74)', renderedFraction: 1 }, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } },
+    goals: { opened: true, title: 'What do you want to improve?', offered: ['pauses', 'fillers', 'pace', 'ai_feedback'],
+        saved: { ranked: ['pace', 'pauses'], empty: false, pace: '150 words a minute', weekly: false, kept: '["pace","pauses"]' },
+        reopened: ['pace', 'pauses'], cleared: { ranked: [], empty: true, pace: null, weekly: false, kept: null } },
     practiceSpelling: { practiseShown: 0, buttonText: 'Practice fillers' },
     // Nightly audit Dec 24: today's overview after the return, and a press sequence where every control did what it names.
     progressOverview: { headerLine: "You've done 4 sessions since 24 Dec.", latest: 'Latest: Open Mic, 24 Dec · Working on Track Progress', ...TRACK },
@@ -170,12 +170,11 @@ describe('findings 44, 45, 49, 50 on J1.d: the Progress page a returning person 
         expect(v(good({ compare: null }))['progress-compare-shows-three-measures'].status).toBe('HOLD');
         expect(v(good({ recentRowValues: null }))['progress-compare-shows-three-measures'].status).toBe('HOLD');
     });
-    it('49 progress-goal-bar-fills-to-goal: today 53.3% at 4 of 5 FAILs, 80% PASSes; the count is the run\'s four saves', () => {
-        expect(v(good({ goalBar: { value: '4 / 5', width: '53.333333333333336%', tick: true, tickExplained: false } }))['progress-goal-bar-fills-to-goal'])
-            .toMatchObject({ status: 'FAIL', reason: 'fill_not_toward_goal' });
-        expect(v(good())['progress-goal-bar-fills-to-goal'].status).toBe('PASS');
-        expect(v(good({ knownTakesHold: 'inventory incomplete' }))['progress-goal-bar-fills-to-goal'].status).toBe('HOLD');
-        expect(v(good({ goalBar: { value: '3 / 5', width: '60%', tick: false, tickExplained: false } }))['progress-goal-bar-fills-to-goal'].status).toBe('FAIL');
+    it('49 progress-goal-bar-fills-to-goal: goals in the clicked order PASS; another order or a weekly count FAILs; unread HOLDs', () => {
+        const row = (goals: J1dObservations['goals']) => v(good({ goals }))['progress-goal-bar-fills-to-goal'].status;
+        const g = good().goals!;
+        expect([row(g), row({ ...g, saved: { ...g.saved!, ranked: ['pauses', 'pace'] } }), row({ ...g, saved: { ...g.saved!, weekly: true } }), row(null)])
+            .toEqual(['PASS', 'FAIL', 'FAIL', 'HOLD']);
     });
     it('50 progress-practice-spelled-one-way: today\'s "Practise fillers" FAILs, "Practice fillers" PASSes, unread HOLDs', () => {
         expect(v(good({ practiceSpelling: { practiseShown: 1, buttonText: 'Practise fillers' } }))['progress-practice-spelled-one-way'].status).toBe('FAIL');
@@ -291,14 +290,6 @@ describe('history-preserved: values shown after the return = saved before sign-o
         // A take whose word count was not read, or a fifth take outside the cards' window of four, establishes no exact number.
         expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: { ...SAVED[TAKE_B].measured!, pace: null } } } })).toBe('HOLD');
         expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: undefined } } })).toBe('HOLD');
-        // #28/#29 on the goal row.
-        const goal = (over: Partial<J1dObservations>) => j1dVerdicts(good(over))['progress-goal-bar-fills-to-goal'].status;
-        expect(goal({ goalBar: { ...good().goalBar!, notice: true } })).toBe('FAIL');
-        expect(goal({ goalDialog: { opened: false, title: null, weekly: null, closed: false } })).toBe('FAIL');
-        expect(goal({ goalDialog: null })).toBe('HOLD');
-        // #49: the saved goal of 4 and its restore are part of the same row.
-        expect(goal({ goalRoundTrip: null })).toBe('HOLD');
-        expect(goal({ goalRoundTrip: { ...good().goalRoundTrip!, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 } } })).toBe('FAIL');
     });
     it('only the two Recent rows are compared (older takes are not rows)', () => {
         const rows = { ...good().recentRowValues, [TAKE_A]: { ...rowWith(TAKE_A, 'pace', shows('1')), duration: '0:01' } };

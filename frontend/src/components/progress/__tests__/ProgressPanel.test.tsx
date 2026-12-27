@@ -148,7 +148,7 @@ describe('Session improvement on the normal saved review', () => {
 
     it('shows a first session as a score that sets the baseline, with no points', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'baseline' });
-        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         renderPanel(true);
         expect(await screen.findByTestId('session-improvement-value')).toHaveTextContent('40 / 100');
         expect(screen.getByTestId('session-improvement')).toHaveTextContent('40 / 100 · First session sets your baseline');
@@ -157,7 +157,7 @@ describe('Session improvement on the normal saved review', () => {
 
     it('does not call a new recording setup the first baseline', async () => {
         loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
-        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         renderPanel(true);
         const panel = screen.getByTestId('session-improvement');
         await waitFor(() => expect(panel).toHaveTextContent('Comparison restarted for this recording setup.'));
@@ -189,7 +189,7 @@ describe('#1047 U2 ProgressPanel', () => {
         // reaching the target is claimed from the metric.
         expect(target.parentElement).not.toHaveTextContent(/practiced direction|Measured repeat target|recorded at|improv|reached|met the/i);
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
-        expect(screen.queryByRole('button')).not.toBeInTheDocument();
+        expect(screen.queryAllByRole('button').filter(b => b.dataset.testid !== 'score-breakdown-trigger')).toHaveLength(0);
     });
 
     it.each([
@@ -475,7 +475,8 @@ describe('#1047 U2 ProgressPanel', () => {
         expect(screen.getByTestId('progress-what-worked')).toBeInTheDocument();
         expect(screen.queryByTestId('progress-practice-next')).not.toBeInTheDocument();
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
-        expect(screen.queryAllByRole('button')).toHaveLength(0);
+        // The score's own explanation is not an action.
+        expect(screen.queryAllByRole('button').filter(b => b.dataset.testid !== 'score-breakdown-trigger')).toHaveLength(0);
     });
 });
 

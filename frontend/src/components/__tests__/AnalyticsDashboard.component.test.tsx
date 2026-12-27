@@ -34,9 +34,10 @@ vi.mock('@/lib/storage', async (importOriginal) => ({
     getSessionById: (id: string) => sessionDetailRead(id),
 }));
 const improvementRead = vi.hoisted(() => vi.fn(async (): Promise<unknown> => ({ status: 'unavailable' })));
-vi.mock('@/services/progress/sessionImprovement', async (original) => ({
-    ...await original<typeof import('@/services/progress/sessionImprovement')>(), loadSessionImprovement: improvementRead,
-}));
+vi.mock('@/services/progress/sessionImprovement', async (original) => {
+    const real = await original<typeof import('@/services/progress/sessionImprovement')>();
+    return { ...real, loadLatestImprovement: (history: { id: string }[], owner: string) => real.loadLatestImprovement(history, owner, improvementRead as never) };
+});
 vi.mock('@/services/reviewSurfaceTelemetry', () => ({ trackSessionPdfDownloaded: (...args: unknown[]) => pdfDownloaded(...args) }));
 // #1258 G20: the saved review has its own tests; here only its placement and ownership of the next action matter.
 vi.mock('../analytics/SavedPracticeLoopReview', () => ({
@@ -331,7 +332,6 @@ describe('AnalyticsDashboard', () => {
         expect(within(screen.getByTestId(`${TEST_IDS.SESSION_HISTORY_ITEM}-legacy-1`)).queryByTestId('session-product-tag')).toBeNull();
         expect(screen.getByTestId('open-session-detail-session-1')).toHaveClass('bg-ink');
         expect(screen.getByTestId('download-pdf-btn-session-1')).toHaveClass('bg-signature');
-        expect(within(row).getByRole('checkbox', { name: /^Compare Focus Points, / })).toBeInTheDocument();
         // One responsive row: the separate mobile block is gone.
         expect(screen.queryByTestId('download-pdf-btn-mobile-session-1')).toBeNull();
     });
@@ -464,10 +464,10 @@ describe('AnalyticsDashboard', () => {
         const { unmount } = render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-1')} />);
         const card = () => screen.getByTestId('stat-card-session_improvement');
         await waitFor(() => expect(card()).toHaveTextContent('Session improvement couldn’t load. Refresh to try again.'));
-        expect(card()).not.toHaveTextContent(/needs a saved session/i);
+        expect(card()).not.toHaveTextContent(/no score for this session/i);
         unmount();
         render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-2')} />);
-        await waitFor(() => expect(card()).toHaveTextContent('Needs a saved session with pace, pauses and fillers measured'));
+        await waitFor(() => expect(card()).toHaveTextContent('No score for this session. A score needs at least 30 seconds and 75 words'));
     });
 
     it('PO 2026-12-24: the improvement card shows the score out of 100 and its points, never a percentage', async () => {
@@ -481,7 +481,7 @@ describe('AnalyticsDashboard', () => {
         expect(card()).toHaveAttribute('data-status', 'watch');
         expect(card()).not.toHaveTextContent('%');
         unmount();
-        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true });
+        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-4')} />);
         await waitFor(() => expect(card()).toHaveTextContent('First session sets your baseline'));
         expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^40\s*\/ 100$/);
@@ -760,8 +760,7 @@ describe('AnalyticsDashboard', () => {
             ],
         });
 
-        screen.getAllByRole('checkbox').forEach((checkbox) => fireEvent.click(checkbox));
-        fireEvent.click(screen.getByRole('button', { name: /compare selected/i }));
+        fireEvent.click(screen.getByRole('button', { name: 'Compare sessions' }));
 
         expect(screen.getByText('Session Comparison')).toBeInTheDocument();
         expect(screen.getAllByText('111').length).toBeGreaterThan(0);
@@ -773,19 +772,19 @@ describe('AnalyticsDashboard', () => {
         expect(dialog.queryByText(/clarity|77%|88%/i)).toBeNull();
     });
 
-    it.each([['the newest first', 0, 1], ['the oldest first', 1, 0]])('Compare reads from the older take to the newer one when %s is ticked', (_name, first, second) => {
+    it('Compare is one visible press, with no boxes to tick, and reads from the older take to the newer one', () => {
         const take = (id: string, day: string, wpm: number, um: number) => ({
             id, user_id: 'test-user', created_at: `2023-01-${day}T10:00:00Z`, duration: 60, total_words: wpm, wpm, clarity_score: 80, filler_counts: { um },
         });
         // Recent sessions lists the newest take first.
         renderComponent({ sessionHistory: [take('newer', '02', 123, 1), take('older', '01', 111, 4)] });
-        const boxes = screen.getAllByRole('checkbox');
-        fireEvent.click(boxes[first]);
-        fireEvent.click(boxes[second]);
-        fireEvent.click(screen.getByRole('button', { name: /compare selected/i }));
+        expect(screen.queryByRole('checkbox')).toBeNull();
+        expect(screen.getByTestId('compare-sessions')).toHaveTextContent('Pace 111 \u2192 123');
+        expect(screen.getByTestId('compare-sessions')).toHaveTextContent('Fillers 4.0 \u2192 1.0 a minute');
+        fireEvent.click(screen.getByRole('button', { name: 'Compare sessions' }));
         const shown = (screen.getByText('Session Comparison').closest('[role="dialog"]') as HTMLElement).textContent ?? '';
         expect(shown).toMatch(/Session 1.*111.*Session 2.*123/);
-        expect(shown).toMatch(/Jan 1, 2023.*Jan 2, 2023/);
+        expect(shown).toMatch(/1 Jan.*2 Jan/);
         // The change runs older to newer: 4 fillers a minute down to 1 is a fall, drawn as an improvement.
         const changes = screen.getAllByTestId('improvement-indicator');
         const fillers = changes[changes.length - 1];
@@ -794,12 +793,30 @@ describe('AnalyticsDashboard', () => {
         expect(fillers).toHaveTextContent('75.0%');
     });
 
-    it('a take whose filler count is unverified says that, never that it had none', () => {
+    it('PO 2026-12-27: Compare picks the newest session and the one before it in the same product; one session offers nothing', () => {
+        const take = (id: string, day: string, wpm: number, product: string) => ({
+            id, user_id: 'test-user', created_at: `2023-01-${day}T10:00:00Z`, duration: 60, total_words: wpm, wpm, clarity_score: 80, filler_counts: { um: 1 }, product,
+        });
+        const history = [take('n', '03', 123, 'focus_points'), take('m', '02', 90, 'open_mic'), take('o', '01', 111, 'focus_points')] as never;
+        const { unmount } = render(<AnalyticsDashboard {...defaultProps} sessionHistory={history} />);
+        expect(screen.getByTestId('compare-sessions')).toHaveTextContent('Pace 111 \u2192 123');
+        fireEvent.click(screen.getByRole('button', { name: 'Compare sessions' }));
+        expect(screen.getByTestId('compare-column-1')).toHaveTextContent(/Focus Points.*1 Jan/);
+        expect(screen.getByTestId('compare-column-2')).toHaveTextContent(/Focus Points.*3 Jan/);
+        unmount();
+        render(<AnalyticsDashboard {...defaultProps} sessionHistory={[history[0]]} />);
+        expect(screen.queryByTestId('compare-sessions')).toBeNull();
+    });
+
+    it('PO 2026-12-27: a finished count that found none says so as best effort; NC: a missing count claims neither', () => {
         const [base] = mockSessionHistory;
-        renderComponent({ sessionHistory: [{ ...base, filler_counts: {} }] });
+        const view = renderComponent({ sessionHistory: [{ ...base, filler_counts: {} }] });
         const missing = screen.getByTestId('session-row-missing-session-1');
-        expect(missing).toHaveTextContent('Filler count not verified for this take');
-        expect(missing).not.toHaveTextContent(/fillers weren’t measured|no fillers/i);
+        expect(missing).toHaveTextContent('0 fillers detected, best effort');
+        view.unmount();
+        renderComponent({ sessionHistory: [{ ...base, filler_counts: null }] });
+        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Filler count not verified for this take');
+        expect(screen.getByTestId('session-row-missing-session-1')).not.toHaveTextContent(/0 fillers|fillers weren’t measured/i);
     });
 
     it('does not double-count synthetic total filler rows in session detail metrics', () => {

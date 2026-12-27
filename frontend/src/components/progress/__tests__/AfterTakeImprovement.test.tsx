@@ -56,12 +56,12 @@ describe('#51 — Session improvement right after recording', () => {
         render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
         expect(value()).toHaveTextContent(/^—$/);
-        expect(detail()).toHaveTextContent('Needs a saved session with pace, pauses and fillers measured (at least 30 seconds and 75 words).');
+        expect(detail()).toHaveTextContent('No score for this session. A score needs at least 30 seconds and 75 words, with pace, pauses and fillers measured. Your first scored session sets your baseline.');
         expect(load).toHaveBeenCalledTimes(6);
     });
 
     it('a first take says its baseline is set; a failed read says so', async () => {
-        load.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true });
+        load.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
         expect(value()).toHaveTextContent('40 / 100');
@@ -84,7 +84,7 @@ describe('#51 — Session improvement right after recording', () => {
         expect(load.mock.calls.filter(([s, o]) => s === 'take-1' && o === 'owner-1')).toHaveLength(1);
     });
 
-    it.each([COMPARISON, { status: 'baseline', score: 40, firstSession: true }])('agrees with the reopened take on Progress: the same score and the same line (%j)', async (result) => {
+    it.each([COMPARISON, { status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } }])('agrees with the reopened take on Progress: the same score and the same line (%j)', async (result) => {
         load.mockResolvedValue(result);
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });

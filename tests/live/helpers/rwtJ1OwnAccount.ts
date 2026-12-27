@@ -61,8 +61,8 @@ export const J1C_FIXTURE_ROW = 'J1.c fixture: a normal take saved before the sho
 export const J1D_FIXTURE_ROW = 'J1.d fixture: its own three takes saved';
 /**
  * J1.d's designed saves on its own account: A, a second normal take D, the Practice-again save take B and the review's repeat
- * C, in that order, each comparison-eligible. The unchanged leg sets the weekly goal to GOAL_TARGET (4) and requires the bar
- * drawn full, so the account must hold four saved takes this week (Codex, #2315). D is recorded right after A, so B and C stay
+ * C, in that order, each comparison-eligible. Four takes give the
+ * Progress averages and the improvement score earlier sessions to read. D is recorded right after A, so B and C stay
  * the two newest: Recent sessions, Compare, the repeat rows and C's Session improvement read the same takes as with three.
  */
 export const J1D_OWN_DESIGNED_SAVES = 4;

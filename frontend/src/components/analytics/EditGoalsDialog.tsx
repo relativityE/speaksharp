@@ -1,125 +1,56 @@
 import React, { useState } from 'react';
-import {
-    Dialog,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogHeader,
-    DialogTitle,
-    DialogTrigger,
-} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { type UserGoals } from '@/types/goals';
-import type { GoalSaveResult } from '@/hooks/useGoals';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { GOAL_LABEL, PROGRESS_GOALS, type ProgressGoal } from '@/lib/progressGoals';
 
 interface EditGoalsDialogProps {
-    goals: UserGoals;
-    /** Only the weekly target is editable (PO 2026-12-23); the legacy clarity goal is never sent, so its stored value is untouched. */
-    onSave: (goals: Pick<UserGoals, 'weeklyGoal'>) => Promise<GoalSaveResult>;
+    goals: readonly ProgressGoal[];
+    /** What each choice stands at now, in a few words. */
+    current: Readonly<Record<ProgressGoal, string>>;
+    /** False when the choice could not be kept. */
+    onSave: (goals: ProgressGoal[]) => boolean;
 }
 
-export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, onSave }) => {
+/** PO 2026-12-27: four choices, pick any or none; the order of the clicks is the priority. */
+export const EditGoalsDialog: React.FC<EditGoalsDialogProps> = ({ goals, current, onSave }) => {
     const [open, setOpen] = useState(false);
-    const [weeklyGoal, setWeeklyGoal] = useState(goals.weeklyGoal);
-
-    const [isSaving, setIsSaving] = useState(false);
-    const [showSuccess, setShowSuccess] = useState(false);
-    const [saveMessage, setSaveMessage] = useState<string | null>(null);
-
-    const handleSave = async () => {
-        // Validate and clamp values
-        const validWeekly = Math.min(Math.max(1, weeklyGoal), 20);
-
-        setIsSaving(true);
-        setShowSuccess(false);
-        setSaveMessage(null);
-        try {
-            const result = await onSave({ weeklyGoal: validWeekly });
-            if (result.status !== 'synced') {
-                setSaveMessage(result.syncError
-                    ? 'Saved on this device only. Account sync is unavailable.'
-                    : 'Saved on this device only.');
-                return;
-            }
-            setShowSuccess(true);
-        } catch {
-            setSaveMessage('Goals could not be saved. Please try again.');
-            return;
-        } finally {
-            setIsSaving(false);
-        }
-
-        // Auto-close after success indicator is seen
-        setTimeout(() => {
-            setShowSuccess(false);
-            setOpen(false);
-        }, 1500);
-    };
-
-    const handleOpenChange = (isOpen: boolean) => {
+    const [picked, setPicked] = useState<ProgressGoal[]>([...goals]);
+    const [failed, setFailed] = useState(false);
+    const change = (isOpen: boolean) => {
         setOpen(isOpen);
-        if (isOpen) {
-            setShowSuccess(false);
-            setSaveMessage(null);
-            // Reset to current goals when opening
-            setWeeklyGoal(goals.weeklyGoal);
-        }
+        if (isOpen) { setPicked([...goals]); setFailed(false); }
     };
-
+    const toggle = (goal: ProgressGoal) => setPicked(p => p.includes(goal) ? p.filter(g => g !== goal) : [...p, goal]);
+    const save = () => { if (onSave(picked)) setOpen(false); else setFailed(true); };
     return (
-        <Dialog open={open} onOpenChange={handleOpenChange}>
+        <Dialog open={open} onOpenChange={change}>
             <DialogTrigger asChild>
-                <Button
-                    variant="outline"
-                    size="sm"
-                    className="shadow-md"
-                    data-testid="edit-goals-button"
-                >
-                    Set goals
-                </Button>
+                <Button variant="outline" size="sm" className="shadow-md" data-testid="edit-goals-button">Set goals</Button>
             </DialogTrigger>
-            <DialogContent className="sm:max-w-[425px]" data-testid="edit-goals-dialog">
+            <DialogContent className="sm:max-w-[460px]" data-testid="edit-goals-dialog">
                 <DialogHeader>
-                    <DialogTitle>Set your goals</DialogTitle>
-                    <DialogDescription>
-                        Choose how many practice sessions you aim for each week.
-                    </DialogDescription>
+                    <DialogTitle>What do you want to improve?</DialogTitle>
+                    <DialogDescription>Pick any, all or none. The order you click is your priority.</DialogDescription>
                 </DialogHeader>
-                <div className="grid gap-4 py-4">
-                    <div className="grid grid-cols-4 items-center gap-4">
-                        <Label htmlFor="weekly-goal" className="text-right">
-                            Weekly Sessions
-                        </Label>
-                        <Input
-                            id="weekly-goal"
-                            type="number"
-                            min={1}
-                            max={20}
-                            value={weeklyGoal}
-                            onChange={(e) => setWeeklyGoal(parseInt(e.target.value) || 1)}
-                            className="col-span-3"
-                            data-testid="weekly-goal-input"
-                        />
-                    </div>
+                <div className="grid gap-2 py-2">
+                    {PROGRESS_GOALS.map(goal => {
+                        const rank = picked.indexOf(goal) + 1;
+                        return (
+                            <button key={goal} type="button" role="checkbox" aria-checked={rank > 0} data-testid={`goal-option-${goal}`}
+                                aria-label={rank > 0 ? `${GOAL_LABEL[goal]}, priority ${rank}` : GOAL_LABEL[goal]}
+                                onClick={() => toggle(goal)}
+                                className={`flex items-center gap-3 rounded-lg border-2 px-4 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${rank > 0 ? 'border-signature bg-signature-ground' : 'border-border'}`}>
+                                <span aria-hidden="true" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 text-sm font-bold ${rank > 0 ? 'border-signature bg-signature text-ink' : 'border-border'}`}>{rank || ''}</span>
+                                <span>
+                                    <span className="block font-semibold">{GOAL_LABEL[goal]}</span>
+                                    <span className="block text-xs text-muted-foreground">{current[goal]}</span>
+                                </span>
+                            </button>
+                        );
+                    })}
                 </div>
-                {saveMessage && <p role="status" className="text-sm text-muted-foreground">{saveMessage}</p>}
-                <DialogFooter className="flex items-center justify-between sm:justify-between">
-                    {showSuccess ? (
-                        <span className="text-sm text-success font-medium" data-testid="goals-save-success">
-                            ✓ Goals saved!
-                        </span>
-                    ) : <span />}
-                    <Button
-                        type="submit"
-                        onClick={() => { void handleSave(); }}
-                        disabled={isSaving}
-                        data-testid="save-goals-button"
-                    >
-                        {isSaving ? 'Saving...' : 'Save Goals'}
-                    </Button>
-                </DialogFooter>
+                {failed && <p role="alert" className="text-sm text-destructive">Your browser didn’t keep your choice. Try again.</p>}
+                <DialogFooter><Button onClick={save} data-testid="save-goals-button">Save</Button></DialogFooter>
             </DialogContent>
         </Dialog>
     );

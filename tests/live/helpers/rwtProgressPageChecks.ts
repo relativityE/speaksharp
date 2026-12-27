@@ -21,6 +21,7 @@ import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from './rwtDeliveryM
 
 export const PROGRESS_METHOD_ROW = 'progress-method-names-three-signals';
 export const PROGRESS_COMPARE_ROW = 'progress-compare-shows-three-measures';
+/** The row's name is older than the ranked goals it now checks; the plan and its history keep it. */
 export const PROGRESS_GOAL_BAR_ROW = 'progress-goal-bar-fills-to-goal';
 export const PROGRESS_PRACTICE_SPELLING_ROW = 'progress-practice-spelled-one-way';
 
@@ -79,13 +80,15 @@ export type CompareMarkerKey = `${DeliveryKey}-${1 | 2}`;
 export const COMPARE_LABELS: Readonly<Record<DeliveryKey, string>> = Object.freeze({ pace: 'Pace (wpm):', pauses: 'Pauses (/min):', fillers: 'Fillers (/min):' });
 /** SessionComparisonDialog.tsx:52-54 (v4): an unmeasured value. */
 export const COMPARE_NOT_MEASURED = 'Not measured';
+/** PO Dec 27: a saved count that found no filler; the row shows no rate for it either. */
+export const COMPARE_NONE_DETECTED = 'None detected';
 
 /** The open dialog, as flags and per-session values (null = that session card shows no such label). */
 export interface CompareDialogRead {
     dialogs: number; clarity: boolean; pausesNamed: boolean; fillerRateNamed: boolean;
     values: Record<CompareMarkerKey, string | null>;
 }
-/** What the Compare step saw: the button never offered, a failed read, or the dialog's read; `takes` are the two ticked (digests), in dialog order. */
+/** What the Compare step saw: the button never offered, a failed read, or the dialog's read; `takes` are the two compared (digests), in dialog order. */
 export type CompareObservation = { kind: 'not_offered' } | { kind: 'unread' } | { kind: 'read'; takes: [string, string]; read: CompareDialogRead };
 
 /** IN the page, with the dialog open (self-contained: page.evaluate serialises it; `doc` is the unit test's fake document). */
@@ -129,9 +132,9 @@ const NUMBER_ONLY = /^-?\d+(?:\.\d+)?$/;
 export function compareMeasuresVerdict(obs: CompareObservation | null | undefined,
     rows: readonly [Record<DeliveryKey, MarkerRead | null | undefined> | undefined, Record<DeliveryKey, MarkerRead | null | undefined> | undefined]): PageVerdict {
     if (!obs || obs.kind === 'unread') return pv('HOLD', 'compare_unread', 'the Compare dialog could not be opened and read');
-    if (obs.kind === 'not_offered') return pv('FAIL', 'compare_not_offered', 'ticking two Recent sessions did not offer "Compare Selected (2)"');
+    if (obs.kind === 'not_offered') return pv('FAIL', 'compare_not_offered', 'Progress did not offer "Compare sessions"');
     const r = obs.read;
-    if (r.dialogs !== 1) return pv('FAIL', 'dialog_missing', 'pressing "Compare Selected (2)" did not open one comparison');
+    if (r.dialogs !== 1) return pv('FAIL', 'dialog_missing', 'pressing "Compare sessions" did not open one comparison');
     if (r.clarity) return pv('FAIL', 'clarity_shown', 'Compare still shows Clarity');
     if (!r.pausesNamed) return pv('FAIL', 'pauses_missing', 'Compare does not show pauses');
     if (!r.fillerRateNamed) return pv('FAIL', 'filler_rate_missing', 'Compare does not show the filler rate per minute');
@@ -142,7 +145,7 @@ export function compareMeasuresVerdict(obs: CompareObservation | null | undefine
             const row = rows[i]?.[k];
             if (row === undefined) return pv('HOLD', `progress_row_unread_${k}`, 'a compared take\'s Progress row was not read');
             const rowMeasured = row !== null && row.state === 'measured' && row.value !== null && NUMBER_ONLY.test(row.value.trim());
-            if (shown === COMPARE_NOT_MEASURED) {
+            if (shown === COMPARE_NOT_MEASURED || (k === 'fillers' && shown === COMPARE_NONE_DETECTED)) {
                 if (rowMeasured) return pv('FAIL', `${k}_hidden`, `Compare says ${k} was not measured for session ${i + 1}, but its Progress row shows it`);
                 continue;
             }
@@ -154,134 +157,53 @@ export function compareMeasuresVerdict(obs: CompareObservation | null | undefine
     return pv('PASS', 'same_three_as_progress', 'Compare shows pace, pauses and fillers per minute for both sessions, each equal to its Progress row');
 }
 
-// ── 49: Goals bar ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── 49: ranked goals (PO Dec 27: what to improve, in the person's own order; the weekly count is gone) ─────
 
-export interface GoalBarRead {
-    value: string | null; width: string | null; tick: boolean; tickExplained: boolean;
-    /** Sam, Dec 24 (#49 on v5): the fill as drawn. `fillColor` is the computed background colour (null: not readable);
-     * `renderedFraction` is the fill's drawn width over its track's (null: no layout, e.g. the unit test's fake document). */
-    fillColor?: string | null; renderedFraction?: number | null;
-    /** #29: the card says account goal sync is unavailable (or goals could not load). */
-    notice?: boolean;
+/** The order the nightly clicks: not the listed order, so the saved rank can only come from the clicks. */
+export const GOAL_PICKS = ['pace', 'pauses'] as const;
+export const GOAL_CHOICES = ['pauses', 'fillers', 'pace', 'ai_feedback'] as const;
+/** `kept`: the exact value this browser keeps for the account's goals (names only), null when there is none. */
+export interface GoalCardRead { ranked: string[]; empty: boolean; pace: string | null; weekly: boolean; kept: string | null }
+export interface GoalsRead {
+    opened: boolean; title: string | null; offered: string[]; saved: GoalCardRead | null;
+    /** The dialog opened again: the choices it shows as picked, in rank order. */
+    reopened: string[] | null;
+    /** Both unticked and saved: nothing chosen, nothing kept. */
+    cleared: GoalCardRead | null;
 }
 
-/** A computed CSS colour that draws nothing: `transparent`, or an rgba/hsla/color() whose alpha is 0. */
-export function colourIsInvisible(c: string | null | undefined): boolean {
-    const v = (c ?? '').trim().toLowerCase();
-    if (v === '' || v === 'transparent' || v === 'none') return true;
-    const slash = /\/\s*([0-9.]+%?)\s*\)$/.exec(v);
-    const comma = /^(?:rgba|hsla)\((?:[^,]+,){3}\s*([0-9.]+%?)\s*\)$/.exec(v);
-    const a = (slash ?? comma)?.[1];
-    if (a === undefined) return false;
-    return Number.parseFloat(a) === 0;
-}
-
-/** IN the page: the weekly sessions "N / G", the fill's width and whether the goal tick is explained. */
-export function readGoalBarInPage(doc?: Doc): GoalBarRead {
+/** IN the page: the Goals card as shown. */
+export function readGoalCardInPage(doc?: Doc): GoalCardRead {
     const d = doc ?? document;
-    const value = d.querySelector('[data-testid="weekly-sessions-value"]');
-    const fill = d.querySelector('[data-testid="goal-actual-fill"]') as HTMLElement | null;
-    const tick = d.querySelector('[data-testid="goal-tick"]');
-    const label = d.querySelector('[data-testid="goal-tick-label"]') as HTMLElement | null;
-    const labelled = !!tick && tick.getAttribute('aria-hidden') !== 'true' && !!((tick.getAttribute('aria-label') ?? '').trim() || (tick.getAttribute('title') ?? '').trim());
-    const labelShown = !!label && label.getClientRects().length > 0 && (label.textContent ?? '').trim() !== '';
-    const track = fill?.parentElement ?? null;
-    const view = (d as Document).defaultView;
-    // undefined = this reader has no layout (the unit test's fake document); null = a live page whose fill was missing.
-    const fillColor = view?.getComputedStyle ? (fill ? view.getComputedStyle(fill).backgroundColor : null) : undefined;
-    const fw = fill?.getBoundingClientRect?.().width;
-    const tw = track?.getBoundingClientRect?.().width;
-    const renderedFraction = typeof fw === 'number' && typeof tw === 'number' && tw > 0 ? fw / tw : null;
+    const card = d.querySelector('[data-testid="goals-section"]');
+    const ranked = card ? Array.from(card.querySelectorAll('[data-goal]')).map((e) => e.getAttribute('data-goal') ?? '') : [];
+    const pace = d.querySelector('[data-testid="goal-now-pace"]');
+    let kept: string | null = null;
+    try {
+        const key = Object.keys(localStorage).find((k) => k.startsWith('speaksharp_progress_goals_v1:'));
+        kept = key ? localStorage.getItem(key) : null;
+    } catch { kept = null; }
     return {
-        value: value ? (value.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
-        width: fill ? (fill.style?.width ?? null) : null,
-        tick: !!tick, tickExplained: labelled || labelShown,
-        fillColor, renderedFraction,
-        notice: /goal sync is unavailable|local goals|could not load goals/i.test(d.querySelector('[data-testid="goals-section"]')?.textContent ?? ''),
+        ranked, empty: !!d.querySelector('[data-testid="goals-empty"]'), pace: pace ? (pace.textContent ?? '').replace(/\s+/g, ' ').trim() : null,
+        weekly: /weekly/i.test(card?.textContent ?? ''), kept,
     };
 }
 
-/** #28: "Set goals" opened and closed without saving: its title and the weekly number it offers (null: it did not open). */
-export interface GoalDialogRead { opened: boolean; title: string | null; weekly: string | null; closed: boolean }
-export function goalDialogVerdict(d: GoalDialogRead | null | undefined, goalShown: string | null): PageVerdict {
-    if (!d) return pv('HOLD', 'goal_dialog_unread', '"Set goals" was not pressed');
-    if (!d.opened || !/^Set your goals$/.test(d.title ?? '')) return pv('FAIL', 'goal_dialog_not_opened', '"Set goals" did not open the goal settings');
-    const goal = /\/ ?(\d+)$/.exec(goalShown ?? '')?.[1] ?? null;
-    if (goal === null) return pv('HOLD', 'goal_unread', 'the weekly goal could not be read');
-    if (d.weekly !== goal) return pv('FAIL', 'goal_dialog_other_goal', `"Set goals" offers ${d.weekly ?? 'no number'}, the page shows a goal of ${goal}`);
-    if (!d.closed) return pv('FAIL', 'goal_dialog_stuck', 'the goal settings did not close');
-    return pv('PASS', 'goal_dialog', '"Set goals" opens with the goal shown and closes');
-}
-
-/**
- * 49. `savedThisWeek`: the run's own saved takes (all made in this run, inside the app's rolling 7 days, useAnalytics.ts:98), null
- * when the inventory is not exact. HOLD goal_unread (no "N / G", "—", no fill) and saved_count_unread. FAIL weekly_count_differs,
- * fill_not_toward_goal (today: 4 of 5 fills 53.3% of a 1.5×goal scale, not 80%), tick_unexplained.
- */
-/**
- * #49, saved for real (PO Dec 24: "let the nightly save the test account's weekly goal as 4 and restore it to 5"). J1 saves four
- * takes, so a goal of 4 is a reached goal. Only the run's own account, checked before each save; its cleanup removes the row.
- */
-export const GOAL_TARGET = 4, GOAL_RESTORED = 5;
-/** The account's own goal row: its number, `none` when the account has no row yet (a fresh account shows the default), null = unread. */
-export type StoredGoal = number | 'none' | null;
-/** One save through the dialog: the owner was still the run's just before Save, Save was pressed, the dialog said "Goals saved", and the row afterwards. */
-export interface GoalSaveRead { ownerIsRun: boolean; pressed: boolean; saidSaved: boolean; stored: StoredGoal }
-/** `before`: the row before anything was pressed. `target`: null when that row did not allow a save. */
-export interface GoalRoundTrip { before: StoredGoal; target: GoalSaveRead | null; bar: GoalBarRead | null; restored: GoalSaveRead | null }
-
-export function goalRoundTripVerdict(t: GoalRoundTrip | null | undefined, savedThisWeek: number | null): PageVerdict {
-    if (!t) return pv('HOLD', 'goal_not_saved', 'the weekly goal was not saved in this run');
-    // The restore is judged first: whatever else happened, the account must not be left on the test's number.
-    if (t.target && (t.target.pressed || t.target.saidSaved || t.target.stored === GOAL_TARGET)) {
-        if (!t.restored) return pv('FAIL', 'goal_not_restored', 'the weekly goal was changed and never put back');
-        if (typeof t.restored.stored === 'number' && t.restored.stored !== GOAL_RESTORED) return pv('FAIL', 'goal_not_restored', `the account keeps a weekly goal of ${t.restored.stored}, not ${GOAL_RESTORED}`);
-        if (typeof t.restored.stored !== 'number' || !t.restored.ownerIsRun) return pv('HOLD', 'goal_restore_unread', 'the restored weekly goal could not be read back');
-        if (!t.restored.saidSaved) return pv('FAIL', 'goal_save_unconfirmed', 'the restored goal was saved without the page saying so');
-    }
-    if (!t.target) {
-        return t.before === null ? pv('HOLD', 'goal_before_unread', 'the account\'s goal could not be read first, so nothing was saved')
-            : pv('HOLD', 'goal_before_not_default', `the account's goal was not ${GOAL_RESTORED} to begin with, so nothing was saved`);
-    }
-    if (!t.target.ownerIsRun) return pv('HOLD', 'goal_owner_not_run', 'the signed-in account was not the run\'s own, so nothing was saved');
-    if (!t.target.pressed) return pv('FAIL', 'goal_not_savable', 'the goal could not be typed and saved in the dialog');
-    if (!t.target.saidSaved) return pv('FAIL', 'goal_save_refused', 'saving a weekly goal did not report "Goals saved"');
-    if (t.target.stored === null) return pv('HOLD', 'goal_row_unread', 'the saved weekly goal could not be read back');
-    if (t.target.stored !== GOAL_TARGET) return pv('FAIL', 'goal_not_on_account', `the page said saved, the account holds ${t.target.stored === 'none' ? 'no goal' : t.target.stored}`);
-    const bar = goalBarVerdict(t.bar, savedThisWeek);
-    if (bar.status !== 'PASS') return bar;
-    if (!new RegExp(`/ ?${GOAL_TARGET}$`).test(t.bar?.value ?? '')) return pv('FAIL', 'goal_not_shown', 'the page does not show the goal just saved');
-    if (bar.reason !== 'full_at_goal') return pv('HOLD', 'goal_not_reached', `the run saved fewer than ${GOAL_TARGET} takes, so a full bar was not seen`);
-    // "Drawn full" needs the drawing itself: a real colour and a measured width. A style alone is not that (review, Dec 24).
-    if (!t.bar?.fillColor || !Number.isFinite(t.bar.renderedFraction ?? NaN)) return pv('HOLD', 'goal_bar_not_measured', 'the full bar\'s drawn colour and width were not both read');
-    if (Math.abs(t.bar.renderedFraction! - 1) > 0.01) return pv('FAIL', 'not_full_at_goal', 'the bar is not drawn full at a met goal');
-    return pv('PASS', 'goal_round_trip', 'a reached goal draws a full bar, and the account is back on its own goal');
-}
-
-export function goalBarVerdict(read: GoalBarRead | null | undefined, savedThisWeek: number | null): PageVerdict {
-    if (!read) return pv('HOLD', 'goal_unread', 'the weekly goal could not be read');
-    // #29: goals saved to the account show no "sync is unavailable" line.
-    if (read.notice) return pv('FAIL', 'goal_sync_unavailable', 'the Goals card says account goals could not be read or saved');
-    const m = /^(\d+) ?\/ ?(\d+)$/.exec(read.value ?? '');
-    const width = read.width === null ? NaN : Number.parseFloat(read.width);
-    if (!m || !read.width?.trim().endsWith('%') || !Number.isFinite(width)) return pv('HOLD', 'goal_unread', 'the weekly goal shows no count and bar yet');
-    const [n, g] = [Number(m[1]), Number(m[2])];
-    if (g <= 0) return pv('FAIL', 'goal_not_positive', 'the weekly goal is not a positive number');
-    if (savedThisWeek === null) return pv('HOLD', 'saved_count_unread', 'the run\'s saved takes were not established, so the weekly count cannot be judged');
-    if (n !== savedThisWeek) return pv('FAIL', 'weekly_count_differs', `the weekly goal counts ${n} session(s), the run saved ${savedThisWeek}`);
-    const want = Math.min(100, (100 * n) / g);
-    if (Math.abs(width - want) > 0.5) return pv('FAIL', 'fill_not_toward_goal', `the weekly bar is ${width.toFixed(1)}% full at ${n} of ${g}, not ${want.toFixed(1)}%`);
-    if (read.tick && !read.tickExplained) return pv('FAIL', 'tick_unexplained', 'the weekly bar shows a marker that nothing explains');
-    // Drawn, not just styled (Sam, Dec 24): v4's met-goal class `bg-success` resolves to no colour, so a reached goal drew an empty
-    // track. The live page reports its computed colour and drawn width; a reader with no layout (fake document) reports null.
-    if (n > 0 && read.fillColor !== undefined) {
-        if (read.fillColor === null) return pv('HOLD', 'fill_colour_unread', 'the weekly bar\'s drawn colour could not be read');
-        if (colourIsInvisible(read.fillColor)) return pv('FAIL', 'fill_invisible', `the weekly bar is ${width.toFixed(1)}% wide but draws no colour at ${n} of ${g}`);
-        if (read.renderedFraction !== null && read.renderedFraction !== undefined) {
-            if (Math.abs(100 * read.renderedFraction - want) > 1) return pv('FAIL', n >= g ? 'not_full_at_goal' : 'fill_not_toward_goal', `the weekly bar is drawn ${(100 * read.renderedFraction).toFixed(1)}% across at ${n} of ${g}, not ${want.toFixed(1)}%`);
-        }
-    }
-    return pv('PASS', n >= g ? 'full_at_goal' : 'proportional', `the weekly bar is ${want.toFixed(1)}% full at ${n} of ${g}, and any marker is explained`);
+/** HOLD goals_unread. FAIL: what a person would see wrong, in the order they would meet it. */
+export function goalsVerdict(g: GoalsRead | null | undefined): PageVerdict {
+    if (!g) return pv('HOLD', 'goals_unread', 'the goals were not opened and read');
+    const picks = GOAL_PICKS.join(',');
+    if (!g.opened || g.title !== 'What do you want to improve?') return pv('FAIL', 'goal_dialog_not_opened', '"Set goals" did not open the goal choices');
+    if (g.offered.join(',') !== GOAL_CHOICES.join(',')) return pv('FAIL', 'goal_choices_differ', 'the goal choices are not pauses, filler words, pace and AI feedback');
+    if (!g.saved) return pv('FAIL', 'goal_not_savable', 'the goals could not be picked and saved');
+    if (g.saved.weekly) return pv('FAIL', 'weekly_goal_shown', 'the Goals card still talks about a weekly goal');
+    if (g.saved.ranked.join(',') !== picks) return pv('FAIL', 'goal_rank_differs', 'the Goals card does not list the picks in the order they were clicked');
+    if (!/^\d+ words a minute$/.test(g.saved.pace ?? '')) return pv('FAIL', 'goal_pace_missing', 'the pace goal does not show the saved takes\' pace');
+    if (g.saved.kept !== JSON.stringify(GOAL_PICKS)) return pv('FAIL', 'goal_not_kept', 'the browser does not keep exactly the picks');
+    if (g.reopened?.join(',') !== picks) return pv('FAIL', 'goal_reopen_differs', 'opening "Set goals" again does not show the saved picks');
+    if (!g.cleared) return pv('FAIL', 'goal_not_cleared', 'the goals could not be cleared again');
+    if (!g.cleared.empty || g.cleared.ranked.length > 0 || g.cleared.kept !== null) return pv('FAIL', 'goal_not_cleared', 'choosing nothing still leaves a goal');
+    return pv('PASS', 'goals_ranked', 'goals keep the clicked order, show the current pace, and clear');
 }
 
 // ── 50: "Practice" ──────────────────────────────────────────────────────────────────────────────────────────────────────────

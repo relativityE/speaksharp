@@ -1,31 +1,48 @@
-import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
+import { countedFillerEvidence } from '@/contracts/fillerEvidence';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
+import { loadSavedFocusPointsCoverage, type SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
 /**
- * PO 2026-12-24: a session's score is its three delivery measures, averaged, out of 100. Session improvement is that score plus the
+ * PO 2026-12-24 / 12-27: a session's score is the points its measures earn, out of 100 (`SCORE_POINTS`). Session improvement is that score plus the
  * points it sits above or below the average of up to this many earlier matching sessions. The persisted Progress formula and
  * linked-repeat behavior are unchanged.
  */
 export const SESSION_IMPROVEMENT_WINDOW = 4;
 const METRICS = ['filler', 'pace', 'pause'] as const;
-type DeliveryEvidence = Record<typeof METRICS[number], number>;
-type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null>;
+export type ScoreMetric = typeof METRICS[number] | 'content';
+/**
+ * PO 2026-12-27: the points each part can earn; every product adds up to 100. A Focus Points take also earns points for what it said:
+ * its own points, as the meaning check saved them. Nothing measured says how good an Open Mic take's content was, so it has no such part
+ * and its delivery parts carry the 100. The two are never compared with each other.
+ */
+export const SCORE_POINTS = {
+    open_mic: { filler: 40, pause: 30, pace: 30 },
+    focus_points: { filler: 30, pause: 25, pace: 25, content: 20 },
+} as const satisfies Record<string, Partial<Record<ScoreMetric, number>>>;
+/** Each part out of 100. `content` exists only on a Focus Points take. */
+type DeliveryEvidence = Record<typeof METRICS[number], number> & { content?: number };
+type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null> & { content?: number | null };
+/** The newest take's own numbers behind its score, so a person can see what each part was read from. */
+export type Measured = { fillers: number; fillersPerMin: number; wpm: number; silencePercent: number; pausesPerMin: number };
+export type ScorePart = { metric: ScoreMetric; earned: number; max: number };
 type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number };
 export type SessionImprovement =
     /** `failed`: the saved takes could not be read, so nothing is known about them. Never the same as `unavailable`. */
-    | { status: 'unavailable' | 'failed' }
+    | { status: 'failed' }
+    /** `tooShort`: this session's own saved length and words, when they are what keeps it from having a score. */
+    | { status: 'unavailable'; tooShort?: { words: number; seconds: number } }
     /** `firstSession`: there is no earlier matching session at all; false when the earlier ones could not be compared fairly. */
-    | { status: 'baseline'; score: number; firstSession: boolean }
+    | { status: 'baseline'; score: number; firstSession: boolean; current: DeliveryEvidence; measured?: Measured }
     /** This session has no score (a signal was not measured); what it did measure is set beside the earlier averages. */
     | { status: 'partial'; trends: SeparateTrend[] }
     /** `score` and `average` are whole numbers and `points` is exactly their difference, so the shown sum is always right. */
     | { status: 'comparison'; score: number; average: number; points: number; reference: DeliveryEvidence; current: DeliveryEvidence;
         /** How many earlier sessions the average uses, and how many of the last four were left out (unmeasured, or fillers counted another way). */
-        earlierTakes: number; skipped: number; firstSession: boolean };
+        earlierTakes: number; skipped: number; firstSession: boolean; measured?: Measured };
 
 export type ImprovementEvaluation = {
     session_id: string; user_id: string; eligible: boolean; cohort_key: string | null;
@@ -39,10 +56,29 @@ export type ImprovementSession = {
 };
 
 const unavailable = { status: 'unavailable' } as const;
+const hasScore = (r: SessionImprovement): r is Extract<SessionImprovement, { score: number }> => r.status === 'comparison' || r.status === 'baseline';
 const finiteIn = (n: unknown, lo: number, hi: number): n is number => typeof n === 'number' && Number.isFinite(n) && n >= lo && n <= hi;
 const integerIn = (n: unknown, lo: number, hi: number): n is number => finiteIn(n, lo, hi) && Number.isSafeInteger(n);
 const clamp = (n: number) => Math.max(0, Math.min(100, n));
 const inBand = (n: number, [lo, hi]: [number, number], tolerance: number) => clamp(100 * (1 - Math.max(lo - n, n - hi, 0) / tolerance));
+
+/**
+ * PO 2026-12-27: a take whose saved count found no filler counts as 0 and gets full filler marks, accepting that a missed filler flatters
+ * the score. Only a count that was really saved over real words says that; a missing or invalid one still gives no score.
+ */
+function countedFillers(row: ImprovementEvaluation, session: ImprovementSession): number | null {
+    const evidence = countedFillerEvidence({ filler_counts: session.filler_counts, total_words: row.word_count });
+    return evidence.kind === 'observed' ? evidence.total : evidence.kind === 'unobservable' ? 0 : null;
+}
+
+/** The numbers a scored take was read from; only called for a take whose measures were all valid. */
+function measuredOf(row: ImprovementEvaluation, session: ImprovementSession): Measured {
+    const pauses = session.pause_metrics as { silencePercentage: number; transitionPauses: number; extendedPauses: number };
+    const perMinute = (n: number) => 60 * n / row.duration_seconds;
+    const fillers = countedFillers(row, session) ?? 0;
+    return { fillers, fillersPerMin: perMinute(fillers), wpm: row.wpm ?? 0, silencePercent: pauses.silencePercentage,
+        pausesPerMin: perMinute(pauses.transitionPauses + pauses.extendedPauses) };
+}
 
 /** Use content-free measurements saved from the final transcript; never fetch transcript text or call AI. */
 function assessAvailableDelivery(row: ImprovementEvaluation, session: ImprovementSession): AvailableDeliveryEvidence | null {
@@ -62,16 +98,17 @@ function assessAvailableDelivery(row: ImprovementEvaluation, session: Improvemen
         }
     }
     // #38 (PO 2026-12-23): the review's counted words from the take's own saved map, not the evaluation's all-word total.
-    const fillers = measuredFillerTotal(countedFillerEvidence({ filler_counts: session.filler_counts, total_words: row.word_count }));
+    const fillers = countedFillers(row, session);
     return {
-        filler: integerIn(fillers, 1, Number.MAX_SAFE_INTEGER)
+        filler: integerIn(fillers, 0, Number.MAX_SAFE_INTEGER)
             ? clamp(100 * (1 - (60 * fillers / row.duration_seconds) / FILLER_RATE_ZERO_QUALITY)) : null,
         pace: finiteIn(row.wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER) ? inBand(row.wpm, PACE_IDEAL, PACE_TOLERANCE) : null,
         pause,
     };
 }
 
-const complete = (take: AvailableDeliveryEvidence): take is DeliveryEvidence => METRICS.every(key => finiteIn(take[key], 0, 100));
+const complete = (take: AvailableDeliveryEvidence): take is DeliveryEvidence =>
+    METRICS.every(key => finiteIn(take[key], 0, 100)) && (take.content === undefined || finiteIn(take.content, 0, 100));
 
 /** The combined assessment requires every signal; partial evidence is never promoted to a full assessment. */
 export function assessDelivery(row: ImprovementEvaluation, session: ImprovementSession): DeliveryEvidence | null {
@@ -81,8 +118,25 @@ export function assessDelivery(row: ImprovementEvaluation, session: ImprovementS
 
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const measuredOnly = (values: (number | null)[]) => values.filter((value): value is number => value !== null);
+/** Whole points per part that add up to exactly the take's score: the parts with the largest remainders take the rounding. */
+export function scoreParts(take: DeliveryEvidence): ScorePart[] {
+    const max: Partial<Record<ScoreMetric, number>> = take.content === undefined ? SCORE_POINTS.open_mic : SCORE_POINTS.focus_points;
+    const parts = (Object.keys(max) as ScoreMetric[]).map(metric => {
+        const exact = (max[metric] ?? 0) * (take[metric] ?? 0) / 100;
+        return { metric, max: max[metric] ?? 0, exact, earned: Math.floor(exact) };
+    });
+    let left = Math.round(parts.reduce((sum, part) => sum + part.exact, 0)) - parts.reduce((sum, part) => sum + part.earned, 0);
+    for (const part of [...parts].sort((a, b) => (b.exact - b.earned) - (a.exact - a.earned))) if (left-- > 0) part.earned += 1;
+    return parts.map(({ metric, earned, max: most }) => ({ metric, earned, max: most }));
+}
 /** A take's score as a person reads it: a whole number out of 100. */
-const scoreOf = (take: DeliveryEvidence) => Math.round(mean(METRICS.map(key => take[key])));
+const scoreOf = (take: DeliveryEvidence) => scoreParts(take).reduce((sum, part) => sum + part.earned, 0);
+
+/** How much of a Focus Points take's own points were made, out of 100: a partly made one counts half. null unless every point was decided. */
+export function pointsMade(points: readonly SavedFocusPoint[]): number | null {
+    if (!points.length || points.some(p => p.meaningVerified !== true || p.status === 'unavailable')) return null;
+    return 100 * points.reduce((sum, p) => sum + (p.status !== 'detected' ? 0 : p.partial ? 0.5 : 1), 0) / points.length;
+}
 
 /** The last entry is this session; the ones before it are its earlier matching sessions. null = a take with no usable evidence. */
 export function calculateSessionImprovement(oldestFirst: readonly (AvailableDeliveryEvidence | null)[]): SessionImprovement {
@@ -100,18 +154,29 @@ export function calculateSessionImprovement(oldestFirst: readonly (AvailableDeli
     }
     const score = scoreOf(current);
     const usable = earlier.filter((take): take is DeliveryEvidence => take !== null && complete(take));
-    if (!usable.length) return { status: 'baseline', score, firstSession: earlier.length === 0 };
+    if (!usable.length) return { status: 'baseline', score, firstSession: earlier.length === 0, current };
     const average = Math.round(mean(usable.map(scoreOf)));
     return {
         status: 'comparison', score, average, points: score - average, current,
-        reference: { filler: mean(usable.map(t => t.filler)), pace: mean(usable.map(t => t.pace)), pause: mean(usable.map(t => t.pause)) },
+        reference: { filler: mean(usable.map(t => t.filler)), pace: mean(usable.map(t => t.pace)), pause: mean(usable.map(t => t.pause)),
+            ...(current.content === undefined ? {} : { content: mean(usable.map(t => t.content ?? 0)) }) },
         earlierTakes: usable.length, skipped: earlier.length - usable.length, firstSession: earlier.length === 1,
     };
+}
+
+/** Why the asked-for session itself has no score, when its own saved numbers say it was too short; otherwise just unavailable. */
+function noScore(row: ImprovementEvaluation | null, sessionId: string, ownerId: string): SessionImprovement {
+    if (!row || row.session_id !== sessionId || row.user_id !== ownerId ||
+        !finiteIn(row.duration_seconds, 0, Number.MAX_SAFE_INTEGER) || !integerIn(row.word_count, 0, Number.MAX_SAFE_INTEGER)) return unavailable;
+    return row.duration_seconds < PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS || row.word_count < PROGRESS_ELIGIBILITY.MIN_WORD_COUNT
+        ? { status: 'unavailable', tooShort: { words: row.word_count, seconds: row.duration_seconds } } : unavailable;
 }
 
 type Ports = {
     evaluation: (id: string) => Promise<ImprovementEvaluation | null>;
     sessions: (ids: string[]) => Promise<ImprovementSession[] | null>;
+    /** A Focus Points take's points made, out of 100; null when they were not all decided. Never asked for an Open Mic take. */
+    pointsMade: (id: string) => Promise<number | null>;
 };
 
 /**
@@ -128,7 +193,7 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         const row: ImprovementEvaluation | null = await ports.evaluation(next);
         if (!row || row.session_id !== next || row.user_id !== ownerId || !row.eligible || !row.cohort_key ||
             (chain.length > 0 && row.cohort_key !== chain[0].cohort_key) ||
-            (!row.previous_comparable_session_id && row.baseline_session_id)) return unavailable;
+            (!row.previous_comparable_session_id && row.baseline_session_id)) return chain.length === 0 ? noScore(row, sessionId, ownerId) : unavailable;
         chain.push(row);
         next = row.previous_comparable_session_id;
     }
@@ -137,6 +202,7 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     if (!rows || rows.length !== chain.length) return unavailable;
     const evidence: (AvailableDeliveryEvidence | null)[] = [];
     let newestMeasurements: unknown;
+    let newest: ImprovementSession | null = null;
     let current: { id: string; date: number; product: string | null } | null = null;
     for (const row of chain) {
         const matches = rows.filter(session => session.id === row.session_id);
@@ -148,12 +214,17 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         // never recorded) can be left out. PO human test 2026-12-27: one such old take used to hide the whole score.
         if (session.product !== null && session.product !== 'open_mic' && session.product !== 'focus_points') return unavailable;
         const delivery = current && session.product !== current.product ? null : assessAvailableDelivery(row, session);
-        if (!current) newestMeasurements = session.pause_metrics;
+        if (!current) { newestMeasurements = session.pause_metrics; newest = session; }
+        if (delivery && session.product === 'focus_points') {
+            // The newest take's failed read is a failure; an earlier take whose points can't be read is only left out of the average.
+            delivery.content = current ? await ports.pointsMade(session.id).catch(() => null) : await ports.pointsMade(session.id);
+        }
         // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.
         evidence.push(delivery && !sameFillerMethod(newestMeasurements, session.pause_metrics) ? { ...delivery, filler: null } : delivery);
         current = { id: session.id, date, product: current ? current.product : session.product };
     }
-    return calculateSessionImprovement(evidence.reverse());
+    const result = calculateSessionImprovement(evidence.reverse());
+    return hasScore(result) && newest ? { ...result, measured: measuredOf(chain[0], newest) } : result;
 }
 
 /** Rejects when a read fails: a failed read says nothing about how many comparable takes there are. */
@@ -173,5 +244,38 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
             if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
             return data as ImprovementSession[] | null;
         },
+        async pointsMade(id) {
+            const saved = await loadSavedFocusPointsCoverage(id);
+            if (saved.kind === 'error') throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
+            return saved.kind === 'coverage' ? pointsMade(saved.points) : null;
+        },
     });
+}
+
+/** How many sessions before the newest are tried when the newest has no score. */
+const LATEST_SCORED_TRIES = 4;
+export type LatestImprovement = {
+    /** The session the result belongs to. */
+    sessionId: string; improvement: SessionImprovement;
+    /** Set when that is not the newest session: why the newest one has no score. */
+    newest: SessionImprovement | null;
+};
+
+/**
+ * PO 2026-12-27: Progress shows the newest session that has a score, not a dash because the last take was short. The newest one is
+ * always read first and its own reason is kept, so the score is never mistaken for that session's. Rejects when a read fails.
+ */
+export async function loadLatestImprovement(newestFirst: readonly { id: string; duration?: number | null }[], ownerId: string,
+    load: typeof loadSessionImprovement = loadSessionImprovement): Promise<LatestImprovement | null> {
+    if (!newestFirst.length) return null;
+    const [first, ...rest] = newestFirst;
+    const newest = await load(first.id, ownerId);
+    if (!hasScore(newest)) {
+        const longEnough = rest.filter(s => (s.duration ?? 0) >= PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS).slice(0, LATEST_SCORED_TRIES);
+        for (const { id } of longEnough) {
+            const improvement = await load(id, ownerId);
+            if (hasScore(improvement)) return { sessionId: id, improvement, newest };
+        }
+    }
+    return { sessionId: first.id, improvement: newest, newest: null };
 }

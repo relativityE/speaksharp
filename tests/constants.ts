@@ -123,7 +123,6 @@ export const TEST_IDS = {
   ANALYTICS_UPGRADE_BUTTON: 'analytics-dashboard-upgrade-button',
   SESSION_HISTORY_LIST: 'session-history-list',
   SESSION_HISTORY_ITEM: 'session-history-item',
-  COMPARE_CHECKBOX: 'compare-checkbox',
   STAT_CARD_TOTAL_SESSIONS: 'stat-card-total_sessions',
   PRO_BADGE: 'pro-badge',
 

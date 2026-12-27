@@ -1,6 +1,39 @@
-import type { SessionImprovement } from './sessionImprovement';
+import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
+import { PROGRESS_ELIGIBILITY } from './buildProgressEvaluation';
+import { SCORE_POINTS, type Measured, type ScoreMetric, type SessionImprovement } from './sessionImprovement';
 
 export const SESSION_IMPROVEMENT_FAILED_COPY = 'Session improvement couldn’t load. Refresh to try again.';
+
+const { MIN_DURATION_SECONDS, MIN_WORD_COUNT } = PROGRESS_ELIGIBILITY;
+const FIRST_SCORE_COPY = 'Your first scored session sets your baseline.';
+
+/** PO 2026-12-27: each part's name and what earns its full points, from the scorer's own targets. */
+export const SCORE_PART_COPY: Readonly<Record<ScoreMetric, { name: string; rule: string }>> = {
+    filler: { name: 'Filler words', rule: `Full points for none, 0 points at ${FILLER_RATE_ZERO_QUALITY} or more a minute.` },
+    pause: { name: 'Pauses', rule: `Full points when ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}% of the recording is silence, 0 points at ${SILENCE_IDEAL[1] + SILENCE_TOLERANCE}% or more.` },
+    pace: { name: 'Pace', rule: `Full points at ${PACE_IDEAL[0]}\u2013${PACE_IDEAL[1]} words a minute, 0 points at ${PACE_IDEAL[0] - PACE_TOLERANCE} or ${PACE_IDEAL[1] + PACE_TOLERANCE}.` },
+    content: { name: 'Transcript', rule: 'Your points made. A partly made point earns half.' },
+};
+/** The take's own number beside each part; null where the part has none of its own. */
+export const measuredCopy = (metric: ScoreMetric, m: Measured): string | null => {
+    switch (metric) {
+        case 'filler': return m.fillers === 0 ? '0 detected, best effort' : `${m.fillers} detected, ${m.fillersPerMin.toFixed(1)} a minute`;
+        case 'pause': return `${Math.round(m.silencePercent)}% silence, ${m.pausesPerMin.toFixed(1)} pauses a minute`;
+        case 'pace': return `${Math.round(m.wpm)} words a minute`;
+        default: return null;
+    }
+};
+/** What an Open Mic score says about the part it doesn't have. */
+export const OPEN_MIC_CONTENT_COPY = 'Transcript: not scored in Open Mic, so the other three make up the 100.';
+export const SCORE_POINTS_BY_PRODUCT = [
+    { product: 'Open Mic', points: SCORE_POINTS.open_mic }, { product: 'Focus Points', points: SCORE_POINTS.focus_points },
+] as const;
+
+/** What kept a short session from having a score: "62 words, needs 75". */
+const tooShortCopy = ({ words, seconds }: { words: number; seconds: number }): string => [
+    words < MIN_WORD_COUNT ? `${words} ${words === 1 ? 'word' : 'words'}, needs ${MIN_WORD_COUNT}` : null,
+    seconds < MIN_DURATION_SECONDS ? `${Math.floor(seconds)} seconds, needs ${MIN_DURATION_SECONDS}` : null,
+].filter(Boolean).join(' and ');
 
 /**
  * PO 2026-12-23: why Session improvement has no number. Undefined = still loading. Shared by the Progress stat card,
@@ -13,7 +46,9 @@ export const sessionImprovementReason = (improvement: SessionImprovement | undef
         case 'baseline': return null;
         case 'failed': return SESSION_IMPROVEMENT_FAILED_COPY;
         case 'partial': return 'Not every signal was measured in this session, so it has no overall score.';
-        default: return 'Needs a saved session with pace, pauses and fillers measured (at least 30 seconds and 75 words).';
+        default: return improvement.tooShort
+            ? `No score for this session: ${tooShortCopy(improvement.tooShort)}. ${FIRST_SCORE_COPY}`
+            : `No score for this session. A score needs at least ${MIN_DURATION_SECONDS} seconds and ${MIN_WORD_COUNT} words, with pace, pauses and fillers measured. ${FIRST_SCORE_COPY}`;
     }
 };
 
@@ -40,3 +75,7 @@ export const sessionImprovementWindowDetail = (improvement: SessionImprovement |
     const used = earlierTakes === 1 ? `Compared with your ${sessions(1)}.` : `Your recent average uses your ${sessions(earlierTakes)}.`;
     return skipped ? `${used} Left out: ${skipped} ${skipped === 1 ? 'session' : 'sessions'} that ${skipped === 1 ? 'wasn' : 'weren'}\u2019t fully measured or counted fillers another way.` : used;
 };
+
+/** PO 2026-12-27: beside a score that is not the newest session's: whose it is, and why the newest one has none. */
+export const latestScoredNote = (when: string, newest: SessionImprovement): string =>
+    `Score from ${when}. Your newest session has no score${newest.status === 'unavailable' && newest.tooShort ? `: ${tooShortCopy(newest.tooShort)}` : ''}.`;

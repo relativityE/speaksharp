@@ -139,6 +139,7 @@ export interface ImprovementAdmin {
 export interface CalcModule {
     readSessionImprovement: (sessionId: string, ownerId: string, ports: {
         evaluation: (id: string) => Promise<never | null>; sessions: (ids: string[]) => Promise<never[] | null>;
+        pointsMade: (id: string) => Promise<number | null>;
     }) => Promise<ExpectedImprovement>;
     PROGRESS_FORMULA_VERSION: string;
     sessionImprovementScoreLabel: (r: ExpectedImprovement | undefined) => string | null;
@@ -193,6 +194,8 @@ export async function expectedSessionImprovement(admin: ImprovementAdmin | null,
                 if (!a || a.error || !Array.isArray(a.data)) { failed = true; return null; }
                 return a.data as never[];
             },
+            // The witness take is Open Mic, which has no points: being asked for them means this is not that take.
+            pointsMade: async () => { failed = true; return null; },
         }), timeoutMs);
         // A failed read makes the calculation answer 'unavailable'; that is not the app's answer, so it is unread.
         if (!result || failed) return 'unread';

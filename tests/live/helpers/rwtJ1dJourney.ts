@@ -16,7 +16,7 @@ import type { Verdict } from './rwtAbandonTakeover';
 import { cardValuesVerdict, defaultFocusVerdict, keptFocusVerdict, PROGRESS_CONTROLS_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_HEADER_ROW, type ProgressControlsObservation,
     progressControlsVerdict, progressHeaderVerdict, type ProgressOverviewRead, type SavedCardPart, type SavedCardParts, worstOf } from './rwtProgressOverview';
 import { COUNTED_FILLER_KEYS, DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVerdict, deliverySignalsVerdict, type MarkerRead, savedDeliverySignals, type SavedSignal } from './rwtDeliveryMarkers';
-import { type CompareObservation, compareMeasuresVerdict, type GoalBarRead, goalBarVerdict, type GoalDialogRead, goalDialogVerdict, type GoalRoundTrip, goalRoundTripVerdict, practiceSpellingVerdict, type PracticeSpellingRead,
+import { type CompareObservation, compareMeasuresVerdict, type GoalsRead, goalsVerdict, practiceSpellingVerdict, type PracticeSpellingRead,
     PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW, PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, type RuleMethodRead,
     ruleMethodVerdict } from './rwtProgressPageChecks';
 import { REPEAT_ORIGIN_ROW, type RepeatObservation, repeatOriginVerdict } from './rwtRepeatOrigin';
@@ -137,12 +137,8 @@ export interface J1dObservations {
     ruleMethod?: RuleMethodRead | null;
     /** Finding 45: the Compare dialog over the two Recent rows (their digests in dialog order), judged against those rows. */
     compare?: CompareObservation | null;
-    /** Finding 49: the Goals card's weekly count and bar. */
-    goalBar?: GoalBarRead | null;
-    /** #28: "Set goals" opened and closed, nothing saved. */
-    goalDialog?: GoalDialogRead | null;
-    /** #49: the weekly goal saved as 4, the bar then shown, and the goal put back to 5, on the run's own account. */
-    goalRoundTrip?: GoalRoundTrip | null;
+    /** Finding 49: two goals picked, saved, shown in order and cleared again. */
+    goals?: GoalsRead | null;
     /** Finding 50: the page's visible "Practise" words and the practice button's label. */
     practiceSpelling?: PracticeSpellingRead | null;
     /** Nightly audit Dec 24: the Progress overview after the return (header, focus, cards), and the controls' press sequence. */
@@ -451,10 +447,7 @@ export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, J1dVerd
             ownerDigest: o.ownerBefore, after: o.afterRecordingImprovement, saved: o.savedImprovement, expected: o.expectedImprovement }),
         [PROGRESS_METHOD_ROW]: ruleMethodVerdict(o.ruleMethod),
         [PROGRESS_COMPARE_ROW]: compareVerdictOf(o),
-        // The run's saved takes are all inside the app's rolling 7 days (useAnalytics.ts:98); only an exact inventory counts.
-        [PROGRESS_GOAL_BAR_ROW]: worstOf(goalBarVerdict(o.goalBar, o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length),
-            goalDialogVerdict(o.goalDialog, o.goalBar?.value ?? null),
-            goalRoundTripVerdict(o.goalRoundTrip, o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length)),
+        [PROGRESS_GOAL_BAR_ROW]: goalsVerdict(o.goals),
         [PROGRESS_PRACTICE_SPELLING_ROW]: practiceSpellingVerdict(o.practiceSpelling),
         [PROGRESS_HEADER_ROW]: progressRow(progressHeaderVerdict({ read: o.progressOverview,
             savedTakes: o.knownTakesHold || o.knownTakeDigests.length === 0 ? null : o.knownTakeDigests.length, newestProduct: newestSavedProduct(o) })),

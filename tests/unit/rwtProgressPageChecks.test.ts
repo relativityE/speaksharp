@@ -5,8 +5,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
-    COMPARE_LABELS, COMPARE_NOT_MEASURED, type CompareMarkerKey, type CompareObservation, compareMeasuresVerdict, colourIsInvisible, goalBarVerdict, goalDialogVerdict, type GoalRoundTrip, goalRoundTripVerdict, practiceSpellingVerdict, PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW,
-    PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, readCompareDialogInPage, readGoalBarInPage, readPracticeSpellingInPage,
+    COMPARE_LABELS, COMPARE_NOT_MEASURED, type CompareMarkerKey, type CompareObservation, compareMeasuresVerdict, type GoalsRead, goalsVerdict, practiceSpellingVerdict, PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW,
+    PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, readCompareDialogInPage, readGoalCardInPage, readPracticeSpellingInPage,
     readRuleMethodInPage, ruleMethodVerdict,
 } from '../live/helpers/rwtProgressPageChecks';
 import type { DeliveryKey, MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
@@ -19,8 +19,8 @@ interface FakeEl {
     getAttribute(n: string): string | null; getClientRects(): { length: number }; querySelector(s: string): FakeEl | null; querySelectorAll(s: string): FakeEl[];
 }
 const matches = (e: FakeEl, sel: string) => sel.split(/(?=\[)/).every((part) => {
-    const attr = /^\[([a-z-]+)="(.*)"\]$/.exec(part);
-    return attr ? e.attrs[attr[1]] === attr[2] : e.tag === part;
+    const attr = /^\[([a-z-]+)(?:="(.*)")?\]$/.exec(part);
+    return attr ? (attr[2] === undefined ? attr[1] in e.attrs : e.attrs[attr[1]] === attr[2]) : e.tag === part;
 });
 const el = (s: Spec, parent: FakeEl | null = null): FakeEl => {
     const kids: FakeEl[] = [];
@@ -147,125 +147,34 @@ describe('finding 45: Compare shows the same three measures as Progress', () => 
     });
 });
 
-// ── 49 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-/**
- * TODAY 0045e15a GoalsSection.tsx:19-40 + :120-122: "N / G" (`weekly-sessions-value`), the fill on a max(goal×1.5, actual, 1)
- * scale and the aria-hidden `goal-tick` (:31-37). FIXED v4 GoalsSection.tsx:16-27 + :107-109: the fill is actual ÷ goal, capped
- * at 100%, and there is no tick.
- */
-const goals = (value: string, width: string, tick: Spec | null = tid('goal-tick', { attrs: { 'aria-hidden': 'true' } }), extra: Spec[] = []) =>
-    tid('goals-section', { children: [tid('weekly-sessions-value', { text: value }), tid('goal-actual-fill-track', { children: [tid('goal-actual-fill', { width }), ...(tick ? [tick] : [])] }), ...extra] });
-
-describe('finding 49 on v5: the bar is drawn, not only styled (Sam, Dec 24)', () => {
-    // v4 GoalsSection.tsx:21 gives a met goal `bg-success`, which is not one of the app's colours, so the browser computes no fill:
-    // rgba(0, 0, 0, 0). v5 (:21) uses `bg-state-success`, a real colour. The live reader passes getComputedStyle and drawn widths.
-    const read = (value: string, width: string, fillColor: string | null, renderedFraction: number | null) =>
-        ({ value, width, tick: false, tickExplained: false, fillColor, renderedFraction });
-    it('v4 at the goal: full width but transparent → FAIL fill_invisible; v5 → PASS full_at_goal', () => {
-        expect(goalBarVerdict(read('5 / 5', '100%', 'rgba(0, 0, 0, 0)', 1), 5)).toMatchObject({ status: 'FAIL', reason: 'fill_invisible' });
-        expect(goalBarVerdict(read('5 / 5', '100%', 'transparent', 1), 5)).toMatchObject({ status: 'FAIL', reason: 'fill_invisible' });
-        expect(goalBarVerdict(read('5 / 5', '100%', 'rgb(22, 163, 74)', 1), 5)).toMatchObject({ status: 'PASS', reason: 'full_at_goal' });
-        expect(goalBarVerdict(read('6 / 5', '100%', 'oklch(0.6 0.15 150)', 1), 6).status).toBe('PASS');
-    });
-    it('styled 100% but drawn short at the goal → FAIL not_full_at_goal; below the goal the drawn width must match', () => {
-        expect(goalBarVerdict(read('5 / 5', '100%', 'rgb(22, 163, 74)', 0.667), 5)).toMatchObject({ status: 'FAIL', reason: 'not_full_at_goal' });
-        expect(goalBarVerdict(read('4 / 5', '80%', 'rgb(37, 99, 235)', 0.8), 4)).toMatchObject({ status: 'PASS', reason: 'proportional' });
-        expect(goalBarVerdict(read('4 / 5', '80%', 'rgb(37, 99, 235)', 0.533), 4)).toMatchObject({ status: 'FAIL', reason: 'fill_not_toward_goal' });
-        expect(goalBarVerdict(read('4 / 5', '80%', 'rgba(37, 99, 235, 0)', 0.8), 4)).toMatchObject({ status: 'FAIL', reason: 'fill_invisible' });
-        expect(goalBarVerdict(read('4 / 5', '80%', 'rgb(37 99 235 / 0)', 0.8), 4)).toMatchObject({ status: 'FAIL', reason: 'fill_invisible' });
-    });
-    it('a live page whose colour could not be read HOLDs; no layout leaves the style-width rule alone', () => {
-        expect(goalBarVerdict(read('4 / 5', '80%', null, 0.8), 4)).toMatchObject({ status: 'HOLD', reason: 'fill_colour_unread' });
-        expect(goalBarVerdict({ value: '4 / 5', width: '80%', tick: false, tickExplained: false }, 4).status).toBe('PASS');
-        expect(goalBarVerdict(read('4 / 5', '80%', 'rgb(37, 99, 235)', null), 4).status).toBe('PASS');
-        expect(goalBarVerdict(read('0 / 5', '0%', 'rgba(0, 0, 0, 0)', 0), 0).status).toBe('PASS');
-    });
-    it('colourIsInvisible', () => {
-        for (const c of ['', 'transparent', 'rgba(0, 0, 0, 0)', 'hsla(0, 0%, 0%, 0)', 'rgb(1 2 3 / 0)', 'rgb(1 2 3 / 0%)']) expect(colourIsInvisible(c)).toBe(true);
-        for (const c of ['rgb(22, 163, 74)', 'rgba(22, 163, 74, 0.5)', 'oklch(0.6 0.15 150)', 'rgb(1 2 3 / 0.4)']) expect(colourIsInvisible(c)).toBe(false);
-    });
-});
-
-describe('finding 49: the weekly goal bar fills to the goal', () => {
+describe('finding 49: ranked goals (PO Dec 27)', () => {
     it('row name', () => expect(PROGRESS_GOAL_BAR_ROW).toBe('progress-goal-bar-fills-to-goal'));
-    // The widths each build writes into style.width, for 4 of 5 and 5 of 5.
-    const todayWidth = (actual: number, goal: number) => `${Math.min(100, Math.max(0, (actual / Math.max(Math.max(goal * 1.5, actual, 1), 1)) * 100))}%`;
-    const v4Width = (actual: number, goal: number) => `${goal > 0 ? Math.min(100, Math.max(0, (actual / goal) * 100)) : 0}%`;
-    it('TODAY (0045e15a): 4 of 5 fills 53.3% and 5 of 5 fills 66.7% → FAIL fill_not_toward_goal; v4 80% / 100%, no tick → PASS', () => {
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', todayWidth(4, 5)))), 4)).toMatchObject({ status: 'FAIL', reason: 'fill_not_toward_goal' });
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('5 / 5', todayWidth(5, 5)))), 5)).toMatchObject({ status: 'FAIL', reason: 'fill_not_toward_goal' });
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', v4Width(4, 5), null))), 4)).toMatchObject({ status: 'PASS', reason: 'proportional' });
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('5 / 5', v4Width(5, 5), null))), 5)).toMatchObject({ status: 'PASS', reason: 'full_at_goal' });
-        // Today's tick alone (if the fill were right) is unexplained: aria-hidden, no label.
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', v4Width(4, 5)))), 4).reason).toBe('tick_unexplained');
+    const card = (children: Spec[]) => page(tid('goals-section', { children }));
+    it('the card is read in rank order; a weekly count is seen; an empty card says so', () => {
+        expect(readGoalCardInPage(card([
+            { attrs: { 'data-goal': 'pace' }, children: [tid('goal-now-pace', { text: '118  words a minute' })] }, { attrs: { 'data-goal': 'pauses' } },
+        ]))).toMatchObject({ ranked: ['pace', 'pauses'], empty: false, pace: '118 words a minute', weekly: false });
+        expect(readGoalCardInPage(card([{ text: 'Weekly Sessions 4 / 5' }])).weekly).toBe(true);
+        expect(readGoalCardInPage(card([tid('goals-empty', { text: 'Pick' })]))).toMatchObject({ ranked: [], empty: true, pace: null });
     });
-    it('at and past the goal the bar is full; a kept tick must be explained', () => {
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('5 / 5', '100%', null))), 5)).toMatchObject({ status: 'PASS', reason: 'full_at_goal' });
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('6 / 5', '100%', null))), 6).status).toBe('PASS');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('5 / 5', `${(5 / 7.5) * 100}%`, null))), 5).reason).toBe('fill_not_toward_goal');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%'))), 4).reason).toBe('tick_unexplained');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', tid('goal-tick', { attrs: { 'aria-label': 'Your goal: 5 sessions' } })))), 4).status).toBe('PASS');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', undefined, [tid('goal-tick-label', { text: 'Line = your weekly goal' })]))), 4).status).toBe('PASS');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', undefined, [tid('goal-tick-label', { text: 'Line = your weekly goal', hidden: true })]))), 4).reason).toBe('tick_unexplained');
+    const saved = { ranked: ['pace', 'pauses'], empty: false, pace: '118 words a minute', weekly: false, kept: '["pace","pauses"]' };
+    const none = { ranked: [], empty: true, pace: null, weekly: false, kept: null };
+    const ok: GoalsRead = { opened: true, title: 'What do you want to improve?', offered: ['pauses', 'fillers', 'pace', 'ai_feedback'], saved, reopened: ['pace', 'pauses'], cleared: none };
+    it('PASS on the fixed page; HOLD when nothing was read', () => {
+        expect(goalsVerdict(ok).status).toBe('PASS');
+        expect(goalsVerdict(null).status).toBe('HOLD');
     });
-    it('#29: the card saying account goal sync is unavailable FAILs, whatever the bar shows', () => {
-        const notice = { tag: 'p', attrs: { role: 'status' }, text: 'Account goal sync is unavailable. Showing local goals or defaults.' };
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', null, [notice as Spec]))), 4)).toMatchObject({ status: 'FAIL', reason: 'goal_sync_unavailable' });
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', null))), 4).status).toBe('PASS');
-    });
-    it('#28: "Set goals" opens with the goal shown and closes; a dead button, another number or a stuck dialog FAILs', () => {
-        const d = { opened: true, title: 'Set your goals', weekly: '5', closed: true };
-        expect(goalDialogVerdict(d, '4 / 5').status).toBe('PASS');
-        expect(goalDialogVerdict({ opened: false, title: null, weekly: null, closed: false }, '4 / 5').reason).toBe('goal_dialog_not_opened');
-        expect(goalDialogVerdict({ ...d, weekly: '3' }, '4 / 5').reason).toBe('goal_dialog_other_goal');
-        expect(goalDialogVerdict({ ...d, closed: false }, '4 / 5').reason).toBe('goal_dialog_stuck');
-        expect(goalDialogVerdict(null, '4 / 5').status).toBe('HOLD');
-        expect(goalDialogVerdict(d, null).status).toBe('HOLD');
-    });
-    describe('#49 saved for real: goal 4 draws a full bar, then 5 is put back', () => {
-        const full = { value: '4 / 4', width: '100%', tick: false, tickExplained: false, fillColor: 'rgb(22, 163, 74)', renderedFraction: 1 };
-        const ok: GoalRoundTrip = { before: 5, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: full, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } };
-        const judge = (over: Partial<GoalRoundTrip>, saved: number | null = 4) => goalRoundTripVerdict({ ...ok, ...over }, saved);
-        it('PASS: saved on the account, drawn full, restored on the account', () => expect(judge({}).status).toBe('PASS'));
-        it.each([
-            ['the old bar, two thirds full at a met goal', { bar: { ...full, width: '66.67%', renderedFraction: 0.667 } }, 'fill_not_toward_goal'],
-            ['a met goal drawn with no colour', { bar: { ...full, fillColor: 'rgba(0, 0, 0, 0)' } }, 'fill_invisible'],
-            ['a page still on the old goal', { bar: { ...full, value: '4 / 5', width: '80%', renderedFraction: 0.8 } }, 'goal_not_shown'],
-            ['a save the page refused', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: 5 } }, 'goal_save_refused'],
-            ['"Goals saved" with nothing on the account', { target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } }, 'goal_not_on_account'],
-            ['a goal never put back', { restored: null }, 'goal_not_restored'],
-            ['a restore that did not land', { restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 } }, 'goal_not_restored'],
-            ['Save pressed, then the page went away and nothing was put back', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: null }, bar: null, restored: null }, 'goal_not_restored'],
-            ['a dialog that would not take the goal', { target: { ownerIsRun: true, pressed: false, saidSaved: false, stored: null }, bar: null, restored: null }, 'goal_not_savable'],
-            ['a goal saved without a word, then left', { target: { ownerIsRun: true, pressed: true, saidSaved: false, stored: 4 }, restored: null }, 'goal_not_restored'],
-        ] as const)('FAILs %s', (_n, over, reason) => expect(judge(over as Partial<GoalRoundTrip>)).toMatchObject({ status: 'FAIL', reason }));
-        it('PASS from an account that had no goal row yet: the app shows its default of 5', () => expect(judge({ before: 'none' }).status).toBe('PASS'));
-        it.each([
-            ['no drawn width', { renderedFraction: null }], ['no width at all', { renderedFraction: undefined }], ['a width that is no number', { renderedFraction: NaN }],
-            ['no colour at all', { fillColor: undefined }],
-        ])('a full bar is only claimed from its own drawing: %s HOLDs', (_n, over) =>
-            expect(judge({ bar: { ...full, ...over } })).toMatchObject({ status: 'HOLD', reason: 'goal_bar_not_measured' }));
-        it('HOLDs, with nothing saved, when the account\'s goal was unread or was not 5 to begin with', () => {
-            expect(judge({ before: null, target: null, bar: null, restored: null })).toMatchObject({ status: 'HOLD', reason: 'goal_before_unread' });
-            expect(judge({ before: 3, target: null, bar: null, restored: null })).toMatchObject({ status: 'HOLD', reason: 'goal_before_not_default' });
-        });
-        it('HOLDs another owner, an unread row or bar, and fewer than four takes', () => {
-            expect(goalRoundTripVerdict(null, 4).status).toBe('HOLD');
-            expect(judge({ target: { ownerIsRun: false, pressed: false, saidSaved: false, stored: null }, bar: null, restored: null }).reason).toBe('goal_owner_not_run');
-            expect(judge({ target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: null } }).reason).toBe('goal_row_unread');
-            expect(judge({ restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: null } }).reason).toBe('goal_restore_unread');
-            expect(judge({ bar: null }).status).toBe('HOLD');
-            expect(judge({ bar: { ...full, value: '3 / 4', width: '75%', renderedFraction: 0.75 } }, 3).reason).toBe('goal_not_reached');
-        });
-    });
-    it('the count is the run\'s saved takes', () => {
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('3 / 5', '60%', null))), 4)).toMatchObject({ status: 'FAIL', reason: 'weekly_count_differs' });
-    });
-    it('HOLD: weekly not loaded ("—"), no bar, the saved count unknown, an unread page', () => {
-        expect(goalBarVerdict(readGoalBarInPage(page(tid('goals-section', { children: [tid('weekly-sessions-value', { text: '— / 5' })] }))), 4).status).toBe('HOLD');
-        expect(goalBarVerdict(readGoalBarInPage(page(goals('4 / 5', '80%', null))), null)).toMatchObject({ status: 'HOLD', reason: 'saved_count_unread' });
-        expect(goalBarVerdict(null, 4).status).toBe('HOLD');
-    });
+    it.each([
+        ['the old weekly dialog', { title: 'Set your goals' }, 'goal_dialog_not_opened'],
+        ['a missing choice', { offered: ['pauses', 'fillers', 'pace'] }, 'goal_choices_differ'],
+        ['nothing saved', { saved: null }, 'goal_not_savable'],
+        ['a weekly goal still shown', { saved: { ...saved, weekly: true } }, 'weekly_goal_shown'],
+        ['the listed order instead of the clicked one', { saved: { ...saved, ranked: ['pauses', 'pace'] } }, 'goal_rank_differs'],
+        ['no pace although takes were saved', { saved: { ...saved, pace: 'Not measured yet.' } }, 'goal_pace_missing'],
+        ['anything but the names kept', { saved: { ...saved, kept: '{"pace":118}' } }, 'goal_not_kept'],
+        ['the picks forgotten on reopening', { reopened: [] }, 'goal_reopen_differs'],
+        ['a goal that can\'t be cleared', { cleared: saved }, 'goal_not_cleared'],
+    ] as const)('FAILs %s', (_n, over, reason) => expect(goalsVerdict({ ...ok, ...over } as GoalsRead)).toMatchObject({ status: 'FAIL', reason }));
 });
 
 // ── 50 ──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────

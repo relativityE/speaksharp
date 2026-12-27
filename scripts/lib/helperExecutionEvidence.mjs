@@ -394,7 +394,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     "SignOutRecorder#recordProbe","SignOutRecorder#markWindowEnd","SignOutRecorder#observeAtLeast","SignOutRecorder#settled","SignOutRecorder#snapshot"],
 }, {
   helperFile:'tests/live/helpers/rwtJ1dLeg.ts',testFile:'tests/unit/rwtJ1dLeg.test.ts',
-  callables:["runJ1dLeg","goalRoundTrip","pageUid","micState","compareRecentRows"],
+  callables:["runJ1dLeg","rankedGoals","pageUid","micState","compareRecentRows"],
 }, {
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
@@ -403,7 +403,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Elon's UI review Dec 24, findings 44/45/49/50: J1.d's Progress page as a returning person reads it.
   helperFile:'tests/live/helpers/rwtProgressPageChecks.ts',testFile:'tests/unit/rwtProgressPageChecks.test.ts',
-  callables:["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict","goalDialogVerdict","goalRoundTripVerdict",
+  callables:["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalCardInPage","goalsVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"],
 }, {
   helperFile:'tests/live/helpers/rwtFocusEditCancel.ts',testFile:'tests/unit/rwtFocusEditCancel.test.ts',

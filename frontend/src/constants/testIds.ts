@@ -53,7 +53,6 @@ export const TEST_IDS = {
     INTERRUPTED_TAKE_ITEM: 'interrupted-take-item', // Base for dynamic IDs: interrupted-take-item-${id}
     INTERRUPTED_TAKE_READ_FAILED: 'interrupted-take-read-failed', // J5.c: the interrupted list could not be read
     INTERRUPTED_TAKE_RETRY: 'interrupted-take-retry', // J5.c: Retry reading the interrupted list
-    COMPARE_CHECKBOX: 'compare-checkbox',
     STAT_CARD_TOTAL_SESSIONS: 'stat-card-total_sessions',
     PRO_BADGE: 'pro-badge',
 

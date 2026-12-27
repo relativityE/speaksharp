@@ -10,8 +10,10 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { ProgressPanel } from '@/components/progress/ProgressPanel';
+import { ScoreBreakdown } from '@/components/progress/ScoreBreakdown';
+import type { GoalTake } from '@/services/progress/goalProgress';
+import { countedFillerEvidence } from '@/contracts/fillerEvidence';
 import { RepeatOriginSection } from '@/components/progress/RepeatOriginSection';
-import { Checkbox } from '@/components/ui/checkbox';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuCheckboxItem, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { ErrorDisplay } from './ErrorDisplay';
 import { generateSessionPdf } from '../lib/pdfGenerator';
@@ -53,10 +55,10 @@ import { TEST_IDS } from '@/constants/testIds';
 import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { useQuery } from '@tanstack/react-query';
-import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { loadLatestImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
 import { DEFAULT_CUSTOM_PICKS, readCustomPicks, writeCustomPicks, type CustomAnalysisSlideId, type CustomPicks, type CustomStatCardId } from '@/lib/progressCustomPicks';
 import { readProgressFocus, writeProgressFocus, type ProgressFocusId } from '@/lib/progressFocusPreference';
-import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
+import { latestScoredNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
 
 // --- Prop Interfaces ---
 
@@ -138,6 +140,8 @@ interface StatCardProps {
     metric?: TrendMetric;
     className?: string;
     testId?: string;
+    /** Wraps the shown value, for a card whose number opens its own explanation. */
+    wrapValue?: (shown: React.ReactNode) => React.ReactNode;
 }
 
 
@@ -145,8 +149,6 @@ interface SessionHistoryItemProps {
     session: PracticeSession;
     sessionHistory: PracticeSession[];
     isPro: boolean;
-    isSelected: boolean;
-    onToggleSelect: (sessionId: string) => void;
     profileName: string;
 }
 
@@ -169,6 +171,8 @@ type RecentWindow = {
     pauseMeasuredSessions?: number;
     /** PO 2026-12-24: the newest session's score against its earlier matching sessions (undefined while it loads). */
     improvement?: SessionImprovement;
+    /** Set when that score is not the newest session's: whose it is, and why the newest has none. */
+    improvementNote?: string | null;
 };
 const RECENT_WINDOW_SESSIONS = 4;
 const mixedMethodsNote = (recent: RecentWindow): string => recent.fillerMethodsMixed ? ` \u00b7 ${FILLERS_MIXED_METHODS_COPY}` : '';
@@ -305,7 +309,8 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         getInterpretation: (_stats, recent) => recent.improvement?.status === 'comparison' || recent.improvement?.status === 'baseline'
             ? { label: sessionImprovementChangeLabel(recent.improvement) ?? '', tone: recent.improvement.status === 'comparison' && recent.improvement.points < 0 ? 'watch' : 'good' }
             : { label: recent.improvement?.status === 'failed' ? 'Couldn’t load' : NOT_ENOUGH_DATA, tone: 'watch', isEvidenceMissing: true },
-        getDetail: (_stats, recent) => [sessionImprovementChangeLabel(recent.improvement), sessionImprovementWindowDetail(recent.improvement)].filter(Boolean).join('. ') || null,
+        getDetail: (_stats, recent) => [[sessionImprovementChangeLabel(recent.improvement), sessionImprovementWindowDetail(recent.improvement)].filter(Boolean).join('. '), recent.improvementNote]
+            .filter(Boolean).join(' \u00b7 ') || null,
         getMissingReason: (_stats, recent) => sessionImprovementReason(recent.improvement),
     },
 ];
@@ -400,7 +405,7 @@ const readSavedCustomPicks = (ownerId: string | null): CustomPicks => (ownerId ?
 
 // --- Sub-components ---
 
-const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, description, interpretation, detail, missingReason, metric, className = '', testId }) => {
+const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, description, interpretation, detail, missingReason, metric, className = '', testId, wrapValue = (v) => v }) => {
     const resolvedTestId = testId || `stat-card-${label.toLowerCase().replace(/\s+/g, '-')}`;
 
     // #1045: a card may only show a number, a unit, or a judgment when the evidence supports it.
@@ -433,7 +438,7 @@ const StatCard: React.FC<StatCardProps> = ({ icon, label, value, unit, descripti
                     <p className="text-[12px] font-extrabold uppercase tracking-wide text-neutral-secondary">{label}</p>
                 </div>
                 <p className="mt-3 text-[34px] font-extrabold leading-none text-neutral-heading" data-testid={`${resolvedTestId}-interpretation`}>
-                    {evidenceMissing ? '—' : <>{displayValue}<span className="ml-1 text-[14px] font-bold text-neutral-secondary">{unitText}</span></>}
+                    {wrapValue(evidenceMissing ? '—' : <>{displayValue}<span className="ml-1 text-[14px] font-bold text-neutral-secondary">{unitText}</span></>)}
                 </p>
                 <p className="mt-2 text-[13px] leading-snug text-neutral-secondary" data-testid={`${resolvedTestId}-detail`}>{sentence}</p>
             </Card>
@@ -519,7 +524,30 @@ const takeRates = (session: PracticeSession) => {
     };
 };
 
-const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessionHistory, isPro: _isPro, isSelected, onToggleSelect, profileName }) => {
+/** A count was saved over this take's words and found no filler (it can miss some, so it is never called a measured zero). */
+const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'unobservable';
+
+/** PO 2026-12-27: Compare was a small tick box nobody would find. It is now the first thing under Recent sessions, with its answer started. */
+const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionComparisonDialog>['sessions']; onCompare: () => void }> = ({ sessions: [before, after], onCompare }) => {
+    const change = (name: string, a: number | null, b: number | null, decimals: number, unit = '') =>
+        a === null || b === null ? null : `${name} ${a.toFixed(decimals)} \u2192 ${b.toFixed(decimals)}${unit}`;
+    const changes = [
+        change('Pace', before.wpm, after.wpm, 0),
+        change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute'),
+        sameFillerMethod(before.measurements, after.measurements) ? change('Fillers', before.fillers_per_min, after.fillers_per_min, 1, ' a minute') : null,
+    ].filter(Boolean);
+    return (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border-2 border-signature bg-signature-ground px-5 py-4" data-testid="compare-sessions">
+            <div>
+                <p className="text-[15px] font-extrabold text-neutral-heading">How did your last session compare?</p>
+                <p className="text-[13px] font-semibold text-neutral-secondary">{changes.length ? changes.join(' \u00b7 ') : `${before.when} and ${after.when}`}</p>
+            </div>
+            <Button onClick={onCompare} className="shrink-0 bg-signature font-extrabold text-ink hover:brightness-95">Compare sessions</Button>
+        </div>
+    );
+};
+
+const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessionHistory, isPro: _isPro, profileName }) => {
     // PO 2026-12-23 (Progress): each row shows the take's rates — pace, pauses/min and fillers/min — each only from that
     // measure's own evidence for this take (valid pause snapshot; observed true-filler count). Otherwise "—" with why.
     const hasLength = (session.duration ?? 0) > 0;
@@ -534,8 +562,8 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
     const missing = [
         wpm === null ? missingReason('Pace', 'was') : null,
         pausesPerMin === null ? pauseReason : null,
-        // An empty count can't say whether the take had no fillers or they were missed, so it claims neither.
-        fillersPerMin === null ? (hasLength ? 'Filler count not verified for this take' : missingReason('Fillers', 'were')) : null,
+        // PO 2026-12-27: a saved count that found none says that, and that it can miss some; a missing count claims neither.
+        fillersPerMin === null ? (!hasLength ? missingReason('Fillers', 'were') : noneDetected(session) ? '0 fillers detected, best effort' : 'Filler count not verified for this take') : null,
     ].filter((r): r is string => r !== null);
     const product = session.product ?? null;
     const when = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
@@ -552,14 +580,6 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
                     {when}
                 </NavLink>
                 <span className="ml-auto text-[14px] font-bold tabular-nums text-neutral-secondary">{mmss(session.duration)}</span>
-                <label className="inline-flex min-h-11 items-center gap-2 text-[13px] font-bold text-neutral-secondary">
-                    Compare
-                    <Checkbox
-                        checked={isSelected}
-                        onCheckedChange={() => onToggleSelect(session.id)}
-                        aria-label={`Compare ${product ? PRODUCT_LABEL[product] : 'session'}, ${when}`}
-                    />
-                </label>
                 <div className="flex items-center gap-3" data-testid={`download-pdf-container-${session.id}`}>
                     <NavLink
                         to={`/progress/${session.id}`}
@@ -630,10 +650,6 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     interruptedTakes = NO_INTERRUPTED_TAKES,
     interruptedTakesReadFailed = null,
 }) => {
-    const [selectedSessions, setSelectedSessions] = useState<string[]>([]);
-    // Readability/future-proofing only (selectedSessions is capped at 2): O(1) membership lookup in
-    // the session-history render below. Not a performance change.
-    const selectedSessionIds = useMemo(() => new Set(selectedSessions), [selectedSessions]);
     const [showComparison, setShowComparison] = useState(false);
 
     // PO 2026-12-23 (A7): the saved focus is kept PER ACCOUNT. The key carries the signed-in owner, so a second account in
@@ -695,37 +711,36 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
     const focusLabel = isCustomFocus ? 'Custom' : selectedToolGroup.label;
 
-    const toggleSessionSelection = useCallback((sessionId: string) => {
-        setSelectedSessions(prev =>
-            prev.includes(sessionId)
-                ? prev.filter(id => id !== sessionId)
-                : prev.length < 2
-                    ? [...prev, sessionId]
-                    : prev
-        );
-    }, []);
-
-    const selectedSessionData = useMemo(() => {
-        if (selectedSessions.length !== 2 || !sessionHistory) return null;
-        const sessionsById = new Map(sessionHistory.map(session => [session.id, session]));
-        const sessions = selectedSessions.map(id => sessionsById.get(id)).filter(Boolean);
-        if (sessions.length !== 2) return null;
-        // Compare reads from the older take to the newer one, whichever row was ticked first.
-        sessions.sort((a, b) => Date.parse(a!.created_at) - Date.parse(b!.created_at));
-        return sessions.map(s => {
+    const goalTakes = useMemo(() => (sessionHistory ?? []).map((s): GoalTake => {
+        const { wpm, pausesPerMin, fillersPerMin } = takeRates(s);
+        return {
+            product: s.product ?? null, wpm, measurements: s.pause_metrics,
+            pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
+            silencePercent: hasValidPauseEvidence(s.pause_metrics) ? s.pause_metrics?.silencePercentage ?? null : null,
+            fillersPerMin: fillersPerMin !== null ? Number(fillersPerMin) : noneDetected(s) ? 0 : null,
+        };
+    }), [sessionHistory]);
+    /** PO 2026-12-27: the newest session against the one before it in the same product, or simply the one before it. Older first. */
+    const comparedSessions = useMemo(() => {
+        const [newest, ...earlier] = sessionHistory ?? [];
+        const before = earlier.find(s => s.product === newest?.product) ?? earlier[0];
+        if (!newest || !before) return null;
+        return [before, newest].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at)).map(s => {
             // #45: the same measures, evidence and rounding as the Recent sessions row; unmeasured stays null.
-            const { wpm, pausesPerMin, fillersPerMin } = takeRates(s!);
+            const { wpm, pausesPerMin, fillersPerMin } = takeRates(s);
             return {
-                id: s!.id,
-                created_at: s!.created_at,
+                id: s.id,
+                title: s.product ? PRODUCT_LABEL[s.product] : 'Session',
+                when: `${shortDate(s.created_at)}, ${shortTime(s.created_at)}`,
                 wpm,
                 pauses_per_min: pausesPerMin === null ? null : Number(pausesPerMin),
                 fillers_per_min: fillersPerMin === null ? null : Number(fillersPerMin),
-                measurements: s!.pause_metrics,
-                duration_seconds: s!.duration,
+                fillers_none_detected: noneDetected(s),
+                measurements: s.pause_metrics,
+                duration_seconds: s.duration,
             };
         }) as React.ComponentProps<typeof SessionComparisonDialog>['sessions'];
-    }, [selectedSessions, sessionHistory]);
+    }, [sessionHistory]);
 
     const trendData = useMemo((): TrendDataPoint[] => {
         if (!sessionHistory || sessionHistory.length === 0) return [];
@@ -791,22 +806,25 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };
     }, [sessionHistory]);
-    // PO 2026-12-23: the Session improvement card reads the newest session's own result, the one its saved review shows.
+    // PO 2026-12-27: the newest session that has a score, read the way its saved review reads it. A short newest take says why it has none.
     const newestSessionId = sessionHistory?.[0]?.id ?? null;
     const improvementOwnerId = profile?.id ?? null;
     const improvementQuery = useQuery({
-        queryKey: ['sessionImprovementV3', improvementOwnerId, newestSessionId],
-        queryFn: () => loadSessionImprovement(newestSessionId ?? '', improvementOwnerId ?? ''),
+        queryKey: ['sessionImprovementV3', improvementOwnerId, newestSessionId, 'latest-scored'],
+        queryFn: () => loadLatestImprovement(sessionHistory ?? [], improvementOwnerId ?? ''),
         enabled: Boolean(improvementOwnerId && newestSessionId),
         staleTime: 60_000,
         retry: false,
     });
+    const scoredSession = sessionHistory?.find(s => s.id === improvementQuery.data?.sessionId);
+    const scoredWhen = scoredSession ? `${shortDate(scoredSession.created_at)}, ${shortTime(scoredSession.created_at)}` : null;
     const cardWindow = useMemo((): RecentWindow => ({
         ...recent,
         // A failed read says it failed: never an endless "Checking", and never "needs two takes".
         improvement: !improvementOwnerId || !newestSessionId ? { status: 'unavailable' }
-            : improvementQuery.isError ? { status: 'failed' } : improvementQuery.data,
-    }), [recent, improvementOwnerId, newestSessionId, improvementQuery.isError, improvementQuery.data]);
+            : improvementQuery.isError ? { status: 'failed' } : improvementQuery.data?.improvement,
+        improvementNote: scoredWhen && improvementQuery.data?.newest ? latestScoredNote(scoredWhen, improvementQuery.data.newest) : null,
+    }), [recent, improvementOwnerId, newestSessionId, improvementQuery.isError, improvementQuery.data, scoredWhen]);
     const recentSummary = useMemo(() => recent.stats ? getNarrativeSummary({
         avgWpm: recent.stats.averageWPM,
         avgPausesPerMin: recent.stats.avgPausesPerMin,
@@ -1185,6 +1203,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                 unit={option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}
                                 detail={option.getDetail?.(overallStats, cardWindow)}
+                                wrapValue={option.id === 'session_improvement' ? (shown) => <ScoreBreakdown improvement={cardWindow.improvement}>{shown}</ScoreBreakdown> : undefined}
                                 missingReason={allTimeMissingReason(option.id, allTime.status) ?? option.getMissingReason?.(overallStats, cardWindow)}
                                 metric={option.metric}
                                 testId={`stat-card-${option.id}`}
@@ -1238,15 +1257,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                 truncation). #1258 D9: one white card, rows divided by a hairline. */}
                             <div className="mb-3 flex items-start justify-between gap-3">
                                 <h2 className="text-[20px] font-extrabold text-neutral-heading">Recent sessions</h2>
-                                {selectedSessions.length === 2 && (
-                                    <Button
-                                        onClick={() => setShowComparison(true)}
-                                        className="shrink-0 bg-primary text-primary-foreground hover:bg-primary/90"
-                                    >
-                                        Compare Selected (2)
-                                    </Button>
-                                )}
                             </div>
+                            {comparedSessions && <CompareBand sessions={comparedSessions} onCompare={() => setShowComparison(true)} />}
                             <div className="divide-y divide-neutral-border-soft overflow-hidden rounded-[14px] border border-neutral-border-strong bg-white" data-testid={TEST_IDS.SESSION_HISTORY_LIST}>
                                 {sessionHistory && sessionHistory.length > 0 ? (
                                     sessionHistory.slice(0, 2).map((session) => (
@@ -1255,8 +1267,6 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                             session={session}
                                             sessionHistory={sessionHistory}
                                             isPro={isProUser}
-                                            isSelected={selectedSessionIds.has(session.id)}
-                                            onToggleSelect={toggleSessionSelection}
                                             profileName={profile?.email || 'User'}
                                         />
                                     ))
@@ -1270,15 +1280,15 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         </div>
 
                         {/* #1258 D5 (Rev 2 §5.3): goals follow Recent sessions, unchanged. */}
-                        <GoalsSection improvement={cardWindow.improvement} />
+                        {improvementOwnerId && <GoalsSection key={improvementOwnerId} ownerId={improvementOwnerId} takes={goalTakes} improvement={cardWindow.improvement} />}
                     </div>
 
                     {
-                        selectedSessionData && (
+                        comparedSessions && (
                             <SessionComparisonDialog
                                 open={showComparison}
                                 onOpenChange={setShowComparison}
-                                sessions={selectedSessionData}
+                                sessions={comparedSessions}
                             />
                         )
                     }
