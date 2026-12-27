@@ -36,7 +36,9 @@ describe('configured runtime versions match the INSTALLED packages', () => {
             const { runtime } = CANDIDATES[id];
             expect(runtime.version, `${id} must be exact, not a range`).toMatch(/^\d+\.\d+\.\d+/);
         }
-        for (const id of CANDIDATE_IDS.filter(id => CANDIDATES[id].runtime.distribution !== 'pinned-assets')) {
+        // The retired v4 candidates are refused before construction, so their runtime is no longer installed.
+        for (const id of CANDIDATE_IDS.filter(id => CANDIDATES[id].runtime.distribution !== 'pinned-assets'
+            && CANDIDATES[id].engine !== 'transformers-js-v4')) {
             const { runtime } = CANDIDATES[id];
             expect(runtime.version, `${id} runtime version`).toBe(installedVersion(runtime.package));
         }
