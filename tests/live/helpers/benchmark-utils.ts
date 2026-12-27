@@ -29,8 +29,6 @@ type BenchmarkPreconditionSnapshot = {
         userAgent: string;
     };
     ui?: {
-        modeSelectPresent: boolean;
-        modeSelectState: string | null;
         // Phase-specific: which desktop control is actually on screen, by name.
         micDownload: { present: boolean; disabled: boolean | null };
         micRetry: { present: boolean; disabled: boolean | null };
@@ -84,7 +82,6 @@ export async function collectBenchmarkPreconditionSnapshot(page: Page, label: st
             return null;
         };
 
-        const modeSelect = document.querySelector('[data-testid="stt-mode-select"]') as HTMLElement | null;
         // PHASE-SPECIFIC observations. The old generic `startButton` probe reported
         // `startButtonPresent: false` for 40 minutes without ever revealing WHICH control was on screen,
         // so a first-run page sitting on a perfectly healthy `mic-download` was indistinguishable from a
@@ -211,8 +208,6 @@ export async function collectBenchmarkPreconditionSnapshot(page: Page, label: st
                 userAgent: navigator.userAgent,
             },
             ui: {
-                modeSelectPresent: Boolean(modeSelect),
-                modeSelectState: modeSelect?.getAttribute('data-state') ?? null,
                 micDownload: describe('mic-download'),
                 micRetry: describe('mic-retry'),
                 micStart: describe('mic-start'),
@@ -265,11 +260,6 @@ export async function assertPreStartMode(
                 : null;
             const policy = runtime?.policy as Record<string, unknown> | undefined;
 
-            // The selector was removed by #1184; assert its state only when it is actually rendered.
-            // The runtime assertions below are the real authority and are NOT conditional.
-            if (snapshot.ui?.modeSelectState !== undefined && snapshot.ui?.modeSelectState !== null) {
-                expect(snapshot.ui.modeSelectState, `PRE_START_MODE_STATE selector must remain ${mode}`).toBe(mode);
-            }
             if (takeAlreadyRunning) {
                 expect(snapshot.root?.runtimeState, 'PRE_START_MODE_STATE setup reported the cold press started the take, so the runtime must be RECORDING').toMatch(/^RECORDING$/);
             } else {
