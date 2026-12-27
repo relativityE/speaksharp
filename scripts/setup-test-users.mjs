@@ -178,7 +178,8 @@ async function createUserWithTier(email, tier) {
     const { data, error } = await supabase.auth.admin.createUser({
         email,
         password,
-        email_confirm: true
+        email_confirm: true,
+        app_metadata: { test_account: true } // never served by LIVE Stripe (functions/_shared/testAccount.ts)
     });
 
     if (error) {
@@ -512,7 +513,8 @@ async function main() {
             const { data, error } = await supabase.auth.admin.createUser({
                 email: target.email,
                 password: SOAK_TEST_PASSWORD,
-                email_confirm: true
+                email_confirm: true,
+                app_metadata: { test_account: true }
             });
 
             if (error) {
