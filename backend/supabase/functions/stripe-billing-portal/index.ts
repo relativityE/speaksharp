@@ -3,7 +3,8 @@ import Stripe from "npm:stripe@16"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
-import { refusesLiveBilling } from "../_shared/billingAccount.ts"
+import { refusesLiveBilling, stripeKeyMode } from "../_shared/billingAccount.ts"
+import { isApprovedLocalBillingSandbox } from "../stripe-checkout/localSandbox.ts"
 
 const STRIPE_SECRET_KEY = Deno.env.get("STRIPE_SECRET_KEY");
 if (!STRIPE_SECRET_KEY && import.meta.main) {
@@ -94,6 +95,11 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       responseHeaders,
       { missing: "STRIPE_SECRET_KEY" }
     );
+  }
+
+  // A deployed app manages LIVE billing only. TEST billing exists on the disposable local stack alone, as in checkout.
+  if (stripeKeyMode(getEnv("STRIPE_SECRET_KEY")) !== "live" && !isApprovedLocalBillingSandbox(getEnv, req)) {
+    return createErrorResponse(ErrorCodes.PAYMENTS_DISABLED, "Billing management is not available.", responseHeaders);
   }
 
   const authHeader = req.headers.get("Authorization");

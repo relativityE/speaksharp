@@ -3,6 +3,7 @@ import Stripe from "npm:stripe@16"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
+import { billingAccount, stripeKeyMode } from "../_shared/billingAccount.ts"
 import { recordRefundFollowup, scheduleCancellationAfterRefund } from "./refund.ts"
 
 type SupabaseClient = any;
@@ -86,6 +87,19 @@ export async function handler(
     verifiedEventId = safeLogToken(event?.id)
 
     console.log(`[Stripe Webhook] Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) request=${requestId}`)
+
+    // LIVE and TEST never mix: the event, and below the subscription it leads to, must belong to the configured key's mode.
+    // Refused before any database call. An unreadable mode, on either side, is a refusal and not a guess.
+    const keyMode = stripeKeyMode(getEnv("STRIPE_SECRET_KEY"));
+    if (!keyMode) {
+      console.error(`[Stripe Webhook] the configured key does not say its mode; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.CONFIG_MISSING_ENV, "Stripe webhook is not configured", responseHeaders);
+    }
+    const sameMode = (object: any) => object?.livemode === (keyMode === "live");
+    if (!sameMode(event)) {
+      console.error(`[Stripe Webhook] event mode does not match the configured key; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.STRIPE_WEBHOOK_INVALID, "Event mode does not match", responseHeaders);
+    }
 
     // #1282 blocker 5 (design lock): entitlement is decided by the CURRENT Stripe subscription state, never
     // by event action or arrival order (Stripe does not guarantee delivery order and recommends retrieving
@@ -201,6 +215,19 @@ export async function handler(
     if (checkoutCustomerId && checkoutCustomerId !== customerId) {
       console.error(`[Stripe Webhook] checkout/subscription customer mismatch for ${safeLogToken(subscriptionId)}`);
       return createErrorResponse(ErrorCodes.VALIDATION_MISSING_METADATA, "Checkout customer validation failed", responseHeaders);
+    }
+    if (!sameMode(subscription)) {
+      console.error(`[Stripe Webhook] subscription mode does not match the configured key; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.STRIPE_WEBHOOK_INVALID, "Subscription mode does not match", responseHeaders);
+    }
+    // A LIVE payment is first bound to an account only when that account is an enrolled customer. Checkout already refused
+    // anyone else, so this is the second lock: a failed or negative read is non-2xx, stays visible and is redelivered.
+    if (bindUserId && keyMode === "live") {
+      const account = await supabase.auth.admin.getUserById(bindUserId);
+      if (account?.error || account?.data?.user?.id !== bindUserId || billingAccount(account.data.user) !== "customer") {
+        console.error(`[Stripe Webhook] live payment is not for an enrolled customer; refused ${verifiedEventId}`);
+        return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
+      }
     }
     const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true;
     const currentPeriodEnd = typeof subscription?.current_period_end === "number" ? subscription.current_period_end : null;

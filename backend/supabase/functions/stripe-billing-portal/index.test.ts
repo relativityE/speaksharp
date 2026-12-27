@@ -16,7 +16,7 @@ const env = (key: string) => {
   const values: Record<string, string> = {
     SUPABASE_URL: "https://example.supabase.co",
     SUPABASE_ANON_KEY: "anon-key",
-    STRIPE_SECRET_KEY: "stripe-secret",
+    STRIPE_SECRET_KEY: "sk_live_testsecret",
     SITE_URL: "https://speaksharp-public.vercel.app",
   };
   return values[key];
@@ -27,7 +27,7 @@ const createSupabase = (stripeCustomerId: string | null, stripeSubscriptionId: s
     auth: {
       getUser: () =>
         Promise.resolve({
-          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email" } } },
+          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email", live_customer: true } } },
           error: null,
         }),
     },

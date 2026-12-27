@@ -90,7 +90,7 @@ const createSupabase = (stripeCustomerId: string | null = null, profileError: un
     auth: {
       getUser: () =>
         Promise.resolve({
-          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email" } } },
+          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email", live_customer: true } } },
           error: null,
         }),
     },

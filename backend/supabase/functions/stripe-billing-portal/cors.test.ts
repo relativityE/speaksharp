@@ -18,7 +18,7 @@ function deps() {
   const calls = { getEnv: 0, createSupabase: 0 };
   const env: Record<string, string> = {
     SITE_URL: "https://site.example",
-    STRIPE_SECRET_KEY: "sk_test_x",
+    STRIPE_SECRET_KEY: "sk_live_x",
   };
   const getEnv = (k: string) => {
     calls.getEnv++;

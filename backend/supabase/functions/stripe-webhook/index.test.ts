@@ -8,19 +8,19 @@ import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { handler } from "./index.ts";
 
 const env = (key: string) => {
-  const v: Record<string, string> = { STRIPE_PRO_PRICE_ID: "price_pro_1282", STRIPE_PRICE_CURRENCY: "usd" };
+  const v: Record<string, string> = { STRIPE_PRO_PRICE_ID: "price_pro_1282", STRIPE_PRICE_CURRENCY: "usd", STRIPE_SECRET_KEY: "sk_test_fixture" };
   return v[key];
 };
 
 const validPrice = { id: "price_pro_1282", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
 // A subscription object as Stripe.subscriptions.retrieve returns it (price expanded on the item).
 const sub = (over: Record<string, unknown> = {}) => ({
-  id: "sub_1", status: "active", customer: "cus_1", cancel_at_period_end: false, current_period_end: 3000,
+  id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false, current_period_end: 3000,
   items: { data: [{ price: validPrice }] }, ...over,
 });
 
 const mkStripe = (opts: { retrieveSub?: any; retrieveErr?: boolean; priceRetrieve?: any; priceErr?: boolean } = {}) => ({
-  webhooks: { constructEvent: (body: string) => JSON.parse(body) },
+  webhooks: { constructEvent: (body: string) => ({ livemode: false, ...JSON.parse(body) }) },
   subscriptions: {
     retrieve: (_id: string) => opts.retrieveErr ? Promise.reject(new Error("stripe down")) : Promise.resolve(opts.retrieveSub ?? sub()),
   },

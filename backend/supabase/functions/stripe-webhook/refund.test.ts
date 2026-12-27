@@ -10,7 +10,7 @@ import { ENDED_STATES, SCHEDULABLE_STATES, followupOperationKey, recordRefundFol
   refundAmount, scheduleCancellationAfterRefund } from "./refund.ts";
 
 const PRO = "price_pro_1282";
-const env = (key: string) => ({ STRIPE_PRO_PRICE_ID: PRO, STRIPE_PRICE_CURRENCY: "usd" } as Record<string, string>)[key];
+const env = (key: string) => ({ STRIPE_PRO_PRICE_ID: PRO, STRIPE_PRICE_CURRENCY: "usd", STRIPE_SECRET_KEY: "sk_test_fixture" } as Record<string, string>)[key];
 
 type Call = [string, ...unknown[]];
 
@@ -104,7 +104,7 @@ const db = (fail?: "error" | "false" | "throw" | "legacy") => {
 
 const refundEvent = (charge = fullCharge(), id = "evt_refund_1", created: unknown = REFUNDED_AT) =>
   new Request("http://localhost", { method: "POST", headers: { "Stripe-Signature": "mock" },
-    body: JSON.stringify({ id, created, type: "charge.refunded", data: { object: charge } }) });
+    body: JSON.stringify({ id, livemode: false, created, type: "charge.refunded", data: { object: charge } }) });
 
 const updates = (calls: Call[]) => calls.filter(c => c[0] === "subscriptions.update");
 
@@ -205,7 +205,7 @@ Deno.test("refund → cancel at period end", async (t) => {
     const unreadable = fakeStripe({ sub: proSub({ items: null }) });
     assertEquals((await handler(refundEvent(), unreadable.stripe, db().supabase, "secret", env)).status >= 500, true);
     const unconfigured = fakeStripe();
-    const res = await handler(refundEvent(), unconfigured.stripe, db().supabase, "secret", () => undefined);
+    const res = await handler(refundEvent(), unconfigured.stripe, db().supabase, "secret", (key) => key === "STRIPE_SECRET_KEY" ? "sk_test_fixture" : undefined);
     assertEquals(res.status >= 500, true);
     assertEquals(unconfigured.calls, []);
   });
@@ -654,7 +654,7 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
       const database = db();
       const event = created === "missing"
         ? new Request("http://localhost", { method: "POST", headers: { "Stripe-Signature": "mock" },
-          body: JSON.stringify({ id: "evt_refund_1", type: "charge.refunded", data: { object: fullCharge() } }) })
+          body: JSON.stringify({ id: "evt_refund_1", livemode: false, type: "charge.refunded", data: { object: fullCharge() } }) })
         : refundEvent(fullCharge(), "evt_refund_1", created);
       const res = await handler(event, paidLater({ paid_at: 1 }).stripe,
         database.supabase, "secret", env);
