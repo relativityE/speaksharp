@@ -243,7 +243,7 @@ interface SignOutLocator {
  * and clicked. Throws when neither path is present, so a caller can report the failure instead of passing silently.
  */
 export async function signOutThroughProduct(page: { getByTestId(id: string): SignOutLocator }, timeoutMs = 30_000): Promise<'direct' | 'menu'> {
-    const direct = page.getByTestId('sign-out-button').or(page.getByTestId('nav-sign-out-button')).first();
+    const direct = page.getByTestId('nav-sign-out-button').first();
     const avatar = page.getByTestId('nav-account-avatar');
     await direct.or(avatar).first().waitFor({ state: 'visible', timeout: timeoutMs });
     if (await direct.isVisible()) {

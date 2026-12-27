@@ -1,5 +1,4 @@
 import * as fs from 'fs';
-import * as path from 'path';
 import { expect, Page, TestInfo } from '@playwright/test';
 import { activeHumanReflexMs } from './rwtHumanReflex';
 import {
@@ -65,68 +64,12 @@ type ReleaseProofEnvironment = {
     source?: 'app-runtime-config' | 'benchmark-fallback';
 };
 
-export const BENCHMARKS_PATH = path.resolve('tests/STT_BENCHMARKS.json');
-export const REGRESSION_TOLERANCE = 0.02;
-
 export const AUDIO_ARGS = [
     '--use-fake-ui-for-media-stream',
     '--use-fake-device-for-media-stream',
     '--autoplay-policy=no-user-gesture-required',
     '--disable-features=WebRtcHideLocalIpsWithMdns',
 ];
-
-export function readBenchmarks() {
-    return JSON.parse(fs.readFileSync(BENCHMARKS_PATH, 'utf-8'));
-}
-
-export function writeBenchmarks(data: Record<string, unknown>) {
-    fs.writeFileSync(BENCHMARKS_PATH, JSON.stringify(data, null, 2));
-}
-
-export function assertNoRegression(
-    engine: string,
-    measuredWer: number,
-    label: string,
-    variant?: string,
-    // Optional per-variant|device floor key, e.g. 'base_q4|webgpu'. When given and a recorded floor
-    // exists, regression is checked against that specific config's floor instead of the engine-level
-    // expectedAccuracy — so each model/device combo keeps its own "never regress" line.
-    config?: string,
-) {
-    const benchmarks = readBenchmarks();
-    let expectedAccuracy: number | null | undefined;
-
-    if (engine === 'Private' && variant) {
-        const entry = benchmarks.engines.Private[variant];
-        const configFloor = config ? entry?.floors?.[config] : undefined;
-        expectedAccuracy = configFloor ? configFloor.expectedAccuracy : entry?.expectedAccuracy;
-    } else {
-        expectedAccuracy = benchmarks.engines[engine]?.expectedAccuracy;
-    }
-
-    // No floor recorded yet (null/undefined) ⇒ this run ESTABLISHES the floor; nothing to regress against.
-    if (expectedAccuracy == null) {
-        console.log(`ℹ️  ${label}${config ? ` (${config})` : variant ? ` (${variant})` : ''}: no prior floor recorded — this run establishes it.`);
-        return;
-    }
-
-    const previousCeilingWer = 1.0 - (expectedAccuracy / 100);
-
-    if (measuredWer > previousCeilingWer + REGRESSION_TOLERANCE) {
-        const errorMsg = `${label}${config ? ` (${config})` : variant ? ` (${variant})` : ''} WER REGRESSION DETECTED\n` +
-            `  Previous ceiling: ${(previousCeilingWer * 100).toFixed(2)}%\n` +
-            `  Measured:         ${(measuredWer * 100).toFixed(2)}%\n` +
-            `  Tolerance:        ${(REGRESSION_TOLERANCE * 100).toFixed(2)}%\n`;
-
-        if ((variant === 'webgpu' || config?.includes('webgpu')) && process.env.CI) {
-            console.warn(`⚠️  ${errorMsg}`);
-            console.warn('  Skipping strict failure because CI runners lack real GPUs.');
-            return;
-        }
-
-        throw new Error(errorMsg + `  Run pnpm benchmark:browser locally to investigate.`);
-    }
-}
 
 export async function collectBenchmarkPreconditionSnapshot(page: Page, label: string): Promise<BenchmarkPreconditionSnapshot> {
     return page.evaluate((snapshotLabel) => {
@@ -301,32 +244,6 @@ export async function logBenchmarkPhase(page: Page, phase: string) {
     return snapshot;
 }
 
-export async function assertManualReleaseProofEnvironment(page: Page, label: string) {
-    const snapshot = await collectBenchmarkPreconditionSnapshot(page, label);
-    const proof = snapshot.environmentProof;
-
-    if (!proof?.releaseProofEligible) {
-        throw new Error(
-            `INVALID_SETUP setup.env RELEASE_PROOF_INELIGIBLE ${label}\n` +
-            `Manual STT release proof must run on localhost:5174 with real auth. ` +
-            `localhost:5173, mock auth, test-mode builds, and wrong CDP tabs are invalid evidence.\n` +
-            `${JSON.stringify(snapshot, null, 2)}`
-        );
-    }
-
-    return proof;
-}
-
-export async function assertNativeSpeechRecognitionIsReal(page: Page, label: string) {
-    const snapshot = await collectBenchmarkPreconditionSnapshot(page, label);
-    if (snapshot.browser?.speechRecognitionIsMock) {
-        throw new Error(
-            `Native benchmark is using MockSpeechRecognition, which is silent by default. ` +
-            `Run live Native benchmarks without VITE_TEST_MODE=true.\n${JSON.stringify(snapshot, null, 2)}`
-        );
-    }
-}
-
 /**
  * The mode the take will run in, checked before the harness starts it.
  *
@@ -364,17 +281,6 @@ export async function assertPreStartMode(
     } catch (error) {
         const snapshot = await collectBenchmarkPreconditionSnapshot(page, `PRE_START_MODE_STATE_${mode}`);
         throw new Error(`PRE_START_MODE_STATE failed for ${mode}\n${JSON.stringify(snapshot, null, 2)}\n${error instanceof Error ? error.message : String(error)}`);
-    }
-}
-
-export async function waitForBenchmarkSession(page: Page) {
-    await page.goto('/session');
-    try {
-        await expect(page.getByTestId('stt-mode-select')).toBeVisible({ timeout: 20_000 });
-        await logBenchmarkPhase(page, 'SETUP_STT_MODE_SESSION_READY');
-    } catch (error) {
-        const snapshot = await collectBenchmarkPreconditionSnapshot(page, 'benchmark-session-selector-missing');
-        throw new Error(`Benchmark session precondition failed: stt-mode-select missing\n${JSON.stringify(snapshot, null, 2)}\n${error instanceof Error ? error.message : String(error)}`);
     }
 }
 
@@ -777,7 +683,7 @@ export async function expectBenchmarkRecordingStarted(page: Page, label: string)
 /**
  * #1304 Task 2 — START a benchmark recording through the CURRENT control.
  *
- * The three authoritative benchmark specs clicked `session-start-stop-button`, a combined toggle the
+ * The authoritative benchmark specs once clicked `session-start-stop-button`, a combined toggle the
  * product retired in the session overhaul. `MicCard` renders a status-dependent control and
  * `RecorderBar` REPLACES it while recording — it does not toggle it — so the old selector could not
  * resolve at all. Resolving the control from `MIC_CONTROL_BY_STATUS` keeps the harness and the product
@@ -1300,71 +1206,6 @@ export async function attachPrivateBenchmarkEvidence(
         path: evidencePath,
         contentType: 'application/json',
     });
-}
-
-/**
- * B1 — Browser WASM Private-mode smoke caveat. Stamped on every runtime-identity artifact so the
- * evidence can never be mistaken for the WebGPU real-device proof (Option A).
- */
-export const PRIVATE_WASM_SMOKE_CAVEAT =
-    'CI WASM fallback only; not a WebGPU real-device proof. Proves the browser WASM Private path ' +
-    '(model fetch + init + transcript), NOT WebGPU on real hardware, microphone capture, or no-audio-egress.';
-
-export type PrivateRuntimeIdentity = Record<string, unknown> | null;
-
-/**
- * B1 — capture the consolidated Private STT runtime identity (window.__STT_IDENTITY__(): model id,
- * source, approx size, resolved device/backend, fallback) into a NAMED evidence artifact with the
- * explicit WASM-not-WebGPU caveat, and return it so the caller can assert the pinned WASM run did
- * not silently engage WebGPU. Additive and self-guarding — never throws on its own.
- */
-export async function attachPrivateRuntimeIdentityEvidence(
-    page: Page,
-    testInfo: TestInfo,
-    ctx: {
-        label: string;
-        expectedDevice: 'wasm' | 'webgpu';
-        expectedModelId?: string;
-        transcript?: string;
-        wer?: number;
-        accuracyPct?: number;
-    },
-): Promise<PrivateRuntimeIdentity> {
-    const identity = await page.evaluate(() => {
-        const win = window as Window & { __STT_IDENTITY__?: () => Record<string, unknown> };
-        try {
-            return typeof win.__STT_IDENTITY__ === 'function' ? win.__STT_IDENTITY__() : null;
-        } catch {
-            return null;
-        }
-    }).catch(() => null);
-
-    const evidence = {
-        label: ctx.label,
-        capturedAt: new Date().toISOString(),
-        caveat: PRIVATE_WASM_SMOKE_CAVEAT,
-        expectedDevice: ctx.expectedDevice,
-        expectedModelId: ctx.expectedModelId ?? null,
-        identity,
-        transcript: ctx.transcript ?? null,
-        wer: typeof ctx.wer === 'number' ? Number(ctx.wer.toFixed(4)) : null,
-        accuracyPct: ctx.accuracyPct ?? null,
-    };
-
-    const evidencePath = testInfo.outputPath(`${ctx.label}-runtime-identity.json`);
-    fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2));
-    await testInfo.attach(`${ctx.label}-runtime-identity.json`, {
-        path: evidencePath,
-        contentType: 'application/json',
-    });
-    console.log(`[${ctx.label}] runtime identity: ${JSON.stringify(identity)}`);
-    console.log(`[${ctx.label}] CAVEAT: ${PRIVATE_WASM_SMOKE_CAVEAT}`);
-    // The app declares `window.__STT_IDENTITY__` as returning the `SttIdentity` INTERFACE, and
-    // TypeScript gives interfaces no implicit index signature — so it is not assignable to
-    // `Record<string, unknown>` even though it IS a string-keyed object at runtime. Importing the
-    // interface here would pull another program's globals into the live typecheck, so the bridge is
-    // confined to this one boundary. Callers read named fields; the value is otherwise JSON-serialised.
-    return identity as PrivateRuntimeIdentity;
 }
 
 export async function waitForBenchmarkSaveCandidate(

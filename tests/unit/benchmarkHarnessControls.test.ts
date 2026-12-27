@@ -897,11 +897,6 @@ describe('#1667 review: pinned readiness action uses real human-reflex timing an
  *
  * SCOPE IS DERIVED, NOT LISTED: every spec that imports `preparePrivateModelIfPrompted` is a consumer of
  * cold setup, so a consumer added later is covered without anyone remembering to add it here.
- *
- * KNOWN EXCLUSION, stated rather than silently skipped: `tester-b-private-native-stt.live.spec.ts` still
- * presses the retired combined control, as do the two analytics specs. That was declared out of scope by
- * the change under test and is tracked separately; it is excluded here by name so the gap stays visible
- * instead of being hidden by a guard that quietly passes.
  */
 describe('#1519 Codex P1 on 1e5420e8: the pre-start mode check knows the cold press may be the take', () => {
     // `assertPreStartMode` demanded READY|IDLE unconditionally. Both production proofs call it right
@@ -951,18 +946,15 @@ describe('#1519 Codex P1 on 1e5420e8: the pre-start mode check knows the cold pr
 
 describe('#1519 every cold-setup consumer delegates its start to the recording-aware helper', () => {
     const repoRoot = resolve(__dirname, '..', '..');
-    const EXCLUDED = ['tester-b-private-native-stt.live.spec.ts'];
 
     const consumers = readdirSync(resolve(repoRoot, 'tests/live'))
         .filter((f) => f.endsWith('.spec.ts'))
-        .filter((f) => !EXCLUDED.includes(f))
         .map((f) => ({ file: f, src: readFileSync(resolve(repoRoot, 'tests/live', f), 'utf8') }))
         .filter(({ src }) => src.includes('preparePrivateModelIfPrompted'));
 
     it('the scope actually resolved (an empty sweep would make every assertion below vacuous)', () => {
         expect(consumers.length).toBeGreaterThanOrEqual(6);
         expect(consumers.map((c) => c.file)).toContain('three-session-retention-proof.live.spec.ts');
-        expect(consumers.map((c) => c.file)).toContain('benchmark-cpu.live.spec.ts');
         expect(consumers.map((c) => c.file)).toContain('private-recording-proof.live.spec.ts');
     });
 

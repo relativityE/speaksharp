@@ -37,14 +37,6 @@ const KNOWN_STALE = {
     + 'that no longer exists: the objective card now renders WITHOUT the soon badge and starts a session. '
     + 'Superseded PRODUCT contract needing a #1018 decision, not a rename.',
 
-  // ---- #1184 removed the STT mode selector from the product (commit edb31d3c, "Private-only STT —
-  // resolution defanged + selector removed"). The testId CONSTANTS survive; nothing renders them. ----
-  'stt-mode-select':
-    'Removed from the product by #1184 (Private-only STT). benchmark-utils no longer BLOCKS on it — it '
-    + 'verifies the resolved runtime mode instead — but driver-dependent/private-stt still references it '
-    + 'and needs its own Private-only reconciliation. Post-MVP; does not block the #1306 proof.',
-  'stt-mode-private':
-    'Same #1184 selector removal; referenced only by driver-dependent/private-stt. Post-MVP.',
   'private-first-run-note':
     'Not rendered, but every use is TOLERANT (isVisible().catch(() => false) and a diagnostic '
     + 'querySelector), so it cannot block a run. Dead reference to clean up post-MVP.',

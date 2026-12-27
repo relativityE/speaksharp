@@ -96,7 +96,6 @@ describe('live-proof privacy contract', () => {
   const QUARANTINED_FILES = {
     'tests/live/helpers/benchmark-utils.ts': 'shared benchmark harness; dumps a UI-state snapshot plus a JS Error message on precondition failure — needs its own sweep so other benchmark specs keep their diagnostics',
     'tests/live/stripe-billing-portal-readiness.live.spec.ts': 'separate billing proof, not the #1306 surface',
-    'tests/live/tester-b-private-native-stt.live.spec.ts': 'separate tester proof, not the #1306 surface',
     'tests/live/upgrade.live.spec.ts': 'separate upgrade proof, not the #1306 surface',
   };
 

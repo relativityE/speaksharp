@@ -147,85 +147,10 @@ describe('#1306 proof selector coverage — the class-level guard', () => {
             .toEqual([]);
     });
 
-    /**
-     * Live specs that STILL drive the retired combined control, enumerated so the debt is visible and
-     * BOUNDED rather than discovered one production dispatch at a time.
-     *
-     * Every one of these is broken the same way the release journey gate was: the session overhaul
-     * deleted `session-start-stop-button`, so the click has no target and the run fails after setup.
-     * They are benchmark and probe harnesses rather than the release path, so migrating them is its own
-     * ticket — but the list may only ever SHRINK, and nothing outside it may use the control.
-     *
-     * A ledger is not closure, which is why no ACTIVE workflow or package script may invoke anything on
-     * it: the superseded benchmark entrypoints were retired rather than ledgered. That separation is
-     * asserted below.
-     *
-     * `private-cache` appears on neither side. It was migrated off the retired control, but it also
-     * forces Transformers.js and disables WebGPU, so it can only ever describe a v2 cold/warm start —
-     * under a config selecting Moonshine or distil it would report a cache verdict for a model the
-     * session never ran. It was therefore removed from `live-release-matrix` entirely (#1263), and
-     * cold/warm proof of the SELECTED candidate moves to #1390, where the real switch and the observed
-     * identity make the verdict attributable. Neither ledgering nor a matrix lane would have fixed
-     * that: the harness pins the very thing the proof is supposed to vary.
-     */
-    const KNOWN_BROKEN_LIVE_SPECS: readonly string[] = [
-        'tests/live/tester-b-private-native-stt.live.spec.ts',
-        'tests/live/stt-accuracy-integration.live.spec.ts',
-        'tests/live/benchmark-cpu.live.spec.ts',
-        'tests/live/analytics-journey.live.spec.ts',
-        'tests/live/driver-dependent/private-stt.live.spec.ts',
-    ];
-
-    it('CASUALTY: no NEW proof drives the retired control, and the broken set only shrinks', () => {
-        const offenders = PROOF_FILES.filter((f) => {
-            const body = code(readFileSync(join(REPO_ROOT, f), 'utf8'));
-            return body.includes(RETIRED_COMBINED_CONTROL);
-        });
-        // Nothing outside the recorded set may drive it — that is the regression this blocks.
-        expect(offenders.filter((f) => !KNOWN_BROKEN_LIVE_SPECS.includes(f)).sort()).toEqual([]);
-        // And the recorded set may not grow: a fixed spec must be deleted from the list, so the debt
-        // cannot quietly stay the same size while files are swapped in and out of it.
-        expect(offenders.length).toBeLessThanOrEqual(KNOWN_BROKEN_LIVE_SPECS.length);
-    });
-
-    it('CASUALTY: no ACTIVE workflow or package script invokes a ledgered broken spec', () => {
-        // The ledger records debt; it does not license running it. A workflow that still invokes a spec
-        // recorded as broken produces evidence naming a model or a journey that did not actually run,
-        // which is worse than producing none.
-        // Workflows, the package manifest, AND shell wrappers. `run-v4-gates.sh` invoked broken
-        // proofs directly, so a scan that stopped at YAML and package.json would have called the
-        // separation clean while a wrapper still launched them.
-        const shellWrappers = readdirSync(join(REPO_ROOT, 'scripts'))
-            .filter((f) => /\.(sh|mjs|mts)$/.test(f))
-            .map((f) => join('scripts', f));
-        const entrypoints = [
-            ...readdirSync(join(REPO_ROOT, '.github', 'workflows'))
-                .filter((f) => /\.ya?ml$/.test(f))
-                .map((f) => join('.github', 'workflows', f)),
-            'package.json',
-            ...shellWrappers,
-        ];
-        const offenders: string[] = [];
-        for (const ep of entrypoints) {
-            // Comments stripped: an explanation of WHY a lane is retired names the spec, and must not
-            // read as an invocation of it.
-            const body = code(readFileSync(join(REPO_ROOT, ep), 'utf8'));
-            for (const spec of KNOWN_BROKEN_LIVE_SPECS) {
-                // Only an actual RUN counts; naming a spec in an error message explaining the ban does not.
-                if (new RegExp(`playwright test[^\n]*${spec.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(body)) {
-                    offenders.push(`${ep} :: ${spec}`);
-                }
-            }
-        }
-        expect(offenders.sort()).toEqual([]);
-    });
-
-    it('NON-VACUITY: the retired-control scan actually reads these files', () => {
-        // Without this, an empty offender list would be indistinguishable from a scan that read nothing.
-        expect(PROOF_FILES.length).toBeGreaterThan(10);
-        const anyRetired = PROOF_FILES.some((f) => code(readFileSync(join(REPO_ROOT, f), 'utf8'))
-            .includes(RETIRED_COMBINED_CONTROL));
-        expect(anyRetired, 'the known-broken specs must still be detectable').toBe(true);
+    it('no live proof drives the retired combined control', () => {
+        // The session overhaul deleted `session-start-stop-button`, so a click on it has no target and the run fails after setup.
+        expect(PROOF_FILES.length, 'the scan must actually read the live proofs').toBeGreaterThan(10);
+        expect(PROOF_FILES.filter((f) => code(readFileSync(join(REPO_ROOT, f), 'utf8')).includes(RETIRED_COMBINED_CONTROL))).toEqual([]);
     });
 
     it('every exemption carries a real reason', () => {
