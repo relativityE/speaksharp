@@ -33,6 +33,14 @@ describe('Admin - Test Users workflow contract', () => {
     expect(inputs.create_purpose.default).toBe('standard');
   });
 
+  it('PO 2026-12-27: sync_reviewers is given every reusable test account, so each one can be marked and kept out of LIVE Stripe', () => {
+    const script = readFileSync(resolve(process.cwd(), 'scripts/sync-reviewer-test-users.mjs'), 'utf8');
+    const names = script.match(/const reusable = \[([^\]]+)\]/)[1].match(/[A-Z_]+/g);
+    expect(names).toEqual(['FREE_TEST_EMAIL', 'PRO_TEST_EMAIL', 'CHECKOUT_TEST_EMAIL', 'THROWAWAY_TEST_EMAIL', 'CANARY_TRIAL_EMAIL', 'CANARY_PAID_EMAIL']);
+    const env = Object.values(wf.jobs).flatMap(job => job.steps).find(step => step.name === 'Run test user admin action').env;
+    for (const name of names) expect(env[name]).toBe(`\${{ vars.${name} }}`);
+  });
+
   it('never exposes a canary or free_test password as a dispatch input', () => {
     for (const key of Object.keys(inputs)) {
       expect(key).not.toMatch(/canary.*password|password.*canary|free_test.*password/i);

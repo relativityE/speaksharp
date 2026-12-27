@@ -90,7 +90,7 @@ const createSupabase = (stripeCustomerId: string | null = null, profileError: un
     auth: {
       getUser: () =>
         Promise.resolve({
-          data: { user: { id: "user-123", email: "user@example.com" } },
+          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email" } } },
           error: null,
         }),
     },
@@ -383,7 +383,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
     assertEquals(res.status, 200);
     assertEquals(json.checkoutUrl, "https://checkout.stripe.com/test");
     assertEquals(receivedPrice, "price_1TbnH175Lp2WYe28RTatJout");
-    assertEquals(receivedCustomerEmail, "user@example.com");
+    assertEquals(receivedCustomerEmail, "user@customer-mail.com");
     assertEquals(receivedClientReferenceId, "user-123");
   });
 

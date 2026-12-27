@@ -3,7 +3,7 @@ import Stripe from "npm:stripe@16"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
-import { refusesTestAccount } from "../_shared/testAccount.ts"
+import { refusesLiveBilling } from "../_shared/testAccount.ts"
 
 const STRIPE_SECRET_KEY = Deno.env.get("STRIPE_SECRET_KEY");
 if (!STRIPE_SECRET_KEY && import.meta.main) {
@@ -140,9 +140,9 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       );
     }
 
-    // Before anything is read for billing or sent to Stripe: a test account never reaches LIVE Stripe.
-    if (refusesTestAccount(user, getEnv("STRIPE_SECRET_KEY"))) {
-      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "Test accounts cannot use live payments.", responseHeaders);
+    // Before anything is read for billing or sent to Stripe: only a customer reaches LIVE Stripe, never a test or unverified account.
+    if (refusesLiveBilling(user, getEnv("STRIPE_SECRET_KEY"))) {
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
     }
 
     const { customerId, subscriptionId } = await fetchStripeBillingIds(supabase, user.id);

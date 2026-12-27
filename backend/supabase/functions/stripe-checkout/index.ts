@@ -5,7 +5,7 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode, type StripeMode } from '../_shared/accountClosureConfigProbe.ts';
 import { isApprovedLocalBillingSandbox } from './localSandbox.ts';
-import { refusesTestAccount } from '../_shared/testAccount.ts';
+import { refusesLiveBilling } from '../_shared/testAccount.ts';
 
 // Port configuration for local development fallback (inlined to avoid bundler issues)
 const DEV_PORT = 5174;
@@ -252,9 +252,9 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
         responseHeaders
       );
     }
-    // Before anything is read for billing or sent to Stripe: a test account never reaches LIVE Stripe.
-    if (refusesTestAccount(user, getEnv("STRIPE_SECRET_KEY"))) {
-      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "Test accounts cannot use live payments.", responseHeaders);
+    // Before anything is read for billing or sent to Stripe: only a customer reaches LIVE Stripe, never a test or unverified account.
+    if (refusesLiveBilling(user, getEnv("STRIPE_SECRET_KEY"))) {
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
     }
     console.log(`[Stripe Checkout] ✅ User authenticated: ${user.id} (${user.email || 'no-email'})`);
 

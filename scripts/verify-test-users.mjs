@@ -5,6 +5,7 @@
  * VERIFY_TARGET=reviewers (default): confirms configured reviewer/test accounts have both
  * - a Supabase auth user
  * - a public.user_profiles row with the expected subscription_status
+ * - the server-written test_account claim, without which LIVE Stripe would treat the account as a customer
  * and reports each found account's completed-session count (a head-only count; no session row is read). The count is
  * reported, not a PASS condition: a returning-user journey (#1593 case 15) needs verified history before it runs.
  *
@@ -354,7 +355,9 @@ async function main() {
     const authUser = authByEmail.get(candidate.email.toLowerCase());
     const profile = authUser ? profileById.get(authUser.id) : null;
     const subscriptionStatus = profile?.subscription_status || null;
-    const pass = Boolean(authUser && profile && subscriptionStatus === candidate.expectedTier);
+    // PO 2026-12-27: a test account must carry the claim that keeps it out of LIVE Stripe (functions/_shared/testAccount.ts).
+    const markedAsTest = authUser?.app_metadata?.test_account === true;
+    const pass = Boolean(authUser && profile && subscriptionStatus === candidate.expectedTier && markedAsTest);
 
     return {
       label: candidate.label,
@@ -364,6 +367,7 @@ async function main() {
       authUserExists: Boolean(authUser),
       profileRowExists: Boolean(profile),
       subscriptionStatus,
+      markedAsTest,
       completedSessions: authUser ? await completedSessionCount(supabase, authUser.id) : null,
       pass,
     };

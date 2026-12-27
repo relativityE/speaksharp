@@ -74,10 +74,10 @@ describe('verify-test-users: read-only completed-session count (#1593 case 15)',
             .toBe('FAIL free reviewer: auth user missing, profile row missing');
     });
 
-    it('each found account\'s result carries the count; the PASS rule is unchanged', () => {
+    it('each found account\'s result carries the count; the PASS rule also needs the test-account marker', () => {
         const src = readFileSync(resolve(process.cwd(), 'scripts/verify-test-users.mjs'), 'utf8');
         expect(src).toContain('completedSessions: authUser ? await completedSessionCount(supabase, authUser.id) : null,');
-        expect(src).toContain('const pass = Boolean(authUser && profile && subscriptionStatus === candidate.expectedTier);');
+        expect(src).toContain('const pass = Boolean(authUser && profile && subscriptionStatus === candidate.expectedTier && markedAsTest);');
     });
 
     it('importing the verifier runs nothing: main() is behind the entrypoint guard', () => {

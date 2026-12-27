@@ -132,6 +132,31 @@ async function main() {
     console.log(`PASS ${candidate.label}: auth user exists, profile row synced, status=${candidate.tier}`);
   }
 
+  // PO 2026-12-27: every reusable account carries the server-written claim that keeps it out of LIVE Stripe. Auth merges this into
+  // the account's existing claims. Its tier, password and address are not touched.
+  const reusable = ['FREE_TEST_EMAIL', 'PRO_TEST_EMAIL', 'CHECKOUT_TEST_EMAIL', 'THROWAWAY_TEST_EMAIL', 'CANARY_TRIAL_EMAIL', 'CANARY_PAID_EMAIL'];
+  for (const name of reusable) {
+    const email = process.env[name]?.trim().toLowerCase();
+    if (!email) {
+      console.error(`FAIL test marker: ${name} is not configured`);
+      failed = true;
+      continue;
+    }
+    const authUser = authByEmail.get(email);
+    if (!authUser) {
+      console.log(`NONE test marker: ${name} has no account, so there is nothing to mark`);
+      continue;
+    }
+    const { error } = await supabase.auth.admin.updateUserById(authUser.id, { app_metadata: { test_account: true } });
+    const { data, error: readError } = await supabase.auth.admin.getUserById(authUser.id);
+    if (error || readError || data?.user?.app_metadata?.test_account !== true) {
+      console.error(`FAIL test marker: ${name} could not be marked and read back`);
+      failed = true;
+      continue;
+    }
+    console.log(`PASS test marker: ${name} is marked as a test account`);
+  }
+
   if (failed) process.exit(1);
 }
 

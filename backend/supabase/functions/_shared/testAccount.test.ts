@@ -1,17 +1,33 @@
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
-import { isTestAccount, refusesTestAccount } from './testAccount.ts';
+import { billingAccount, refusesLiveBilling } from './testAccount.ts';
 
-Deno.test('a test account is known only by claims the service role wrote', () => {
-  for (const claim of ['test_account', 'canary']) assertEquals(isTestAccount({ app_metadata: { [claim]: true } }), true);
-  for (const claim of ['canary_run', 'ct_run']) assertEquals(isTestAccount({ app_metadata: { [claim]: { runId: '1' } } }), true);
-  assertEquals(isTestAccount({ app_metadata: { rwt_evidence_run: '1-1' } }), true);
-  for (const user of [null, undefined, {}, { app_metadata: null }, { app_metadata: { provider: 'email', canary: false } },
-    { user_metadata: { test_account: true }, email: 'canary@example.com' }]) assertEquals(isTestAccount(user as never), false);
+const person = { email: 'person@customer-mail.com', email_confirmed_at: '2026-12-27T00:00:00Z', app_metadata: { provider: 'email' } };
+
+Deno.test('a test account is known by claims the service role wrote, or an address reserved for tests', () => {
+  for (const claim of [{ test_account: true }, { internal_tester: true }, { canary: true }, { canary_run: { runId: '1' } }, { ct_run: { runId: '1' } },
+    { rwt_evidence_run: '1-1' }]) assertEquals(billingAccount({ ...person, app_metadata: claim }), 'test');
+  for (const email of ['rwt-journey-1@customer-mail.com', 'soak-test45@test.com', 'a@example.com', 'a@mail.example.org', 'A@Example.Test', 'a@x.invalid'])
+    assertEquals(billingAccount({ ...person, email }), 'test');
 });
 
-Deno.test('a test account is served only with a TEST key; a customer is never refused', () => {
-  const test = { app_metadata: { test_account: true } };
-  for (const key of ['sk_live_x', 'rk_live_x', 'unknown', '', undefined]) assertEquals(refusesTestAccount(test, key), true);
-  for (const key of ['sk_test_x', 'rk_test_x']) assertEquals(refusesTestAccount(test, key), false);
-  for (const key of ['sk_live_x', 'sk_test_x', undefined]) assertEquals(refusesTestAccount({ app_metadata: { provider: 'email' } }, key), false);
+Deno.test('an account whose claims or confirmed address could not be read is unverified, never a customer', () => {
+  for (const user of [null, undefined, {}, { ...person, app_metadata: undefined }, { ...person, app_metadata: null }, { ...person, app_metadata: [] },
+    { ...person, app_metadata: 'x' }, { ...person, email: undefined }, { ...person, email: '' }, { ...person, email_confirmed_at: null }])
+    assertEquals(billingAccount(user as never), 'unverified');
+});
+
+Deno.test('CONTROL: an ordinary confirmed account is a customer, whatever it says about itself', () => {
+  assertEquals(billingAccount(person), 'customer');
+  assertEquals(billingAccount({ ...person, email: 'person@latest.com', app_metadata: { provider: 'google', canary: false } }), 'customer');
+  // A claim the person can write themselves neither blocks nor permits: only the server's own claims are read.
+  assertEquals(billingAccount({ ...person, user_metadata: { test_account: true } } as never), 'customer');
+  assertEquals(billingAccount({ ...person, app_metadata: { canary: true }, user_metadata: { billing: 'customer' } } as never), 'test');
+});
+
+Deno.test('LIVE and unrecognized keys serve customers only; a TEST key serves anyone', () => {
+  for (const user of [{ ...person, app_metadata: { test_account: true } }, { ...person, app_metadata: undefined }]) {
+    for (const key of ['sk_live_x', 'rk_live_x', 'unknown', '', undefined]) assertEquals(refusesLiveBilling(user, key), true);
+    for (const key of ['sk_test_x', 'rk_test_x']) assertEquals(refusesLiveBilling(user, key), false);
+  }
+  for (const key of ['sk_live_x', 'sk_test_x', undefined]) assertEquals(refusesLiveBilling(person, key), false);
 });

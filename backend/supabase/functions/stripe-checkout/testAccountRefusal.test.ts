@@ -3,7 +3,7 @@ import { handler as checkout } from './index.ts';
 import { handler as portal } from '../stripe-billing-portal/index.ts';
 
 /** Every read or provider call after the account is known is counted: a refused test account causes none. */
-function deps(appMetadata: Record<string, unknown>) {
+function deps(account: Record<string, unknown>) {
   const calls: string[] = [];
   const env: Record<string, string> = { SUPABASE_URL: 'https://example.supabase.co', SUPABASE_ANON_KEY: 'anon', PAYMENTS_ENABLED: 'true',
     STRIPE_SECRET_KEY: 'sk_live_fixture', STRIPE_PRO_PRICE_ID: 'price_fixture', SITE_URL: 'https://speaksharp-public.vercel.app' };
@@ -11,7 +11,7 @@ function deps(appMetadata: Record<string, unknown>) {
   return { calls, given: {
     getEnv: (key: string) => env[key],
     createSupabase: () => ({
-      auth: { getUser: () => Promise.resolve({ data: { user: { id: 'user-1', email: 'person@example.com', app_metadata: appMetadata } }, error: null }) },
+      auth: { getUser: () => Promise.resolve({ data: { user: { id: 'user-1', email: 'person@customer-mail.com', email_confirmed_at: '2026-12-27T00:00:00Z', app_metadata: { provider: 'email' }, ...account } }, error: null }) },
       from: () => { calls.push('profile'); return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' }, error: null }) }) }) }; },
     }),
     createAdmin: () => { calls.push('admin'); throw new Error('stop here'); },
@@ -24,16 +24,17 @@ const post = (name: string) => new Request(`http://localhost/${name}`, { method:
   headers: { Authorization: 'Bearer token', 'Content-Type': 'application/json' }, body: name === 'stripe-checkout' ? '{"plan":"pro"}' : undefined });
 
 for (const [name, handler] of [['stripe-checkout', checkout], ['stripe-billing-portal', portal]] as const) {
-  Deno.test(`${name}: a test account is refused before any billing read or LIVE Stripe call`, async () => {
-    for (const claim of [{ test_account: true }, { canary: true }, { ct_run: { runId: '1' } }]) {
-      const { calls, given } = deps(claim);
+  Deno.test(`${name}: a test or unverified account is refused before any billing read or LIVE Stripe call`, async () => {
+    for (const account of [{ app_metadata: { test_account: true } }, { app_metadata: { internal_tester: true } }, { app_metadata: { ct_run: { runId: '1' } } },
+      { email: 'rwt-journey-1@example.com' }, { app_metadata: undefined }, { email_confirmed_at: null }]) {
+      const { calls, given } = deps(account);
       const response = await handler(post(name), given);
       assertEquals([response.status, calls], [403, []]);
       await response.body?.cancel();
     }
   });
   Deno.test(`${name}: CONTROL: a customer still reaches Stripe`, async () => {
-    const { calls, given } = deps({ provider: 'email' });
+    const { calls, given } = deps({});
     const response = await handler(post(name), given);
     assertEquals([calls[0], calls.includes('stripe')], ['profile', true]);
     await response.body?.cancel();
