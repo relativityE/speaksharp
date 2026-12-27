@@ -470,6 +470,33 @@ const onlyPraiseUnsaid = (praise: string, transcript: string, signpostPath: bool
     return contentWords(praise).every((w) => EVALUATIVE.has(w) || (signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) || said(w) || isPraise(w) || numberOf(w) !== null);
 };
 
+/** Spoken words that say nothing about a talk's subject, so sharing one is no link to it. */
+const COMMON = new Set(['better', 'best', 'more', 'most', 'thanks', 'thank', 'listening', 'listen', 'after', 'before', 'anyone', 'else', 'get', 'use', 'uses', 'used']);
+const NEGATION = /\b(?:not|never|no|cannot|without)\b|n't\b/;
+/**
+ * J3.b praise that names none of the rubric's topic words (nightly 52052101790; PO 2026-12-26: a range, not one exact cutoff). The
+ * anchors are a short list, so "You clearly explained that people cannot tell which changes matter" FAILed although it is the speaker's
+ * own sentence. `phrase`: the praise repeats, word for word, a run from ONE spoken clause with two content words, one of them neither
+ * ordinary praise nor common. Two spoken words from different clauses can make a different claim, so they are only `words`, never a
+ * link. A run lifted out of a negated clause without its negation says the opposite, so it is not one either.
+ */
+function spokenLink(praise: string, transcript: string | null): { words: number; phrase: boolean } {
+    const tokens = (text: string) => norm(text).match(/[a-z0-9]+(?:'[a-z]+)*/g) ?? [];
+    const ordinary = (w: string) => EVALUATIVE.has(w) || isPraise(w) || SIGNPOST_COMMENTARY.has(w) || CUE_RANK[w] !== undefined;
+    const said = among(contentWords(transcript ?? '')), words = new Set(contentWords(praise).filter((w) => !COMMON.has(w) && !ordinary(w) && said(w)).map(singular));
+    const p = tokens(praise), negated = NEGATION.test(norm(praise));
+    const phrase = norm(transcript ?? '').split(/[.!?;:,]/).some((clause) => {
+        const c = tokens(clause);
+        return p.some((_, i) => c.some((__, j) => {
+            let n = 0;
+            while (i + n < p.length && j + n < c.length && p[i + n] === c[j + n]) n++;
+            const content = contentWords(p.slice(i, i + n).join(' ')).filter((w) => !COMMON.has(w));
+            return new Set(content).size >= 2 && content.some((w) => !ordinary(w)) && (negated || !NEGATION.test(clause));
+        }));
+    });
+    return { words: words.size, phrase };
+}
+
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
 export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null,
     ordinaryWords: 'hold' | 'review' = 'hold'): { verdict: Verdict; reason: string } {
@@ -479,9 +506,16 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
     const signpostPath = phrase === 'well' && orderedSignpostPraise(text, transcript);
     const named = new Set(contentWords(text).map(singular));
-    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+    let thin = false;
+    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) {
+        // Only J3.b reads the speaker's own words here; the other legs keep the topic list alone.
+        const link = ordinaryWords === 'review' ? spokenLink(text, transcript) : { words: 0, phrase: false };
+        if (!link.phrase && link.words === 0) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+        thin = !link.phrase;
+    }
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    if (thin) return { verdict: 'HOLD', reason: 'thin_link_to_speech' };
     if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) {
         return ordinaryWords === 'review' && onlyPraiseUnsaid(text, transcript, signpostPath) && !unsupportedNameOrNumber(text, transcript) ? { verdict: 'PASS', reason: 'ordinary_words_for_review' } : { verdict: 'HOLD', reason: 'unsupported_detail' };
     }
@@ -554,6 +588,7 @@ export function judgeFocusCoaching(args: {
     const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
         groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
         unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript, orderedSignpostPraise(input.well, input.transcript)) : null,
+        spokenWordsWell: input.transcript ? spokenLink(input.well, input.transcript).words : null,
         groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
     const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
     const helps: JudgeRow = parts.includes('FAIL')

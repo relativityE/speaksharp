@@ -111,7 +111,7 @@ const JUDGE_HOLDS = Object.freeze(['rail_evidence_missing', 'rail_status_unsettl
     'meaning_scorer_cancelled', 'meaning_worker_not_found', 'meaning_model_error', 'meaning_model_timeout', 'meaning_question_failed', 'meaning_scorer_error',
     'meaning_scorer_timeout', 'judge_browser_unavailable', 'judge_step_timeout']);
 const PART_VERDICTS = Object.freeze(['FAIL', 'HOLD']);
-const GROUNDING = Object.freeze(['not_about_this_speech', 'transcript_unavailable', 'contradicted_by_transcript', 'unsupported_detail']);
+const GROUNDING = Object.freeze(['not_about_this_speech', 'transcript_unavailable', 'contradicted_by_transcript', 'thin_link_to_speech', 'unsupported_detail']);
 const JUDGED_PARTS = Object.freeze([['openPointVerdict', 'open-point'], ['omissionVerdict', 'omission'], ['groundingWell', 'well'], ['groundingNext', 'next']]);
 /** A judged part that passed names nothing. */
 const part = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, field, name, PART_VERDICTS));
@@ -119,7 +119,8 @@ const grounding = (e, field, name) => (e[field] === 'PASS' ? [] : word(e, `${fie
 const judged = (e, detail) => {
     if (typeof e.reason === 'string') return [e.reason];
     const parts = [...JUDGED_PARTS.flatMap(([field, name]) => part(e, field, name)), ...grounding(e, 'groundingWell', 'well'),
-        ...(e.groundingWellReason === 'unsupported_detail' ? count(e, 'unsupportedDetailWords') : []), ...grounding(e, 'groundingNext', 'next')];
+        ...(e.groundingWellReason === 'unsupported_detail' ? count(e, 'unsupportedDetailWords') : []),
+        ...(e.groundingWellReason === 'thin_link_to_speech' ? count(e, 'spokenWordsWell') : []), ...grounding(e, 'groundingNext', 'next')];
     return parts.length ? parts : detail === 'no coaching answer' ? ['no-coaching-answer'] : [];
 };
 
@@ -144,6 +145,6 @@ const ROW_CAUSES = Object.freeze([
     { suites: new Set(['focus-points-partial']), step: 'Focus coaching helps cover the chosen points', id: 'focus-coaching-helps-cover-the-chosen-points',
         read: judged,
         vocabulary: list(JUDGE_HOLDS, 'no-coaching-answer', JUDGED_PARTS.flatMap(([, name]) => PART_VERDICTS.map((v) => `${name}:${v}`)),
-            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`)), countCodes(['unsupportedDetailWords'])) },
+            ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`)), countCodes(['unsupportedDetailWords', 'spokenWordsWell'])) },
 ]);
 module.exports = { FENCE_CAUSES, SAME_TARGET_REASONS, SHOWN_TARGETS, ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };

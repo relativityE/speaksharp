@@ -146,7 +146,8 @@ describe('stopFacts / shownFacts / shortStopTakeOf', () => {
         })) {
             const facts = stopFacts(probe({ ...slow, ...o }));
             expect({ label, short: facts.stopPressedWhileRecording, range: facts.stopRange }).toEqual({ label, short: false, range: 'unproven' });
-            expect(judge(good({ ...facts })), label).toMatchObject({ verdict: 'HOLD', evidence: { codes: 'stop-not-exercised' } });
+            const row = judge(good({ ...facts }));
+            expect([label, row.verdict, row.evidence?.codes]).toEqual([label, 'HOLD', 'stop-not-exercised']);
         }
     });
     it('what the page said comes from the probe, and is unknown without one', () => {
@@ -227,7 +228,7 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
             expect(await check()).toBe(true);
             for (const word of ['STOPPING', 'INITIATING', 'recording', null]) {
                 runtime(word);
-                expect(await check(), String(word)).toBe(false);
+                expect([word, await check()]).toEqual([word, false]);
             }
             render(true);
             expect(await check(), 'Start still shown').toBe(false);

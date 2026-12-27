@@ -99,6 +99,41 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
         expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'FAIL' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('FAIL');
         expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'HOLD' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('HOLD');
     });
+    describe('praise that names no topic word is judged on the speaker\'s own words (nightly 52052101790)', () => {
+        const well = (text: string, contradiction = 0.01) => phraseGrounding(rubric, 'well', text, contradiction, TRANSCRIPT, 'review');
+        it.each([
+            ['the speaker\'s own sentence', 'You clearly explained that people cannot tell which changes matter.'],
+            ['the speaker\'s own phrase', 'You made it clear who to contact for help.'],
+        ])('%s PASSes', (_l, text) => {
+            expect(well(text)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+            expect(judge(input(text, ADVICE_DUR), actionable)[1].verdict).toBe('PASS');
+            expect(well(text, 0.9)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
+        });
+        it.each([
+            ['two spoken words from separate clauses in a different claim', 'You showed clearly how people contact changes.', 3],
+            ['two words of one clause that skip what lies between them', 'You showed clearly that people matter.', 2],
+            ['a negated clause quoted without its negation', 'You showed that people can tell which changes matter.', 4],
+            ['the subject of a negated clause, as if it had been explained', 'You clearly explained which changes matter.', 2],
+            ['one spoken word', 'You kept the focus on people.', 1],
+            ['an unclear paraphrase', 'You opened with a clear plan for a better week.', 1],
+        ])('CASUALTY: %s HOLDs, and says only how many words', (_l, text, words) => {
+            expect(well(text)).toEqual({ verdict: 'HOLD', reason: 'thin_link_to_speech' });
+            const row = judge(input(text, ADVICE_DUR), actionable)[1];
+            expect(row).toMatchObject({ verdict: 'HOLD', evidence: { groundingWellReason: 'thin_link_to_speech', spokenWordsWell: words } });
+            expect(well(text, 0.9), 'a contradiction still FAILs').toMatchObject({ verdict: 'FAIL' });
+        });
+        it.each(['Great energy and a confident delivery.', 'You had a clear plan.', 'You clearly stated the problem and your solution.', 'Thanks for listening was a better close.',
+            'You were clear before anyone else.', 'Your garden irrigation story was vivid.'])('CASUALTY: generic praise, or praise for another speech, still FAILs: %s', (text) => {
+            expect(well(text)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        });
+        it.each(['You made it clear who to contact for help, like Priya.', 'You made it clear who to contact for help within 40 minutes.', 'You made it clear who to contact for help on the purple dashboard.'])(
+            'CASUALTY: an invented detail beside a spoken phrase still HOLDs: %s', (text) => {
+                expect(well(text)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+            });
+        it('the other coaching legs keep the topic list alone', () => {
+            expect(phraseGrounding(rubric, 'well', 'You made it clear who to contact for help.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        });
+    });
     it('phraseGrounding reasons are closed codes', () => {
         expect(phraseGrounding(rubric, 'well', 'Nice delivery.', 0)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
         expect(phraseGrounding(rubric, 'next', 'Mention the budget.', 0).reason).toMatch(/^unsupported_next_\d+$/);

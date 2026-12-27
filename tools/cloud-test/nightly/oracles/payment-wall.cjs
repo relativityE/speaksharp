@@ -149,9 +149,10 @@ function shortStopVerdict(r) {
     ];
     if (missing.length > 0)
         return hardFail ?? { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}`, codes: ['not-observed'] };
+    if (!r.stopPressedWhileRecording && r.stopTooLate === true)
+        return { outcome: 'HOLD', detail: 'Stop was pressed while recording, but too late to be a short Stop', codes: ['stop-too-late'] };
     if (!r.stopPressedWhileRecording)
-        return { outcome: 'HOLD', detail: r.stopTooLate === true ? 'Stop was pressed while recording, but too late to be a short Stop'
-            : 'recording never started or Stop was not pressed while recording: the short Stop was not exercised', codes: [r.stopTooLate === true ? 'stop-too-late' : 'stop-not-exercised'] };
+        return { outcome: 'HOLD', detail: 'recording never started, Stop was not pressed while recording, or how long it recorded is not proven: the short Stop was not exercised', codes: ['stop-not-exercised'] };
     // A read that names a row twice can hide one state behind the other: it can't be judged.
     if (!uniqueIds(r.rowsBefore) || !uniqueIds(r.rowsAfter))
         return { outcome: 'HOLD', detail: 'a session row is listed twice in the read', codes: ['row-listed-twice'] };
