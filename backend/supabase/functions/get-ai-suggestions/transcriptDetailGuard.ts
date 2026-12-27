@@ -3,8 +3,9 @@
  *
  * The prompt already asks the model not to invent facts; a prompt is a request, not a constraint. This is a deterministic check on
  * a FRESH answer, before it is saved or returned, for the details that can be settled without judging meaning:
- *   quote   words shown in quotation marks as the speaker's own that the transcript does not contain;
- *   number  a figure that is in neither the transcript nor the measurements the model was given;
+ *   quote   words in quotation marks that the transcript does not contain. A chosen point the app found may be named, never quoted as said;
+ *   number  a figure the talk does not hold AS THAT KIND of figure: 40 customers is no support for "40%", nor a pace of 142 for "$142".
+ *           A claim about the delivery is compared only with its own measurement (pace, silence, longest pause, fillers a minute);
  *   name    a capitalised name that is in neither the transcript nor the chosen points.
  *
  * PO, same day: coaching "could provide feedback that is correct but not use 'exact words' from the transcript". So an ordinary
@@ -13,8 +14,8 @@
  * meaning, not words (issue #2322).
  *
  * "What to try next" may suggest things the speaker did not say: a line to try in quotes, an example, a method, a pause or a pace.
- * So only a name, money, a percent or a figure of 100 or more, stated outside those, is checked there. What the nightly's own check
- * (rwtCoachingJudge.ts inventedDetails) would fail is replaced here first; its unit test holds the two together.
+ * So only a name, money, a percent, a figure of 100 or more, or a measurement stated as this take's own ("your 190 words per minute"),
+ * outside those, is checked there. The nightly applies this same rule to inputs it reads itself (rwtCoachingJudge.ts).
  * Content-free: callers record only the closed kinds and the field, never a phrase.
  */
 export type UnsaidDetail = 'quote' | 'number' | 'name';
@@ -22,11 +23,12 @@ export type DetailField = 'what_worked' | 'what_to_try_next';
 export interface DetailSources {
   /** The whole saved transcript, not the shortened copy sent to the model: a true detail from late in a long talk is not invented. */
   transcript: string;
-  /** Everything else the model was given: the measurements and the chosen points. */
+  /** Everything else the model was given, as sent: the measurements (buildDeliverySignals) and the chosen points (buildFocusCoachingText). */
   given: string;
 }
 
-const flat = (value: string): string => value.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
+const flat = (value: string): string => value.toLowerCase().replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"')
+  .replace(/(\d)k\b/g, '$1 thousand').replace(/([$£€]\s*\d[\d.,]*)\s?(m|bn?)\b/g, (_all, n: string, unit: string) => `${n} ${unit === 'm' ? 'million' : 'billion'}`);
 const words = (value: string): string[] => flat(value).match(/[\p{L}\p{N}]+(?:'[\p{L}]+)*/gu) ?? [];
 /** `span`'s words, in order and together, whatever the punctuation or line breaks between them. */
 const says = (text: string, span: string): boolean => {
@@ -36,7 +38,7 @@ const says = (text: string, span: string): boolean => {
 
 // Double quotes, or single quotes that open after a non-letter and close before one: an apostrophe is never a quote.
 const QUOTED = /"([^"]+)"|“([^”]+)”|(?<![\p{L}\p{N}])'((?:[^']|(?<=\p{L})'(?=\p{L}))+)'(?![\p{L}\p{N}])|‘((?:[^’]|’(?=\p{L}))+)’/gu;
-const quotes = (phrase: string): string[] => [...phrase.matchAll(QUOTED)].map((m) => m[1] ?? m[2] ?? m[3] ?? m[4]);
+const quotes = (phrase: string) => [...phrase.matchAll(QUOTED)].map((m) => ({ span: m[1] ?? m[2] ?? m[3] ?? m[4], before: phrase.slice(0, m.index), after: phrase.slice(m.index + m[0].length) }));
 
 const UNITS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen',
   'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
@@ -66,32 +68,101 @@ export function figures(value: string): number[] {
   close();
   return found;
 }
-/** "You gave three reasons" is the coach counting, not quoting. Up to ten, a figure is a claim only with money, a percent or a span of time. */
+/** "You gave three reasons" is the coach counting, not quoting. Up to ten, a figure is a claim only with a unit. */
 const COUNTED_BY_COACH = 10;
-const FIGURE = `(?:\\d[\\d.,]*|${[...UNITS, ...TENS.slice(2), ...Object.keys(SCALES)].join('|')})`;
+const SCALE = `(?:${Object.keys(SCALES).join('|')})`;
+const FIGURE = `(?:\\d[\\d.,]*|${[...UNITS, ...TENS.slice(2)].join('|')}|${SCALE})`;
 const FIGURES = `${FIGURE}(?:(?:\\s*[-–]\\s*|\\s+(?:to|and|or)\\s+|\\s+)${FIGURE}){0,8}`;
-/** What the coach measured or prescribes about the delivery. */
-const DELIVERY = new RegExp(`\\b${FIGURES}[\\s-]+(?:spoken\\s+|filler\\s+)?(?:words?|wpm|fillers?|ums?|uhs?|ahs?|pauses?|seconds?)\\b|\\b${FIGURES}\\s*(?:%|percent)\\s+(?:measured\\s+)?silen(?:ce|t)\\b|\\b(?:pace|speed|wpm|silence)\\b[^.!?;]{0,20}?\\b${FIGURES}`, 'giu');
-const MONEY_OR_PERCENT = new RegExp(`[$£€]\\s*${FIGURES}|\\b${FIGURES}\\s*(?:%|(?:percent|per\\s+cent|dollars?|pounds?|euros?)\\b)`, 'giu');
-const TIME_SPAN = new RegExp(`\\b${FIGURES}[\\s-]+(?:minutes?|hours?|days?|weeks?|months?|years?)\\b`, 'giu');
-const figuresOf = (text: string, pattern: RegExp): number[] => (text.match(pattern) ?? []).flatMap(figures);
-/** The figures a source supports: its own, "a fortnight" or "two weeks" as 14 days and back, and "twenty twenty-four" as 2024. */
-function supported(source: string): Set<number> {
-  const said = figures(source), text = flat(source);
-  const weeks = [...figuresOf(text, new RegExp(`\\b${FIGURES}[\\s-]+weeks?\\b`, 'giu')), ...(/\ba week\b/.test(text) ? [1] : []), ...(/\bfortnight\b/.test(text) ? [2] : [])];
-  const days = figuresOf(text, new RegExp(`\\b${FIGURES}[\\s-]+days?\\b`, 'giu'));
-  return new Set([...said, ...weeks, ...weeks.map((n) => n * 7), ...days.map((n) => n / 7),
-    ...said.slice(1).map((n, i) => (said[i] >= 10 && said[i] < 100 && n < 100 ? said[i] * 100 + n : n))]);
+const PERCENT = '\\s*(?:%|percent\\b|per\\s+cent\\b)';
+const PER_MINUTE = '\\s+(?:per|a|each|every)\\s+minute\\b';
+const PACE = `\\b${FIGURES}[\\s-]+(?:(?:spoken\\s+)?words?${PER_MINUTE}|wpm\\b)`;
+const LINK = '(?:\\s+(?:of|at|was|is|near|around|about|to|in|inside|within|between|the|a|sat|held|stayed|kept|ran|averaged|roughly|nearly|steady)){0,5}';
+const PACE_AFTER = `\\b(?:pace|speed|wpm)${LINK}\\s+${FIGURES}(?!${PERCENT})`;
+const SILENCE = `\\b${FIGURES}${PERCENT}\\s+(?:of\\s+(?:the|your|this)\\s+\\p{L}+\\s+(?:was|in)\\s+)?(?:measured\\s+)?silen(?:ce|t)\\b|\\bsilence${LINK}\\s+${FIGURES}${PERCENT}`;
+const PAUSE_LENGTH = `\\b${FIGURES}[\\s-]+seconds?[\\s-]+(?:[\\p{L}]+\\s+)?(?:pauses?|silences?|gaps?|beats?)\\b|\\bpaus(?:es?|ed|ing)\\b,?(?:\\s+(?:for|of|lasting|was|at|about|around|nearly|almost|roughly|just|over)){0,3}\\s+${FIGURES}[\\s-]+seconds?\\b`;
+const FILLER_RATE = `\\b${FIGURES}\\s+(?:filler\\s+words?|fillers?|ums?|uhs?|ahs?)${PER_MINUTE}`;
+const EXTENDED_PAUSES = `\\b${FIGURES}\\s+extended\\s+pauses?\\b`;
+const MONEY = `[$£€]\\s*${FIGURE}(?:\\s+${SCALE})*|\\b${FIGURES}\\s*(?:dollars?|pounds?|euros?)\\b`;
+const TIME_UNIT = '(seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\b';
+const DAYS: Record<string, number> = { second: 1 / 86_400, minute: 1 / 1_440, hour: 1 / 24, day: 1, week: 7, month: 30, year: 365 };
+const all = (pattern: string): RegExp => new RegExp(pattern, 'giu');
+const figuresOf = (text: string, pattern: string): number[] => (text.match(all(pattern)) ?? []).flatMap(figures);
+interface Span { n: number; unit: string }
+const spansOf = (text: string): Span[] =>
+  [...text.matchAll(all(`\\b(${FIGURES})[\\s-]+${TIME_UNIT}`))].flatMap(([, n, unit]) => figures(n).map((value) => ({ n: value, unit: unit.toLowerCase().replace(/s$/, '') })));
+
+/** What the talk supports, by kind, so a figure never vouches for a different kind of figure. */
+interface Evidence {
+  speech: string; any: Set<number>; money: Set<number>; percent: Set<number>; spans: Span[]; clocks: string[];
+  pace: number[]; silence: number[]; longestPause: number[]; extendedPauses: number[]; fillerRate: number[];
+  /** Points the app found in this take: coaching may name them. */ found: string[];
 }
+const numbersAt = (text: string, pattern: RegExp): number[] => [...text.matchAll(pattern)].map((m) => Number(m[1])).filter(Number.isFinite);
+/** Figures with nothing named after them ("from thirty percent to eighteen"): they may take a unit the talk itself uses. */
+const BARE = `\\b${FIGURES}(?=\\s*(?:[.,;:!?)]|$)|\\s+(?:a|an|the|this|that|last|next|each|per|every|in|for|to|by|from|on|at|and|or|but|so|then|now|because|if|when|while)\\b)`;
+const FRACTIONS: [RegExp, number][] = [[/\bhalf\b|\bhalved\b/, 50], [/\ba quarter\b|\bone quarter\b/, 25], [/\bthree quarters\b/, 75], [/\ba third\b|\bone third\b/, 33], [/\btwo thirds\b/, 67], [/\bdoubled?\b/, 100]];
+const MONEY_TALK = /[$£€]|\b(?:dollars?|pounds?|euros?|costs?|prices?|priced|revenue|sales|sav(?:e|es|ed|ing|ings)|budget|paid|pay|spen[dt]|worth|fund(?:s|ed|ing)?|rais(?:e|ed|ing)|profits?|fees?)\b/;
+function evidence({ transcript, given }: DetailSources): Evidence {
+  // The coaching rules sent after the points are neither measured nor said.
+  const facts = given.split('Focus Points coaching rules:')[0];
+  const [measured, session = ''] = facts.split('Focus Points session.');
+  const points = [...session.matchAll(/^\s*\d+\. "([^"\n]*)": (detected|partly made)?/gm)];
+  const topic = /for the topic "([^"\n]*)"/.exec(session)?.[1] ?? '';
+  const speech = [transcript, topic, ...points.map((m) => m[1])].join('\n'), text = flat(speech);
+  const said = figures(speech), bare = figuresOf(text, BARE);
+  const percent = figuresOf(text, `\\b${FIGURES}${PERCENT}`), money = figuresOf(text, MONEY), spans = spansOf(text);
+  const clocks = [...`${text}\n${session}`.matchAll(/\b\d{1,2}:\d{2}\b/g)].map(([clock]) => clock);
+  for (const [, unit] of text.matchAll(all(`\\b(?:a|an|the|this|last|next|each|every|per)\\s+${TIME_UNIT}`))) if (!unit.endsWith('s')) spans.push({ n: 1, unit });
+  for (const [, unit] of text.matchAll(all(`\\bcouple\\s+(?:of\\s+)?${TIME_UNIT}`))) spans.push({ n: 2, unit: unit.replace(/s$/, '') });
+  if (/\bfortnight\b/.test(text)) spans.push({ n: 14, unit: 'day' });
+  for (const unit of new Set(spans.map((span) => span.unit))) spans.push(...bare.map((n) => ({ n, unit })));
+  for (const [minute, second] of clocks.map((clock) => clock.split(':').map(Number))) spans.push({ n: minute + (second >= 30 ? 1 : 0), unit: 'minute' }, { n: minute, unit: 'minute' });
+  return {
+    speech, clocks, spans,
+    // "twenty twenty-four" is 2024.
+    any: new Set([...said, ...said.slice(1).map((n, i) => (said[i] >= 10 && said[i] < 100 && n < 100 ? said[i] * 100 + n : n))]),
+    percent: new Set([...percent, ...(percent.length ? bare : []), ...FRACTIONS.filter(([word]) => word.test(text)).map(([, n]) => n)]),
+    money: new Set([...money, ...(MONEY_TALK.test(text) ? bare : [])]),
+    pace: numbersAt(measured, /\(WPM\): (\d[\d.]*)/g), silence: numbersAt(measured, /(\d[\d.]*)% measured silence/g), longestPause: numbersAt(measured, /longest (\d+(?:\.\d+)?)\s*s/g),
+    extendedPauses: numbersAt(measured, /(\d+) extended pauses?/g), fillerRate: numbersAt(measured, /fillers\/min\): (\d[\d.]*)/g),
+    found: [topic, ...points.filter((m) => m[2]).map((m) => m[1])].filter(Boolean),
+  };
+}
+
 /** The app's own pace range, which coaching may compare a pace with. */
 const PACE_RANGE = [130, 150];
 /** A measurement may be rounded ("about 140" for 142, "two seconds" for 2.3); a different one may not be stated. */
-const nearMeasured = (n: number, known: readonly number[]): boolean => [...known, ...PACE_RANGE].some((k) => Math.abs(k - n) <= Math.max(0.5, k * 0.05));
-function unsupportedFigure(phrase: string, field: DetailField, source: string): boolean {
-  const text = flat(phrase), stated = text.replace(DELIVERY, ' '), known = supported(source);
-  if (field === 'what_to_try_next') return [...figuresOf(stated, MONEY_OR_PERCENT), ...figures(stated).filter((n) => n >= 100)].some((n) => !known.has(n));
-  return figuresOf(text, DELIVERY).filter((n) => n > COUNTED_BY_COACH).some((n) => !nearMeasured(n, [...known]))
-    || [...figuresOf(stated, MONEY_OR_PERCENT), ...figuresOf(stated, TIME_SPAN), ...figures(stated).filter((n) => n > COUNTED_BY_COACH)].some((n) => !known.has(n));
+const near = (n: number, known: readonly number[]): boolean => known.some((k) => Math.abs(k - n) <= Math.max(0.5, k * 0.05));
+/** The same length of time: exactly in the same unit, closely across units ("four weeks" for "a month"). */
+const sameSpan = (a: Span, b: Span): boolean => (a.unit === b.unit ? a.n === b.n : Math.abs(a.n * DAYS[a.unit] - b.n * DAYS[b.unit]) <= 0.08 * b.n * DAYS[b.unit]);
+
+function unsupportedFigure(phrase: string, field: DetailField, known: Evidence): boolean {
+  let text = flat(phrase);
+  /** Reads every figure of one kind and removes it, so what is left is read as the next kind. */
+  const read = (pattern: string): number[] => { const found = figuresOf(text, pattern); text = text.replace(all(pattern), ' ; '); return found; };
+  const paceRange = [...known.pace, ...PACE_RANGE], pauses = known.longestPause;
+  if (field === 'what_to_try_next') {
+    // A pace, a pause or a length is the coach's target, unless it is stated as what this take already did.
+    const own = (pattern: string) => figuresOf(text, `\\byour\\s+(?:(?:current|average|measured|overall|longest|extended)\\s+)*(?:${pattern})`);
+    if (own(PACE).some((n) => !near(n, paceRange)) || figuresOf(text, `\\byour\\s+(?:current\\s+|average\\s+)?pace\\s+(?:of|was)\\s+${FIGURES}`).some((n) => !near(n, paceRange))
+      || own(SILENCE).some((n) => !near(n, known.silence)) || own(PAUSE_LENGTH).some((n) => !near(n, pauses))) return true;
+    // "Cut the opening by 20%", "pause 50% longer": what to change next, not a figure from the talk.
+    read(`(?:^|[.!?;:]\\s*)(?:cut|trim|reduce|shorten|slow|lower|raise|lift|increase|extend)\\b[^.!?;:]{0,30}?\\sby\\s+(?:about\\s+)?${FIGURES}${PERCENT}|\\b${FIGURES}${PERCENT}\\s+(?:longer|shorter|slower|faster|louder)\\b`);
+    for (const target of [SILENCE, PACE, PAUSE_LENGTH, FILLER_RATE, `\\b${FIGURES}[\\s-]+(?:words?|seconds?|pauses?|fillers?)\\b`, PACE_AFTER]) read(target);
+    if (read(MONEY).some((n) => !known.money.has(n)) || read(`\\b${FIGURES}${PERCENT}`).some((n) => !known.percent.has(n))) return true;
+    const aboutPace = /\b(?:pace|slow|speed|fast|wpm|words per minute)/.test(flat(phrase));
+    return figures(text).some((n) => n >= 100 && !known.any.has(n) && !(aboutPace && n >= PACE_RANGE[0] && n <= PACE_RANGE[1]));
+  }
+  if (read(SILENCE).some((n) => !near(n, known.silence))) return true;
+  const paces = [...read(PACE), ...read(PACE_AFTER)];
+  if (paces.some((n) => !near(n, paceRange)) || read(PAUSE_LENGTH).some((n) => !near(n, pauses)) || read(FILLER_RATE).some((n) => !near(n, known.fillerRate))
+    || read(EXTENDED_PAUSES).some((n) => !known.extendedPauses.includes(n))) return true;
+  if (read(MONEY).some((n) => !known.money.has(n)) || read(`\\b${FIGURES}${PERCENT}`).some((n) => !known.percent.has(n))) return true;
+  if ((text.match(/\b\d{1,2}:\d{2}\b/g) ?? []).some((clock) => !known.clocks.includes(clock))) return true;
+  text = text.replace(/\b\d{1,2}:\d{2}\b/g, ' ; ');
+  if (spansOf(text).some((span) => !(span.unit === 'second' && near(span.n, pauses)) && !known.spans.some((held) => sameSpan(span, held)))) return true;
+  text = text.replace(all(`\\b${FIGURES}[\\s-]+${TIME_UNIT}`), ' ; ');
+  return figures(text).some((n) => n > COUNTED_BY_COACH && !known.any.has(n) && !(paces.length > 0 && PACE_RANGE.includes(n)));
 }
 
 /** A capital inside a sentence, or a possessive that opens one ("Sarah's story"). */
@@ -99,26 +170,32 @@ const NAME = /(?<=[\p{L}\p{N},]\s+)["'“‘(]?(\p{Lu}[\p{L}\p{N}]*(?:['’-]\p{
 const NAME_OPENING = /(?:^|[.!?:;]\s+)["'“‘(]?(\p{Lu}[\p{L}\p{N}]+['’]s)(?![\p{L}\p{N}])/gu;
 /** Capitalised without naming anything in the talk. */
 const NOT_NAMES = new Set(['i', "i'm", "i'd", "i'll", "i've", "it's", "that's", "here's", "there's", "what's", "let's", "who's", "today's", "everyone's", "someone's",
-  "audience's", "listener's", "speaker's", 'wpm', 'ai', 'ok', 'open', 'mic', 'focus', 'points', 'speaksharp', 'then', 'next', 'first', 'second', 'third', 'finally']);
+  "audience's", "listener's", "speaker's", 'wpm', 'ai', 'ok', 'open', 'mic', 'focus', 'points', 'speaksharp', 'words', 'per', 'minute', 'pause', 'rhythm', 'then', 'next', 'first', 'second', 'third', 'fourth', 'fifth', 'firstly', 'secondly', 'thirdly', 'lastly', 'last', 'finally']);
 /** An example offered in advice is the coach's own. */
 const EXAMPLE = /\b(?:like|such as|for example|for instance|e\.g\.)(?=[\s,:]).*$/giu;
-/** A phrase written like a headline capitalises everything, so its capitals name nothing. */
+/** A phrase written like a headline capitalises everything, so its capitals name nothing. One ordinary lower-case word makes it a sentence. */
+const SMALL_WORDS = new Set(['with', 'from', 'into', 'over', 'that', 'this', 'your', 'then', 'than', 'when', 'what', 'about', 'after', 'before', 'between', 'through', 'while']);
 const headline = (phrase: string): boolean => {
-  const long = phrase.match(/\p{L}{4,}/gu) ?? [];
-  return long.length >= 3 && long.filter((w) => /^\p{Lu}/u.test(w)).length / long.length > 0.6;
+  const long = (phrase.match(/\p{L}{4,}/gu) ?? []).filter((w) => !SMALL_WORDS.has(w.toLowerCase()));
+  return long.length >= (/[.!?]\s*$/.test(phrase) ? 4 : 3) && long.every((w) => /^\p{Lu}/u.test(w));
 };
+/** Words put in the speaker's mouth, as opposed to a point or a measurement named by its label. */
+const SAID_BEFORE = /\b(?:said|say|saying|told\s+\p{L}+|telling\s+\p{L}+|(?:your|the)\s+(?:words|line|phrase)|quot\p{L}+)[\s,:]*(?:that\s+)?$/iu;
+const SAID_AFTER = /^\s+(?:in|during)\s+(?:the|your|this)\s+(?:speech|talk|take|transcript)\b/iu;
+const MEASURE_LABELS = ['words per minute', 'wpm', 'pause rhythm'];
 const singular = (word: string): string => word.replace(/'s?$/, '');
 
 /** The kinds of detail `phrase` states that no source holds, in a fixed order. */
 export function unsaidDetails(phrase: string, field: DetailField, sources: DetailSources): UnsaidDetail[] {
-  const everything = `${sources.transcript}\n${sources.given}`;
+  const known = evidence(sources);
   const kinds: UnsaidDetail[] = [];
   const spans = quotes(phrase);
   // In advice, a line offered to try and an example are the coach's own wording, so only what is stated outside them is judged.
-  const plain = field === 'what_to_try_next' ? spans.reduce((text, span) => text.replace(span, ' '), phrase).replace(EXAMPLE, ' ') : phrase;
-  if (field === 'what_worked' && spans.some((span) => !says(everything, span))) kinds.push('quote');
-  if (unsupportedFigure(plain, field, everything)) kinds.push('number');
-  const heard = new Set(words(everything).flatMap((w) => [w, singular(w)]));
+  const plain = field === 'what_to_try_next' ? spans.reduce((text, { span }) => text.replace(span, ' '), phrase).replace(EXAMPLE, ' ') : phrase;
+  if (field === 'what_worked' && spans.some(({ span, before, after }) => !says(sources.transcript, span)
+    && (SAID_BEFORE.test(before) || SAID_AFTER.test(after) || !(MEASURE_LABELS.includes(flat(span).trim()) || known.found.some((label) => says(label, span)))))) kinds.push('quote');
+  if (unsupportedFigure(plain, field, known)) kinds.push('number');
+  const heard = new Set(words(known.speech).flatMap((w) => [w, singular(w)]));
   const named = headline(plain) ? [] : [...plain.matchAll(NAME), ...plain.matchAll(NAME_OPENING)].map(([, name]) => name)
     // An acronym in advice is a method ("STAR"), not a fact about the talk.
     .filter((name) => !(field === 'what_to_try_next' && /^\p{Lu}{2,}$/u.test(name)));

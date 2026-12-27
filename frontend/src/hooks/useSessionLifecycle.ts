@@ -1406,16 +1406,24 @@ export const useSessionLifecycle = ({
         });
     }, [captureLimitReached, setCaptureLimitReached]);
 
-    // The microphone disconnected mid-take: stop now and save what was said, instead of recording silence. A disconnect while the take is
-    // still starting waits here until recording begins; the flag is cleared at every Start and Stop.
+    // The microphone disconnected mid-take: stop now and save what was said, instead of recording silence. Like the backstop above it may
+    // only ever stop, so the live state decides, not this render's. While the take is starting or stopping it waits: recording beginning
+    // stops it, and the Start or Stop clears it. With no take left it is stale.
     useEffect(() => {
-        if (!microphoneLost || !isListening || hasAutoStoppedRef.current) return;
+        if (!microphoneLost) return;
+        const live = useSessionStore.getState();
+        if (!live.isListening && live.runtimeState !== 'RECORDING') {
+            const settling = isProcessingRef.current || ['INITIATING', 'ENGINE_INITIALIZING', 'STOPPING'].includes(live.runtimeState);
+            if (!settling) setMicrophoneLost(false);
+            return;
+        }
+        if (hasAutoStoppedRef.current) return;
         hasAutoStoppedRef.current = true;
         logger.warn('[useSessionLifecycle] AUTO-STOPPING: the microphone disconnected');
         void handleStartStopRef.current?.({
             stopReason: 'Your microphone disconnected, so we stopped. Everything you said before that was saved.',
         });
-    }, [microphoneLost, isListening]);
+    }, [microphoneLost, isListening, runtimeState, setMicrophoneLost]);
 
     // #891 beta recording length: a single Private take may run the full cap
     // (MAX_PRIVATE_RECORDING_SECONDS, now 600s = 10 min). This fires on WALL-CLOCK elapsedTime, so it

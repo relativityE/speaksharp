@@ -162,13 +162,13 @@ test('a deletion finalizer with no browser receipt contributes no execution cred
     assert.equal(v.journeys.find(j=>j.journey==='J7').plannedOutcome,'NOT RUN');
 });
 
-test('J3.a and J3.b must not get the identical coaching pair: the report compares one digest each, never text',async t=>{
+test('J3.a and J3.b must not get the identical coaching pair: the report compares digests, never text, and only for two different requests',async t=>{
     const f=await fixture(t);
     const {createHash}=require('node:crypto');
     const digest=text=>createHash('sha256').update(text).digest('hex');
-    const judged=async(a,b,legs={})=>{
-        for(const [id,pair] of [['J3.a',a],['J3.b',b]])await f.write('nightly-coaching-'+id+'-126-1','nightly-coaching-disposition.json',{binding,executed:true,
-            admitted:true,qualification:'nightly-only',stop:false,executedLegs:[id],legs:{[id]:legs[id]??'PASS'},...(pair?{pairDigest:pair}:{})});
+    const judged=async(a,b,legs={},asked=[digest('prompt a'),digest('prompt b')])=>{
+        for(const [id,pair,promptSha256] of [['J3.a',a,asked[0]],['J3.b',b,asked[1]]])await f.write('nightly-coaching-'+id+'-126-1','nightly-coaching-disposition.json',{binding,executed:true,
+            admitted:true,qualification:'nightly-only',stop:false,executedLegs:[id],legs:{[id]:legs[id]??'PASS'},...(pair?{coachingPair:{pairDigest:pair,promptSha256}}:{})});
         const rows=(await reportFromHostedArtifacts({root:f.root,binding})).journeys.find(j=>j.journey==='J3').subtests;
         return ['J3.a','J3.b'].map(id=>{const r=rows.find(x=>x.id===id);return r.outcome+(r.reason.startsWith('coaching-')?':'+r.reason:'');});
     };
@@ -179,6 +179,9 @@ test('J3.a and J3.b must not get the identical coaching pair: the report compare
     assert.deepEqual(await judged(same,'not a digest'),['PASS','HOLD:coaching-comparison-not-published']);
     assert.deepEqual(await judged(null,same,{'J3.a':'FAIL'}),['FAIL','PASS'],'a leg that already failed is its own finding');
     assert.deepEqual(await judged(same,same,{'J3.b':'HOLD'}),repeated,'an observed repeat is not hidden by a hold');
+    const held=['PASS','HOLD:coaching-comparison-not-published'];
+    for(const asked of [[digest('p'),digest('p')],[digest('p'),null],[undefined,digest('p')],[digest('p'),'not a digest']])
+        assert.deepEqual(await judged(same,same,{},asked),held,'equal advice is a repeat only when the two requests are known to differ');
 });
 test('a deletion the app got wrong is FAIL; one never proven either way stays HOLD',async t=>{
     const f=await fixture(t);

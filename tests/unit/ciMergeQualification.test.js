@@ -309,6 +309,16 @@ describe('applicable independent DB/STT workflows are load-bearing', () => {
     if (issue === 'all lanes skipped') for (const job of f.records[0].jobs.slice(1)) job.conclusion = 'skipped';
     expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-required-job-not-green'});
   });
+  it('a job that omits run_attempt is bound by the attempt it was asked for; any other value refuses', async () => {
+    const omitted = fake();
+    for (const record of omitted.records) for (const job of record.jobs) delete job.run_attempt;
+    expect(await runCheck(omitted)).toMatchObject({qualified:true});
+    for (const attempt of [2, 0, null, '1', undefined]) {
+      const f = fake();
+      f.records[0].jobs[0].run_attempt = attempt;
+      expect({ attempt, ...await runCheck(f) }).toMatchObject({attempt,qualified:false,reason:'specialized-required-job-not-green'});
+    }
+  });
   it.each(['head','base','branch','PR','repository','attempt'])('refuses a run bound to wrong %s', async issue => {
     const f = fake();
     const record = f.records[0];

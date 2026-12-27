@@ -29,7 +29,7 @@ import {
     isCoachingUnavailableHeadline, successDependentRow, type CoachingParentVerdict,
 } from './coachingExternal';
 import { type SaveHold, MIC_LIVE_AFTER_STOP_REASON, REPEAT_HOLD_MAX_MS, REPEAT_NOT_STOPPED_REASON, holdThenStop, repeatStopFailure } from './rwtSaveHold';
-import { FOCUS_COACHING_HELPS_ROW, INVENTED_DETAIL_ROWS, coachingPairDigest, evidenceRunId, exchangeProvenance, inventedDetailVerdict, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, INVENTED_DETAIL_ROWS, coachingPairDigest, evidenceRunId, exchangeProvenance, inventedDetailVerdict, readDetailSources, readReviewEvidence, readTakeTranscript, recordNoAnswerPacket, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
 import type { CoachingGenerationTap } from './coachingGenerationTap';
 import type { ActionCaptureAttempt, ActionCaptureOutcome } from './rwtOracles';
 import {
@@ -3163,12 +3163,13 @@ export async function focusCoachingRows(
     const omission = omissionClaimVerdict({ well, next, labels: request.openPoints?.labels ?? null });
     receipt.row('Focus coaching makes no omission claim', omission.status, omission.detail, { form: omission.form });
     // PO 2026-12-26: a name or number the speech does not hold is a bug, in either phrase. The take's saved transcript is read once,
-    // bounded (unreadable = HOLD), and used by the judge and the review packet below. The pair digest lets the nightly report compare
-    // J3.a's coaching with J3.b's; only an answer made for this request is comparable, never a saved copy. It is no verdict here.
+    // bounded, and used by the judge and the review packet below; the check reads its own inputs (unreadable = HOLD). The pair and prompt
+    // digests let the nightly report compare J3.a's coaching with J3.b's; only an answer made for this request, never a saved copy.
     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
-    const invented = inventedDetailVerdict({ well, next, transcript, labels: request.openPoints?.labels });
+    const invented = inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) });
+    const answered = exchangeProvenance(takeExchanges, take), fresh = answered.answerSource === 'fresh';
     receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence,
-        pairDigest: exchangeProvenance(takeExchanges, take).answerSource === 'fresh' ? coachingPairDigest({ well, next }, evidenceRunId()) : null });
+        pairDigest: fresh ? coachingPairDigest({ well, next }, evidenceRunId()) : null, promptSha256: fresh ? answered.promptSha256 : null });
     // #16 (nightly audit Dec 23): the "What went well" the person SEES never praises a point this take saved as not detected
     // (#2302 shows the coach's sentence only when every point was made; this is the independent check on the shown line). Same
     // labels and final statuses the judge input gets; an unsettled or unverified rail is HOLD.

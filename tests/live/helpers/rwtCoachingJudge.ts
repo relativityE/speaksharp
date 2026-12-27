@@ -31,7 +31,8 @@ import type { Verdict } from './rwtAcceptance';
 import type { CoachingExchange } from './coachingGenerationTap';
 import { providerAttemptsSummary, type CoachingFailureEvidence } from './coachingExternal';
 import { readSavedPromptObservation } from './rwtCoachingCollector';
-import { recomputeCoachingPromptSha256 } from './rwtCoachingEvidence';
+import { recomputeCoachingPromptSha256, savedCoachingContext } from './rwtCoachingEvidence';
+import { unsaidDetails, type DetailSources } from '../../../backend/supabase/functions/get-ai-suggestions/transcriptDetailGuard';
 
 /** The app's own pin list for the served meaning model (one authority; never copied). */
 const pins = JSON.parse(readFileSync(
@@ -423,98 +424,39 @@ export function unsupportedNameOrNumber(praise: string, transcript: string): boo
 }
 
 /**
- * PO 2026-12-26: coaching that names a person, place or figure the speech does not hold is a BUG, so this FAILs (J1.a, J1.b, J3.a, J3.b;
- * both phrases). It must never fail a right reading in the coach's own words, so ordinary words are not judged here (an invented
- * ordinary detail, "the red labels", is a known limit), and neither are the coach's own measurements ("142 words per minute", "pause
- * for two seconds") or a count of up to ten ("three clear reasons"). "What to try next" may offer a line in quotation marks or an
- * example; only a name, an amount of money, a percentage or a figure of 100 or more is judged there. A name opening a sentence is
- * judged only with 's ("Priya's story"): a capital there is otherwise just grammar.
+ * PO 2026-12-26: coaching that states a name, number or quote the speech does not hold is a BUG, so this FAILs (J1.a, J1.b, J3.a, J3.b;
+ * both phrases). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
+ * the pair the person was shown as saved, against the transcript, measurements and points read back from the database for this exact take,
+ * so an answer the app's guard never saw, or let through on other inputs, still FAILs. Inputs that can't be read are HOLD.
  */
 export const INVENTED_DETAIL_ROWS = Object.freeze({ first: 'coaching invents no name or number', repeat: 'repeat coaching invents no name or number',
     focus: 'Focus coaching invents no name or number' });
-const TENS = ['twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
-const SCALES: Readonly<Record<string, number>> = Object.freeze({ hundred: 100, thousand: 1_000, million: 1_000_000, billion: 1_000_000_000 });
 const plainQuotes = (text: string) => text.replace(/[‘’ʼ]/g, "'").replace(/[“”]/g, '"');
-/** Every figure in `text`, digits and words alike: "$1,200", "twelve hundred" and "1.2 thousand" are the same 1200. */
-export function figuresIn(text: string): number[] {
-    const found: number[] = [];
-    let total = 0, part: number | null = null, tens = false, scaled = false;
-    const close = () => { if (part !== null) found.push(total + part); total = 0; part = null; tens = false; scaled = false; };
-    for (const token of text.toLowerCase().replace(/(\d),(?=\d{3}\b)/g, '$1').match(/\d+(?:\.\d+)?|\p{L}+/gu) ?? []) {
-        const unit = UNITS.indexOf(token), ten = TENS.indexOf(token);
-        if (/^\d/.test(token)) { close(); part = Number(token); }
-        else if (unit >= 0) {
-            if (part !== null && !((tens && unit > 0 && unit < 10) || scaled)) close();
-            part = (part ?? 0) + unit; tens = false; scaled = false;
-        } else if (ten >= 0) {
-            if (part !== null && !scaled) close();
-            part = (part ?? 0) + (ten + 2) * 10; tens = true; scaled = false;
-        } else if (SCALES[token] !== undefined && part !== null) {
-            if (token === 'hundred') part *= 100; else { total += Math.round(part * SCALES[token]); part = 0; }
-            tens = false; scaled = true;
-        } else if (!(token === 'and' && scaled)) close();
-    }
-    close();
-    return found;
+/** This take's saved transcript and everything else the coach was given, read back by owner and take, bounded; null when either is unavailable. */
+export async function readDetailSources(admin: Parameters<typeof readSavedPromptObservation>[0], take: { userId: string; sessionId: string; product: 'open_mic' | 'focus_points' },
+    ms = TRANSCRIPT_READ_MS): Promise<DetailSources | null> {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<null>((done) => { timer = setTimeout(() => { active = false; done(null); }, ms); });
+    const read = Promise.resolve().then(() => readSavedPromptObservation(admin, take.userId, take.sessionId, take.product, () => active)).then((observed) => {
+        if (observed.state !== 'available') return null;
+        const given = savedCoachingContext({ sessionId: take.sessionId, userId: take.userId, product: take.product, ...observed.saved } as never);
+        return given === null ? null : { transcript: observed.saved.transcript, given };
+    }).catch(() => null);
+    try { return await Promise.race([read, timeout]); } finally { if (timer) clearTimeout(timer); }
 }
-const FIGURE = `(?:\\d[\\d.,]*|${[...UNITS, ...TENS, ...Object.keys(SCALES)].join('|')})`;
-const FIGURES = `${FIGURE}(?:(?:\\s*[-–]\\s*|\\s+(?:to|and|or)\\s+|\\s+)${FIGURE})*`;
-/** What the coach measured or prescribes about the delivery, and clock times in the take. */
-const DELIVERY_FIGURES = new RegExp(`\\b${FIGURES}[\\s-]+(?:spoken\\s+|filler\\s+)?(?:words?|wpm|fillers?|ums?|uhs?|ahs?|pauses?|seconds?)\\b|\\b${FIGURES}\\s*(?:%|percent)\\s+(?:measured\\s+)?silen(?:ce|t)\\b|\\b(?:pace|speed|wpm|silence)\\b[^.!?;]{0,20}?\\b${FIGURES}|\\b\\d{1,2}:\\d{2}\\b`, 'giu');
-const MONEY_OR_PERCENT = new RegExp(`[$£€]\\s*${FIGURES}|\\b${FIGURES}\\s*(?:%|(?:percent|per\\s+cent|dollars?|pounds?|euros?)\\b)`, 'giu');
-const TIME_SPAN = new RegExp(`\\b${FIGURES}[\\s-]+(?:hours?|days?|weeks?|months?|years?)\\b`, 'giu');
-const figuresOf = (text: string, pattern: RegExp) => (text.match(pattern) ?? []).flatMap(figuresIn);
-/** The figures a source supports: its own, "two weeks" as 14 days and back, "a week", and "twenty twenty-four" as 2024. */
-function supportedFigures(source: string): Set<number> {
-    const said = figuresIn(source);
-    const weeks = [...figuresOf(source, new RegExp(`\\b${FIGURES}[\\s-]+weeks?\\b`, 'giu')), ...(/\ba week\b/i.test(source) ? [1] : []), ...(/\bfortnight\b/i.test(source) ? [2] : [])];
-    const days = figuresOf(source, new RegExp(`\\b${FIGURES}[\\s-]+days?\\b`, 'giu'));
-    return new Set([...said, ...weeks, ...weeks.map((n) => n * 7), ...days.map((n) => n / 7),
-        ...said.slice(1).map((n, i) => (said[i] >= 10 && said[i] < 100 && n < 100 ? said[i] * 100 + n : n))]);
-}
-/** A capital inside a sentence, or a possessive that opens one. */
-const NAME_INSIDE = /(?<=[\p{L}\p{N},%)'"]\s+)["'(]?(\p{Lu}[\p{L}\p{N}]+(?:['-][\p{L}\p{N}]+)*)/gu;
-const NAME_OPENING = /(?:^|[.!?:;]\s+)["'(]?(\p{Lu}[\p{L}\p{N}]+'s)\b/gu;
-/** Capitals that name nothing in a speech: contractions, the product's own words, and signposts a coach may suggest. */
-const NOT_NAMES = new Set(["it's", "that's", "here's", "there's", "what's", "let's", "who's", "today's", "everyone's", "someone's", "audience's", "listener's", "speaker's", "i'm", "i'd", "i'll", "i've", 'wpm', 'ai', 'ok', 'open', 'mic', 'focus',
-    'points', 'speaksharp', 'then', 'next', ...Object.keys(CUE_RANK)]);
-const QUOTED_LINE = /"[^"]+"|(?<![\p{L}\p{N}])'(?:[^']|(?<=\p{L})'(?=\p{L}))+'(?![\p{L}\p{N}])/gu;
-const EXAMPLE = /\b(?:like|such as|for example|for instance|e\.g\.)(?=[\s,:]).*$/giu;
-const headline = (text: string): boolean => {
-    const long = text.match(/\p{L}{4,}/gu) ?? [];
-    return long.length >= 3 && long.filter((w) => /^\p{Lu}/u.test(w)).length / long.length > 0.6;
-};
-/** The kinds of invented detail one phrase states: never the detail itself. `source` is the saved transcript and the chosen points. */
-export function inventedDetails(phrase: PhraseKey, text: string, source: string): Array<'name' | 'number'> {
-    const speech = plainQuotes(source), full = plainQuotes(text);
-    const judged = phrase === 'next' ? full.replace(QUOTED_LINE, ' ').replace(EXAMPLE, ' ') : full;
-    const kinds: Array<'name' | 'number'> = [];
-    const heard = among(speech.toLowerCase().match(/[\p{L}\p{N}]+(?:'\p{L}+)*/gu) ?? []);
-    const names = headline(judged) ? [] : [...judged.matchAll(NAME_INSIDE), ...judged.matchAll(NAME_OPENING)].map((m) => m[1])
-        // An acronym in advice is a method ("STAR"), not a fact about the speech.
-        .filter((name) => !NOT_NAMES.has(name.toLowerCase()) && !(phrase === 'next' && /^\p{Lu}+$/u.test(name)))
-        .flatMap((name) => name.split('-').filter((part) => /^\p{Lu}/u.test(part)));
-    if (names.some((name) => !NOT_NAMES.has(name.toLowerCase()) && !heard(name.toLowerCase()))) kinds.push('name');
-    const stated = judged.replace(DELIVERY_FIGURES, ' ');
-    const claimed = phrase === 'next' ? [...figuresOf(stated, MONEY_OR_PERCENT), ...figuresIn(stated).filter((n) => n >= 100)]
-        : [...figuresOf(stated, MONEY_OR_PERCENT), ...figuresOf(stated, TIME_SPAN), ...figuresIn(stated).filter((n) => n > 10)];
-    const supported = supportedFigures(speech);
-    if (claimed.some((n) => !supported.has(n))) kinds.push('number');
-    return kinds;
-}
-export function inventedDetailVerdict(o: { well: string; next: string; transcript: string | null; labels?: readonly string[] }): { verdict: Verdict; detail: string; evidence: { inventedWell: string; inventedNext: string } | { reason: string } } {
-    if (!o.transcript?.trim()) return { verdict: 'HOLD', detail: 'the saved transcript was not read, so the coaching cannot be checked against it', evidence: { reason: 'transcript_unavailable' } };
+export function inventedDetailVerdict(o: { well: string; next: string; sources: DetailSources | null }): { verdict: Verdict; detail: string; evidence: { inventedWell: string; inventedNext: string } | { reason: string } } {
+    if (!o.sources?.transcript.trim()) return { verdict: 'HOLD', detail: 'the saved transcript and measurements were not read, so the coaching cannot be checked against them', evidence: { reason: 'saved_inputs_unavailable' } };
     if (!o.well.trim() || !o.next.trim()) return { verdict: 'HOLD', detail: 'no saved coaching pair to check', evidence: { reason: 'no_phrases' } };
-    const source = [o.transcript, ...(o.labels ?? [])].join('\n');
-    const well = inventedDetails('well', o.well, source), next = inventedDetails('next', o.next, source);
+    const well = unsaidDetails(o.well, 'what_worked', o.sources), next = unsaidDetails(o.next, 'what_to_try_next', o.sources);
     const evidence = { inventedWell: well.join(',') || 'none', inventedNext: next.join(',') || 'none' };
-    return well.length + next.length === 0 ? { verdict: 'PASS', detail: 'every name and number in the coaching is in this speech', evidence }
-        : { verdict: 'FAIL', detail: 'the coaching states a name or number this speech does not contain', evidence };
+    return well.length + next.length === 0 ? { verdict: 'PASS', detail: 'every name, number and quote in the coaching is in this take', evidence }
+        : { verdict: 'FAIL', detail: 'the coaching states a name, number or quote this take does not contain', evidence };
 }
 
 /**
- * J3.a and J3.b run in separate jobs whose results hold no text. Each publishes one digest of its whole pair, salted with the run, so the
- * nightly report can tell the identical coaching for two different speeches (hosted-nightly-report-cli.cjs repeatedCoaching). Only the
+ * J3.a and J3.b run in separate jobs whose results hold no text. Each publishes one digest of its whole pair, salted with the run, beside
+ * the digest of the prompt it answered, so the nightly report can tell the identical coaching for two different speeches (hosted-nightly-report-cli.cjs repeatedCoaching). Only the
  * whole pair: two speeches may rightly need the same advice, and one digest gives away no word.
  */
 export function coachingPairDigest(pair: { well: string; next: string }, run: string | null): string | null {

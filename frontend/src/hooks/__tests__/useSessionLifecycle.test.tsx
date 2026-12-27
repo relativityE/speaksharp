@@ -776,6 +776,32 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         expect(speechRuntimeController.stopRecording).not.toHaveBeenCalled();
     });
 
+    /** The page still holds an earlier render's state while the store has moved on, the way a disconnect that lands during a Stop reaches it. */
+    const renderWithMicrophoneLost = (live: { runtimeState: 'READY' | 'INITIATING' | 'ENGINE_INITIALIZING' | 'STOPPING' | 'FAILED' }, seenListening: boolean) => {
+        const mockStore = createTestSessionStore({ sttMode: 'private', isListening: false, runtimeState: live.runtimeState, elapsedTime: 0, startTime: null, microphoneLost: true });
+        const seen = (selector?: (state: ReturnType<typeof mockStore.getState>) => unknown) =>
+            mockStore((state) => { const view = seenListening ? { ...state, isListening: true } : state; return selector ? selector(view) : view; });
+        (useSessionStore as unknown as Mock).mockImplementation(seen);
+        (useSessionStore as unknown as { getState: typeof mockStore.getState }).getState = mockStore.getState;
+        (useSessionStore as unknown as { setState: typeof mockStore.setState }).setState = mockStore.setState;
+        renderHook(() => useSessionLifecycle(), { wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider> });
+        return mockStore;
+    };
+    it.each(['READY', 'FAILED'] as const)('a disconnect that arrives after the take ended (%s) is cleared and never starts or stops anything', async (runtimeState) => {
+        const mockStore = renderWithMicrophoneLost({ runtimeState }, true);
+        await waitFor(() => { expect(mockStore.getState().microphoneLost).toBe(false); }, { timeout: 2000 });
+        expect(mockStartListening).not.toHaveBeenCalled();
+        expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
+        expect(speechRuntimeController.stopRecording).not.toHaveBeenCalled();
+    });
+    it.each(['INITIATING', 'ENGINE_INITIALIZING', 'STOPPING'] as const)('a disconnect while the take is %s waits, and does nothing by itself', async (runtimeState) => {
+        const mockStore = renderWithMicrophoneLost({ runtimeState }, false);
+        await act(async () => { await Promise.resolve(); });
+        expect(mockStore.getState().microphoneLost).toBe(true);
+        expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
+        expect(speechRuntimeController.stopRecording).not.toHaveBeenCalled();
+    });
+
     it('caps a Private recording at 10 minutes / 600s (auto-stops past the per-recording cap, independent of budget)', async () => {
         // The 10-minute technical safety cap is independent of commercial entitlement.
         const mockLimit: UsageLimitCheck = {

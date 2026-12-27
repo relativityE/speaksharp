@@ -248,7 +248,9 @@ function sameRun(a, b) {
 function expectedJobsGreen(response, run, names) {
   const jobs = response?.jobs;
   if (!Array.isArray(jobs) || response.total_count !== jobs.length || jobs.length > 100
-      || !jobs.every(j => positive(j?.id) && j.run_id === run.id && j.run_attempt === run.run_attempt
+      || !jobs.every(j => positive(j?.id) && j.run_id === run.id
+        // The request is already for one attempt; GitHub may omit the field, but a value that is present must be that attempt.
+        && (!Object.hasOwn(j, 'run_attempt') || j.run_attempt === run.run_attempt)
         && j.head_sha === run.head_sha)
       || !unique(jobs.map(j => j.id))) return false;
   const started = asDate(run.run_started_at);

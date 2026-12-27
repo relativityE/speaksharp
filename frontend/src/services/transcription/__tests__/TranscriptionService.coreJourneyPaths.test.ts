@@ -168,6 +168,15 @@ describe('TranscriptionService — core journey paths', () => {
       expect(onMicrophoneLost).toHaveBeenCalledTimes(1);
     });
 
+    it('tells the app when the microphone it was handed had already ended, since no event will follow', async () => {
+      const { mic, unplug } = trackedMic();
+      unplug();
+      vi.mocked(createMicStream).mockResolvedValueOnce(mic);
+      vi.mocked(STTStrategyFactory.create).mockReturnValue(fakeStrategy() as unknown as ReturnType<typeof STTStrategyFactory.create>);
+      await makeService({ policy: privatePolicy }).init();
+      expect(onMicrophoneLost).toHaveBeenCalledTimes(1);
+    });
+
     it('says nothing when the take is stopped by the app, or when a finished take\'s microphone ends later', async () => {
       const { mic, unplug } = trackedMic();
       const service = await start(mic);

@@ -22,6 +22,7 @@ const RIGHT: [string, string][] = [
   ['fp-01-points-all-detected', 'You put the busy phone line first, so online booking felt necessary.'],
   ['fp-02-point-not-detected', "You told listeners exactly where old crates go: 'the depot on Mill Road'."],
   ['om-01-team-update', 'A steady 142 words per minute kept the update clear.'],
+  ['om-06-long-structure', 'Clear First, Second, Third, Fourth signposts made your points easy to follow.'],
 ];
 Deno.test('a right reading in the coach\'s own words is never flagged', () => {
   assertEquals(RIGHT.filter(([id, phrase]) => worked(id, phrase).length > 0), []);
@@ -65,6 +66,46 @@ Deno.test('measured feedback, its rounding, the pace range and a restated span a
   for (const wrong of ['A brisk 190 words per minute kept it lively.', 'Asking for six weeks made the ask easy to accept.']) assertEquals(unsaidDetails(wrong, 'what_worked', PILOT), ['number'], wrong);
   assertEquals(unsaidDetails("Sarah's story made it personal.", 'what_worked', PILOT), ['name']);
 });
+// Review of #2324: a figure must match by what it measures, not only by its digits; a label is not something the speaker said.
+const SPOKE = { transcript: 'We spoke with 40 customers and twelve volunteers. The team planned a pilot.',
+  given: '- Words Per Minute (WPM): 142\n- Pause rhythm: 12% measured silence; 1 extended pause; longest 2.3 seconds.' };
+Deno.test('a figure from the talk or a measurement never vouches for a different kind of figure', () => {
+  for (const [phrase, kind] of [['Your 40% saving was persuasive.', 'number'], ['Only 40% silence kept it moving.', 'number'], ['You held a 9-second pause before the ask.', 'number'],
+    ['You told us about $142 in savings.', 'number'], ['You said "Words Per Minute" in the speech.', 'quote'], ['Reaching 142 customers gave it weight.', 'number'],
+    ['Your 40 words per minute kept it calm.', 'number'], ['You paused for nine seconds before the ask.', 'number'], ['Your four extended pauses gave it room.', 'number'],
+    ['A pace of 9 words per minute was calm.', 'number'], ['Asking for 40 days was clear.', 'number'], ['Your pace of 190 kept it lively.', 'number']] as const)
+    assertEquals(unsaidDetails(phrase, 'what_worked', SPOKE), [kind], phrase);
+  for (const phrase of ['Speaking with 40 customers gave it weight.', 'Your twelve volunteers made it real.', 'About 12% silence kept it moving.', 'A 2-second pause before the ask worked.',
+    'Your longest pause, 2.3 seconds, landed well.', 'One extended pause gave the plan room.', 'A pace of about 140 kept it clear.', 'Your "Words Per Minute" stayed in range.',
+    'At 142 words a minute, you were easy to follow.']) assertEquals(unsaidDetails(phrase, 'what_worked', SPOKE), [], phrase);
+});
+Deno.test('a unit the talk used in other words still counts', () => {
+  const talked = (transcript: string, phrase: string) => unsaidDetails(phrase, 'what_worked', { transcript, given: '' });
+  for (const [transcript, phrase] of [['Late work fell from thirty percent to eighteen.', 'The drop from 30% to 18% was persuasive.'], ['It cuts the setup time in half.', 'The 50% cut was clear.'],
+    ['Revenue reached 1.2 million this year.', 'Naming $1.2 million gave it weight.'], ['It costs twelve hundred dollars.', 'Your $1,200 cost was concrete.'],
+    ['We need a couple of weeks.', 'Asking for two weeks was clear.'], ['Give us a month.', 'Your four-week ask was small.'], ['It takes an hour.', 'Your 60-minute estimate was clear.']])
+    assertEquals(talked(transcript, phrase), [], phrase);
+  for (const [transcript, phrase] of [['We asked for six months.', 'Asking for six weeks was clear.'], ['Forty people came. Costs fell 10 percent.', 'The 40% drop was clear.'],
+    ['We need 30 days.', 'Asking for 30 weeks was clear.'], ['It costs 40 dollars.', 'The 40% saving was clear.']]) assertEquals(talked(transcript, phrase), ['number'], phrase);
+});
+Deno.test('advice: a name in a short sentence, or a wrong measurement stated as this take\'s own, is caught; a target is not', () => {
+  const next = (phrase: string) => unsaidDetails(phrase, 'what_to_try_next', SPOKE);
+  for (const phrase of ['Explain how Sarah decided.', 'Repeat what Sarah said.']) assertEquals(next(phrase), ['name'], phrase);
+  for (const phrase of ['Ease your 190 words per minute down.', 'Trim your 40% silence.', 'Slow from your pace of 190.', 'Repeat the $142 saved.', 'Say again that costs fell by 30%.', 'Say why 142 customers matter.']) assertEquals(next(phrase), ['number'], phrase);
+  for (const phrase of ['Ease your 142 words per minute down.', 'Bring your pace to 135 words per minute.', 'Hold a 3-second pause before the ask.', 'Signpost Each Point Before Moving On', 'Cut the opening by 20%.', 'Pause 50% longer.', 'Clear Opening Then Pause'])
+    assertEquals(next(phrase), [], phrase);
+});
+Deno.test('a chosen point may be named; its label is not proof the speaker said those words', () => {
+  const label = 'Pilot the board with one team';
+  const sources = (verdict: 'detected' | 'not_detected') => ({ transcript: 'Start small with a single squad.', given: buildFocusCoachingText({ kind: 'focus', topic: 'Clearing the backlog',
+    points: [{ label, verdict, detectedAtSeconds: null }] }) });
+  assertEquals(unsaidDetails(`Your "${label}" point was easy to follow.`, 'what_worked', sources('detected')), []);
+  assertEquals(unsaidDetails(`You said "${label}" clearly.`, 'what_worked', sources('detected')), ['quote']);
+  assertEquals(unsaidDetails(`Your "${label}" point was easy to follow.`, 'what_worked', sources('not_detected')), ['quote']);
+  // The rules sent with the points are not something the speaker said either.
+  assertEquals(unsaidDetails('You called it "not yet clearly detected".', 'what_worked', sources('detected')), ['quote']);
+});
+
 Deno.test('advice: targets, methods and examples are the coach\'s own; a figure or name stated as already in the talk is not', () => {
   for (const right of ['Aim for 130 to 150 words per minute.', 'Add a figure, such as 40% fewer calls.', 'Try the STAR method for your example.', 'Name a customer, for example Priya at Acme.'])
     assertEquals(unsaidDetails(right, 'what_to_try_next', PILOT), [], right);

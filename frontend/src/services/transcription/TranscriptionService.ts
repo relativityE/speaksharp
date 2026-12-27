@@ -1340,14 +1340,17 @@ export default class TranscriptionService {
    * Without this the engine keeps receiving silence and the page keeps saying "Recording".
    */
   private watchMicrophone(mic: MicStream): void {
+    const lost = () => {
+      if (this.mic !== mic) return; // already released, or replaced by a later take's microphone
+      logger.warn({ sId: this.serviceId, state: this.fsm.getState() }, '[TranscriptionService] the microphone disconnected');
+      this.options.onMicrophoneLost?.();
+    };
     for (const track of mic._mediaStream?.getAudioTracks?.() ?? []) {
+      // It ended before anyone was listening, and `ended` never fires twice.
+      if (track.readyState === 'ended') { lost(); return; }
       if (this.watchedTracks.has(track) || typeof track.addEventListener !== 'function') continue;
       this.watchedTracks.add(track);
-      track.addEventListener('ended', () => {
-        if (this.mic !== mic) return; // already released, or replaced by a later take's microphone
-        logger.warn({ sId: this.serviceId, state: this.fsm.getState() }, '[TranscriptionService] the microphone disconnected');
-        this.options.onMicrophoneLost?.();
-      }, { once: true });
+      track.addEventListener('ended', lost, { once: true });
     }
   }
 
