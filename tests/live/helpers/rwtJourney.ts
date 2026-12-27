@@ -156,6 +156,8 @@ export interface FixtureEntry {
     expectedFinal?: string[];
     /** Per point, [start, end] seconds in the audio where it is spoken; null when never spoken. */
     pointAudioWindows?: Array<[number, number] | null>;
+    /** The words that make each point in this recording, in point order; null when it is never made. */
+    pointSentences?: Array<string | null>;
     knownFixtureLimits?: string[];
 }
 

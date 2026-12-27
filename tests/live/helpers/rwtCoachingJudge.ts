@@ -797,7 +797,7 @@ export interface CoachingReviewRecord {
 export const REVIEW_ONLY_RUBRIC = Object.freeze({ version: 'review-only' });
 /** The ONLY fixture that may leave a review-only packet: the full synthetic Focus take, by key AND by its pinned audio checksum. */
 export const REVIEW_ONLY_FIXTURES: Readonly<Record<string, string>> = Object.freeze({
-    focus_points_tts: '528cac3c11ca5cd18df119636212e654d4fcc6643f0e4b0bf943d581c1b42ccc',
+    focus_points_tts: '4157ace0a6f71641fe2920cce0a29bc70d830ab1d269e30e5fd6a688012a99aa',
 });
 /**
  * Which review packet a Focus fixture leaves. `judged`: it has a versioned rubric (the bot judges it, as before).

@@ -161,7 +161,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
   key:'focus_points_partial_repeat_tts',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
-  sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'bd4700356b108f2c94bdfd4d02052ac93565144f7f1fe15971ce9392b40c03d8',
+  sha256:'0b8accc235bd6b3728e972cb766413c53045caf87e56a27e840efefbe71e3df8', consumerSha256:'bd4700356b108f2c94bdfd4d02052ac93565144f7f1fe15971ce9392b40c03d8',
   readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'8cf20ef07acfec291cfe1a4560be094ecc8acc4f0905ce8ac2535aafd1f39281'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'57a1c6b9ab2e364d6ea3ee5063997386d7d2000008742687143aca7f5f2401f9'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
 });
 // J1.b D2 (PO 2026-12-20 condition 2): the Open Mic review-repeat recording, same protocol; its readers are the

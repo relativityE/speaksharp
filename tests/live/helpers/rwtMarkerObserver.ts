@@ -334,11 +334,12 @@ export function bindTakeAcquisition(log: readonly { id: number; outcome: string 
 
 /**
  * When the last detail a point needs has been spoken, where that is before its sentence ends; seconds from audio start, by fixture and point index.
- * Point 2 is "...assigns an owner and deadline to every task": "deadline" is over at the stop before the "t" of "to" (20 ms energy and
- * zero-crossing frames of these exact files; 3.14 s into the sentence in both). Every other point's last detail ends its sentence.
+ * Measured by giving the shipped meaning model each recording word by word: a point is complete at the word where it first counts,
+ * and that word's end comes from offline whisper-base.en word timestamps. Full take: "...spread over too many tools | and keep getting lost",
+ * "...for two weeks | before anyone else uses it", "...how much time | goes into asking for status". Every other point ends its window.
  */
 const LAST_DETAIL_ENDS_AT: Readonly<Record<string, Readonly<Record<number, number>>>> = {
-    focus_points_tts: { 1: 15.12 }, focus_points_partial_tts: { 1: 12.16 },
+    focus_points_tts: { 0: 10.46, 2: 5.32, 3: 30.64 }, focus_points_partial_tts: { 0: 12.68 },
 };
 export const pointCompleteAt = (fixtureKey: string, windows: MarkerTimingInput['windows']): (number | null)[] =>
     windows.map((w, i) => (w === null ? null : LAST_DETAIL_ENDS_AT[fixtureKey]?.[i] ?? w[1]));
@@ -387,7 +388,14 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
     if (!Number.isFinite(latest) || latest < input.invokedAtMs) return input.expectsLive.map(() => 'uncertain-audio-origin');
     const first = (i: number) => input.observations.find((o) => o.point === i && isMark(o)) ?? null;
     let previous: { loMs: number; hiMs: number } | null = null;
-    return input.expectsLive.map((expectsLive, i) => {
+    // Judged in the order the points are SPOKEN, so `ok-reordered` means the app reversed the speaker, not that the speaker did.
+    const startOf = (i: number) => input.windows[i]?.[0] ?? Infinity;
+    const spoken = input.expectsLive.map((_, i) => i).sort((a, b) => (startOf(a) === startOf(b) ? a - b : startOf(a) - startOf(b)));
+    const verdicts: string[] = [];
+    for (const i of spoken) verdicts[i] = judge(input.expectsLive[i], i);
+    return verdicts;
+
+    function judge(expectsLive: boolean, i: number): string {
         const window = input.windows[i] ?? null;
         const change = first(i);
         const seen = input.pendingSeenAtMs?.[i] ?? null;
@@ -414,7 +422,7 @@ export function classifyMarkerTiming(input: MarkerTimingInput): string[] {
         if (lo >= deadline) return `ok-late@${bounds}`;
         if (hi > deadline) return `ok-near-limit@${bounds}`;
         return prior && change.observedAtMs <= prior.loMs && change.observedAtMs < prior.hiMs ? `ok-reordered@${bounds}` : `ok@${bounds}`;
-    });
+    }
 }
 
 /**

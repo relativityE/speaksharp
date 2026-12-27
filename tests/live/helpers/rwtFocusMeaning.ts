@@ -156,8 +156,8 @@ const tellingWords = (text: string): Set<string> => new Set((text.toLowerCase().
  * sentence: all of that sentence's telling words and none of this point's own. A missing, shared or unclear quote says nothing. It never
  * proves which words the live check read. Returns the contradicted point numbers, never the words.
  */
-export function quoteContradictions(quotes: readonly (string | null)[], recorded: readonly string[]): number[] {
-    const words = recorded.map((sentence) => [...tellingWords(sentence)]);
+export function quoteContradictions(quotes: readonly (string | null)[], recorded: readonly (string | null)[]): number[] {
+    const words = recorded.map((sentence) => [...tellingWords(sentence ?? '')]);
     return quotes.flatMap((quote, i) => {
         const heard = tellingWords(quote ?? '');
         const plainlyAnothers = words.some((other, k) => k !== i && other.length > 0 && other.every((w) => heard.has(w)));

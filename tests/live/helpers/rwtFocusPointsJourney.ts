@@ -220,8 +220,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     if (preconditions.length > 0) throw new Error(`HOLD preconditions: ${preconditions.join('; ')}`);
     const run: RunTarget = await resolveRunTarget(JOURNEY);
     const fixture = loadRwtFixture(fixtureKey);
-    // Comparable repeat candidate, not eligibility proof: full fixture 129 words/61.21 s loop;
-    // partial fixture only 60 words/37.01 s loop, so it needs a second loop (42 s is insufficient).
+    // Comparable repeat candidate, not eligibility proof: full fixture 129 words/56.3 s loop;
+    // partial fixture only 58 words/34.2 s loop, so it needs a second loop (42 s is insufficient).
     // Adds 35/53 s within unchanged 2100/1500 s case budgets; live completion/cleanup reserve remains unproven.
     // Stored eligibility and the numeric adapter still decide PASS/FAIL/HOLD, never the timer.
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
@@ -971,7 +971,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const perPoint = final.map((s, i) => meetsExpectation(expectedFinal[i] ?? '', s));
             const quotes = await Promise.all(final.map((_s, i) => page.getByTestId(`focus-point-${i}-covered-at`).locator('span').first()
                 .textContent({ timeout: 1_000 }).catch(() => null)));
-            const contradicted = quoteContradictions(quotes, recordedPoints);
+            const contradicted = quoteContradictions(quotes, fixture.entry.pointSentences ?? recordedPoints);
             const endedRight = perPoint.every(Boolean);
             receipt.row('final point verdicts', endedRight && contradicted.length === 0 ? 'PASS' : 'FAIL',
                 !endedRight ? 'a point ended differently from the fixture'
@@ -1825,7 +1825,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // Pre-Start boundary: no Focus review can exist yet, so any coaching pair here is the Open Mic take's.
                 const staleCoachingBeforeStart = (await page.getByTestId('ai-suggestions-pair').count()) > 0;
                 const windows = fixture.entry.pointAudioWindows ?? [];
-                // Past point 1's window, short of point 2's start (focus_points_tts: [2.91,6.21] then [11.98,…]).
+                // Past the first point spoken, which is point 3 (focus_points_tts: [2.87,7.27]), short of point 2's start at 17.89.
                 const shortTakeSeconds = windows[1] ? Math.max(8, Math.min(9, windows[1][0] - 2)) : 9;
                 // #1882 diagnostic: was the rail on screen before Start, and what did the controller decide for this take?
                 const railBeforeStart = await readRailRows(page, points);

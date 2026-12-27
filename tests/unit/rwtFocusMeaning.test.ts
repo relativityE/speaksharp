@@ -4,15 +4,10 @@ import { computeObjectiveCoverage } from '../../frontend/src/services/objective/
 import { focusDecidedEventVerdict, type FocusDecidedFields, type FocusDecidedInput } from '../live/helpers/rwtFocusDecidedEvent';
 import { armMeaningHold, armMeaningHoldInPage, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, readMeaningHold, readMeaningHoldInPage, readTakeEngine, settleMeaningSetup, PARAPHRASED_POINT, paraphraseVerdict, quoteContradictions, type MeaningHold, type ParaphraseObservation } from '../live/helpers/rwtFocusMeaning';
 
-const manifest = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures as Record<string, { points: string[]; pointAudioWindows: ([number, number] | null)[] }>;
+const manifest = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures as Record<string, { points: string[]; pointSentences: (string | null)[]; pointAudioWindows: ([number, number] | null)[] }>;
 const FULL = manifest.focus_points_tts;
 /** The spoken sentences of focus_points_tts (tests/fixtures/rwt generator script). */
-const SPOKEN = ['Here is our plan for a better weekly handoff.', 'First, updates get lost across scattered tools.',
-    'People cannot tell which changes matter, and we sometimes discover a deadline too late.', 'Second, a shared board assigns an owner and deadline to every task.',
-    'Daily reminders show what is due soon, and teammates know who to contact for help.', 'Third, we will pilot the board with one team for two weeks.',
-    'During the pilot, the team will keep its existing process available and tell us where the board feels confusing.',
-    'Fourth, we will measure missed deadlines and time spent on status requests.', "A Friday review will compare those measures with the team's earlier weeks.",
-    'If the numbers improve and the team finds the board useful, we will invite another team.'];
+const SPOKEN = /^FOCUS_POINTS="([^"]+)"$/m.exec(readFileSync('tests/fixtures/rwt/generate-rwt-tts-fixtures.sh', 'utf8'))![1].split(/(?<=[.])\s+/);
 const byKeywords = (label: string) => computeObjectiveCoverage([{ id: 'p', label, cue: null }] as never,
     SPOKEN.map((text, i) => ({ text, timestamp: i * 4, start: i * 4, end: i * 4 + 4 })) as never, 60).coverage[0].status;
 
@@ -23,32 +18,32 @@ describe('the paraphrased point (#12)', () => {
         expect(FULL.points[2]).toBe('Pilot the board with one team for two weeks.');
         for (const key of ['focus_points_partial_tts', 'focus_points_partial_repeat_tts']) expect(briefPointsFor(key, manifest[key].points)).toEqual(manifest[key].points);
     });
-    it('control: the shipped keyword matcher hears the original wording and misses the paraphrase', () => {
-        expect(byKeywords(FULL.points[2])).toBe('covered');
+    it('control: the keyword matcher misses the paraphrase and most of this recording, so only the meaning check can pass it', () => {
+        expect(FULL.points.filter((label) => byKeywords(label) === 'covered')).toEqual([FULL.points[2]]);
         expect(byKeywords(PARAPHRASED_POINT.label)).toBe('missing');
     });
 });
 
 describe('a finished quote contradicts a point only when it is plainly another point\'s sentence (Sam, 2026-12-25)', () => {
-    const said = [SPOKEN[1], SPOKEN[3], SPOKEN[5], SPOKEN[7]];
+    const said = FULL.pointSentences as string[];
     const PARTIAL = manifest.focus_points_partial_tts;
     it('each point quoted by its own sentence is not contradicted, also the paraphrased and the partly made one', () => {
-        expect(quoteContradictions(said, FULL.points)).toEqual([]);
-        expect(quoteContradictions([SPOKEN[1], SPOKEN[3], 'Third, we will pilot the board with one team.', null], PARTIAL.points)).toEqual([]);
+        expect(quoteContradictions(said, FULL.pointSentences)).toEqual([]);
+        expect(quoteContradictions(PARTIAL.pointSentences, PARTIAL.pointSentences)).toEqual([]);
     });
     it('names a point whose quote is another point\'s sentence', () => {
-        expect(quoteContradictions([SPOKEN[3], ...said.slice(1)], FULL.points)).toEqual([1]);
-        expect(quoteContradictions([said[0], SPOKEN[7], said[2], SPOKEN[1]], FULL.points)).toEqual([4]);
+        expect(quoteContradictions([said[1], ...said.slice(1)], FULL.pointSentences)).toEqual([1]);
+        expect(quoteContradictions([said[0], said[3], said[2], said[1]], FULL.pointSentences)).toEqual([2, 4]);
     });
     it.each([
         ['no quote', null], ['words that belong to no point', 'Here is our plan for a better weekly handoff.'],
-        ['both sentences in one quote', `${SPOKEN[1]} ${SPOKEN[3]}`], ['part of another sentence', 'Second, a shared board'],
+        ['both sentences in one quote', `${said[0]} ${said[1]}`], ['part of another sentence', 'On the board'],
     ] as const)('an unclear quote never counts against a point: %s', (_n, quote) => {
-        expect(quoteContradictions([quote, ...said.slice(1)], FULL.points)).toEqual([]);
+        expect(quoteContradictions([quote, ...said.slice(1)], FULL.pointSentences)).toEqual([]);
     });
     it('the journey reads the page\'s own quote for every point and prints point numbers only', () => {
         const src = readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8');
-        expect(src).toContain('const contradicted = quoteContradictions(quotes, recordedPoints);');
+        expect(src).toContain('const contradicted = quoteContradictions(quotes, fixture.entry.pointSentences ?? recordedPoints);');
         expect(src).toContain("receipt.row('final point verdicts', endedRight && contradicted.length === 0 ? 'PASS' : 'FAIL',");
         expect(src.match(/\bquotes\b/g)).toHaveLength(2);
         expect(readFileSync('frontend/src/components/session/FocusPointsRail.tsx', 'utf8'))

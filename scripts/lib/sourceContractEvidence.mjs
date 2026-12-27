@@ -979,8 +979,8 @@ const GENERATOR_COMMANDS=[
 // Reviewed public TTS input texts, not audio digests. A script change requires explicit re-review.
 const GENERATOR_SCRIPT_SHA256={
   "OPEN_MIC": "8e08aa6cdb6d45d2af3b282c318a6fb9872effd8eac2da77e6e24b27d55d4462",
-  "FOCUS_POINTS": "9e7f3f609b8d1a31d3c52b101ce85e5324dd4198e34d5db785e3ee2c2508f316",
-  "FOCUS_POINTS_PARTIAL": "f0bf65deccea4609fff070cf1e597406db55ac58a2109ce6924a1c03bd89f869"
+  "FOCUS_POINTS": "e5ff1ab61be4c09ab36fd8cb3e18e32ba69ad3788a63ad8ea635f787c974e95b",
+  "FOCUS_POINTS_PARTIAL": "759904ca27a16d9e5530c1a1eda86b01e4a3377852f17160765a70321187a1ed"
 };
 function inspectFixtureGenerator(root,source) {
   const names=['OPEN_MIC','FOCUS_POINTS','FOCUS_POINTS_PARTIAL'];
