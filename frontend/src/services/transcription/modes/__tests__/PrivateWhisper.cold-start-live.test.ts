@@ -253,4 +253,20 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
     expect(Math.max(...liveDecodes.map((a) => a.length / SR)), 'pile-up beyond the old window is decoded').toBeGreaterThan(PRIV_STT.LIVE_DECODE_WINDOW_SECONDS);
     for (const audio of liveDecodes) expect(audio.length / SR).toBeLessThanOrEqual(maxWarmSeconds + 1e-9);
   });
+
+  it.each([
+    ['its opening words keep changing as the live window slides', 0.5],
+    ['the voice is too quiet to pass the first-words loudness bar', 0.035],
+  ])('a warm take confirms its live words before Stop when %s', async (_why, loudness) => {
+    // PO human test 2026-12-27: two real takes ran to Stop with every live word still a draft.
+    let decodes = 0;
+    mocks.transcribe.mockImplementation(async () => {
+      decodes += 1;
+      return Result.ok(`${['alpha', 'bravo', 'charlie', 'delta', 'echo', 'foxtrot'][decodes % 6]} we share the weekly plan ${decodes}`);
+    });
+
+    const { committedTranscript } = await coldStartTake([], 0, loudness, 20);
+
+    expect(committedTranscript).toContain('we share the weekly plan');
+  });
 });
