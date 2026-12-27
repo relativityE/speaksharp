@@ -176,6 +176,10 @@ export const SOURCE_CONTRACTS=Object.freeze([
   TRIAL_EXPIRY_SPEC,
   TRIAL_REFUSAL_BROWSER,
   'tests/e2e/helpers/feedbackDiagnosticsJourney.ts',
+  // PO 2026-12-26: the real ten-minute take, run on one computer only (about 15 minutes of real time), and the isolated app it shares
+  // with the turn-key STT browser proof. Wiring only: this consumer records nothing and never runs either file.
+  'tests/local/ten-minute-take.spec.ts',
+  'tests/e2e/helpers/isolatedRealWorkerApp.ts',
   ...WORKFLOW_CONSOLIDATION_INPUTS,
   ...PRIVATE_BENCHMARK_SOURCES,
 ]);
@@ -697,6 +701,20 @@ const wiring={
     'feedbackType: row.metadata?.feedback_type ?? null, description: row.description ?? null',
     "s.record.storedReports.some((r) => r.idempotencyKey === entry.idempotencyKey)",
     "s.record.storedReports.push({ ...entry,",
+  ],
+  'tests/local/ten-minute-take.spec.ts':[
+    'const LIMIT_SECONDS = 600;',
+    'await isolate(page, blocked);',
+    "await expect(stop, 'stops by itself at the limit').toBeHidden({ timeout: 60_000 });",
+    "expect(found.filter((m) => m.word < 0).map((m) => m.says), 'every part of the talk was saved').toEqual([]);",
+    "expect(blocked, 'nothing left this computer').toEqual([]);",
+  ],
+  'tests/e2e/helpers/isolatedRealWorkerApp.ts':[
+    'assertNoRootDotenv(process.cwd(), BUILD_MODE);',
+    'assertIsolatedBundle(out);',
+    'if (isFakedSupabase(url) || isLoopback(url)) return route.fallback();',
+    "return route.abort('blockedbyclient');",
+    'transcript_save: true, ai_coaching: false, consent_version: 1, choice_revision: 1',
   ],
   'tests/live/rwt-feedback-association-boundaries.live.spec.ts':[
     // #1811 (Sam, #1859 review): the database feedback fence gates every feedback write and owns the cleanup.
