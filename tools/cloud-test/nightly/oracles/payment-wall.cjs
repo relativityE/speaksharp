@@ -150,7 +150,8 @@ function shortStopVerdict(r) {
     if (missing.length > 0)
         return hardFail ?? { outcome: 'HOLD', detail: `not observed: ${missing.join(', ')}`, codes: ['not-observed'] };
     if (!r.stopPressedWhileRecording)
-        return { outcome: 'HOLD', detail: 'recording never started or Stop was not pressed while recording: the short Stop was not exercised', codes: ['stop-not-exercised'] };
+        return { outcome: 'HOLD', detail: r.stopTooLate === true ? 'Stop was pressed while recording, but too late to be a short Stop'
+            : 'recording never started or Stop was not pressed while recording: the short Stop was not exercised', codes: [r.stopTooLate === true ? 'stop-too-late' : 'stop-not-exercised'] };
     // A read that names a row twice can hide one state behind the other: it can't be judged.
     if (!uniqueIds(r.rowsBefore) || !uniqueIds(r.rowsAfter))
         return { outcome: 'HOLD', detail: 'a session row is listed twice in the read', codes: ['row-listed-twice'] };
@@ -212,7 +213,7 @@ function shortStopVerdict(r) {
 }
 
 /** Every code `shortStopVerdict` can write (fail-codes.cjs carries them; a test pins this list to the function's own literals). */
-const SHORT_STOP_CODES = Object.freeze(['page-not-settled', 'still-finalizing', 'not-observed', 'stop-not-exercised', 'row-listed-twice', 'take-saved',
+const SHORT_STOP_CODES = Object.freeze(['page-not-settled', 'still-finalizing', 'not-observed', 'stop-not-exercised', 'stop-too-late', 'row-listed-twice', 'take-saved',
     'earlier-saved-take-changed', 'complete-request-accepted', 'saved-confirmation-shown', 'session-saved-sent', 'persisted-id-bound',
     'coaching-request-sent', 'mic-live-after-stop', 'not-saved-not-shown', 'discard-unsettled', 'row-vanished', 'row-changed-unexplained',
     'several-rows-failed', 'page-says-discard-unsettled', 'failed-mark-not-shown']);

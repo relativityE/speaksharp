@@ -55,7 +55,7 @@ import { WATCHED_FIELDS } from './rwtWatchdog';
 import { FOCUS_DECIDED_CONTRACT, focusDecidedFieldsOf, type FocusDecidedFields } from './rwtFocusDecidedEvent';
 import { runBindingState, sameRunBinding } from './runBinding';
 import {
-    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, TERMINAL_RUNTIME_STATES, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe, runtimeStateWord,
+    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, TERMINAL_RUNTIME_STATES, armShortStopProbe, awaitShortStopSettled, awaitStopUsable, emptyShortStopObservation, readPersistedId, readShortStopProbe, runtimeStateWord,
     sentFrom, sessionSavedSince, shownFacts, stopFacts, type SentEventsView, type SessionRow, type ShortStopObservation,
 } from './rwtShortStop';
 
@@ -1764,7 +1764,7 @@ export async function shortStopEvidence(page: Page, label: string, readRows: () 
         const sentWindow = telemetry ? sentFrom(telemetry, Date.now()) : null;
         try {
             await startBenchmarkRecording(page, label, undefined, consent);
-            await expectBenchmarkRecordingStarted(page, label);
+            await awaitStopUsable(page);
         } catch (error) {
             // A refused readback clicked nothing: no take, so no teardown; the journey stops.
             rethrowConsentStop(error);

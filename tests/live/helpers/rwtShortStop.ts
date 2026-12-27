@@ -15,6 +15,7 @@
 import { createRequire } from 'node:module';
 import type { BrowserContext, Page, Request } from '@playwright/test';
 import { isMicStartReadiness } from './coachingGenerationTap';
+import { MIC_CONTROL_BY_STATUS } from '../../helpers/micControls';
 import { SAVE_WRITE_URL, START_CONTROL } from './rwtHarnessParity';
 
 /** The leg and the new row of the design this step proves (journey-plan.cjs NEW_ROWS). */
@@ -24,6 +25,9 @@ export const J1C_ROW = 'short-stop-no-save';
  * The longest Start-click-to-Stop-click interval that still counts as a short Stop. The product judges the take from its own
  * start time, which is set only after the Start click, so this interval is an upper bound on the product's elapsed time; 4 s
  * leaves a full second inside the 5 s minimum for the Stop handler to run.
+ *
+ * PO 2026-12-26: a range, not one exact cutoff. Under it from the Start click is a clear short Stop. Over it, only because the app
+ * was slow to start, still counts while the RECORDING itself is under it, and is recorded as `slow-start`. A longer recording is not short.
  */
 export const SHORT_STOP_MAX_MS = 4_000;
 /** How long the page has after Stop to stop recording, answer its save requests and tell the user. */
@@ -54,6 +58,13 @@ export interface ShortStopObservation {
     pendingSaves: number | null;
     stopPressedWhileRecording: boolean | null;
     startToStopMs: number | null;
+    /** The two parts of `startToStopMs`, on the same page clock: Start click to a usable Stop, and from there to the Stop click. */
+    startToRecorderMs?: number | null;
+    recorderToStopMs?: number | null;
+    /** Where the Stop fell in the range: a clear short Stop, one after a slow start, or too long a recording to be short. */
+    stopRange?: 'clear' | 'slow-start' | 'too-late' | null;
+    /** Stop was pressed on the recording recorder, but past the whole range: not a short Stop, and it says why. */
+    stopTooLate?: boolean | null;
     savedConfirmationShown: boolean | null;
     notSavedShown: boolean | null;
     unsettledDiscardShown: boolean | null;
@@ -91,6 +102,8 @@ export const UNSETTLED_DISCARD_TEXT = /Session too short \(\d+s\)\. It wasn't sa
 /** What the in-page probe recorded. Times are the page's own clock (performance.now), so both clicks share one clock. */
 export interface ShortStopProbeState {
     startAt: number | null;
+    /** The first moment after Start that the recorder was up with a usable Stop. */
+    recorderAt?: number | null;
     stopAt: number | null;
     stopWhileRecording: boolean | null;
     saved: boolean;
@@ -107,10 +120,16 @@ export async function armShortStopProbe(page: Page): Promise<void> {
     await page.evaluate(({ start, stop, bar, settled, unsettled }) => {
         const settledRe = new RegExp(settled);
         const unsettledRe = new RegExp(unsettled);
-        const state = { startAt: null as number | null, stopAt: null as number | null, stopWhileRecording: null as boolean | null,
+        const state = { startAt: null as number | null, recorderAt: null as number | null, stopAt: null as number | null, stopWhileRecording: null as boolean | null,
             saved: false, settledMessage: false, unsettledMessage: false };
         (window as unknown as { __rwtShortStop?: typeof state }).__rwtShortStop = state;
+        const recording = () => {
+            const button = document.querySelector<HTMLButtonElement>(stop);
+            const runtime = document.documentElement.getAttribute('data-recording-state');
+            return button !== null && !button.disabled && document.querySelector(bar) !== null && (runtime === null || runtime === 'recording');
+        };
         const scan = () => {
+            if (state.startAt !== null && state.recorderAt === null && state.stopAt === null && recording()) state.recorderAt = performance.now();
             if (state.stopAt === null) return;
             const header = document.querySelector('[data-testid="live-session-header"]');
             if (header?.getAttribute('data-session-saved') === 'true') state.saved = true;
@@ -143,20 +162,44 @@ export async function readShortStopProbe(page: Page): Promise<ShortStopProbeStat
 function isProbeState(s: unknown): s is ShortStopProbeState {
     const o = s as Record<string, unknown> | null;
     const time = (v: unknown) => v === null || (typeof v === 'number' && Number.isFinite(v));
-    return !!o && typeof o === 'object' && time(o.startAt) && time(o.stopAt) && (o.stopWhileRecording === null || typeof o.stopWhileRecording === 'boolean')
+    return !!o && typeof o === 'object' && time(o.startAt) && time(o.recorderAt ?? null) && time(o.stopAt) && (o.stopWhileRecording === null || typeof o.stopWhileRecording === 'boolean')
         && typeof o.saved === 'boolean' && typeof o.settledMessage === 'boolean' && typeof o.unsettledMessage === 'boolean';
 }
 
 /**
  * Pure: the Stop facts from the probe. A short Stop needs both clicks on one clock, the Stop pressed while the recorder was
- * recording, and the interval under SHORT_STOP_MAX_MS. An unreadable probe is unknown (null), never true.
+ * recording, and the interval inside the range at SHORT_STOP_MAX_MS. An unreadable probe is unknown (null), never true.
  */
-export function stopFacts(probe: ShortStopProbeState | null): Pick<ShortStopObservation, 'startPressed' | 'stopPressedWhileRecording' | 'startToStopMs'> {
-    if (!probe) return { startPressed: null, stopPressedWhileRecording: null, startToStopMs: null };
+export function stopFacts(probe: ShortStopProbeState | null): Pick<ShortStopObservation, 'startPressed' | 'stopPressedWhileRecording' | 'startToStopMs'
+    | 'startToRecorderMs' | 'recorderToStopMs' | 'stopRange' | 'stopTooLate'> {
+    const untimed = { startToStopMs: null, startToRecorderMs: null, recorderToStopMs: null, stopRange: null, stopTooLate: null };
+    if (!probe) return { startPressed: null, stopPressedWhileRecording: null, ...untimed };
     const startPressed = probe.startAt !== null;
-    if (probe.startAt === null || probe.stopAt === null) return { startPressed, stopPressedWhileRecording: false, startToStopMs: null };
+    if (probe.startAt === null || probe.stopAt === null) return { startPressed, stopPressedWhileRecording: false, ...untimed };
     const startToStopMs = Math.round(probe.stopAt - probe.startAt);
-    return { startPressed, startToStopMs, stopPressedWhileRecording: probe.stopWhileRecording === true && startToStopMs >= 0 && startToStopMs < SHORT_STOP_MAX_MS };
+    const recorderAt = probe.recorderAt ?? null;
+    const recorderToStopMs = recorderAt === null ? null : Math.round(probe.stopAt - recorderAt);
+    const onRecorder = probe.stopWhileRecording === true && startToStopMs >= 0;
+    const stopRange = !onRecorder ? null : startToStopMs < SHORT_STOP_MAX_MS ? 'clear' as const
+        : recorderToStopMs !== null && recorderToStopMs >= 0 && recorderToStopMs < SHORT_STOP_MAX_MS ? 'slow-start' as const : 'too-late' as const;
+    return { startPressed, startToStopMs, stopPressedWhileRecording: stopRange === 'clear' || stopRange === 'slow-start',
+        startToRecorderMs: recorderAt === null ? null : Math.round(recorderAt - probe.startAt),
+        recorderToStopMs, stopRange, stopTooLate: stopRange === 'too-late' };
+}
+
+/**
+ * Wait until the take is recording and its Stop can be pressed: the same four facts as `expectBenchmarkRecordingStarted`, checked
+ * inside the page on every frame. Nightly 52052101790: that helper's polling and page snapshot, which no person makes, ran between
+ * recording and Stop, and the Stop came 4.5 s after Start. Never recording in time throws.
+ */
+export async function awaitStopUsable(page: Page, timeoutMs = 15_000): Promise<void> {
+    await page.waitForFunction(({ stop, bar, start }) => {
+        const button = document.querySelector<HTMLButtonElement>(stop);
+        const recorder = document.querySelector(bar);
+        const runtime = document.documentElement.getAttribute('data-recording-state');
+        return button !== null && !button.disabled && recorder !== null && recorder.getClientRects().length > 0
+            && document.querySelector(start) === null && (runtime === null || runtime === 'recording');
+    }, { stop: RECORDER_STOP_SELECTOR, bar: RECORDER_BAR_SELECTOR, start: `[data-testid="${MIC_CONTROL_BY_STATUS.ready}"]` }, { polling: 'raf', timeout: timeoutMs });
 }
 
 /** Pure: what the page told the user, from the probe (null when unreadable). */
@@ -342,6 +385,7 @@ export function shortStopInput(o: ShortStopObservation): Record<string, unknown>
         acceptedCompletingSaves: o.acceptedCompletingSaves === null || o.acceptedUnreadableSaves === null ? null : o.acceptedCompletingSaves + o.acceptedUnreadableSaves,
         acceptedFailedMarks: o.acceptedFailedMarks,
         stopPressedWhileRecording: o.stopPressedWhileRecording,
+        stopTooLate: o.stopTooLate ?? null,
         savedConfirmationShown: o.savedConfirmationShown,
         notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown,
@@ -362,7 +406,7 @@ export function shortStopRow(receipt: RowSink, o: ShortStopObservation, judge: O
     const codes = Array.isArray(v?.codes) && v.codes.every((c) => typeof c === 'string' && /^[a-z][a-z-]{0,47}$/.test(c)) ? v.codes.join(',') : '';
     receipt.row(J1C_ROW, outcome, detail, {
         leg: J1C_LEG, codes, settled: o.settled, startPressed: o.startPressed, stopPressedWhileRecording: o.stopPressedWhileRecording,
-        startToStopMs: o.startToStopMs, rowsBefore: o.rowsBefore?.length ?? null, rowsAfter: o.rowsAfter?.length ?? null,
+        startToStopMs: o.startToStopMs, startToRecorderMs: o.startToRecorderMs ?? null, recorderToStopMs: o.recorderToStopMs ?? null, stopRange: o.stopRange ?? null, rowsBefore: o.rowsBefore?.length ?? null, rowsAfter: o.rowsAfter?.length ?? null,
         acceptedCompletingSaves: o.acceptedCompletingSaves, acceptedFailedMarks: o.acceptedFailedMarks, acceptedUnreadableSaves: o.acceptedUnreadableSaves,
         pendingSaves: o.pendingSaves, savedConfirmationShown: o.savedConfirmationShown, notSavedShown: o.notSavedShown,
         unsettledDiscardShown: o.unsettledDiscardShown, coachingRequests: o.coachingRequests, liveTracksAfterStop: o.liveTracksAfterStop,
