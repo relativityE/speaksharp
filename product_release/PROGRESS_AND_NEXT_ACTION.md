@@ -316,6 +316,6 @@ A general pause-rhythm trend (distinct from the linked-repeat long-pause compari
   exist; a displayed recommendation alone still does not prove an attempt. Advice plus later metric movement
   establishes association only. Target-specific useful improvement and the broader #1548 same-target content
   outcome remain separate acceptance questions; no causal claim follows. #1259 retains received instrumentation
-  and attribution assurance. Original dated audit: [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §10.4.
+  and attribution assurance. Original dated audit: `DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md` §10.4.
 - **Canonical roadmap authority:** [`ROADMAP.md`](./ROADMAP.md) exists and owns open work. The missing-roadmap
-  GAP-1 is historical provenance in [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §11, not a current temporary propagation instruction.
+  GAP-1 is historical provenance in `DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md` §11, not a current temporary propagation instruction.
