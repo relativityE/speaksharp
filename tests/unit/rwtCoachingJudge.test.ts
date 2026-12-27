@@ -113,6 +113,7 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
             ['two spoken words from separate clauses in a different claim', 'You showed clearly how people contact changes.', 3],
             ['two words of one clause that skip what lies between them', 'You showed clearly that people matter.', 2],
             ['a negated clause quoted without its negation', 'You showed that people can tell which changes matter.', 4],
+            ['a negated clause whose negation the praise uses for something else', 'You explained which changes matter, not how to act.', 2],
             ['the subject of a negated clause, as if it had been explained', 'You clearly explained which changes matter.', 2],
             ['one spoken word', 'You kept the focus on people.', 1],
             ['an unclear paraphrase', 'You opened with a clear plan for a better week.', 1],
@@ -130,6 +131,10 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
             'CASUALTY: an invented detail beside a spoken phrase still HOLDs: %s', (text) => {
                 expect(well(text)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
             });
+        it.each([null, '', '  '])('an unread transcript is unavailable, never proof that the praise is generic (%j)', (transcript) => {
+            expect(phraseGrounding(rubric, 'well', 'You made it clear who to contact for help.', 0.01, transcript, 'review')).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
+            expect(phraseGrounding(rubric, 'well', 'Your success metrics were well defined.', 0.01, transcript, 'review').verdict, 'a forbidden claim needs no transcript').toBe('FAIL');
+        });
         it('the other coaching legs keep the topic list alone', () => {
             expect(phraseGrounding(rubric, 'well', 'You made it clear who to contact for help.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
         });

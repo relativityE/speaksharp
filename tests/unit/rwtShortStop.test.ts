@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
-    J1C_LEG, J1C_ROW, SHORT_STOP_MAX_MS, SHORT_STOP_SETTLE_MS, SETTLED_DISCARD_TEXT, ShortStopSaveTap, UNSETTLED_DISCARD_TEXT, armShortStopProbe, awaitStopUsable,
+    J1C_LEG, J1C_ROW, NOT_YET_RECORDING, SHORT_STOP_MAX_MS, SHORT_STOP_SETTLE_MS, SETTLED_DISCARD_TEXT, ShortStopSaveTap, UNSETTLED_DISCARD_TEXT, armShortStopProbe, awaitStopUsable,
     awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe, sentFrom, sessionRowsReader, sessionSavedSince, shortStopInput,
     shortStopRow, shortStopTakeOf, shownFacts, stopFacts, type ShortStopObservation, type ShortStopProbeState,
 } from '../live/helpers/rwtShortStop';
@@ -142,13 +142,16 @@ describe('stopFacts / shownFacts / shortStopTakeOf', () => {
         for (const [label, o] of Object.entries<Partial<ShortStopProbeState>>({
             'never seen before recording': { notRecordingAt: null }, 'never seen recording': { recordingAt: null },
             'not-recording mark before Start': { notRecordingAt: 50 }, 'marks swapped': { notRecordingAt: 2_400, recordingAt: 2_384 }, 'recording seen after Stop': { recordingAt: 5_001 },
-            'timer not shown': { timerSeconds: null }, 'timer older than the take': { timerSeconds: 3 },
+            'timer not shown': { timerSeconds: null }, 'timer older than the take': { timerSeconds: 3 }, 'timer below zero': { timerSeconds: -1 }, 'timer not whole seconds': { timerSeconds: 1.5 },
         })) {
             const facts = stopFacts(probe({ ...slow, ...o }));
             expect({ label, short: facts.stopPressedWhileRecording, range: facts.stopRange }).toEqual({ label, short: false, range: 'unproven' });
             const row = judge(good({ ...facts }));
             expect([label, row.verdict, row.evidence?.codes]).toEqual([label, 'HOLD', 'stop-not-exercised']);
         }
+    });
+    it('CASUALTY: a Stop before the Start is never a short Stop, however small the difference', () => {
+        expect(stopFacts(probe({ startAt: 100.4, notRecordingAt: 100.4, recordingAt: 100.4, stopAt: 100 }))).toMatchObject({ stopPressedWhileRecording: false, stopRange: null });
     });
     it('what the page said comes from the probe, and is unknown without one', () => {
         expect(shownFacts(probe({ saved: true, unsettledMessage: true }))).toEqual({ savedConfirmationShown: true, notSavedShown: true, unsettledDiscardShown: true });
@@ -207,6 +210,11 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
             expect(await marks()).toEqual([100, null]);
             runtime('INITIATING');
             expect([frame(116), await marks()]).toEqual([1, [116, null]]);
+            // A state that can't be read, or that a Start never passes through, is not "not recording yet".
+            for (const word of [null, '', 'recording', 'STOPPING', 'PLANTED']) {
+                runtime(word);
+                expect([word, frame(120), await marks()]).toEqual([word, 1, [116, null]]);
+            }
             // The recorder shown late or early changes nothing: only the app's own state counts.
             runtime('RECORDING');
             expect([frame(132), await marks()]).toEqual([1, [116, 132]]);
@@ -290,6 +298,12 @@ describe('the in-page probe (the product\'s DOM, simulated)', () => {
         expect(await readShortStopProbe(page)).toBeNull();
         const failing = { evaluate: async () => { throw new Error('page closed'); } } as never;
         expect(await readShortStopProbe(failing)).toBeNull();
+    });
+    it('the states a Start passes through are the app\'s own', () => {
+        const source = readFileSync(resolve(__dirname, '../../frontend/src/services/SpeechRuntimeController.ts'), 'utf8');
+        const states = [.../export type RuntimeState =([\s\S]*?);/.exec(source)![1].matchAll(/'([A-Z_]+)'/g)].map((m) => m[1]);
+        expect(states).toEqual(expect.arrayContaining([...NOT_YET_RECORDING, 'RECORDING']));
+        expect(NOT_YET_RECORDING).not.toContain('RECORDING');
     });
     it('the messages match the product\'s own copy (useSessionLifecycle.ts) with the leading emoji removed', () => {
         expect(SETTLED_DISCARD_TEXT.test('Session too short (3s). Minimum 5s required.')).toBe(true);

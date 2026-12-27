@@ -113,6 +113,14 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
                 (row.leg===id||(covered.length===1&&row.assertion!=='receipt content-free'))&&
                 ['PASS','FAIL'].includes(row.verdict));
         }));
+        // Nightly 52052101790: J1.b recorded its repeat, but no second answer came, so its only bound row was held and the report said it
+        // never ran. It ran, and is held, when its repeat was recorded and stopped exactly once and that bound row is there, held.
+        // Only a held leg: this never turns a missing answer into a PASS, or another leg's FAIL into its own.
+        const suiteRows=score.suites.flatMap(s=>(expected.suites[s.suite]??[]).includes('J1.b')?s.assertions??[]:[]);
+        const repeatStopped=suiteRows.filter(r=>r.assertion==='repeated take stopped, microphone off');
+        if(plan.legs.includes('J1.b')&&!executedLegs.includes('J1.b')&&score.legs.get('J1.b')?.outcome==='HOLD'&&
+            repeatStopped.length===1&&repeatStopped[0].verdict==='PASS'&&suiteRows.some(r=>r.leg==='J1.b'&&r.verdict==='HOLD'))
+            executedLegs.push('J1.b');
         // Diagnostics only: fixed reviewed ids for non-passing rows of this dispatch's own mapped suites
         // (coaching-row-allowlist.cjs). They never change executedLegs, legs, stop or reason; one mapped row is not evidence
         // that a whole leg ran.

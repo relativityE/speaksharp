@@ -117,6 +117,17 @@ test('explicit J1 product observations credit execution without converting failu
     assert.equal(v.legs['J1.b'], 'FAIL');
 });
 
+test('J1.b that recorded its repeat but got no second answer ran and is held: never NOT RUN, never PASS (nightly 52052101790)', async () => {
+    const differs = { step: 'coaching differs between takes', verdict: 'HOLD', evidence: { leg: 'J1.b' } }, stopped = { step: 'repeated take stopped, microphone off', verdict: 'PASS' };
+    const own = { step: 'filler "uh" vs corpus', verdict: 'PASS', evidence: { leg: 'J1.a' } };
+    const seen = async (rows) => { const v = await runHostedCoaching(fixture('J1', { 'open-mic-first-session': rows }).args); return [v.executedLegs, v.legs['J1.b']]; };
+    assert.deepEqual(await seen([own, stopped, differs]), [['J1.a', 'J1.b'], 'HOLD']);
+    // The held row alone, or a repeat not proven recorded and stopped once, is not proof that the leg ran.
+    for (const rows of [[own, differs], [own, stopped], [own, { ...stopped, verdict: 'HOLD' }, differs], [own, { ...stopped, verdict: 'FAIL' }, differs], [own, stopped, stopped, differs],
+        [own, stopped, { ...differs, evidence: {} }], [own, stopped, { ...differs, evidence: { leg: 'J1.a' } }], [own, stopped, differs, differs]])
+        assert.ok(!(await seen(rows))[0].includes('J1.b'), JSON.stringify(rows.map((r) => [r.step, r.verdict])));
+});
+
 test('shared, misbound or duplicate assertions cannot grant J1 execution credit', async () => {
     const x = fixture('J1', { 'open-mic-first-session': [
         { step: 'telemetry sent', verdict: 'PASS', evidence: { leg: 'J1.a' } },

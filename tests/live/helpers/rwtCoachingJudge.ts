@@ -478,20 +478,22 @@ const NEGATION = /\b(?:not|never|no|cannot|without)\b|n't\b/;
  * anchors are a short list, so "You clearly explained that people cannot tell which changes matter" FAILed although it is the speaker's
  * own sentence. `phrase`: the praise repeats, word for word, a run from ONE spoken clause with two content words, one of them neither
  * ordinary praise nor common. Two spoken words from different clauses can make a different claim, so they are only `words`, never a
- * link. A run lifted out of a negated clause without its negation says the opposite, so it is not one either.
+ * link. A run lifted out of a negated clause must carry that clause's negation itself: without it the praise can say the opposite, and
+ * a "not" elsewhere in the praise belongs to something else.
  */
 function spokenLink(praise: string, transcript: string | null): { words: number; phrase: boolean } {
     const tokens = (text: string) => norm(text).match(/[a-z0-9]+(?:'[a-z]+)*/g) ?? [];
     const ordinary = (w: string) => EVALUATIVE.has(w) || isPraise(w) || SIGNPOST_COMMENTARY.has(w) || CUE_RANK[w] !== undefined;
     const said = among(contentWords(transcript ?? '')), words = new Set(contentWords(praise).filter((w) => !COMMON.has(w) && !ordinary(w) && said(w)).map(singular));
-    const p = tokens(praise), negated = NEGATION.test(norm(praise));
+    const p = tokens(praise);
     const phrase = norm(transcript ?? '').split(/[.!?;:,]/).some((clause) => {
         const c = tokens(clause);
         return p.some((_, i) => c.some((__, j) => {
             let n = 0;
             while (i + n < p.length && j + n < c.length && p[i + n] === c[j + n]) n++;
-            const content = contentWords(p.slice(i, i + n).join(' ')).filter((w) => !COMMON.has(w));
-            return new Set(content).size >= 2 && content.some((w) => !ordinary(w)) && (negated || !NEGATION.test(clause));
+            const run = p.slice(i, i + n).join(' ');
+            const content = contentWords(run).filter((w) => !COMMON.has(w));
+            return new Set(content).size >= 2 && content.some((w) => !ordinary(w)) && (NEGATION.test(run) || !NEGATION.test(clause));
         }));
     });
     return { words: words.size, phrase };
@@ -508,7 +510,8 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     const named = new Set(contentWords(text).map(singular));
     let thin = false;
     if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) {
-        // Only J3.b reads the speaker's own words here; the other legs keep the topic list alone.
+        // Only J3.b reads the speaker's own words here; the other legs keep the topic list alone. Unread words prove nothing.
+        if (ordinaryWords === 'review' && !transcript?.trim()) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
         const link = ordinaryWords === 'review' ? spokenLink(text, transcript) : { words: 0, phrase: false };
         if (!link.phrase && link.words === 0) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
         thin = !link.phrase;
