@@ -12,7 +12,7 @@ function fixture(customerId: string | null = null) {
   const journal = new Map<string, string>();
   const row = (key: string, phase: string) => ({ ...request, executionId: grant.executionId, scopeDigest: scope, key, phase });
   let claimed = false;
-  const policy: Omit<ClosureDependencies, 'consumeProof' | 'verifyResidue'> = {
+  const policy: Omit<ClosureDependencies, 'verifyResidue'> = {
     now: () => 1000,
     verifyCheckouts: vi.fn(async () => true),
     listSubscriptions: vi.fn().mockResolvedValueOnce({ complete: true, subscriptions: [{ id: 'sub', status: 'active' }] })

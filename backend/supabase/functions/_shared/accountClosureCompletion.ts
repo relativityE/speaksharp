@@ -10,7 +10,7 @@ export interface CompletionGrant extends CompletionRequest {
 }
 // The terminal SQL port owns canonical residue verification and cleanup. The
 // legacy verifier rejects the still-held fence and cannot precede that port.
-type Policy = Omit<ClosureDependencies, 'consumeProof' | 'verifyResidue'>;
+type Policy = Omit<ClosureDependencies, 'verifyResidue'>;
 export interface CompletionPorts {
   now(): number;
   /** Independent backend release/config/schema binding, never browser input. */

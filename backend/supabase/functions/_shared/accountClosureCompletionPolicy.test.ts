@@ -73,3 +73,66 @@ Deno.test('real server policy refuses missing provider before any grant or RPC',
   a.throws(() => createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
     url: 'https://fixture-project.supabase.co', scopeDigest: 'e'.repeat(64) }, {} as SupabaseClient, null, false), /provider_unavailable/);
 });
+
+/** The real server adapters over a scripted Stripe and Supabase; `sessions`/`subs` are pages. */
+function server(customerId: string | null = 'cus_owned') {
+  const f = fixture(); f.grant.proof = { ...f.grant.proof, customerId };
+  const state = { sessions: [[]] as Record<string, unknown>[][], calls: [] as { name: string; args: unknown }[], deleteError: null as unknown,
+    after: { data: { user: null }, error: { status: 404, code: 'user_not_found' } } as unknown };
+  const owned = { livemode: false, customer: 'cus_owned', metadata: { userId: USER } };
+  const stripe = {
+    checkout: { sessions: { list: async ({ customer, starting_after: cursor }: { customer?: string; starting_after?: string }) => {
+      if (customer) return { data: state.sessions.flat().filter(row => row.customer === customer), has_more: false };
+      const page = cursor ? state.sessions.findIndex(rows => rows.at(-1)?.id === cursor) + 1 : 0;
+      return { data: state.sessions[page], has_more: page < state.sessions.length - 1 };
+    } } },
+    customers: { retrieve: async (id: string) => ({ id, livemode: false }) },
+    subscriptions: {
+      list: async () => ({ data: [{ id: 'sub_owned', status: 'active', ...owned }], has_more: false }),
+      cancel: async (...args: unknown[]) => { state.calls.push({ name: 'cancel', args }); return { id: 'sub_owned', status: 'canceled', customer: 'cus_owned' }; },
+    },
+  } as unknown as Stripe;
+  const admin = { auth: { admin: {
+    deleteUser: async (...args: unknown[]) => { state.calls.push({ name: 'deleteUser', args }); return { error: state.deleteError }; },
+    getUserById: async () => state.after,
+  } } } as unknown as SupabaseClient;
+  const ports = createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
+    url: 'https://fixture-project.supabase.co', scopeDigest: f.grant.scopeDigest }, admin, stripe, false);
+  return { state, ports, grant: f.grant };
+}
+const checkout = (id: string, status: string, customer: string | null = 'cus_owned') =>
+  ({ id, status, livemode: false, client_reference_id: USER, metadata: { userId: USER }, customer });
+Deno.test('a checkout still open on a later page stops deletion; expired and own completed ones do not', async () => {
+  const f = server(); f.state.sessions = [[checkout('cs_1', 'complete')], [checkout('cs_2', 'expired', null)]];
+  a.equal(await f.ports.verifyCheckouts(f.grant), true);
+  f.state.sessions = [[checkout('cs_1', 'complete')], [checkout('cs_2', 'open', null)]];
+  a.equal(await f.ports.verifyCheckouts(f.grant), false);
+});
+Deno.test('an account with no recorded customer is not deleted while Stripe holds an open or completed checkout for it', async () => {
+  for (const status of ['open', 'complete']) {
+    const f = server(null); f.state.sessions = [[checkout('cs_1', status)]];
+    a.equal(await f.ports.verifyCheckouts(f.grant), false);
+  }
+  const clean = server(null); a.equal(await clean.ports.verifyCheckouts(clean.grant), true);
+});
+Deno.test('cancelling for deletion sends no invoice, no proration and a stable idempotency key', async () => {
+  const f = server();
+  await f.ports.cancelSubscription('sub_owned', { invoice_now: false, prorate: false, idempotencyKey: 'account-closure:r:sub_owned' });
+  a.deepEqual(f.state.calls, [{ name: 'cancel', args: ['sub_owned', { invoice_now: false, prorate: false }, { idempotencyKey: 'account-closure:r:sub_owned' }] }]);
+});
+Deno.test('an account counts as deleted only when it can no longer be found, never from the delete reply alone', async () => {
+  for (const [after, error, expected] of [
+    [{ data: { user: null }, error: { status: 404, code: 'user_not_found' } }, null, true],
+    [{ data: { user: { id: USER } }, error: null }, null, null],
+    [{ data: { user: null }, error: { status: 500, code: 'unexpected_failure' } }, null, null],
+    [{ data: { user: null }, error: { status: 404, code: 'user_not_found' } }, { status: 500 }, null],
+  ] as const) {
+    const f = server(); f.state.after = after; f.state.deleteError = error;
+    a.equal((await f.ports.deleteAuthUser(f.grant)).deleted, expected);
+    a.deepEqual(f.state.calls, [{ name: 'deleteUser', args: [USER, false] }]);
+  }
+});
+Deno.test('files left behind after removal stop the account from being deleted', async () => {
+  const f = fixture(); f.ports.removeStorageObject = async () => { f.state.effects.push('storage'); };
+  await a.rejects(() => f.policy.removeOwnedStorage(USER)); a.deepEqual(f.state.effects, ['storage']);
+});

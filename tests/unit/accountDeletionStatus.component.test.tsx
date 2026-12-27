@@ -71,7 +71,6 @@ describe('#1643 owner-status recovery — real page, transport seams', () => {
       authenticate: async () => ({ id: mocks.user!.id, email: 'fixture@example.invalid' }),
       siteUrl: 'https://example.invalid', randomToken: () => 'a'.repeat(64), hashToken: async () => 'hash',
       issue: vi.fn(async () => true), revoke: vi.fn(async () => {}), sendLink: vi.fn(async () => {}),
-      closure: () => { throw new Error('destructive adapter must never run'); }, finish: vi.fn(async () => {}),
       pending: {
         confirm: vi.fn(async () => {
           durable = { requestId, phase: 'pending', destructiveEnabled: false, checkoutPending: 1 };
