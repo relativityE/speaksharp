@@ -143,7 +143,8 @@ const DIFFERS_SENTENCE_KINDS = new Map([
 const DIFFERS_ROWS = new Set(['Focus coaching differs between takes', 'coaching differs between takes']);
 const G0_ROW = 'one-instance enforcement is on for this run';
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
-const { latePoints, markerTiming } = require('./coaching-row-allowlist.cjs');
+const { ROW_ALLOWLIST, coachingQuality, latePoints, markerTiming } = require('./coaching-row-allowlist.cjs');
+const BINDING_ROWS = new Set(['coaching prompt binding', 'first take coaching prompt binding']);
 const { observedHoldCodes } = require('./hold-codes.cjs');
 const { observedFailCodes } = require('./fail-codes.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
@@ -192,14 +193,14 @@ function observedFailureKind(row, raw) {
         const held = raw.filter(x => x?.step === row.step);
         return held.length === 1 && held[0].verdict === 'HOLD' && G0_WAITS.has(held[0].evidence?.g0Wait) ? held[0].evidence.g0Wait : null;
     }
-    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', 'coaching prompt binding', 'coaching request budget', G0_ROW, REPEAT_STOP_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
+    if (row.verdict !== 'FAIL' || !['telemetry decodable', 'marker timing vs audio', ...BINDING_ROWS, 'coaching request budget', G0_ROW, REPEAT_STOP_ROW, ...DIFFERS_ROWS].includes(row.step)) return null;
     const matches = raw.filter(x => x?.step === row.step);
     if (matches.length !== 1 || matches[0].verdict !== row.verdict) return null;
     const e = matches[0].evidence;
     // J6 G0 (Sam, 12-18): only the helper's fixed refusal class (rwtOneInstance.ts g0RefusalKind); its trace is never copied.
     if (row.step === G0_ROW) return G0_REFUSAL_KINDS.has(e?.g0RefusalKind) ? e.g0RefusalKind : null;
     if (row.step === REPEAT_STOP_ROW) return REPEAT_STOP_KINDS.has(e?.stopFailure) ? e.stopFailure : null;
-    if (row.step === 'coaching prompt binding') return bindingFailureKind(e, matches[0].detail);
+    if (BINDING_ROWS.has(row.step)) return bindingFailureKind(e, matches[0].detail);
     // Layout A (PO 12-22): the budget row's closed Claude guard code (rwtCoachingCollector.ts claudeAnswerGuard), only under
     // the exact sentence prefix its producer writes for that code; the row's other FAIL causes publish no kind.
     if (row.step === 'coaching request budget') return CLAUDE_GUARD_KINDS.has(e?.claudeReason)
@@ -279,6 +280,19 @@ function observedFocusArrival(row, raw, suite) {
     return before > 0 ? 'focus-controller-arrival-before-observation' : 'focus-controller-arrivals-after-observation';
 }
 
+/** J3.b's measured coaching quality (rwtCoachingJudge.ts), on every verdict: report-only, never read by a leg (coaching-row-allowlist.cjs). */
+function observedCoachingQuality(row, raw, suite) {
+    if (suite !== 'focus-points-partial' || row.step !== 'Focus coaching helps cover the chosen points') return null;
+    const matches = raw.filter((x) => x?.step === row.step);
+    const e = matches.length === 1 && matches[0].verdict === row.verdict ? matches[0].evidence : null;
+    if (e === null || typeof e !== 'object') return null;
+    const few = (n) => (Number.isSafeInteger(n) && n > 9 ? 9 : n), optional = (key, n) => (n === null || n === undefined ? {} : { [key]: few(n) });
+    // One judge reason covers two different findings: a name or number the speech does not hold, and ordinary words the check could not match.
+    const phrase = (reason, facts) => (/^unsupported_(?:well|next)_\d+$/.test(String(reason)) ? 'unsupported_claim'
+        : reason !== 'unsupported_detail' ? reason : facts === 'PASS' ? 'ordinary_detail_not_matched' : 'name_or_number_not_in_speech');
+    return coachingQuality({ openPoint: e.openPointReview, wellFacts: e.factsWell, nextFacts: e.factsNext, well: phrase(e.groundingWellReason, e.factsWell), next: phrase(e.groundingNextReason, e.factsNext),
+        openPoints: few(e.openPoints), pointsAddressed: few(e.pointsAddressed), ...optional('unsaidDetailWords', e.unsupportedDetailWords), ...optional('spokenWords', e.spokenWordsWell) });
+}
 /** Count receipt-backed assertions, not manifest entries or unobserved verdicts.
  * Cleanup and the receipt's own privacy check do not witness product execution.
  * A suite spanning several legs contributes its assertions once;
@@ -312,12 +326,28 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const traceGaps = observedInstanceTraceGaps(r, raw, suite);
             const late = observedLatePoints(r, raw, suite);
             const timed = observedMarkerTiming(r, raw, suite);
+            const quality = observedCoachingQuality(r, raw, suite);
             const holdCodes = observedHoldCodes(r, raw, suite, readback);
             const failCodes = observedFailCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(quality ? { coachingQuality: quality } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
+}
+
+/**
+ * J1.a and J1.b share one receipt. J1.b is built on J1.a's take, so it keeps the whole receipt's verdict; J1.a is judged without the rows
+ * reviewed as J1.b's (coaching-row-allowlist.cjs). PO 2026-12-27: a leg passes on the results it produced; nightly 52052101790 held J1.a on
+ * three J1.b rows alone. Shared, unlisted and J1.a rows, the settled contract, the readback and the cleanup still decide it. A test that did not
+ * end passed is explained only by J1.b's own FAIL row, which is what ends it `failed` (rwtJourney.ts row()).
+ */
+function ownLegVerdict(suite, outcome, { receipt, scoredRows, settled, declared, readback }) {
+    if (suite !== REVIEW_SUITES.J1 || outcome === 'PASS' || !settled || (declared && !readback)) return null;
+    const later = (step) => ROW_ALLOWLIST.get(suite).get(step)?.leg === 'J1.b';
+    const folded = foldRows({ ...receipt, rows: scoredRows.filter((x) => !later(x.step)) });
+    const ended = receipt.testStatus === 'passed' || (receipt.testStatus === 'failed' && scoredRows.some((x) => later(x.step) && x.verdict === 'FAIL'));
+    return { leg: 'J1.a', outcome: worse(folded.outcome, ended ? 'PASS' : 'HOLD'), reason: `${folded.pass} of ${folded.total} checked steps of its own passed; J1.b's rows are J1.b's`
+        + `${folded.notPassing.length ? `; not passing: ${folded.notPassing.slice(0, 4).join(', ')}` : ''}${ended ? '' : `; the test ended ${String(receipt.testStatus)}`}` };
 }
 
 /** One suite's result, from its receipt (and its final.json / readback verdicts when present). Throws Stop on a run-stopping fault. */
@@ -430,6 +460,8 @@ function scoreSuite(d, suite, files, expectedSha) {
         for (const [leg, v] of legs) legs.set(leg, { outcome: worse(v.outcome, outcome === 'FAIL' ? 'FAIL' : 'PASS'), reason: v.outcome === 'PASS' ? reason : `${v.outcome} by the J8 mapping; ${reason}` });
     } else {
         for (const leg of d.suites[suite]) legs.set(leg, { outcome, reason });
+        const own = final ? null : ownLegVerdict(suite, outcome, { receipt, scoredRows, settled, declared, readback });
+        if (own && legs.has(own.leg)) legs.set(own.leg, { outcome: own.outcome, reason: own.reason });
     }
     for (const [leg, cap] of Object.entries(d.cap)) {
         const v = legs.get(leg);

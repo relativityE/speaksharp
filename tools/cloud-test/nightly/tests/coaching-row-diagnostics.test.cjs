@@ -670,3 +670,48 @@ test('PO 2026-12-25: J3.a and J3.b publish the speech pass and green-mark times 
     assert.deepEqual([squeeze(forms[1]).diagnostics.byOwner['J3.a'].markerTiming, squeeze(forms[1]).evidenceLeftOut], [published, 1]);
     assert.deepEqual(['markerTiming' in squeeze(forms[2]).diagnostics.byOwner['J3.a'], squeeze(forms[2]).evidenceLeftOut], [false, 1]);
 });
+
+test('J3.b publishes what its coaching was measured as on every verdict, a PASS included, and it decides nothing', async () => {
+    const step = 'Focus coaching helps cover the chosen points', suite = 'focus-points-partial', id = 'focus-coaching-helps-cover-the-chosen-points';
+    const weak = { openPoints: 2, pointsAddressed: 0, openPointReview: 'not_addressed', factsWell: 'PASS', factsNext: 'PASS', omissionVerdict: 'PASS',
+        groundingWell: 'FAIL', groundingWellReason: 'not_about_this_speech', unsupportedDetailWords: 1, spokenWordsWell: 0, groundingNext: 'PASS', groundingNextReason: 'grounded',
+        bestPhrase: 'well', scores: PLANTED[0], transcript: PLANTED[0] };
+    const quality = { openPoint: 'not_addressed', openPoints: 2, pointsAddressed: 0, wellFacts: 'PASS', nextFacts: 'PASS', well: 'not_about_this_speech', next: 'grounded', unsaidDetailWords: 1, spokenWords: 0 };
+    const run = (verdict, evidence, extra = []) => runHostedCoaching(fixture('J3.b', { [suite]: [{ step, verdict, detail: PLANTED[1], evidence }, ...extra] }).args);
+    // Weak advice: the leg passes, and the uploaded result still says so.
+    const passed = await run('PASS', weak);
+    assert.equal(passed.legs['J3.b'], 'PASS');
+    assert.deepEqual(passed.diagnostics.byOwner['J3.b'], { notPassing: [], truncated: 0, coachingQuality: quality });
+    for (const p of PLANTED) assert.ok(!JSON.stringify(passed).includes(p.split(/[ "@]/)[0]));
+    // A wrong statement still fails, with its cause, beside the same measurements.
+    const wrong = await run('FAIL', { ...weak, factsWell: 'FAIL', groundingWellReason: 'contradicted_by_transcript' });
+    assert.equal(wrong.legs['J3.b'], 'FAIL');
+    assert.deepEqual(wrong.diagnostics.byOwner['J3.b'].coachingQuality, { ...quality, wellFacts: 'FAIL', well: 'contradicted_by_transcript' });
+    assert.ok(wrong.diagnostics.byOwner['J3.b'].notPassing[0].codes.includes('well-grounding:contradicted_by_transcript'));
+    // Ordinary words the check cannot match to the speech are their own code: a known limit of the check, never a proven falsehood.
+    const well = async (verdict, over) => { const q = (await run(verdict, { ...weak, ...over })).diagnostics.byOwner['J3.b'].coachingQuality; return [q.wellFacts, q.well]; };
+    assert.deepEqual(await well('PASS', { groundingWellReason: 'unsupported_detail' }), ['PASS', 'ordinary_detail_not_matched']);
+    assert.deepEqual(await well('PASS', { groundingWellReason: 'ordinary_words_for_review' }), ['PASS', 'ordinary_words_for_review']);
+    assert.deepEqual(await well('HOLD', { factsWell: 'HOLD', groundingWellReason: 'unsupported_detail' }), ['HOLD', 'name_or_number_not_in_speech']);
+    // A forbidden claim is numbered in the rubric; the number is not published. A count is capped, and an unread one is left out.
+    const claim = (await run('FAIL', { ...weak, factsWell: 'FAIL', groundingWellReason: 'unsupported_well_3', unsupportedDetailWords: 40, spokenWordsWell: null })).diagnostics.byOwner['J3.b'].coachingQuality;
+    assert.deepEqual([claim.well, claim.unsaidDetailWords, 'spokenWords' in claim], ['unsupported_claim', 9, false]);
+    // Anything outside the lists publishes none of it, and never moves the verdict.
+    for (const bad of [{ openPointReview: PLANTED[0] }, { openPointReview: undefined }, { groundingWellReason: PLANTED[0] }, { groundingNextReason: 4111 }, { openPoints: -1 }, { pointsAddressed: 1.5 }, { unsupportedDetailWords: PLANTED[0] }]) {
+        const d = await run('PASS', { ...weak, ...bad });
+        assert.deepEqual([d.diagnostics, d.legs['J3.b']], [undefined, 'PASS'], JSON.stringify(bad));
+    }
+    const twice = await run('PASS', weak, [{ step, verdict: 'PASS', evidence: weak }]);
+    assert.equal(twice.diagnostics, undefined, 'a row recorded twice is not evidence');
+    // Another leg never carries it, and the reader takes back only what the writer makes.
+    const j3a = await runHostedCoaching(fixture('J3.a', { 'focus-points-session': [{ step, verdict: 'PASS', evidence: weak }] }).args);
+    assert.equal(j3a.diagnostics, undefined);
+    const bound = { allowlist: ROW_ALLOWLIST, dispatchSuites: { [suite]: ['J3.b'] } };
+    const of = (owner, value) => ({ byOwner: { [owner]: { notPassing: [], truncated: 0, coachingQuality: value } }, unlisted: 0 });
+    assert.deepEqual(readDiagnostics(of('J3.b', quality), bound), of('J3.b', quality));
+    for (const bad of [of('J3.a', quality), of('J3.b', null), of('J3.b', { ...quality, note: PLANTED[0] }), of('J3.b', { ...quality, well: PLANTED[0] }), of('J3.b', { ...quality, openPoints: 40 })])
+        assert.equal(readDiagnostics(bad, bound), null, JSON.stringify(bad));
+    // Short of room, it stays with the times and goes only in the shortest form.
+    assert.deepEqual([bareDiagnostics(of('J3.b', quality), true), bareDiagnostics(of('J3.b', quality))], [of('J3.b', quality), { byOwner: { 'J3.b': { notPassing: [], truncated: 0 } }, unlisted: 0 }]);
+    assert.equal(ROW_ALLOWLIST.get(suite).get(step).id, id);
+});

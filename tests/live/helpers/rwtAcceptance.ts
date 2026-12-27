@@ -556,6 +556,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     'download bar shows only what has arrived, to 100%',
     // #1258 (PM 6114590729): the report → exact coaching request chain, and real coaching provenance (prompt binding).
     'feedback diagnostic chain', 'coaching prompt binding',
+    // The first take alone (J1.a), so the repeat's missing answer is never read as the first take's (rwtCoachingCollector.ts).
+    'first take coaching prompt binding',
 ]);
 const FOCUS_PRODUCT_ROWS = Object.freeze([
     'sign-in', 'Focus presentation contract', 'Practice again keeps the saved target',

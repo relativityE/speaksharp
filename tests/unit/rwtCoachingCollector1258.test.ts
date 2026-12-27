@@ -7,11 +7,11 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import manifest from '../fixtures/rwt/rwt-fixtures.manifest.json';
 import type { CoachingExchange } from '../live/helpers/coachingGenerationTap';
 import {
-    REPO_ROOT, assembleTake, coachingEvidenceOutcome, forbiddenEvidenceRoots, resolvePrivateEvidenceDir,
+    FIRST_TAKE_BINDING_ROW, REPO_ROOT, assembleTake, coachingEvidenceOutcome, coachingPromptBindingRow, firstTakeBindingOutcome, forbiddenEvidenceRoots, resolvePrivateEvidenceDir,
     type AuthorityReadback, type SavedPromptInputs, type TakeIdentity,
 } from '../live/helpers/rwtCoachingCollector';
 import {
@@ -144,6 +144,43 @@ describe('#1258 RWT coaching-evidence collector', () => {
         expect(first).toEqual({ hold: reason });
         const out = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(privateDir(), []), firstTake: first, repeatTake: take('2') });
         expect(out).toMatchObject({ verdict: 'HOLD', evidence: { reason, take: 'first' } });
+    });
+
+    it('the first take is judged on its own capture, whatever the repeat did, with closed codes only', () => {
+        const first = (got: Parameters<typeof firstTakeBindingOutcome>[0]) => firstTakeBindingOutcome(got, RELEASE);
+        // Nightly 52052101790: the first take was proven and the repeat had no answer. The two-take row holds; the first take's own row passes.
+        const missing = { hold: 'no_successful_generation_observed' };
+        const two = coachingEvidenceOutcome({ releaseSha: RELEASE, destination: resolvePrivateEvidenceDir(privateDir(), []), firstTake: take('1'), repeatTake: missing });
+        expect(two).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'no_successful_generation_observed', take: 'repeat' } });
+        expect(first(take('1') as never)).toMatchObject({ verdict: 'PASS', evidence: { firstBinding: 'PASS' } });
+        // Wrong saved inputs, a wrong identity or a pair the server never authorized is the first take's own FAIL, even with no repeat.
+        expect(first(take('1', { prompt_sha256: 'b'.repeat(64) }) as never)).toMatchObject({ verdict: 'FAIL', evidence: { firstBinding: 'FAIL', firstReason: 'server_prompt_digest_mismatch' } });
+        expect(first({ fail: 'saved_identity_mismatch' })).toMatchObject({ verdict: 'FAIL', evidence: { reason: 'saved_identity_mismatch' } });
+        const id = identity('1');
+        const other = assembleTake({ identity: id, exchanges: [exchangeFor(id)], saved, authority: authorityFor(id), rendered: { ...shownPair, what_worked: 'Something else.' } });
+        expect(first(other as never)).toMatchObject({ verdict: 'FAIL', evidence: { code: 'artifact_write_refused' } });
+        // An unread first input proves nothing.
+        expect(first({ hold: 'saved_inputs_missing' })).toMatchObject({ verdict: 'HOLD', evidence: { reason: 'saved_inputs_missing', take: 'first' } });
+        for (const content of [saved.transcript, pair.what_worked, 'Something else', USER, id.sessionId]) expect(JSON.stringify([first(take('1') as never), first(other as never)])).not.toContain(content);
+    });
+
+    it.each([
+        ['first proven, repeat missing', 'take', 'PASS', 'HOLD'], ['first wrong, repeat missing', 'fail', 'FAIL', 'FAIL'], ['first unread, repeat missing', 'hold', 'HOLD', 'HOLD'],
+    ] as const)('Open Mic records both rows from the same captures: %s', async (_label, state, own, both) => {
+        const id = identity('1');
+        const got = state === 'take' ? take('1') : state === 'fail' ? { fail: 'saved_identity_mismatch' } : { hold: 'saved_inputs_missing' };
+        const run = async (product: 'open_mic' | 'focus_points') => {
+            const rows: { step: string; verdict: string }[] = [];
+            const dir = privateDir();
+            vi.stubEnv('RWT_PRIVATE_EVIDENCE_DIR', dir);
+            await coachingPromptBindingRow({ receipt: { row: (step: string, verdict: string) => { rows.push({ step, verdict }); } } as never, page: {} as never, admin: {} as never, exchanges: [],
+                fixture: { key: 'open_mic_um_uh_ah_tts', kind: 'synthetic', sha256: 'c'.repeat(64) }, suiteId: 'open-mic-first-session', product, userId: USER, firstSessionId: id.sessionId, repeatSessionId: identity('2').sessionId,
+                firstRendered: null, releaseSha: RELEASE, outputDirs: [], captured: { get: (s: string | null) => (s === id.sessionId ? got : { hold: 'no_successful_generation_observed' }) as never } });
+            vi.unstubAllEnvs();
+            return rows;
+        };
+        expect(await run('open_mic')).toEqual([{ step: FIRST_TAKE_BINDING_ROW, verdict: own }, { step: 'coaching prompt binding', verdict: both }]);
+        expect((await run('focus_points')).map((r) => r.step)).toEqual(['coaching prompt binding']);
     });
 
     it('an unconfigured destination is HOLD and writes nothing', () => {
