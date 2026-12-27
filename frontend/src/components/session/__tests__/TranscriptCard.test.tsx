@@ -107,17 +107,17 @@ describe('TranscriptCard (#1222 S3)', () => {
         try {
             render(<TranscriptCard {...base} offerDismissed finalizing isPrivate finalizeEstimateSeconds={8}><p>words</p></TranscriptCard>);
             const timer = screen.getByTestId('transcript-finalizing-timer');
-            expect(timer).toHaveTextContent('0s (about 8s)');
+            expect(timer).toHaveTextContent('00:00 (about 00:08)');
             act(() => { vi.advanceTimersByTime(5_000); });
-            expect(timer).toHaveTextContent('5s (about 8s)');
+            expect(timer).toHaveTextContent('00:05 (about 00:08)');
             act(() => { vi.advanceTimersByTime(7_000); });
-            expect(timer.textContent?.trim()).toBe('12s');
+            expect(timer.textContent?.trim()).toBe('00:12');
         } finally { vi.useRealTimers(); }
     });
 
     it('counts even when there is no estimate', () => {
         render(<TranscriptCard {...base} offerDismissed finalizing isPrivate><p>words</p></TranscriptCard>);
-        expect(screen.getByTestId('transcript-finalizing-timer').textContent?.trim()).toBe('0s');
+        expect(screen.getByTestId('transcript-finalizing-timer').textContent?.trim()).toBe('00:00');
     });
 
     it('shows a distinct finalizing banner (private wording) during the post-stop decode', () => {

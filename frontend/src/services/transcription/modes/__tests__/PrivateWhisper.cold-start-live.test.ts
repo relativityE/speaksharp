@@ -20,7 +20,7 @@ vi.unmock('../PrivateWhisper');
 import PrivateWhisper from '../PrivateWhisper';
 import { Result } from '../types';
 import { MicStream } from '../../utils/types';
-import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../../sttConstants';
+import { PRIV_CLOUD_AUDIO, PRIV_STT, SESSION_PAUSE } from '../../sttConstants';
 
 vi.mock('@xenova/transformers', () => ({}));
 
@@ -121,7 +121,7 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
   });
 
   /** Starts streaming as a cold start does: the engine is ready only now, and the mic replays the opening. */
-  async function coldStartTake(backlog: Float32Array[] = coldStartBacklog(), settleMs = 0, liveValue = POINT_2, liveSeconds = 4): Promise<{ liveTranscript: string; committedTranscript: string; liveDecodes: Float32Array[] }> {
+  async function coldStartTake(backlog: Float32Array[] = coldStartBacklog(), settleMs = 0, liveValue = POINT_2, liveSeconds = 4, spokenFirstSeconds = 0): Promise<{ liveTranscript: string; committedTranscript: string; liveDecodes: Float32Array[] }> {
     let frameCb: ((f: Float32Array) => void) | undefined;
     // The real mic (audioUtils.impl.ts) replays its buffered frames synchronously to a late subscriber.
     const mic: MicStream = {
@@ -140,7 +140,7 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
     // after the model is ready. The first transcript needs more than one decode to be committed, so this
     // also proves the opening survives that hold rather than only flashing as a provisional partial.
     for (let i = 0; i < liveSeconds * 10; i++) {
-      frameCb!(new Float32Array(FRAME).fill(liveValue));
+      frameCb!(new Float32Array(FRAME).fill(i < spokenFirstSeconds * 10 ? 0.045 : liveValue));
       await vi.advanceTimersByTimeAsync(100);
     }
     // Let a decode still in flight finish before Stop (only the slow-decoder test needs this).
@@ -268,5 +268,22 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
     const { committedTranscript } = await coldStartTake([], 0, loudness, 20);
 
     expect(committedTranscript).toContain('we share the weekly plan');
+  });
+
+  const WORDS = 'amber birch cedar dune ember fjord grove harbor island jetty kelp lagoon meadow nectar orchid pebble quartz river summit tundra'.split(' ');
+  it.each([
+    // [what is heard, seconds of real speech first, loudness after it, the decoder's words on decode n]
+    ['the same words again and again over room noise', 0, SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 0.7, () => 'invented words over noise'],
+    ['the same words over room noise, after real speech put a draft on screen', 1.5, SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 0.7, () => 'invented words over noise'],
+    ['different words every time over louder noise', 0, 0.035, (n: number) => [0, 7, 14, 1, 9].map((step) => WORDS[(n * 3 + step) % WORDS.length]).join(' ')],
+  ])('never confirms invented words: %s', async (_why, spokenSeconds, loudness, invent) => {
+    let decodes = 0;
+    mocks.transcribe.mockImplementation(async () => Result.ok(invent(decodes += 1)));
+
+    // The opening is live speech here, not a replayed backlog.
+    const { committedTranscript, liveDecodes } = await coldStartTake([], 0, loudness, 25, spokenSeconds);
+
+    expect(liveDecodes.length, 'sanity: decoded more often than the hold allows').toBeGreaterThan(PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES + 1);
+    expect(committedTranscript).toBe('');
   });
 });

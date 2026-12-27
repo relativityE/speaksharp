@@ -539,6 +539,14 @@ function canEmitFirstPartial(
   return words.length >= 2 && energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
 }
 
+/** Whether `next` repeats `run` words in a row from `previous`. */
+function sharesWordRun(previous: string, next: string, run: number): boolean {
+  const words = (text: string) => getTranscriptWords(normalizeTranscriptForGate(text));
+  const before = ` ${words(previous).join(' ')} `;
+  const after = words(next);
+  return after.some((_, i) => i + run <= after.length && before.includes(` ${after.slice(i, i + run).join(' ')} `));
+}
+
 function hasFirstTranscriptEmissionSubstance(
   text: string,
   energy: { rms: number },
@@ -825,8 +833,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private bestVisibleProvisionalTranscript: string = '';
   private liveProvisionalTranscript: string = '';
   private firstTranscriptAgreementRounds: number = 0;
-  /** Live decodes of this take that heard real words but were held back from being confirmed. */
+  /** Held-back live decodes of this take that heard speech and repeated words of the decode before them. */
   private firstTranscriptHeldDecodes: number = 0;
+  private lastHeldDecodeText: string = '';
   private utteranceAudioChunks: Float32Array[] = [];
   private utteranceSampleCount: number = 0;
   // #891 duration accounting: the sample count ACTUALLY decoded (post leading/trailing trim) at commit —
@@ -1207,6 +1216,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveProvisionalTranscript = '';
     this.firstTranscriptAgreementRounds = 0;
     this.firstTranscriptHeldDecodes = 0;
+    this.lastHeldDecodeText = '';
     this.isStopping = false;
     // #1848: this take's number, and its empty finalize intervals, are set BEFORE the engine-start await,
     // so an older stop still finalizing on this instance stops writing the moment this take begins.
@@ -1982,11 +1992,16 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // had no confirmed live words. Two decodes must open with the same words, but once the held audio passes the live
         // window's cap the window slides and every decode opens elsewhere; a quiet voice never reaches the loudness bar at
         // all. After this many held decodes of real words the draft already on screen is confirmed. Live text only: the
-        // saved transcript is decoded from the whole take at Stop.
-        if (!force && canEmitPartial && getTranscriptWords(newText).length >= PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS) {
-          this.firstTranscriptHeldDecodes += 1;
-        }
-        const holdSpent = !force && canEmitPartial && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;
+        // saved transcript is decoded from the whole take at Stop. Words invented over noise must never be confirmed this way,
+        // so a decode counts only when its newest second is at speech level (older speech in the window does not vouch for it)
+        // and it repeats a run of words from the decode before it, as a sliding window over real speech does.
+        const heldSpeech = !force && canEmitPartial
+          && processedDurationSec >= PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS
+          && summarizeAudioEnergy(processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE)).rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD
+          && sharesWordRun(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
+        this.lastHeldDecodeText = newText;
+        if (heldSpeech) this.firstTranscriptHeldDecodes += 1;
+        const holdSpent = heldSpeech && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;
 
         if (!canPromoteToFinal && !holdSpent) {
           pushPrivateTimeline('first_transcript_substance_retain', {

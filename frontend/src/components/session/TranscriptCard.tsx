@@ -93,6 +93,9 @@ const OrangeTick: React.FC = () => (
     </svg>
 );
 
+/** Elapsed time as a clock: 00:14. */
+const clock = (seconds: number): string => `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
 export const TranscriptCard: React.FC<TranscriptCardProps> = ({
     offerDismissed,
     onRestoreOffer,
@@ -141,7 +144,7 @@ export const TranscriptCard: React.FC<TranscriptCardProps> = ({
         const t = setInterval(() => setFinalizeElapsed(Math.floor((Date.now() - startedAt) / 1000)), 1000);
         return () => clearInterval(t);
     }, [finalizing]);
-    const finalizeAbout = finalizeEstimateSeconds && finalizeElapsed <= finalizeEstimateSeconds ? ` (about ${finalizeEstimateSeconds}s)` : '';
+    const finalizeAbout = finalizeEstimateSeconds && finalizeElapsed <= finalizeEstimateSeconds ? ` (about ${clock(finalizeEstimateSeconds)})` : '';
 
     const hasContent = React.Children.count(children) > 0;
     const hasChosenPrompt = !hasContent && !!chosenPrompt;
@@ -223,7 +226,7 @@ export const TranscriptCard: React.FC<TranscriptCardProps> = ({
                         ? <span>
                             {isPrivate ? 'Finalizing your transcript locally…' : 'Finalizing your transcript…'}
                             {/* Hidden from screen readers: a status that changes every second would be read out every second. */}
-                            <span aria-hidden="true" className="[font-variant-numeric:tabular-nums]" data-testid="transcript-finalizing-timer">{` ${finalizeElapsed}s${finalizeAbout}`}</span>
+                            <span aria-hidden="true" className="[font-variant-numeric:tabular-nums]" data-testid="transcript-finalizing-timer">{` ${clock(finalizeElapsed)}${finalizeAbout}`}</span>
                         </span>
                         : 'Draft text in progress — finalized when you stop'}
                 </div>
