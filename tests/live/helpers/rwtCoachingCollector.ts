@@ -20,7 +20,7 @@ import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
 import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, coachingTakeContractVerdict, evaluateCoachingPromptBinding, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
 import { classifyShownNext, readShownNext, renderedCoachingOf, type ShownNextRaw } from './rwtShownNext';
-import { takesDifferVerdict } from './rwtCoachingConsistency';
+import { passOnResponse, takesDifferVerdict } from './rwtCoachingConsistency';
 import { meaningDecidedEveryPoint, withDecidedBy } from './rwtSavedFocusIdentity';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
@@ -315,8 +315,11 @@ export function capturedTakesDifferVerdict(first: CapturedCoachingTake, second: 
         return { status: 'FAIL', detail: 'captured coaching failed the saved-pair or take-identity contract' };
     }
     const pair = (take: RwtCoachingTakeEvidence) => ({ well: take.authorityReceipt.ai_suggestions.what_worked, next: take.authorityReceipt.ai_suggestions.what_to_try_next });
-    return takesDifferVerdict(pair(first.take), pair(second.take),
+    // Both responses were received, each bound to its own take, so whether they say different things is quality.
+    const compared = takesDifferVerdict(pair(first.take), pair(second.take),
         first.totalWords === null || second.totalWords === null ? null : first.totalWords !== second.totalWords);
+    const row = passOnResponse(true, { verdict: compared.status as string, detail: compared.detail });
+    return { status: row.verdict as typeof compared.status, detail: row.detail };
 }
 
 /**

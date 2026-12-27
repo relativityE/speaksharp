@@ -26,6 +26,16 @@ export const FILLER_ADVICE = /\b(filler(s| words?)?|ums?|uhs?|u+m+|u+h+)\b/i;
 const STOPWORDS = new Set(['your', 'with', 'that', 'this', 'from', 'have', 'what', 'when', 'will', 'about', 'they', 'them', 'into', 'than']);
 const norm = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
 
+/**
+ * PO 2026-12-27: "the test passes on receiving a response. The quality is a different threshold". Once this take's own response is received,
+ * nothing it says fails or holds a test: what a check found stays in the row's detail, for the quality review. Without a response the
+ * check keeps its own verdict, so a missing answer is never a PASS. What the app itself does wrong is never passed through here.
+ */
+export function passOnResponse<R extends { verdict: string; detail: string }>(received: boolean, finding: R): R {
+    if (!received || (finding.verdict !== 'FAIL' && finding.verdict !== 'HOLD')) return finding;
+    return { ...finding, verdict: 'PASS', detail: `a coaching response was received; for the quality review, not a result: ${finding.detail}` };
+}
+
 export function characterCeilingVerdict(well: string, next: string): Verdict {
     if (well === '' && next === '') return { status: 'HOLD', detail: 'no phrases to measure' };
     const over = [

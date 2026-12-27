@@ -457,11 +457,13 @@ describe('saved coaching witnesses survive lawful retention, never absence', () 
         expect(observed.saved.metrics).not.toHaveProperty('total_words');
         expect(observed.saved.metrics).toHaveProperty('pace_action_words_verified', true);
     });
-    it('identical pairs with different saved word counts FAIL; same or unknown counts HOLD', () => {
+    it('two received responses PASS whatever they say, and the row names an identical pair for the quality review (PO 2026-12-27)', () => {
         const a = fixture(1, 100, pair()); const b = fixture(2, 30, pair());
-        expect(capturedTakesDifferVerdict(capture(a), capture(b), RELEASE).status).toBe('FAIL');
-        expect(capturedTakesDifferVerdict(capture(a), capture(b, 100), RELEASE).status).toBe('HOLD');
-        expect(capturedTakesDifferVerdict(capture(a), capture(b, null), RELEASE).status).toBe('HOLD');
+        const same = capturedTakesDifferVerdict(capture(a), capture(b), RELEASE);
+        expect([same.status, same.detail]).toEqual(['PASS', 'a coaching response was received; for the quality review, not a result: two takes with different saved evidence received the identical coaching pair']);
+        for (const words of [100, null]) expect(capturedTakesDifferVerdict(capture(a), capture(b, words), RELEASE).status).toBe('PASS');
+        // CONTROL: no second response is still not a PASS.
+        expect(capturedTakesDifferVerdict(capture(a), { hold: 'no_repeat_take' }, RELEASE).status).toBe('HOLD');
     });
     it.each(['request_id', 'attempt_id', 'client_attempt', 'session_binding_sha256', 'product', 'client_release_id', 'configured_model', 'observed_model'])('wrong %s binding FAILs through existing validators', (key) => {
         const a = fixture(1); const b = fixture(2, 30);

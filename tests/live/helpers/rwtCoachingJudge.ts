@@ -424,8 +424,8 @@ export function unsupportedNameOrNumber(praise: string, transcript: string): boo
 }
 
 /**
- * PO 2026-12-26: coaching that states a name, number or quote the speech does not hold is a BUG, so this FAILs (J1.a, J1.b, J3.a, J3.b;
- * both phrases). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
+ * Whether the coaching states a name, number or quote the speech does not hold (J1.a, J1.b, J3.a, J3.b; both phrases). PO 2026-12-27: a
+ * finding for the quality review; the journeys pass a received response whatever this says (rwtCoachingConsistency.ts passOnResponse). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
  * the pair the person was shown as saved, against the transcript, measurements and points read back from the database for this exact take,
  * so an answer the app's guard never saw, or let through on other inputs, still FAILs. Inputs that can't be read are HOLD.
  */
@@ -528,9 +528,9 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
 }
 
 /**
- * What may decide a leg about one produced phrase (PO 2026-12-27: "The test should pass if results produced. Quality of LLM feedback is
- * not a test threshold"). Only a wrong statement decides: a claim about something the talk never had, a contradiction of the saved
- * transcript, or a name or number it does not hold. Whether the phrase is useful, specific or on topic is measured above and kept for review.
+ * Whether one produced phrase states something wrong: a claim about something the talk never had, a contradiction of the saved transcript,
+ * or a name or number it does not hold. Kept apart from how useful it is (measured above), so the quality review can tell them apart. PO
+ * 2026-12-27: neither decides a leg; the journey passes a received response (rwtCoachingConsistency.ts passOnResponse).
  */
 export function phraseFacts(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null): { verdict: Verdict; reason: string } {
     const g = rubric.grounding;

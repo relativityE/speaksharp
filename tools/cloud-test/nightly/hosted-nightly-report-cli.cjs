@@ -28,9 +28,9 @@ const RETENTION_FACTS=Object.freeze({
         laterHistoryInterruptedItems:0,savingOffCheckpoints:0},
 });
 /**
- * J3.a and J3.b are different speeches with different open points, so the identical pair for both is generic coaching: a FAIL, the rule two
- * takes already have. Similar advice alone is not one, since two speeches may need the same thing. Null when either side published nothing,
- * or when the coach was not demonstrably asked two different things.
+ * J3.a and J3.b are different speeches with different open points, so the identical pair for both is generic coaching: named for the
+ * quality review, never a result (PO 2026-12-27: a leg passes on the response it received). Similar advice alone is not named, since two
+ * speeches may need the same thing. Null when either side published nothing, or when the coach was not demonstrably asked two different things.
  */
 function repeatedCoaching(a,b){
     return isCoachingPair(a)&&isCoachingPair(b)&&a.promptSha256!==b.promptSha256?a.pairDigest===b.pairDigest:null;
@@ -150,13 +150,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
         }
     }
-    // J3.b carries the result: its coaching must not be J3.a's pair word for word. With both green and no comparable digests, nothing was
-    // compared, so it is held, never passed quietly.
+    // J3.b names a pair that repeats J3.a's word for word. Only a PASS row's reason changes; no outcome does.
     const [full,partial]=['J3.a','J3.b'].map(id=>rows.find(r=>r.id===id));
     if(full&&partial){
         const repeated=repeatedCoaching(pairs['J3.a'],pairs['J3.b']);
-        if(repeated===true)Object.assign(partial,{outcome:'FAIL',reason:'coaching-repeats-other-speech'});
-        else if(repeated===null&&full.outcome==='PASS'&&partial.outcome==='PASS')Object.assign(partial,{outcome:'HOLD',reason:'coaching-comparison-not-published'});
+        if(repeated===true&&partial.outcome==='PASS')partial.reason='coaching-repeats-other-speech';
     }
     let trialBrowser=null;
     const trial=await exactFile(root,'nightly-trial-J1e-'+suffix,'nightly-trial-browser-disposition.json');

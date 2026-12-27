@@ -111,7 +111,8 @@ import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type Edit
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
 import { DELIVERY_KEYS, deliverySaveConfirmed, focusDeliveryAfterSaveVerdict, savedDeliverySignals, type DeliveryKey, type MarkerRead, type SaveConfirmationRead } from './rwtDeliveryMarkers';
-import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput } from './rwtCoachingJudge';
+import { FOCUS_COACHING_HELPS_ROW, JUDGE_STEP_MS, REVIEW_ONLY_RUBRIC, coachingReviewMode, coachingReviewRecord, coachingRubricFor, focusCoachingJudgeRows, judgeFocusCoaching, scoreWithServedMeaningModel, writeCoachingReview, type FocusCoachingJudgeInput, type JudgeRow } from './rwtCoachingJudge';
+import { passOnResponse } from './rwtCoachingConsistency';
 import {
     FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
@@ -575,6 +576,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // A take with no answer has only its failure packet (written at capture); there is nothing to judge.
         if (coachingRubric && judged.input && !judged.input.noOutputReason) {
             const input: FocusCoachingJudgeInput = judged.input;
+            // PO 2026-12-27: the response was received, so the judge's findings are kept for the quality review and decide nothing.
+            const asRow = (r: JudgeRow) => passOnResponse(input.well.trim() !== '' && input.next.trim() !== '', r);
             await steps.step('coaching judge (served meaning model)', async (alive) => {
                 const browser = page.context().browser();
                 const origin = judged.origin;
@@ -588,10 +591,10 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                         }), (file, text) => writeFileSync(file, text, { mode: 0o600 }), undefined, receipt.meta);
                     },
                 });
-                for (const r of rows) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
+                for (const r of rows.map(asRow)) aliveReceipt(receipt, alive).row(r.step, r.verdict, r.detail, r.evidence);
             }, JUDGE_STEP_MS);
             if (!receipt.rows.some((r) => r.step === FOCUS_COACHING_HELPS_ROW)) {
-                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: { hold: 'judge_step_timeout' }, scores: null })) {
+                for (const r of judgeFocusCoaching({ rubric: coachingRubric, input, questions: { hold: 'judge_step_timeout' }, scores: null }).map(asRow)) {
                     receipt.row(r.step, r.verdict, r.detail, r.evidence);
                 }
             }

@@ -67,7 +67,7 @@ describe('specialized release proofs consolidated without running on ordinary CI
             };
             const execute = (data, browserExit = '0') => {
                 writeFileSync(report, JSON.stringify(data));
-                return spawnSync(process.execPath, ['--input-type=module','-',report,sha,browserExit], {input:source,encoding:'utf8'});
+                return spawnSync(process.execPath, ['--experimental-strip-types','--input-type=module','-',report,sha,browserExit], {input:source,encoding:'utf8'});
             };
             const good = execute(fixtures);
             expect(good.status).toBe(0);

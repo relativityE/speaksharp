@@ -960,13 +960,15 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
     });
     it('all four legs write the row from the saved pair and the take\'s own saved transcript, and it is required', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        expect(spec).toContain("sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null });");
+        expect(spec).toContain("sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null }));");
+        expect(spec).toContain('const invented = passOnResponse(received, inventedDetailVerdict({ well: savedWell, next: savedNext,');
         expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });");
-        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources });");
+        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources }));");
+        expect(spec).toContain('const repeatInvented = passOnResponse(Boolean(repeatPair?.well.trim() && repeatPair.next.trim()),');
         expect(spec).toContain("repeatSources = await readDetailSources(admin as never, { userId: capturedUid, sessionId: repeatTakeId, product: 'open_mic' });");
         expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });");
         const journey = readFileSync(path.resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
-        expect(journey).toContain("inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) });");
+        expect(journey).toContain("passOnResponse(received, inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) }));");
         // The report may only compare two fresh answers, each with the prompt it answered.
         expect(journey).toContain('pairDigest: fresh ? coachingPairDigest({ well, next }, evidenceRunId()) : null, promptSha256: fresh ? answered.promptSha256 : null });');
         const answered = journey.slice(journey.indexOf('const omission = omissionClaimVerdict('));

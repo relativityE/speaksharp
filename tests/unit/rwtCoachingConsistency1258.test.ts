@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
-    COACHING_CHARACTER_CEILING, characterCeilingVerdict, fillerAdviceVerdict, omissionClaimVerdict, openPointReferenceVerdict, readTwoTakesCoaching,
+    COACHING_CHARACTER_CEILING, characterCeilingVerdict, fillerAdviceVerdict, omissionClaimVerdict, openPointReferenceVerdict, passOnResponse, readTwoTakesCoaching,
     takesDifferVerdict,
 } from '../live/helpers/rwtCoachingConsistency';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
@@ -16,6 +16,31 @@ import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
 const words = (n: number) => 'x'.repeat(n);
+
+describe('passOnResponse — a received response passes; its quality is reviewed separately (PO 2026-12-27)', () => {
+    const finding = (verdict: string) => ({ verdict, detail: 'what the check found', evidence: { reason: 'kept' } });
+    it.each(['FAIL', 'HOLD'])('a %s finding about a received response is a PASS that still says what was found', (verdict) => {
+        expect(passOnResponse(true, finding(verdict))).toEqual({ verdict: 'PASS',
+            detail: 'a coaching response was received; for the quality review, not a result: what the check found', evidence: { reason: 'kept' } });
+    });
+    it('CONTROL: with no response every verdict stands, and a PASS or a provider outage is never rewritten', () => {
+        for (const verdict of ['FAIL', 'HOLD', 'PASS', 'EXTERNAL']) expect(passOnResponse(false, finding(verdict))).toEqual(finding(verdict));
+        for (const verdict of ['PASS', 'EXTERNAL']) expect(passOnResponse(true, finding(verdict))).toEqual(finding(verdict));
+    });
+    it('every row about what the coaching says goes through it, on both journeys', () => {
+        const openMic = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+        expect(openMic).toContain('successDependentRow(coachingParent, passOnResponse(twoPhrases, {');
+        expect(openMic).toContain("const aConsistent = passOnResponse(received && appStep.verdict !== 'FAIL', ");
+        expect(openMic).toContain('? passOnResponse(true, { verdict: nextSteps.verdict, detail: nextSteps.detail })');
+        const focus = src('tests/live/helpers/rwtJourney.ts');
+        expect(focus).toContain("const received = well !== '' && next !== '';");
+        for (const row of ["passOnResponse(received, { verdict: distinct ? 'PASS' : 'FAIL'", 'passOnResponse(received, { verdict: omission.status', 'passOnResponse(received, inventedDetailVerdict(',
+            'passOnResponse(received, { verdict: openPoint.status']) expect(focus, row).toContain(row);
+        const judged = src('tests/live/helpers/rwtFocusPointsJourney.ts');
+        expect(judged).toContain('for (const r of rows.map(asRow)) aliveReceipt(receipt, alive)');
+        expect(judged).toContain("questions: { hold: 'judge_step_timeout' }, scores: null }).map(asRow))");
+    });
+});
 
 describe('characterCeilingVerdict — the provider schema\'s own 240-character ceiling', () => {
     it('reads the same ceiling the Edge function enforces', () => {
