@@ -147,6 +147,7 @@ const { ROW_ALLOWLIST, coachingQuality, latePoints, markerTiming } = require('./
 const BINDING_ROWS = new Set(['coaching prompt binding', 'first take coaching prompt binding']);
 const { observedHoldCodes } = require('./hold-codes.cjs');
 const { observedFailCodes } = require('./fail-codes.cjs');
+const { observedQualityFindings } = require('./quality-findings.cjs');
 /** J6 G0 (Sam, 12-18): its content-free call timeline, only on a non-passing row; never on PASS. */
 function observedInstanceTimeline(row, raw) {
     if (row.step !== G0_ROW || !['FAIL', 'HOLD'].includes(row.verdict)) return null;
@@ -327,10 +328,11 @@ function observedAssertions(rows, nonGating = [], { suite = '', raw = rows, read
             const late = observedLatePoints(r, raw, suite);
             const timed = observedMarkerTiming(r, raw, suite);
             const quality = observedCoachingQuality(r, raw, suite);
+            const findings = observedQualityFindings(r, raw, suite);
             const holdCodes = observedHoldCodes(r, raw, suite, readback);
             const failCodes = observedFailCodes(r, raw, suite);
             return { assertion: short(r.step, 180), verdict: r.verdict, ...(leg ? { leg } : {}),
-                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(quality ? { coachingQuality: quality } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
+                ...(failureKind ? { failureKind } : {}), ...(late ? { latePoints: late } : {}), ...(timed ? { markerTiming: timed } : {}), ...(quality ? { coachingQuality: quality } : {}), ...(findings ? { qualityFindings: findings } : {}), ...(focusArrival ? { focusArrival } : {}), ...(timeline ? { timeline } : {}), ...(traceGaps ? { traceGaps } : {}), ...(holdCodes ? { holdCodes } : {}), ...(failCodes ? { failCodes } : {}),
                 ...(r.verdict === 'PASS' ? {} : { reason: short(r.detail, 240) || 'no reason in the receipt' }) };
         });
 }

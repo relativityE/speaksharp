@@ -150,11 +150,13 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 ...(ROW_VERDICT_LEGS.includes(id)?{plannedRows:plannedRowsOf(id,checks[id])}:{})});
         }
     }
-    // J3.b names a pair that repeats J3.a's word for word. Only a PASS row's reason changes; no outcome does.
-    const [full,partial]=['J3.a','J3.b'].map(id=>rows.find(r=>r.id===id));
-    if(full&&partial){
+    // J3.b names a pair that repeats J3.a's word for word, and a pair that could not be compared, which is not the same as no repeat.
+    // Only a PASS row's reason changes; no outcome does.
+    const partial=rows.find(r=>r.id==='J3.b');
+    if(partial?.outcome==='PASS'){
         const repeated=repeatedCoaching(pairs['J3.a'],pairs['J3.b']);
-        if(repeated===true&&partial.outcome==='PASS')partial.reason='coaching-repeats-other-speech';
+        if(repeated===true)partial.reason='coaching-repeats-other-speech';
+        else if(repeated===null&&partial.reason==='named-browser-check-observed')partial.reason='coaching-not-compared-with-other-speech';
     }
     let trialBrowser=null;
     const trial=await exactFile(root,'nightly-trial-J1e-'+suffix,'nightly-trial-browser-disposition.json');

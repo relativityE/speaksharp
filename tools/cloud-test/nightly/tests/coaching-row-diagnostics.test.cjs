@@ -715,3 +715,73 @@ test('J3.b publishes what its coaching was measured as on every verdict, a PASS 
     assert.deepEqual([bareDiagnostics(of('J3.b', quality), true), bareDiagnostics(of('J3.b', quality))], [of('J3.b', quality), { byOwner: { 'J3.b': { notPassing: [], truncated: 0 } }, unlisted: 0 }]);
     assert.equal(ROW_ALLOWLIST.get(suite).get(step).id, id);
 });
+
+const { MARK, QUALITY_ROWS } = require('../quality-findings.cjs');
+const review = (found) => `a coaching response was received; ${MARK}${found}`;
+test('all four coaching legs keep what the quality checks found on a passing row, as fixed codes, and the leg still passes', async () => {
+    const own = async (dispatch, suite, rows) => runHostedCoaching(fixture(dispatch, { [suite]: rows.map((r) => ({ verdict: 'PASS', ...r })) }).args);
+    const j1 = await own('J1', 'open-mic-first-session', [
+        { step: 'coaching phrases distinct', detail: review('both headings show the same phrase') },
+        { step: 'coaching consistent with saved fillers', detail: review('the advice is to cut fillers, but the saved take has none'), evidence: { savedCoachable: 0, nextStepRule: 'filler-next-step' } },
+        { step: 'coaching invents no name or number', detail: review('the coaching states a name, number or quote this take does not contain'), evidence: { leg: 'J1.a', inventedWell: 'number,name', inventedNext: 'none' } },
+        { step: 'coaching differs between takes', detail: `each take received its own response; ${MARK}the two responses are the same`, evidence: { leg: 'J1.b', scripted: 'pairs-identical', nextStepRule: 'speed-up-for-fast-take' } },
+        { step: 'repeat coaching invents no name or number', detail: review('the saved transcript and measurements were not read'), evidence: { leg: 'J1.b', reason: 'saved_inputs_unavailable' } },
+    ]);
+    assert.deepEqual([j1.legs['J1.a'], j1.legs['J1.b']], ['PASS', 'PASS']);
+    assert.deepEqual(j1.diagnostics.byOwner['J1.a'], { notPassing: [], truncated: 0, qualityFindings: [
+        { id: 'coaching-distinct', codes: ['same-phrase-twice'] },
+        { id: 'coaching-filler-consistent', codes: ['filler-advice-without-fillers', 'filler-next-step'] },
+        { id: 'coaching-invents-nothing', codes: ['well:number', 'well:name'] }] });
+    assert.deepEqual(j1.diagnostics.byOwner['J1.b'].qualityFindings, [
+        { id: 'coaching-differs-between-takes', codes: ['identical-coaching', 'speed-up-for-fast-take'] },
+        { id: 'repeat-coaching-invents-nothing', codes: ['saved_inputs_unavailable'] }]);
+    for (const [leg, suite] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']]) {
+        const d = await own(leg, suite, [
+            { step: 'Focus coaching makes no omission claim', detail: review('the advice asserts an omission (past_claim); the matcher cannot know a point was missed'), evidence: { form: 'past_claim' } },
+            { step: 'Focus coaching refers to an open point', detail: review('the advice names no open point by its words; the human check decides') },
+            { step: 'Focus coaching differs between takes', detail: review('two takes with different saved evidence received the identical coaching pair') },
+        ]);
+        assert.equal(d.legs[leg], 'PASS');
+        assert.deepEqual(d.diagnostics.byOwner[leg].qualityFindings.map((r) => r.codes[0]), ['past_claim', 'names-no-open-point', 'identical-coaching']);
+        assert.deepEqual(readDiagnostics(d.diagnostics, { allowlist: ROW_ALLOWLIST, dispatchSuites: { [suite]: [leg] } }), d.diagnostics);
+    }
+    const unscored = await own('J3.b', 'focus-points-partial', [{ step: 'Focus coaching helps cover the chosen points', detail: review('the served meaning model could not score the advice'), evidence: { reason: 'judge_step_timeout' } }]);
+    assert.deepEqual(unscored.diagnostics.byOwner['J3.b'].qualityFindings, [{ id: 'focus-coaching-helps-cover-the-chosen-points', codes: ['judge_step_timeout'] }]);
+});
+
+test('CONTROL: a finding is never text, never silent, and never moves a verdict', async () => {
+    const suite = 'open-mic-first-session', step = 'coaching invents no name or number';
+    const run = async (r, more = []) => runHostedCoaching(fixture('J1', { [suite]: [{ step, verdict: 'PASS', ...r }, ...more] }).args);
+    // An unknown value or an unknown sentence is named as unlisted, and nothing of it is copied.
+    const planted = await run({ detail: review(PLANTED[2]), evidence: { inventedWell: PLANTED[0], inventedNext: 'none' } }, [{ step: 'coaching phrases distinct', verdict: 'PASS', detail: review(PLANTED[1]) }]);
+    assert.deepEqual(planted.diagnostics.byOwner['J1.a'].qualityFindings, [{ id: 'coaching-invents-nothing', codes: ['code-unlisted'] }, { id: 'coaching-distinct', codes: ['code-unlisted'] }]);
+    for (const p of PLANTED) assert.ok(!JSON.stringify(planted).includes(p.split(/[ "@]/)[0]));
+    // A clean PASS, a row recorded twice, and another row that borrows the words publish none.
+    const evidence = { inventedWell: 'name', inventedNext: 'none' };
+    assert.equal((await run({ detail: 'no unsupported name, number or quote was detected in the coaching', evidence })).diagnostics, undefined);
+    assert.equal((await run({ detail: review('x'), evidence }, [{ step, verdict: 'PASS', detail: review('x'), evidence }])).diagnostics, undefined);
+    assert.equal((await runHostedCoaching(fixture('J1', { [suite]: [{ step: 'coaching rendered', verdict: 'PASS', detail: review('x'), evidence }] }).args)).diagnostics, undefined);
+    // The comparing rows say that they compared and found no repeat; not comparable is its own code; a row that proves neither says nothing.
+    const compared = async (dispatch, own, r) => (await runHostedCoaching(fixture(dispatch, { [own]: [{ verdict: 'PASS', ...r }] }).args)).diagnostics?.byOwner[dispatch === 'J1' ? 'J1.b' : dispatch].qualityFindings[0].codes;
+    const [mine, theirs] = ['coaching differs between takes', 'Focus coaching differs between takes'];
+    assert.deepEqual(await compared('J1', suite, { step: mine, detail: 'each differs', evidence: { scripted: 'pace-change-proven', nextStepRule: 'next-step-consistent' } }), ['compared-no-repeat']);
+    assert.deepEqual(await compared('J3.a', 'focus-points-session', { step: theirs, detail: 'the two takes received different coaching' }), ['compared-no-repeat']);
+    assert.deepEqual(await compared('J3.b', 'focus-points-partial', { step: theirs, detail: review("the two takes' saved evidence did not differ, so identical advice proves nothing") }), ['saved-evidence-did-not-differ']);
+    assert.equal(await compared('J1', suite, { step: mine, detail: 'each differs', evidence: { scripted: 'pairs-unbound' } }), undefined);
+    // Without a received response the check keeps its own verdict and is reported as a result, never as a finding.
+    const held = await run({ verdict: 'HOLD', detail: 'no saved coaching pair to check', evidence: { reason: 'no_phrases' } });
+    assert.equal(held.legs['J1.a'], 'HOLD');
+    assert.equal('qualityFindings' in held.diagnostics.byOwner['J1.a'], false);
+    // Read back: only what the writer makes, for its own leg and row; dropped only in the shortest form.
+    const bound = { allowlist: ROW_ALLOWLIST, dispatchSuites: { [suite]: ['J1.a', 'J1.b'] } };
+    const of = (owner, findings) => ({ byOwner: { [owner]: { notPassing: [], truncated: 0, qualityFindings: findings } }, unlisted: 0 });
+    const good = [{ id: 'coaching-invents-nothing', codes: ['well:name'] }];
+    assert.ok(readDiagnostics(of('J1.a', good), bound));
+    for (const bad of [of('J1.b', good), of(SHARED, good), of('J1.a', []), of('J1.a', null), of('J1.a', [...good, ...good]), of('J1.a', [{ ...good[0], note: PLANTED[0] }]),
+        of('J1.a', [{ id: 'coaching-invents-nothing', codes: [PLANTED[0]] }]), of('J1.a', [{ id: 'coaching-invents-nothing', codes: ['well:name', 'well:name'] }]), of('J1.a', [{ id: 'coaching-rendered', codes: ['code-unlisted'] }])])
+        assert.equal(readDiagnostics(bad, bound), null, JSON.stringify(bad));
+    assert.deepEqual(bareDiagnostics(of('J1.a', good), true), of('J1.a', good));
+    assert.equal('qualityFindings' in bareDiagnostics(of('J1.a', good)).byOwner['J1.a'], false);
+    // Every listed row is the row map's own, for a leg that asks for coaching.
+    for (const r of QUALITY_ROWS) for (const s of r.suites) assert.equal(ROW_ALLOWLIST.get(s).get(r.step)?.id, r.id, `${s}: ${r.step}`);
+});

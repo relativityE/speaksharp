@@ -4,6 +4,7 @@
  * the Edge contract, the journeys and the acceptance map (including the provider-outage path).
  */
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +13,8 @@ import {
     takesDifferVerdict,
 } from '../live/helpers/rwtCoachingConsistency';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
+import { inventedDetailVerdict } from '../live/helpers/rwtCoachingJudge';
+import { nextStepRuleVerdict } from '../live/helpers/rwtJ1aReviewChecks';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
@@ -39,6 +42,46 @@ describe('passOnResponse — a received response passes; its quality is reviewed
         const judged = src('tests/live/helpers/rwtFocusPointsJourney.ts');
         expect(judged).toContain('for (const r of rows.map(asRow)) aliveReceipt(receipt, alive)');
         expect(judged).toContain("questions: { hold: 'judge_step_timeout' }, scores: null }).map(asRow))");
+    });
+    it('the kept nightly result has a fixed code for every finding the real checks can record, so none is lost or unnamed', () => {
+        const { observedQualityFindings, UNLISTED } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/quality-findings.cjs') as {
+            UNLISTED: string; observedQualityFindings: (row: object, raw: object[], suite: string) => string[] | null };
+        type Found = { status?: string; verdict?: string; detail: string };
+        const codes = (suite: string, step: string, found: Found, evidence: object = {}) => {
+            const row = { step, evidence, ...passOnResponse(true, { verdict: (found.status ?? found.verdict)!, detail: found.detail }) };
+            expect([found.status ?? found.verdict, found.detail]).not.toContain('PASS');
+            const got = observedQualityFindings(row, [row], suite);
+            expect([step, found.detail, got === null || got.includes(UNLISTED)]).toEqual([step, found.detail, false]);
+            return got;
+        };
+        const mic = 'open-mic-first-session', focus = 'focus-points-session';
+        const sources = { transcript: 'we ship the new release on friday', given: '' };
+        for (const found of [inventedDetailVerdict({ well: 'You named Dana and 42 teams.', next: 'Pause more.', sources }), inventedDetailVerdict({ well: 'a', next: 'b', sources: null })])
+            for (const [suite, step] of [[mic, 'coaching invents no name or number'], [mic, 'repeat coaching invents no name or number'], [focus, 'Focus coaching invents no name or number']])
+                codes(suite, step, found, found.evidence);
+        const fillers = 'coaching consistent with saved fillers';
+        codes(mic, fillers, fillerAdviceVerdict({ next: 'Cut the ums.', savedFillerTotal: 0 }));
+        codes(mic, fillers, fillerAdviceVerdict({ next: 'Slow down.', savedFillerTotal: null }));
+        for (const [step, action] of [['Cut your filler words.', 'MAINTAIN'], ['Speed up.', 'SLOW_DOWN'], ['Slow down.', 'SPEED_UP'], ['Slow down.', 'MAINTAIN'], ['Pause.', null]] as const) {
+            const found = nextStepRuleVerdict({ take: 'B', steps: [step], actionCode: action, paceRequired: true });
+            for (const row of [fillers, 'coaching differs between takes']) expect(codes(mic, row, found, { nextStepRule: found.reason })).toEqual([found.reason]);
+        }
+        for (const labels of [['pricing tiers'], null]) for (const well of ['You missed the pricing tiers.', 'Nothing was omitted, you skipped nothing.', 'The plan was never covered.']) {
+            const found = omissionClaimVerdict({ well, next: 'Pause.', labels });
+            if (found.status !== 'PASS') codes(focus, 'Focus coaching makes no omission claim', found, { form: found.form });
+        }
+        for (const o of [{ labels: [], statuses: [] }, { labels: ['pricing tiers'], statuses: [null] }, { labels: ['pricing tiers'], statuses: ['missing'] }])
+            codes(focus, 'Focus coaching refers to an open point', openPointReferenceVerdict({ well: 'Clear.', next: 'Pause.', ...o }));
+        const pair = { well: 'Clear.', next: 'Pause.' };
+        for (const differs of [true, false]) codes(focus, 'Focus coaching differs between takes', takesDifferVerdict(pair, pair, differs));
+        // Two takes that were compared and differ say so in the real check's own words.
+        const apart = takesDifferVerdict(pair, { well: 'Warm.', next: 'Slow down.' }, true);
+        const clean = { step: 'Focus coaching differs between takes', verdict: apart.status, detail: apart.detail };
+        expect(observedQualityFindings(clean, [clean], focus)).toEqual(['compared-no-repeat']);
+        // The two literals written in the journeys themselves.
+        for (const file of ['tests/live/helpers/rwtJourney.ts', 'tests/live/rwt-open-mic-first-session.live.spec.ts']) expect(src(file)).toContain("'both headings show the same phrase'");
+        expect(src('tests/live/helpers/rwtJourney.ts')).toContain("detail: 'the rail\\'s final statuses were not supplied'");
+        expect(src('tests/live/rwt-open-mic-first-session.live.spec.ts')).toContain('; for the quality review, not a result: the two responses are the same');
     });
 });
 

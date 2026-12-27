@@ -3,6 +3,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 const { publishedFailCodes } = require('./fail-codes.cjs');
+const { publishedQualityFindings } = require('./quality-findings.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -587,7 +588,8 @@ function publishedDiagnosticRow(name, hit, verdict, row) {
 
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
- * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
+ * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list. A passing coaching
+ * row that recorded a quality finding is named apart, in `qualityFindings` (quality-findings.cjs).
  * Reads `assertion`, `verdict`, and doubly allowlisted diagnostic classes. Never copies reason, detail or evidence.
  *
  * `dispatchSuites` is the publishing dispatch's own `suites` (regression-sequence.cjs: suite -> legs). A suite outside it is
@@ -612,7 +614,12 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
         const quality = measured.length === 1 && legs.includes(QUALITY_LEGS[name]) ? coachingQuality(measured[0].coachingQuality) : null;
         if (quality) bucket(QUALITY_LEGS[name]).coachingQuality = quality;
         for (const row of assertions) {
-            if (row?.verdict === 'PASS') continue;
+            if (row?.verdict === 'PASS') {
+                const hit = typeof row.assertion === 'string' ? map.get(row.assertion) : undefined;
+                const codes = hit && legs.includes(hit.leg) ? publishedQualityFindings(hit.id, row.qualityFindings, name) : null;
+                if (codes) (bucket(hit.leg).qualityFindings ??= []).push({ id: hit.id, codes });
+                continue;
+            }
             const verdict = VERDICTS.has(row?.verdict) ? row.verdict : 'FAIL';
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
             if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
@@ -632,6 +639,10 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
  */
 const DIAGNOSTIC_FIELDS = Object.freeze({ kind: 'failureKind', latePoints: 'latePoints', focusArrival: 'focusArrival', timeline: 'timeline', traceGaps: 'traceGaps', holdCodes: 'holdCodes', codes: 'failCodes' });
 const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 1000;
+/** One leg's coaching findings on passing rows, read back: each row once, that leg's own, with only its listed codes. */
+const readFindings = (owner, value, suites, allowlist) => Array.isArray(value) && value.length > 0 && new Set(value.map((r) => r?.id)).size === value.length
+    && value.every((r) => exactKeys(r, ['codes', 'id']) && suites.some(([name, legs]) => legs.includes(owner) && publishedQualityFindings(r.id, r.codes, name) !== null
+        && [...allowlist.get(name).values()].some((hit) => hit.id === r.id && hit.leg === owner)));
 const exactKeys = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && isDeepStrictEqual(Object.keys(v).sort(), keys);
 function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     if (!(allowlist instanceof Map) || !exactKeys(value, ['byOwner', 'unlisted']) || !count(value.unlisted) || value.byOwner === null || typeof value.byOwner !== 'object') return null;
@@ -641,7 +652,9 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
         if (timed && (!suites.some(([name, legs]) => MARK_LEGS[name] === owner && legs.includes(owner)) || bucket.markerTiming === null || !isDeepStrictEqual(markerTiming(bucket.markerTiming), bucket.markerTiming))) return null;
         const measured = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'coachingQuality');
         if (measured && (!suites.some(([name, legs]) => QUALITY_LEGS[name] === owner && legs.includes(owner)) || bucket.coachingQuality === null || !isDeepStrictEqual(coachingQuality(bucket.coachingQuality), bucket.coachingQuality))) return null;
-        if (!exactKeys(bucket, [...(measured ? ['coachingQuality'] : []), ...(timed ? ['markerTiming'] : []), 'notPassing', 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
+        const found = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'qualityFindings');
+        if (found && !readFindings(owner, bucket.qualityFindings, suites, allowlist)) return null;
+        if (!exactKeys(bucket, [...(measured ? ['coachingQuality'] : []), ...(timed ? ['markerTiming'] : []), 'notPassing', ...(found ? ['qualityFindings'] : []), 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
         for (const row of bucket.notPassing) {
             if (row === null || typeof row !== 'object' || !VERDICTS.has(row.verdict)) return null;
             const observed = Object.fromEntries(Object.entries(DIAGNOSTIC_FIELDS).map(([published, field]) => [field, row[published]]));
@@ -653,9 +666,9 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     return value;
 }
 
-/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs); `keepTiming` keeps J3's times and measured quality. */
-const bareDiagnostics = (d, keepTiming = false) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, { truncated, notPassing, markerTiming: timing, coachingQuality: quality }]) =>
-    [owner, { truncated, notPassing: notPassing.map(({ id, verdict }) => ({ id, verdict })), ...(keepTiming && timing ? { markerTiming: timing } : {}), ...(keepTiming && quality ? { coachingQuality: quality } : {}) }])) });
+/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs); `keepTiming` keeps J3's times, the measured quality and the coaching findings. */
+const bareDiagnostics = (d, keepTiming = false) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, { truncated, notPassing, markerTiming: timing, coachingQuality: quality, qualityFindings: findings }]) =>
+    [owner, { truncated, notPassing: notPassing.map(({ id, verdict }) => ({ id, verdict })), ...(keepTiming && timing ? { markerTiming: timing } : {}), ...(keepTiming && quality ? { coachingQuality: quality } : {}), ...(keepTiming && findings ? { qualityFindings: findings } : {}) }])) });
 /** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
 const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
 

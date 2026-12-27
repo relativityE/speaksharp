@@ -172,15 +172,15 @@ test('the identical coaching pair for J3.a and J3.b is named for the quality rev
         const rows=(await reportFromHostedArtifacts({root:f.root,binding})).journeys.find(j=>j.journey==='J3').subtests;
         return ['J3.a','J3.b'].map(id=>{const r=rows.find(x=>x.id===id);return r.outcome+(r.reason.startsWith('coaching-')?':'+r.reason:'');});
     };
-    const same=digest('one'),repeated=['PASS','PASS:coaching-repeats-other-speech'];
+    const same=digest('one'),repeated=['PASS','PASS:coaching-repeats-other-speech'],apart='PASS:coaching-not-compared-with-other-speech';
     assert.deepEqual(await judged(same,same),repeated);
     assert.deepEqual(await judged(same,digest('two')),['PASS','PASS'],'CONTROL: different coaching passes');
-    assert.deepEqual(await judged(same,null),['PASS','PASS'],'nothing compared names nothing');
-    assert.deepEqual(await judged(same,'not a digest'),['PASS','PASS']);
-    assert.deepEqual(await judged(null,same,{'J3.a':'FAIL'}),['FAIL','PASS'],'a leg that already failed is its own finding');
+    assert.deepEqual(await judged(same,null),['PASS',apart],'nothing compared is never read as no repeat');
+    assert.deepEqual(await judged(same,'not a digest'),['PASS',apart]);
+    assert.deepEqual(await judged(null,same,{'J3.a':'FAIL'}),['FAIL',apart],'a leg that already failed is its own finding');
     for(const own of ['HOLD','FAIL'])assert.deepEqual(await judged(same,same,{'J3.b':own}),['PASS',own],'its own result is untouched');
         for(const asked of [[digest('p'),digest('p')],[digest('p'),null],[undefined,digest('p')],[digest('p'),'not a digest']])
-        assert.deepEqual(await judged(same,same,{},asked),['PASS','PASS'],'equal advice is a repeat only when the two requests are known to differ');
+        assert.deepEqual(await judged(same,same,{},asked),['PASS',apart],'equal advice is a repeat only when the two requests are known to differ');
 });
 test('a deletion the app got wrong is FAIL; one never proven either way stays HOLD',async t=>{
     const f=await fixture(t);
