@@ -20,16 +20,12 @@ const surfaces = {
   sessionLifecycle: read('frontend/src/hooks/useSessionLifecycle.ts'),
   speechRecognition: read('frontend/src/hooks/useSpeechRecognition/useSpeechRecognition_prod.ts'),
   finalizedAnalysis: read('frontend/src/utils/finalizedSessionAnalysis.ts'),
-  upgradePrompt: read('frontend/src/components/UpgradePromptDialog.tsx'),
   statusNotification: read('frontend/src/components/session/StatusNotificationBar.tsx'),
   transcriptPanel: read('frontend/src/components/session/LiveTranscriptPanel.tsx'),
   faq: read('frontend/src/content/faqSections.ts'),
-  // HeroSection/FeaturesSection belong to the unrouted legacy Index/MainPage; the LIVE signed-out homepage is
-  // PracticePage → LandingHero / LandingPricingSection / ClosingCTASection, whose copy lives in landingOffer.ts.
-  landingHero: read('frontend/src/components/landing/HeroSection.tsx'),
+  // The signed-out homepage is PracticePage → LandingHero / LandingPricingSection / ClosingCTASection, whose copy lives in landingOffer.ts.
   landingOffer: read('frontend/src/components/landing/landingOffer.ts'),
   landingClosing: read('frontend/src/components/landing/ClosingCTASection.tsx'),
-  landingFeatures: read('frontend/src/components/landing/FeaturesSection.tsx'),
 };
 
 const stringLiterals = (source: string) =>
@@ -63,7 +59,6 @@ describe('Private-only public product copy contract (#1254)', () => {
     expect(surfaces.pricing).toContain('The complete Private Practice product is free for your first 30 days');
     expect(surfaces.pricing).toContain('$10');
     expect(surfaces.analytics).toContain('is free for 30 days, then $10/month to continue');
-    expect(surfaces.upgradePrompt).toContain('Continue for $10/month to keep going after it ends');
     expect(surfaces.legal).toContain('Every customer recording uses Private on-device transcription');
     // #1404: the control these sentences send users to is now named "Share Feedback". The copy is
     // locked to the CONTROL'S REAL NAME — telling a user to use a button that no longer exists is the
@@ -76,9 +71,6 @@ describe('Private-only public product copy contract (#1254)', () => {
     expect(surfaces.testerGuide).toContain('Every customer practice session uses Private transcription on your device');
     expect(surfaces.testerGuide).toContain('free for 30 days');
     expect(surfaces.testerGuide).toContain('$10/month');
-    expect(surfaces.landingHero).toContain('Every recording uses Private on-device transcription');
-    expect(surfaces.landingFeatures).toContain('Every customer recording uses on-device Private transcription');
-    expect(surfaces.landingFeatures).toContain('Trial and paid access provide the same complete product');
   });
 
   // Privacy copy must match the code: audio is transcribed on-device and never uploaded, but a saved transcript is
@@ -146,6 +138,5 @@ describe('Private-only public product copy contract (#1254)', () => {
     expect(surfaces.pricing).toContain('const paymentsEnabled = arePaymentsEnabled()');
     expect(surfaces.legal).toContain('const paymentsEnabled = arePaymentsEnabled()');
     expect(surfaces.analytics).toContain('arePaymentsEnabled()');
-    expect(surfaces.upgradePrompt).toContain('if (!arePaymentsEnabled()) return null;');
   });
 });

@@ -565,18 +565,6 @@ export const SIGNAL_CONTRACT = [
     replacement: 'app',
   },
   {
-    name: 'CORE_READINESS_SIGNALS',
-    kind: 'readiness-key',
-    status: 'deprecated',
-    audience: ['diagnostic'],
-    owner: 'frontend/src/config/readiness.ts',
-    writers: ['frontend/src/config/readiness.ts'],
-    readers: ['No active imports found in grep.'],
-    intent: 'Old canonical readiness declaration that does not match the active readiness store.',
-    waitGuidance: 'Do not use.',
-    replacement: 'READINESS_REQUIRED_GLOBAL',
-  },
-  {
     name: '__APP_READY__',
     kind: 'window-signal',
     status: 'deprecated',

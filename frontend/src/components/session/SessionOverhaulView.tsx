@@ -80,8 +80,7 @@ const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
 
 /**
  * #1222 S11 — the session-overhaul VIEW: maps the live session runtime onto the fixed shell + the three
- * state compositions. Flag-gated OFF (see `sessionOverhaulFlags`), so this renders only when the overhaul
- * flag is ON; the default SessionPage body is unchanged.
+ * state compositions. SessionPage always renders it; there is no other session page and no switch.
  *
  * Wiring reality (honest, per the PO decision 2026-08-08):
  *  - The live waveform is sampled from the app's scalar `micLevel` (the engine exposes no spectrum).

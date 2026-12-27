@@ -40,7 +40,6 @@ vi.mock('framer-motion', () => ({
     ),
   }),
 }));
-vi.mock('../pages/Index', () => ({ default: () => <div data-testid="index-page" /> }));
 vi.mock('../pages/SignInPage', () => ({ default: () => <div data-testid="signin-page" /> }));
 vi.mock('../pages/AuthPage', () => ({ default: () => <div data-testid="signup-page" /> }));
 vi.mock('../pages/PricingPage', () => ({ PricingPage: () => <div data-testid="pricing-page" /> }));

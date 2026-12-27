@@ -40,7 +40,6 @@ vi.mock('../../lib/storage', () => ({
     completeSession: vi.fn().mockResolvedValue({ success: true }),
 }));
 vi.mock('@/services/telemetry/fillerMeasurement', () => ({ emitFillerMeasurement: vi.fn() }));
-vi.mock('../../utils/fetchWithRetry', () => ({ fetchWithRetry: vi.fn((fn: () => unknown) => fn()) }));
 vi.mock('posthog-js', () => ({
     default: { capture: vi.fn(), identify: vi.fn(), reset: vi.fn(), get_distinct_id: vi.fn(() => 'anon'), __loaded: true },
 }));

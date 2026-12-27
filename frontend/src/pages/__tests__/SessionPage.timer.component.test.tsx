@@ -48,11 +48,6 @@ vi.mock('@/hooks/useUserFillerWords', () => ({
         isLoading: false,
     }),
 }));
-vi.mock('@/hooks/useSessionManager', () => ({
-    useSessionManager: () => ({
-        saveSession: vi.fn(),
-    }),
-}));
 vi.mock('@/hooks/useStreak', () => ({
     useStreak: () => ({
         updateStreak: vi.fn().mockReturnValue({ isNewDay: false, currentStreak: 1 }),

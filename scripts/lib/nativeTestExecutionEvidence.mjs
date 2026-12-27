@@ -54,11 +54,6 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/unit/runOwnedStartRecoveryMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261217013000_run_owned_interrupted_start_recovery.sql',
       'scripts/run-owned-start-recovery-db-postflight.sql'])}),
-  // The one J7.c recovery-pin repair: the exact migration and its read-only postflight run in PGlite on the full shipped chain,
-  // with synthetic accounts and claims made by the real claim writer. No live database.
-  Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-j7c.integration.test.ts',
-    files:Object.freeze(['backend/supabase/migrations/20261217140000_repin_run_owned_start_recovery_j7c.sql',
-      'scripts/run-owned-start-recovery-repin-db-postflight.sql'])}),
   // The J7.c repair's lint forward fix: the exact migration and its read-only postflight run in PGlite on the full shipped
   // chain (the reviewed repair cases re-run on the typed body). The plpgsql_check RED/GREEN runs in repin-j7c-lint-proof.yml.
   Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-typed-j7c.integration.test.ts',

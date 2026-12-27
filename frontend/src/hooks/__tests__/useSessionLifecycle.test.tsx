@@ -225,9 +225,6 @@ vi.mock('../useVocalAnalysis', () => ({
     }),
 }));
 
-vi.mock('../useSessionManager', () => ({
-    useSessionManager: () => ({ saveSession: vi.fn(async () => ({ session: { id: 'test-session' }, error: null })) }),
-}));
 
 vi.mock('../useSessionMetrics', () => ({
     useSessionMetrics: () => ({ wpm: 0, clarityScore: 0, fillerCount: 0 }),

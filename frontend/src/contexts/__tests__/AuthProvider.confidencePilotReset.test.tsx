@@ -13,7 +13,6 @@ import { currentOwnerId, setCurrentLogin } from '@/services/loginSessionLog';
 import { clearConfidencePilot, confidencePilotSnapshot, startLoop, answerPre } from '@/services/confidenceCheck/pilotState';
 
 vi.mock('../../lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
-vi.mock('../../utils/fetchWithRetry', () => ({ fetchWithRetry: vi.fn((fn: () => unknown) => fn()) }));
 vi.mock('posthog-js', () => ({
     default: { capture: vi.fn(), identify: vi.fn(), reset: vi.fn(), get_distinct_id: vi.fn(() => 'anon'), __loaded: true },
 }));

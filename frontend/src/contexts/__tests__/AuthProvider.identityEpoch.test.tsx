@@ -33,7 +33,6 @@ import {
 const pendingUnderCurrentEpoch = () => __queueForCurrentEpoch();
 
 vi.mock('../../lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
-vi.mock('../../utils/fetchWithRetry', () => ({ fetchWithRetry: vi.fn((fn: () => unknown) => fn()) }));
 vi.mock('posthog-js', () => ({
     default: {
         capture: vi.fn(), identify: vi.fn(), reset: vi.fn(),

@@ -60,7 +60,6 @@ vi.mock('../useSpeechRecognition', () => ({
     })),
 }));
 vi.mock('../useVocalAnalysis', () => ({ useVocalAnalysis: () => ({ pauseMetrics: {}, processAudioFrame: vi.fn(), reset: vi.fn() }) }));
-vi.mock('../useSessionManager', () => ({ useSessionManager: () => ({ saveSession: vi.fn(async () => ({ session: { id: 's' }, error: null })) }) }));
 vi.mock('../useSessionMetrics', () => ({ useSessionMetrics: () => ({ wpm: 0, clarityScore: 0, fillerCount: 0 }) }));
 vi.mock('../useStreak', () => ({ useStreak: () => ({ updateStreak: vi.fn(() => ({ isNewDay: false, currentStreak: 1 })) }) }));
 vi.mock('../useUserFillerWords', () => ({ useUserFillerWords: () => ({ userFillerWords: [] }) }));

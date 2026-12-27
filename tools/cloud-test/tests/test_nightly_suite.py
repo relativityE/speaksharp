@@ -180,7 +180,6 @@ NIGHTLY_TEST_FILES = (
     "run-owned-browser.test.cjs",
     "runner-bridge.test.cjs",
     "same-run-ordinary-child.test.cjs",
-    "sandbox-start-recovery.test.cjs",
     "schedule-fixture-carrier.test.cjs",
     "schedule-node-contract.test.cjs",
     "scheduled-node-preflight.test.cjs",

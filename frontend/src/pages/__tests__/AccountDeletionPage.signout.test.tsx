@@ -29,7 +29,6 @@ vi.mock('@/services/accountDeletionVerification', () => ({
     return true;
   },
 }));
-vi.mock('@/utils/fetchWithRetry', () => ({ fetchWithRetry: vi.fn((fn: () => unknown) => fn()) }));
 vi.mock('@/services/AnalyticsBuffer', () => ({ analyticsBuffer: {
   identify: vi.fn(), resetIdentity: vi.fn(), isIdentified: vi.fn(() => false),
   setInternalTesterClaim: vi.fn(), setCanaryClaim: vi.fn(),
