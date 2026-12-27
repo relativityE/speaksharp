@@ -349,6 +349,7 @@ const DIAGNOSTIC_REASONS = new Set([
   'entitlement_unavailable', 'access_denied', 'quota_unavailable', 'quota_exceeded', 'provider_http_4xx',
   'provider_http_5xx', 'provider_transport', 'provider_timeout', 'missing_text', 'invalid_shape',
   'over_character_ceiling', 'missing_model_version', 'authority_unverified', 'persist_failed', 'internal_error',
+  'consent_unavailable', 'consent_required',
   'request_cancelled', 'provider_malformed_response',
 ]);
 
@@ -1498,6 +1499,18 @@ export async function handler(
     // Auto: a provider attempt needs its usual 10 s AND the whole after-answer window still ahead of it (it is cut where that
     // window starts), so an answer that arrives in time can still be checked, saved and settled inside the 45 s.
     const autoAdmitsAttempt = () => budgetLeft() - AUTO_AFTER_ANSWER_MS >= MIN_ATTEMPT_MS;
+    // The user's choice, re-read before each provider call and before the save. J1.b (nightly 52052101790): one read that did not
+    // answer ended a request whose Claude call had not been tried. In Auto that read is repeated once, only while a full second
+    // read and everything after it still fit. No answer is never a yes: a second failure, "off" or a changed choice refuses.
+    const recheckConsent = async (stillFits: () => boolean): Promise<Response | null> => {
+      const read = () => readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS));
+      let state = await read();
+      if (auto && state.kind === 'unavailable' && !callerSignal.aborted && stillFits()) {
+        console.error('Coaching consent re-read did not answer once; reading it again.');
+        state = await read();
+      }
+      return privacyRefusal(state, consent.revision);
+    };
     // Leave Claude at once (Sam): a Claude failure, a cap that cannot cover a call, or no usable Claude ends the live override this
     // request SAW (Sam on #2059: by its id, so a newer override set meanwhile is never ended by this request).
     const leaveClaude = async (reason: string) => {
@@ -1595,7 +1608,7 @@ export async function handler(
     };
 
     for (let providerAttempt = 1; providerAttempt <= AI_PROVIDER_ATTEMPTS; providerAttempt += 1) {
-      const refusal = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
+      const refusal = await recheckConsent(() => budgetLeft() - AUTO_CONSENT_READ_MS - AUTO_AFTER_ANSWER_MS >= MIN_ATTEMPT_MS);
       if (refusal) return refusal;
       if (callerSignal.aborted) {
         callerAborted = true;
@@ -1926,7 +1939,7 @@ export async function handler(
     diagnosticPhase = 'persist';
     // Sam on #2059 (second review): in Auto each call below is cut at its bound on the one 45 s clock (see AUTO_AFTER_ANSWER_MS).
     // A cut consent read or entitlement re-check refuses; a cut save stays unknown. Off: each is awaited exactly as before.
-    const changedConsent = privacyRefusal(await readCoachingConsent(supabaseClient, userId, autoDeadline(AUTO_CONSENT_READ_MS)), consent.revision);
+    const changedConsent = await recheckConsent(() => budgetLeft() >= AUTO_AFTER_ANSWER_MS);
     if (changedConsent) return changedConsent;
     // #1899 (Codex Security P3 r4622877344): the provider loop can outlast a trial. Recheck product access immediately
     // before persistence with the same server-authoritative seam as admission, so an answer that finishes after the account

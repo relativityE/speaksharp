@@ -127,7 +127,7 @@ const OUTCOME_SHAPE: Record<string, { status: readonly string[]; provider: reado
         status: ['4xx', '5xx'], provider: ['none', '2xx'],
         reasons: ['invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch', 'focus_context_unavailable',
             'transcript_unavailable', 'product_unknown', 'service_configuration', 'entitlement_unavailable', 'access_denied',
-            'quota_unavailable', 'authority_unverified', 'persist_failed', 'internal_error'],
+            'quota_unavailable', 'authority_unverified', 'persist_failed', 'internal_error', 'consent_unavailable', 'consent_required'],
     },
     client_network: { status: ['none'], provider: ['none'], reasons: [null] },
 };
