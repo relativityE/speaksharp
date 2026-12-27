@@ -2,6 +2,7 @@ import type { CompletionGrant, CompletionPorts } from './accountClosureCompletio
 import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import type Stripe from 'npm:stripe@16';
+import { ownsStripeCustomer } from './accountClosureBillingOwnership.ts';
 
 type Policy = ReturnType<CompletionPorts['policy']>;
 type Subscription = { id: string; status: string; customerId: string };
@@ -123,7 +124,7 @@ export function createAccountCompletionPolicy(input: Readonly<CompletionGrant>, 
 
 /** Real same-target SDK adapters. Missing configuration/schema/provider evidence fails, never defaults to success. */
 export function createServerCompletionPolicyPorts(binding: CompletionBinding, admin: SupabaseClient,
-  stripe: Stripe | null): CompletionPolicyPorts {
+  stripe: Stripe | null, live: boolean | null): CompletionPolicyPorts {
   // All accounts require checkout reconciliation, even without a customer ID.
   // Refuse before a controller can consume a grant when this adapter is absent.
   if (!stripe) throw new Error('completion_provider_unavailable');
@@ -140,6 +141,15 @@ export function createServerCompletionPolicyPorts(binding: CompletionBinding, ad
   return {
     now: () => Date.now(),
     verifyCheckouts: async grant => {
+      // Inside the fence and before the first effect: the customer about to be cancelled and deleted is still provably this
+      // account's, in this key's mode. A customer Stripe already deleted was deleted by this request's earlier execution.
+      const customerId = grant.proof.customerId;
+      if (customerId !== null) {
+        if (live === null) return false;
+        const found = await provider().customers.retrieve(customerId);
+        if (found.id !== customerId) return false;
+        if (found.deleted !== true && !await ownsStripeCustomer(provider(), live, grant.userId, customerId)) return false;
+      }
       let cursor: string | undefined;
       for (let page = 0; page < 20; page++) {
         const result = await provider().checkout.sessions.list({ limit: 100, starting_after: cursor });

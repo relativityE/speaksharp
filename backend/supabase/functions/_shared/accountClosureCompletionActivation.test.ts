@@ -14,7 +14,7 @@ const request = (body: unknown = { activationId: ID, challenge: CHALLENGE }, ini
 function ports(over: Partial<ActivationPorts> & { reply?: unknown } = {}) {
   const calls: unknown[] = [];
   const p: ActivationPorts = {
-    operatorCredential: () => OPERATOR, currentBinding: async () => binding, paymentsSetting: () => 'false',
+    operatorCredential: () => OPERATOR, currentBinding: async () => binding,
     confirm: async args => { calls.push(args); return { data: 'reply' in over ? over.reply : { outcome: 'activated', activationId: ID }, error: null }; },
     ...over,
   };
@@ -31,14 +31,6 @@ Deno.test('confirms with the worker\'s own scope; the caller cannot supply one',
   const extra = ports();
   assertEquals((await handleAccountCompletionActivation(request({ activationId: ID, challenge: CHALLENGE, scopeDigest: 'a'.repeat(64) }), binding, extra.p)).status, 400);
   assertEquals(extra.calls, []);
-});
-Deno.test('refuses unless PAYMENTS_ENABLED is exactly "false", before and after the RPC', async () => {
-  for (const value of [undefined, 'true', 'False', ' false', '']) {
-    const { p, calls } = ports({ paymentsSetting: () => value });
-    assertEquals((await handleAccountCompletionActivation(request(), binding, p)).status, 503); assertEquals(calls, []);
-  }
-  let reads = 0; const flip = ports({ paymentsSetting: () => (++reads <= 1 ? 'false' : 'true') });
-  assertEquals((await handleAccountCompletionActivation(request(), binding, flip.p)).status, 503);
 });
 Deno.test('refuses when the live runtime scope differs from the composed binding, or changes across the call', async () => {
   const other = ports({ currentBinding: async () => ({ ...binding, scopeDigest: 'a'.repeat(64) }) });
@@ -66,9 +58,9 @@ Deno.test('passes SQL refusals through by code only; anything unexpected is unav
   const errored = ports({ confirm: async () => ({ data: null, error: { message: 'x' } }) });
   assertEquals((await handleAccountCompletionActivation(request(), binding, errored.p)).status, 503);
 });
-Deno.test('operator boundary: unauthenticated, wrong or malformed credentials refuse before payments, body, binding or RPC', async () => {
+Deno.test('operator boundary: unauthenticated, wrong or malformed credentials refuse before body, binding or RPC', async () => {
   for (const auth of [null, 'Bearer ', `Bearer ${OPERATOR}x`, `Bearer ${OPERATOR.slice(0, -1)}`, `bearer ${OPERATOR}`, OPERATOR, `Basic ${OPERATOR}`]) {
-    let touched = 0; const { p, calls } = ports({ paymentsSetting: () => { touched++; return 'false'; }, currentBinding: async () => { touched++; return binding; } });
+    let touched = 0; const { p, calls } = ports({ currentBinding: async () => { touched++; return binding; } });
     const res = await handleAccountCompletionActivation(request(undefined, { auth }), binding, p);
     assertEquals(res.status, 401); assertEquals(await res.json(), { outcome: 'unauthorized' }); assertEquals([touched, calls.length], [0, 0]);
   }
@@ -78,7 +70,7 @@ Deno.test('operator boundary: unauthenticated, wrong or malformed credentials re
   assertEquals((await handleAccountCompletionActivation(request(), binding, none.p)).status, 401);
 });
 Deno.test('the credential alone is not authority: replayed, wrong or expired proposals are refused by SQL and passed through by code', async () => {
-  for (const reason of ['not_confirmable', 'drain_authority_unavailable', 'checkout_unsettled', 'completion_not_disabled']) {
+  for (const reason of ['not_confirmable', 'workers_not_settled', 'completion_not_disabled']) {
     const { p } = ports({ reply: { outcome: 'refused', reason } });
     const res = await handleAccountCompletionActivation(request(), binding, p);
     assertEquals(res.status, 409); const body = await res.json(); assertEquals(body, { outcome: 'refused', reason });

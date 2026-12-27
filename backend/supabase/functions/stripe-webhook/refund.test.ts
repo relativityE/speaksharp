@@ -121,6 +121,17 @@ Deno.test("refund → cancel at period end", async (t) => {
     assertEquals(rpcs, []);
   });
 
+  await t.step("a deletion that cancels the subscription mid-refund is held once, then ends quietly on Stripe's redelivery", async () => {
+    // The first delivery read an active subscription, and the account deletion cancelled it before the update arrived.
+    const racing = fakeStripe({ updateErr: true });
+    const store = db();
+    assertEquals((await handler(refundEvent(), racing.stripe, store.supabase, "secret", env)).status >= 500, true);
+    // Redelivery reads the cancelled subscription: nothing is written to Stripe again, and the delivery is acknowledged.
+    const settled = fakeStripe({ sub: proSub({ status: "canceled" }) });
+    const res = await handler(refundEvent(), settled.stripe, store.supabase, "secret", env);
+    assertEquals([res.status, (await res.json()).refund, updates(settled.calls)], [200, "already_ended", []]);
+  });
+
   await t.step("negative control: never cancels immediately and never refunds again", async () => {
     const { stripe, calls } = fakeStripe();
     await handler(refundEvent(), stripe, db().supabase, "secret", env);

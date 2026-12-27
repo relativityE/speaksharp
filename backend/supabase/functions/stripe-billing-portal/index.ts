@@ -25,10 +25,14 @@ type StripeLike = {
   };
 };
 
+type BillingFence = { rpc: (name: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: unknown }> };
+
 type HandlerDeps = {
   getEnv?: EnvGetter;
   createSupabase?: SupabaseFactory;
   stripeClient?: StripeLike | null;
+  /** The service client that reads this account's deletion fence. */
+  createAdmin?: () => BillingFence;
 };
 
 const fetchStripeBillingIds = async (
@@ -165,6 +169,19 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       return createErrorResponse(ErrorCodes.VALIDATION_MISSING_FIELD,
         "Cancellation is not ready for this account yet. Please contact support.", responseHeaders,
         { missing: "stripe_subscription_id" });
+    }
+
+    // An account being deleted gets no new billing session: its subscription and customer are about to be closed. Every other
+    // account is unaffected. A fence that cannot be read opens nothing.
+    const serviceKey = getEnv("SUPABASE_SERVICE_ROLE_KEY");
+    if (!deps.createAdmin && !serviceKey) throw new Error("billing coordination unavailable");
+    const admin: BillingFence = deps.createAdmin?.() ?? createClient(getEnv("SUPABASE_URL")!, serviceKey!,
+      { auth: { persistSession: false, autoRefreshToken: false } }) as unknown as BillingFence;
+    const open = await admin.rpc("account_billing_open_v1", { p_user_id: user.id });
+    if (open.error || typeof open.data !== "boolean") throw new Error("billing coordination unavailable");
+    if (!open.data) {
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS,
+        "This account is being deleted, so billing management is closed.", responseHeaders);
     }
 
     const siteUrl = getEnv("SITE_URL")!;

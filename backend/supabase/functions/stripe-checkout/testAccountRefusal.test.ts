@@ -14,7 +14,9 @@ function deps(account: Record<string, unknown>, key = 'sk_live_fixture') {
       auth: { getUser: () => Promise.resolve({ data: { user: { id: 'user-1', email: 'person@customer-mail.com', email_confirmed_at: '2026-12-27T00:00:00Z', app_metadata: { provider: 'email', live_customer: true }, ...account } }, error: null }) },
       from: () => { calls.push('profile'); return { select: () => ({ eq: () => ({ maybeSingle: () => Promise.resolve({ data: { stripe_customer_id: 'cus_1', stripe_subscription_id: 'sub_1' }, error: null }) }) }) }; },
     }),
-    createAdmin: () => { calls.push('admin'); throw new Error('stop here'); },
+    // The portal asks whether this account is being deleted; checkout stops at its first question.
+    createAdmin: () => ({ rpc: (name: string) => { calls.push('admin');
+      return Promise.resolve(name === 'account_billing_open_v1' ? { data: true, error: null } : { data: null, error: { message: 'stop here' } }); } }),
     stripeClientMode: key.includes('_test_') ? 'test' : 'live',
     stripeClient: { prices: { retrieve: reached('stripe') }, checkout: { sessions: { create: reached('stripe') } },
       billingPortal: { sessions: { create: reached('stripe') } } },

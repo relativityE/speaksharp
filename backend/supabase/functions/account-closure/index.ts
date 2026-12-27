@@ -16,6 +16,7 @@ import { createAccountCompletionExecutor } from '../_shared/accountClosureComple
 import { createServerCompletionPolicyPorts, type CompletionPolicyPorts } from '../_shared/accountClosureCompletionPolicy.ts';
 import { ACCOUNT_COMPLETION_EXECUTION_PATH, handleAccountCompletionExecutionRequest } from '../_shared/accountClosureCompletionExecutionRequest.ts';
 import type { CompletionBinding } from '../_shared/accountClosureCompletionAdapter.ts';
+import { deletionBillingReady } from '../_shared/accountClosureBillingOwnership.ts';
 import { ACCOUNT_COMPLETION_ACTIVATION_PATH, handleAccountCompletionActivation } from '../_shared/accountClosureCompletionActivation.ts';
 
 type Env = (key: string) => string | undefined;
@@ -24,11 +25,16 @@ type CompletionClientFactory = (url: string, key: string, options: {
   auth: { persistSession: boolean; autoRefreshToken: boolean; detectSessionInUrl: boolean };
 }) => Pick<SupabaseClient, 'rpc' | 'auth'>;
 type CompletionPolicyFactory = (binding: CompletionBinding, client: Pick<SupabaseClient, 'rpc' | 'auth'>, env: Env) => CompletionPolicyPorts;
+/** true for a live key, false for a test key, null for anything else. */
+const stripeLive = (env: Env): boolean | null => {
+  const mode = stripeKeyMode(env('STRIPE_SECRET_KEY'));
+  return mode === 'live' ? true : mode === 'test' ? false : null;
+};
 const completionPolicy: CompletionPolicyFactory = (binding, client, env) => {
   const key = env('STRIPE_SECRET_KEY');
   const stripe = key ? new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), timeout: 10_000, maxNetworkRetries: 0 }) : null;
   // createClient supplies storage in production; a test's narrow client must inject its own policy.
-  return createServerCompletionPolicyPorts(binding, client as SupabaseClient, stripe);
+  return createServerCompletionPolicyPorts(binding, client as SupabaseClient, stripe, stripeLive(env));
 };
 
 function randomToken(): string {
@@ -58,12 +64,26 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
     return data as unknown;
   };
   const useStripe = () => { if (!stripe) throw new Error('billing_unavailable'); return stripe; };
-  // The scope the deployed completion worker will claim with, or null when no worker can complete a deletion here: no verified
-  // completion binding for this deployment, or payments on (completion refuses every effect unless PAYMENTS_ENABLED is 'false').
-  // The database decides admission from it; null always refuses a new request and never touches a pending one.
-  const completionScope = async (): Promise<string | null> => {
-    if (env('PAYMENTS_ENABLED') !== 'false') return null;
-    try { return (await readAccountClosureCompletionRuntimeBinding(env)).scopeDigest; } catch { return null; }
+  // The scope the deployed completion worker will claim with, or null when no worker can complete this deletion: no verified
+  // completion binding for this deployment, or billing that Stripe does not prove is settled and this account's own. The
+  // database decides admission from it; null always refuses a new request, fences nothing and never touches a pending one.
+  const completionScope = async (userId: string): Promise<string | null> => {
+    try {
+      if (!await deletionBillingReady(userId, {
+        live: stripeLive(env), stripe,
+        customerId: async id => {
+          const { data, error } = await admin.from('user_profiles').select('stripe_customer_id').eq('id', id).maybeSingle();
+          const value: unknown = data?.stripe_customer_id;
+          return error || !data || !(value === null || typeof value === 'string' && value !== '') ? undefined : value as string | null;
+        },
+        checkouts: id => rpc('inspect_account_checkout', { p_user_id: id }),
+        settleExpired: async (id, operationId, sessionId) => {
+          await rpc('reconcile_account_checkout_expiry', { p_user_id: id, p_operation_id: operationId, p_session_id: sessionId });
+          return true;
+        },
+      })) return null;
+      return (await readAccountClosureCompletionRuntimeBinding(env)).scopeDigest;
+    } catch { return null; }
   };
   const drainRpc = async (name: string, args: Record<string, unknown>) => {
     const { scope } = currentBinding();
@@ -123,7 +143,7 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
     issue: async (userId, hash) => {
       currentBinding();
       const result = await rpc('issue_account_closure_pending_token', {
-        p_user_id: userId, p_token_hash: hash, p_scope_digest: await completionScope(),
+        p_user_id: userId, p_token_hash: hash, p_scope_digest: await completionScope(userId),
       }) as { outcome?: unknown } | null;
       const outcome = result?.outcome;
       if (outcome === 'issued' || outcome === 'busy' || outcome === 'unavailable') return outcome;
@@ -134,7 +154,7 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
       confirm: async (userId, hash) => {
         currentBinding();
         return await rpc('begin_account_closure_pending', {
-          p_user_id: userId, p_token_hash: hash, p_confirm_irreversible: true, p_scope_digest: await completionScope(),
+          p_user_id: userId, p_token_hash: hash, p_confirm_irreversible: true, p_scope_digest: await completionScope(userId),
         });
       },
       status: async () => {
@@ -346,7 +366,6 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
         enabled: true, // Server composition only; SQL/config remains independently default-disabled.
         createAdminClient: url => { if (url !== binding.url) throw new Error('completion_target_changed'); return client; },
         currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
-        paymentsSetting: () => env('PAYMENTS_ENABLED'),
         authenticate: (request, url) => {
           if (url !== binding.url) throw new Error('completion_target_changed');
           return client.auth.getUser((request.headers.get('authorization') ?? '').slice(7));
@@ -375,7 +394,6 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
       response = await handleAccountCompletionActivation(req, binding, {
         operatorCredential: () => env('SUPABASE_SERVICE_ROLE_KEY'),
         currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
-        paymentsSetting: () => env('PAYMENTS_ENABLED'),
         confirm: async args => await client.rpc('confirm_account_completion_activation_v1', args),
       });
     } catch {
@@ -404,7 +422,6 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
           return client;
         },
         currentBinding: () => readAccountClosureCompletionRuntimeBinding(env),
-        paymentsSetting: () => env('PAYMENTS_ENABLED'),
         authenticate: (request, url) => {
           if (url !== binding.url) throw new Error('account_completion_unavailable');
           // Explicit JWT; never adopt an SDK session, metadata or service identity.

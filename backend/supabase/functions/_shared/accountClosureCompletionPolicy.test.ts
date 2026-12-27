@@ -63,7 +63,7 @@ Deno.test('real server settlement adapter calls only new-grant RPC and refuses m
   const f = fixture(), calls: { name: string; args: unknown }[] = [];
   const admin = { rpc: async (name: string, args: unknown) => { calls.push({ name, args }); return { data: null, error: { code: 'missing_rpc' } }; } };
   const ports = createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
-    url: 'https://fixture-project.supabase.co', scopeDigest: f.grant.scopeDigest }, admin as unknown as SupabaseClient, {} as Stripe);
+    url: 'https://fixture-project.supabase.co', scopeDigest: f.grant.scopeDigest }, admin as unknown as SupabaseClient, {} as Stripe, false);
   await a.rejects(() => ports.settleBilling(f.grant, []));
   a.deepEqual(calls, [{ name: 'settle_account_completion_billing_v1', args: { p_user_id: USER, p_request_id: REQUEST,
     p_execution_id: f.grant.executionId, p_scope_digest: f.grant.scopeDigest, p_subscriptions: [] } }]);
@@ -71,5 +71,5 @@ Deno.test('real server settlement adapter calls only new-grant RPC and refuses m
 });
 Deno.test('real server policy refuses missing provider before any grant or RPC', () => {
   a.throws(() => createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
-    url: 'https://fixture-project.supabase.co', scopeDigest: 'e'.repeat(64) }, {} as SupabaseClient, null), /provider_unavailable/);
+    url: 'https://fixture-project.supabase.co', scopeDigest: 'e'.repeat(64) }, {} as SupabaseClient, null, false), /provider_unavailable/);
 });

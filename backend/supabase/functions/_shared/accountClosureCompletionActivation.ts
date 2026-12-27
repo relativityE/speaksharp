@@ -1,7 +1,7 @@
 import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 
-// Deployed-worker confirmation of a proposed general activation (never-billed deletion). The reviewed release operation proposes
-// an activation under fresh drain authority and holds a one-time challenge; this exact route lets the DEPLOYED account-closure
+// Deployed-worker confirmation of a proposed general activation (account deletion). The reviewed release operation proposes
+// an activation under fresh worker evidence and holds a one-time challenge; this exact route lets the DEPLOYED account-closure
 // worker confirm it with the scope it computes from its own runtime identity. Two authorities are both required: the operator
 // credential boundary (the runtime's own service credential, compared in constant time before any body or SDK access) AND the
 // separately owner-authorized, single-use proposal's challenge. Neither alone confirms. The caller cannot supply the scope;
@@ -23,7 +23,6 @@ export type ActivationPorts = {
   /** The runtime's own operator credential; never read from the request. */
   operatorCredential(): string | undefined;
   currentBinding(): Promise<CompletionBinding>;
-  paymentsSetting(): unknown;
   confirm(args: { p_activation_id: string; p_challenge: string; p_scope_digest: string }): Promise<{ data: unknown; error: unknown }>;
 };
 
@@ -34,12 +33,10 @@ const reply = (status: number, body: Record<string, unknown>) => new Response(JS
 export async function handleAccountCompletionActivation(req: Request, binding: CompletionBinding, ports: ActivationPorts): Promise<Response> {
   const url = new URL(req.url);
   if (req.method !== 'POST' || url.search || url.hash) return reply(400, { outcome: 'invalid' });
-  // Operator boundary first: nothing else (payments, body, binding, SDK) is touched for an unauthenticated caller.
+  // Operator boundary first: nothing else (body, binding, SDK) is touched for an unauthenticated caller.
   const header = req.headers.get('authorization') ?? '';
   const expected = ports.operatorCredential();
   if (!expected || !header.startsWith('Bearer ') || !sameCredential(header.slice(7), expected)) return reply(401, { outcome: 'unauthorized' });
-  // Payments must be explicitly off in THIS runtime, before and after the confirmation.
-  if (ports.paymentsSetting() !== 'false') return reply(503, { outcome: 'unavailable' });
   const length = Number(req.headers.get('content-length') ?? NaN);
   if (!Number.isInteger(length) || length < 1 || length > MAX_BODY) return reply(413, { outcome: 'invalid' });
   let body: unknown;
@@ -55,7 +52,7 @@ export async function handleAccountCompletionActivation(req: Request, binding: C
   if (before.scopeDigest !== binding.scopeDigest) return reply(503, { outcome: 'unavailable' });
   const result = await ports.confirm({ p_activation_id: activationId, p_challenge: challenge, p_scope_digest: before.scopeDigest });
   const after = await ports.currentBinding();
-  if (after.scopeDigest !== before.scopeDigest || ports.paymentsSetting() !== 'false') return reply(503, { outcome: 'unavailable' });
+  if (after.scopeDigest !== before.scopeDigest) return reply(503, { outcome: 'unavailable' });
   if (result.error || result.data === null || typeof result.data !== 'object') return reply(503, { outcome: 'unavailable' });
   const data = result.data as Record<string, unknown>;
   if (data.outcome === 'activated' && data.activationId === activationId) return reply(200, { outcome: 'activated', scopeDigest: before.scopeDigest });

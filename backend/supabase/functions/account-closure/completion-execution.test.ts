@@ -68,18 +68,13 @@ Deno.test('actual handler with missing/wrong binding refuses before SDK or reque
   f.settings.ACCOUNT_COMPLETION_RUNTIME_BINDING = '{}';
   a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503); a.equal(f.state.clients, 0);
 });
-Deno.test('actual handler refuses every deletion RPC unless PAYMENTS_ENABLED is exactly "false" (live, per call)', async () => {
-  for (const value of [undefined, 'true', 'False', ' false', '']) {
+Deno.test('deletion works whether payments are on or off: the per-account fence, not a global switch, keeps them apart', async () => {
+  for (const value of [undefined, 'true', 'false']) {
     const f = await fixture(); f.state.complete = true;
     if (value === undefined) delete f.settings.PAYMENTS_ENABLED; else f.settings.PAYMENTS_ENABLED = value;
-    a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503);
-    a.deepEqual(f.state.calls, []); a.deepEqual(f.state.effects, []);
+    a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 200);
+    a.deepEqual(f.state.effects, ['retain', 'auth']);
   }
-  // Payments switched on after the claim: the next irreversible step refuses and nothing further runs.
-  const f = await fixture(); f.state.complete = true; let reads = 0;
-  const env = (name: string) => name === 'PAYMENTS_ENABLED' ? (++reads <= 2 ? 'false' : 'true') : f.settings[name];
-  a.equal((await handler(request(), env, f.factory, () => f.policy)).status, 503);
-  a.deepEqual(f.state.calls, ['claim_account_pending_completion_v1']); a.deepEqual(f.state.effects, []);
 });
 Deno.test('actual handler rejects nonowner and never invokes legacy closure/token RPC', async () => {
   const f = await fixture(); f.state.authenticated = false;

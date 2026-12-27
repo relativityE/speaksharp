@@ -142,7 +142,9 @@ function fixture() {
     authUnknownBeforeDelete: false, pendingFailure: '' as '' | 'missing' | 'lost',
     issueResult: { outcome: 'issued', requestId: REQUEST } as unknown, confirmResult: null as unknown,
     checkouts: [] as {id:string;status:string;client_reference_id:string;metadata:{userId:string};customer:string|null}[],
-    pending: [] as {operation_id:string;session_id:string|null}[] };
+    pending: [] as {operation_id:string;session_id:string|null}[],
+    // The billing question asked before a request is written: nothing billed and nothing unsettled, unless a case says otherwise.
+    profile: { stripe_customer_id: null } as { stripe_customer_id: string | null } | null, unsettled: [] as unknown };
   let removed = false; let deleteSent = false;
   const validFrom = Date.now() - 1000; const expiresAt = validFrom + 600_000;
   const scope = { attestationId: ATTESTATION, generation: '0', bindingDigest: 'a'.repeat(64),
@@ -152,7 +154,9 @@ function fixture() {
     DENO_DEPLOYMENT_ID: 'fixture-project_function_1',
     ACCOUNT_CLOSURE_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId: 'fixture-project_function_1', scope }) };
   const admin = {
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: settings.profile, error: null }) }) }) }),
     rpc: async (name: string, args: Record<string, unknown>) => {
+      if (name === 'inspect_account_checkout') return { data: settings.unsettled, error: null };
       calls.push({ name, args });
       if (['issue_account_closure_pending_token','begin_account_closure_pending'].includes(name) && settings.pendingFailure) {
         if (settings.pendingFailure === 'lost') throw new Error('private lost reply');
@@ -495,7 +499,7 @@ async function liveCompletion(environment: Record<string, string>) {
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, target],
   ))));
   const scopeDigest = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  environment.PAYMENTS_ENABLED = 'false';
+  environment.STRIPE_SECRET_KEY = 'sk_test_synthetic';
   environment.ACCOUNT_COMPLETION_RUNTIME_BINDING = JSON.stringify({ version: 1, deploymentId, context, scopeDigest });
   return scopeDigest;
 }
@@ -515,8 +519,6 @@ Deno.test('admission: request and confirmation carry the deployed completion wor
 });
 for (const [label, prepare] of [
   ['no completion binding', (_e: Record<string, string>) => {}],
-  ['payments on', async (e: Record<string, string>) => { await liveCompletion(e); e.PAYMENTS_ENABLED = 'true'; }],
-  ['payments setting absent', async (e: Record<string, string>) => { await liveCompletion(e); delete e.PAYMENTS_ENABLED; }],
   ['a binding for another deployment', async (e: Record<string, string>) => { await liveCompletion(e); e.DENO_DEPLOYMENT_ID = 'fixture-project_function_9';
     e.ACCOUNT_CLOSURE_RUNTIME_BINDING = e.ACCOUNT_CLOSURE_RUNTIME_BINDING.replace('fixture-project_function_1', 'fixture-project_function_9'); }],
 ] as const) {
@@ -528,6 +530,30 @@ for (const [label, prepare] of [
     assertEquals(scopeOf(calls, 'begin_account_closure_pending'), null);
   });
 }
+for (const [label, change] of [
+  ['an unsettled checkout with no known session', (s: ReturnType<typeof fixture>['settings']) => { s.unsettled = [{ operation_id: 'op', session_id: null, phase: 'issuing' }]; }],
+  ['a customer Stripe does not tie to this account', (s: ReturnType<typeof fixture>['settings']) => { s.profile = { stripe_customer_id: 'cus' }; }],
+  ['an unreadable profile', (s: ReturnType<typeof fixture>['settings']) => { s.profile = null; }],
+] as const) {
+  Deno.test(`admission: ${label} sends no scope, so nothing is written or fenced`, async () => {
+    const { deps, calls, environment, settings } = fixture(); await liveCompletion(environment); change(settings);
+    await handleClosureRequest(post({ action: 'request' }), deps); await handleClosureRequest(post(confirmBody), deps);
+    assertEquals(scopeOf(calls, 'issue_account_closure_pending_token'), null);
+    assertEquals(scopeOf(calls, 'begin_account_closure_pending'), null);
+    assertEquals(calls.some(call => ['cancelSubscription', 'deleteCustomer'].includes(call.name)), false);
+  });
+}
+Deno.test('admission: a paying customer Stripe ties to this account is admitted, with payments on', async () => {
+  const { deps, calls, environment, settings, stripe } = fixture(); const scope = await liveCompletion(environment);
+  environment.PAYMENTS_ENABLED = 'true'; settings.profile = { stripe_customer_id: 'cus' };
+  const owned = { livemode: false, customer: 'cus', metadata: { userId: OWNER } };
+  Object.assign(stripe.customers, { retrieve: async (id: string) => ({ id, livemode: false }) });
+  Object.assign(stripe.checkout.sessions, { list: async () => ({ has_more: false, data: [{ id: 'cs', status: 'complete', client_reference_id: OWNER, ...owned }] }) });
+  Object.assign(stripe.subscriptions, { list: async () => ({ has_more: false, data: [{ id: 'sub', status: 'active', ...owned }] }) });
+  await handleClosureRequest(post({ action: 'request' }), deps); await handleClosureRequest(post(confirmBody), deps);
+  assertEquals(scopeOf(calls, 'issue_account_closure_pending_token'), scope);
+  assertEquals(scopeOf(calls, 'begin_account_closure_pending'), scope);
+});
 Deno.test('admission: an unavailable request is a business answer, with no email and no 503', async () => {
   const { deps, calls, settings } = fixture(); settings.issueResult = { outcome: 'unavailable' };
   const response = await handleClosureRequest(post({ action: 'request' }), deps);
