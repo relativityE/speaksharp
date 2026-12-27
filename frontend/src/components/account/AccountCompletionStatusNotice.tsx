@@ -24,6 +24,6 @@ export function AccountCompletionStatusNotice({ status }: { status: AccountCompl
     case 'completed':
       return <p role="status" className="mt-6">Your account has been deleted.</p>;
     default:
-      return <p role="status" className="mt-6">We could not verify your account deletion status. Check status again or contact support.</p>;
+      return <p role="status" className="mt-6">We could not verify your account deletion status. Check status again or use Share Feedback.</p>;
   }
 }

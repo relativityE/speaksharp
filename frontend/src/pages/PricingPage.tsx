@@ -59,7 +59,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
       await startProCheckout(source);
     } catch (err: unknown) {
       logger.error({ err, tier: tier.name }, 'Error creating Stripe checkout session:');
-      toast.error('Unable to start checkout. Please try again or contact support if it continues.');
+      toast.error('Unable to start checkout. Please try again or use Share Feedback if it continues.');
       setIsSubmitting(false);
     }
   };
@@ -139,7 +139,7 @@ const BillingManagementPanel: React.FC<{ paymentsEnabled: boolean }> = ({ paymen
       throw new Error('No billing portal URL returned');
     } catch (err) {
       logger.error({ err }, 'Error opening Stripe billing portal:');
-      toast.error('Unable to open billing management. Please contact support if it continues.');
+      toast.error('Unable to open billing management. Please use Share Feedback if it continues.');
       setIsOpeningPortal(false);
     }
   };

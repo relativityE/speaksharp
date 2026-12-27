@@ -174,7 +174,7 @@ const AuthenticatedAnalyticsView: React.FC = () => {
             }
         } catch (err: unknown) {
             logger.error({ err }, 'Error creating Stripe checkout session:');
-            toast.error('Unable to start upgrade process. Please try again or contact support.');
+            toast.error('Unable to start upgrade process. Please try again or use Share Feedback.');
             setUpgradeLoading(false);
         }
     };

@@ -837,7 +837,7 @@ describe('deletion not available yet (server admission refused; nothing was writ
     expect(screen.queryByRole('button', { name: 'Email me a verification link' })).not.toBeInTheDocument();
     expect(screen.queryByText(/Check your account email/)).not.toBeInTheDocument();
     expect(screen.queryByText(/We could not send a verification link/)).not.toBeInTheDocument();
-    expect(screen.queryByText(/contact support/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/use Share Feedback/i)).not.toBeInTheDocument();
     expect(mocks.invoke).toHaveBeenCalledTimes(1);
   });
   it('a confirmation answered unavailable says so once, with no confirmation control and no sign-out', async () => {

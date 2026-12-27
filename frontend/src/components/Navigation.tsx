@@ -96,7 +96,7 @@ const Navigation = () => {
       }
     } catch (err) {
       logger.error({ err }, 'Upgrade failed');
-      toast.error('Unable to start checkout. Please try again or contact support if it continues.');
+      toast.error('Unable to start checkout. Please try again or use Share Feedback if it continues.');
       setIsUpgrading(false);
     }
   };
