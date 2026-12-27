@@ -474,14 +474,14 @@ describe('AnalyticsDashboard', () => {
         const saved = (id: string) => mockSessionHistory.map(({ next_action_signal: _signal, ...s }) => ({ ...s, id, status: 'completed' as const }));
         const card = () => screen.getByTestId('stat-card-session_improvement');
         const measures = { filler: 50, pace: 50, pause: 50 };
-        improvementRead.mockResolvedValueOnce({ status: 'comparison', score: 50, average: 55, points: -5, earlierTakes: 2, skipped: 0, firstSession: false, reference: measures, current: measures });
+        improvementRead.mockResolvedValueOnce({ status: 'comparison', score: 50, outOf: 100, average: 55, points: -5, earlierTakes: 2, skipped: 0, firstSession: false, reference: measures, current: measures });
         const { unmount } = render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-3')} />);
         await waitFor(() => expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^50\s*\/ 100$/));
         expect(card()).toHaveTextContent('\u22125 pts vs. your recent average (55). Your recent average uses your 2 earlier matching sessions.');
         expect(card()).toHaveAttribute('data-status', 'watch');
         expect(card()).not.toHaveTextContent('%');
         unmount();
-        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
+        improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 40, outOf: 100, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         render(<AnalyticsDashboard {...defaultProps} sessionHistory={saved('session-4')} />);
         await waitFor(() => expect(card()).toHaveTextContent('First session sets your baseline'));
         expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^40\s*\/ 100$/);

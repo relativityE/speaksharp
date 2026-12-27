@@ -36,7 +36,7 @@ describe('Current Goals (PO 2026-12-27)', () => {
         expect(screen.getByTestId('goal-now-ai_feedback')).toHaveTextContent('can\u2019t load right now');
     });
     it('keeps the Session improvement read-out', () => {
-        show({ status: 'baseline', score: 71, firstSession: true, current: { filler: 28, pace: 100, pause: 100 } });
+        show({ status: 'baseline', score: 71, outOf: 100, firstSession: true, current: { filler: 28, pace: 100, pause: 100 } });
         expect(screen.getByTestId('goals-improvement-value')).toHaveTextContent('71 / 100');
         expect(screen.getByTestId('goals-improvement-detail')).toHaveTextContent('baseline');
     });

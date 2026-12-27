@@ -1,5 +1,6 @@
 import { countedFillerEvidence } from '@/contracts/fillerEvidence';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
+import { readTranscriptLevels, transcriptShare, type TranscriptLevels } from '@/contracts/transcriptPoints';
 import { loadSavedFocusPointsCoverage, type SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
@@ -15,19 +16,19 @@ export const SESSION_IMPROVEMENT_WINDOW = 4;
 const METRICS = ['filler', 'pace', 'pause'] as const;
 export type ScoreMetric = typeof METRICS[number] | 'content';
 /**
- * PO 2026-12-27: the points each part can earn; every product adds up to 100. A Focus Points take also earns points for what it said:
- * its own points, as the meaning check saved them. Nothing measured says how good an Open Mic take's content was, so it has no such part
- * and its delivery parts carry the 100. The two are never compared with each other.
+ * PO 2026-12-27: the points each part can earn, the same in both products. `content` is the transcript: a Focus Points take's own points,
+ * as the meaning check saved them, or an Open Mic take's main idea, support and ending, as AI feedback judged them. An Open Mic take that
+ * AI feedback did not judge has no such part: its score is out of 80, and an 80 is never compared with, or rescaled to, a 100.
  */
-export const SCORE_POINTS = {
-    open_mic: { filler: 40, pause: 30, pace: 30 },
-    focus_points: { filler: 30, pause: 25, pace: 25, content: 20 },
-} as const satisfies Record<string, Partial<Record<ScoreMetric, number>>>;
-/** Each part out of 100. `content` exists only on a Focus Points take. */
+export const SCORE_POINTS = { filler: 30, pause: 25, pace: 25, content: 20 } as const satisfies Record<ScoreMetric, number>;
+const DELIVERY_POINTS = METRICS.reduce((sum, metric) => sum + SCORE_POINTS[metric], 0);
+/** Each part out of 100. No `content` = an Open Mic take whose transcript AI feedback did not judge. */
 type DeliveryEvidence = Record<typeof METRICS[number], number> & { content?: number };
 type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null> & { content?: number | null };
 /** The newest take's own numbers behind its score, so a person can see what each part was read from. */
-export type Measured = { fillers: number; fillersPerMin: number; wpm: number; silencePercent: number; pausesPerMin: number };
+export type Measured = { fillers: number; fillersPerMin: number; wpm: number; silencePercent: number; pausesPerMin: number;
+    /** How AI feedback judged an Open Mic take's transcript; absent when it did not. */
+    transcript?: TranscriptLevels };
 export type ScorePart = { metric: ScoreMetric; earned: number; max: number };
 type SeparateTrend = { metric: 'pace' | 'pause'; before: number; after: number };
 export type SessionImprovement =
@@ -36,12 +37,12 @@ export type SessionImprovement =
     /** `tooShort`: this session's own saved length and words, when they are what keeps it from having a score. */
     | { status: 'unavailable'; tooShort?: { words: number; seconds: number } }
     /** `firstSession`: there is no earlier matching session at all; false when the earlier ones could not be compared fairly. */
-    | { status: 'baseline'; score: number; firstSession: boolean; current: DeliveryEvidence; measured?: Measured }
+    | { status: 'baseline'; score: number; outOf: number; firstSession: boolean; current: DeliveryEvidence; measured?: Measured }
     /** This session has no score (a signal was not measured); what it did measure is set beside the earlier averages. */
     | { status: 'partial'; trends: SeparateTrend[] }
     /** `score` and `average` are whole numbers and `points` is exactly their difference, so the shown sum is always right. */
-    | { status: 'comparison'; score: number; average: number; points: number; reference: DeliveryEvidence; current: DeliveryEvidence;
-        /** How many earlier sessions the average uses, and how many of the last four were left out (unmeasured, or fillers counted another way). */
+    | { status: 'comparison'; score: number; outOf: number; average: number; points: number; reference: DeliveryEvidence; current: DeliveryEvidence;
+        /** How many earlier sessions the average uses, and how many of the last four were left out (unmeasured, fillers counted another way, or scored out of a different total). */
         earlierTakes: number; skipped: number; firstSession: boolean; measured?: Measured };
 
 export type ImprovementEvaluation = {
@@ -53,6 +54,7 @@ export type ImprovementEvaluation = {
 export type ImprovementSession = {
     id: string; user_id: string; status: string | null; created_at: string | null; product: string | null; pause_metrics: unknown;
     filler_counts: unknown;
+    transcript_points?: unknown;
 };
 
 const unavailable = { status: 'unavailable' } as const;
@@ -76,8 +78,10 @@ function measuredOf(row: ImprovementEvaluation, session: ImprovementSession): Me
     const pauses = session.pause_metrics as { silencePercentage: number; transitionPauses: number; extendedPauses: number };
     const perMinute = (n: number) => 60 * n / row.duration_seconds;
     const fillers = countedFillers(row, session) ?? 0;
+    const transcript = session.product === 'open_mic' ? readTranscriptLevels(session.transcript_points) : null;
     return { fillers, fillersPerMin: perMinute(fillers), wpm: row.wpm ?? 0, silencePercent: pauses.silencePercentage,
-        pausesPerMin: perMinute(pauses.transitionPauses + pauses.extendedPauses) };
+        pausesPerMin: perMinute(pauses.transitionPauses + pauses.extendedPauses),
+        ...(transcript ? { transcript } : {}) };
 }
 
 /** Use content-free measurements saved from the final transcript; never fetch transcript text or call AI. */
@@ -120,16 +124,17 @@ const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0)
 const measuredOnly = (values: (number | null)[]) => values.filter((value): value is number => value !== null);
 /** Whole points per part that add up to exactly the take's score: the parts with the largest remainders take the rounding. */
 export function scoreParts(take: DeliveryEvidence): ScorePart[] {
-    const max: Partial<Record<ScoreMetric, number>> = take.content === undefined ? SCORE_POINTS.open_mic : SCORE_POINTS.focus_points;
-    const parts = (Object.keys(max) as ScoreMetric[]).map(metric => {
-        const exact = (max[metric] ?? 0) * (take[metric] ?? 0) / 100;
-        return { metric, max: max[metric] ?? 0, exact, earned: Math.floor(exact) };
+    const parts = (Object.keys(SCORE_POINTS) as ScoreMetric[]).filter(metric => take[metric] !== undefined).map(metric => {
+        const exact = SCORE_POINTS[metric] * (take[metric] ?? 0) / 100;
+        return { metric, max: SCORE_POINTS[metric], exact, earned: Math.floor(exact) };
     });
     let left = Math.round(parts.reduce((sum, part) => sum + part.exact, 0)) - parts.reduce((sum, part) => sum + part.earned, 0);
     for (const part of [...parts].sort((a, b) => (b.exact - b.earned) - (a.exact - a.earned))) if (left-- > 0) part.earned += 1;
     return parts.map(({ metric, earned, max: most }) => ({ metric, earned, max: most }));
 }
-/** A take's score as a person reads it: a whole number out of 100. */
+/** What a take's score is out of: 100, or 80 for an Open Mic take whose transcript was not judged. */
+const outOf = (take: { content?: number | null }) => DELIVERY_POINTS + (take.content === undefined ? 0 : SCORE_POINTS.content);
+/** A take's score as a person reads it: a whole number out of `outOf`. */
 const scoreOf = (take: DeliveryEvidence) => scoreParts(take).reduce((sum, part) => sum + part.earned, 0);
 
 /** How much of a Focus Points take's own points were made, out of 100: a partly made one counts half. null unless every point was decided. */
@@ -153,11 +158,11 @@ export function calculateSessionImprovement(oldestFirst: readonly (AvailableDeli
         return trends.length ? { status: 'partial', trends } : unavailable;
     }
     const score = scoreOf(current);
-    const usable = earlier.filter((take): take is DeliveryEvidence => take !== null && complete(take));
-    if (!usable.length) return { status: 'baseline', score, firstSession: earlier.length === 0, current };
+    const usable = earlier.filter((take): take is DeliveryEvidence => take !== null && complete(take) && outOf(take) === outOf(current));
+    if (!usable.length) return { status: 'baseline', score, outOf: outOf(current), firstSession: earlier.length === 0, current };
     const average = Math.round(mean(usable.map(scoreOf)));
     return {
-        status: 'comparison', score, average, points: score - average, current,
+        status: 'comparison', score, outOf: outOf(current), average, points: score - average, current,
         reference: { filler: mean(usable.map(t => t.filler)), pace: mean(usable.map(t => t.pace)), pause: mean(usable.map(t => t.pause)),
             ...(current.content === undefined ? {} : { content: mean(usable.map(t => t.content ?? 0)) }) },
         earlierTakes: usable.length, skipped: earlier.length - usable.length, firstSession: earlier.length === 1,
@@ -215,6 +220,10 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
         if (session.product !== null && session.product !== 'open_mic' && session.product !== 'focus_points') return unavailable;
         const delivery = current && session.product !== current.product ? null : assessAvailableDelivery(row, session);
         if (!current) { newestMeasurements = session.pause_metrics; newest = session; }
+        if (delivery && session.product === 'open_mic') {
+            const levels = readTranscriptLevels(session.transcript_points);
+            if (levels) delivery.content = transcriptShare(levels);
+        }
         if (delivery && session.product === 'focus_points') {
             // The newest take's failed read is a failure; an earlier take whose points can't be read is only left out of the average.
             delivery.content = current ? await ports.pointsMade(session.id).catch(() => null) : await ports.pointsMade(session.id);
@@ -240,7 +249,7 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
         },
         async sessions(ids) {
             const { data, error } = await supabase.from('sessions')
-                .select('id,user_id,created_at,status,product,pause_metrics,filler_counts').eq('user_id', ownerId).in('id', ids);
+                .select('id,user_id,created_at,status,product,pause_metrics,filler_counts,transcript_points').eq('user_id', ownerId).in('id', ids);
             if (error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
             return data as ImprovementSession[] | null;
         },

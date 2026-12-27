@@ -71,8 +71,8 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is Session improvement, and how is it calculated?',
                 answer: [
                     'Session improvement gives each session a score out of 100 and shows how many points it is above or below the average of your earlier matching sessions: the same practice mode and the same transcription setup.',
-                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Focus Points also uses your transcript: the points you made. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
-                    'The 100 points in Focus Points: filler words 30, pauses 25, pace 25 and your points made 20. In Open Mic the transcript isn’t scored, so the 100 is filler words 40, pauses 30 and pace 30. Point at or tap your score to see what each part earned.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. It also uses what you said: in Focus Points, the points you made; in Open Mic, what AI feedback finds in your transcript. Transcript error markers are diagnostics, not an improvement measure. It is not a comparison with other people.',
+                    'The 100 points: filler words 30, pauses 25, pace 25 and your transcript 20. In Focus Points the 20 are for your points. In Open Mic they are for your main idea 8, the support for it 8 and your ending 4, and AI feedback judges them. If AI feedback is off, unavailable or can’t read the whole take, the score is out of 80 instead, and is compared only with other sessions out of 80. Point at or tap your score to see what each part earned.',
                     'Full points: no fillers detected (none left at 10 a minute); silence for between one twentieth and one fifth of the recording; a pace of 130 to 150 words a minute; and every point fully made, with half for a point partly made.',
                     'Your recent average uses your earlier matching sessions (up to four), not including the one you are looking at. With less history, it uses the ones you have.',
                     'For example, if your first two sessions score 40 and 55, the second shows “+15 pts vs. your first session (40)”. If your third scores 50, it shows “+2 pts vs. your recent average (48)”. The clear-delivery and linked-repeat details are separate comparisons.',
@@ -114,7 +114,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'How do goals work?',
                 answer: [
                     'Press “Set goals” on your Progress page and pick what you want to improve: pauses, filler words, pace or the latest AI feedback. Pick any, all or none. The order you click is your priority. Each shows where you are now and where you were before, except AI feedback, which is something to practice, not a score. Goals never change your score, and your choice stays in this browser.',
-                    'Session improvement shows your newest session’s score out of 100 and its points against the average of your earlier matching sessions (up to four).',
+                    'Session improvement shows your newest session’s score out of 100 (or 80 without transcript points) and its points against the average of your earlier matching sessions (up to four).',
                 ],
             },
             {

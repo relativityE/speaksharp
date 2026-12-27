@@ -10,7 +10,7 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
 }));
 
 const COMPARISON = {
-    status: 'comparison', score: 52, average: 50, points: 2, earlierTakes: 2, skipped: 0, firstSession: false,
+    status: 'comparison', score: 52, outOf: 100, average: 50, points: 2, earlierTakes: 2, skipped: 0, firstSession: false,
     reference: { filler: 50, pace: 50, pause: 50 }, current: { filler: 52, pace: 52, pause: 52 },
 };
 let client: QueryClient;
@@ -61,7 +61,7 @@ describe('#51 — Session improvement right after recording', () => {
     });
 
     it('a first take says its baseline is set; a failed read says so', async () => {
-        load.mockResolvedValueOnce({ status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
+        load.mockResolvedValueOnce({ status: 'baseline', score: 40, outOf: 100, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } });
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
         expect(value()).toHaveTextContent('40 / 100');
@@ -84,7 +84,7 @@ describe('#51 — Session improvement right after recording', () => {
         expect(load.mock.calls.filter(([s, o]) => s === 'take-1' && o === 'owner-1')).toHaveLength(1);
     });
 
-    it.each([COMPARISON, { status: 'baseline', score: 40, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } }])('agrees with the reopened take on Progress: the same score and the same line (%j)', async (result) => {
+    it.each([COMPARISON, { status: 'baseline', score: 40, outOf: 100, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } }])('agrees with the reopened take on Progress: the same score and the same line (%j)', async (result) => {
         load.mockResolvedValue(result);
         const { unmount } = render(show());
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });

@@ -20,7 +20,7 @@ const sessionFor = (n: number): ImprovementSession => ({
 });
 
 describe('Session improvement, v1', () => {
-    const same = (n: number) => vector(n, n, n);
+    const same = (n: number) => ({ ...vector(n, n, n), content: n });
     const shown = (scores: number[]) => {
         const result = calculateSessionImprovement(scores.map(same));
         return `${sessionImprovementScoreLabel(result)} · ${sessionImprovementChangeLabel(result)}`;
@@ -38,7 +38,7 @@ describe('Session improvement, v1', () => {
     });
     it('averages only the four takes before this one, never this one or older ones', () => {
         const result = calculateSessionImprovement([0, 80, 80, 80, 80, 64].map(same));
-        expect(result).toMatchObject({ status: 'comparison', score: 64, average: 80, points: -16, earlierTakes: 4 });
+        expect(result).toMatchObject({ status: 'comparison', score: 64, outOf: 100, average: 80, points: -16, earlierTakes: 4 });
         expect(sessionImprovementWindowDetail(result)).toBe('Your recent average uses your 4 earlier matching sessions.');
     });
     it('the points are always the shown score minus the shown average', () => {
@@ -53,15 +53,15 @@ describe('Session improvement, v1', () => {
         expect(shown([0, 100])).toBe('100 / 100 · +100 pts vs. your first session (0)');
     });
     it('skips an earlier take that was not fully measured, and says so', () => {
-        const result = calculateSessionImprovement([same(40), { filler: null, pace: 100, pause: 100 }, same(50)]);
-        expect(result).toMatchObject({ status: 'comparison', score: 50, average: 40, points: 10, earlierTakes: 1, skipped: 1 });
+        const result = calculateSessionImprovement([same(40), { filler: null, pace: 100, pause: 100, content: 100 }, same(50)]);
+        expect(result).toMatchObject({ status: 'comparison', score: 50, outOf: 100, average: 40, points: 10, earlierTakes: 1, skipped: 1 });
         // It is no longer certain that the one left is the person's first session.
         expect(sessionImprovementChangeLabel(result)).toBe('+10 pts vs. your earlier session (40)');
-        expect(sessionImprovementWindowDetail(result)).toBe('Compared with your 1 earlier matching session. Left out: 1 session that wasn\u2019t fully measured or counted fillers another way.');
+        expect(sessionImprovementWindowDetail(result)).toBe('Compared with your 1 earlier matching session. Left out: 1 session that wasn\u2019t fully measured, counted fillers another way or had a different total.');
     });
     it('with no earlier take left to compare, this one is the new baseline, never called the first', () => {
         const result = calculateSessionImprovement([{ filler: null, pace: 100, pause: 100 }, null, same(50)]);
-        expect(result).toEqual({ status: 'baseline', score: 50, firstSession: false, current: same(50) });
+        expect(result).toEqual({ status: 'baseline', score: 50, outOf: 100, firstSession: false, current: same(50) });
         expect(sessionImprovementChangeLabel(result)).toBe('This session sets your new baseline');
     });
     it('does not treat missing pause data as perfect', () => {
@@ -92,9 +92,9 @@ describe('Session improvement, v1', () => {
         const rows = new Map([1, 2, 3].map(n => [id(n), evalFor(n, n === 1 ? null : n - 1)]));
         const evaluation = async (key: string) => rows.get(key) ?? null;
         const sessions = async () => [sessionFor(1), { ...sessionFor(2), filler_counts: null }, sessionFor(3)];
-        // fillers 1 and 3 in 60 s with pace and pauses ideal: 36 and 28 of the 40 filler points.
+        // fillers 1 and 3 in 60 s with pace and pauses ideal: 27 and 21 of the 30 filler points; no transcript points, so out of 80.
         expect(await readSessionImprovement(id(3), 'owner', { evaluation, sessions }))
-            .toMatchObject({ status: 'comparison', score: 88, average: 96, points: -8, earlierTakes: 1, skipped: 1 });
+            .toMatchObject({ status: 'comparison', score: 71, outOf: 80, average: 77, points: -6, earlierTakes: 1, skipped: 1 });
         for (const patch of [{ eligible: false }, { user_id: 'other-owner' }, { cohort_key: 'different' }]) {
             const invalid = async (key: string) => key === id(2) ? { ...rows.get(key)!, ...patch } : rows.get(key) ?? null;
             expect(await readSessionImprovement(id(3), 'owner', { evaluation: invalid, sessions })).toEqual({ status: 'unavailable' });
@@ -111,13 +111,13 @@ describe('Session improvement, v1', () => {
         const pass = { fillerPass: 1 };
 
         it('only takes counted the same way as the newest are averaged', async () => {
-            expect(await read([pass, {}, pass])).toMatchObject({ status: 'comparison', score: 60, average: 84, points: -24, earlierTakes: 1, skipped: 1 });
+            expect(await read([pass, {}, pass])).toMatchObject({ status: 'comparison', score: 50, outOf: 80, average: 68, points: -18, earlierTakes: 1, skipped: 1 });
             expect(await read([pass, { fillerPass: 2 }, pass])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
         });
 
-        it.each([['only the newest used the filler pass', [{}, {}, pass], 60], ['only the newest fell back to the plain decode', [pass, pass, {}], 60]])(
+        it.each([['only the newest used the filler pass', [{}, {}, pass], 50], ['only the newest fell back to the plain decode', [pass, pass, {}], 50]])(
             '%s: nothing earlier compares, so it is the new baseline', async (_name, marks, score) => {
-                expect(await read(marks)).toMatchObject({ status: 'baseline', score, firstSession: false });
+                expect(await read(marks)).toMatchObject({ status: 'baseline', score, outOf: 80, firstSession: false });
             });
 
         it('an unknown mark on the newest take gives it no score', async () => {
@@ -160,14 +160,14 @@ describe('Session improvement, v1', () => {
     });
 
     describe('PO 2026-12-27: points per part', () => {
-        it('each product adds up to 100, and the shown parts always add up to the shown score', () => {
-            for (const points of Object.values(SCORE_POINTS)) expect(Object.values(points).reduce((a, b) => a + b, 0)).toBe(100);
+        it('the parts add up to 100, and the shown parts always add up to the shown score', () => {
+            expect(SCORE_POINTS).toEqual({ filler: 30, pause: 25, pace: 25, content: 20 });
             for (const take of [vector(28, 80, 100), vector(33.4, 66.6, 50.5), { ...vector(91.3, 47.7, 12.2), content: 62.5 }, { ...vector(100, 100, 100), content: 100 }]) {
                 const result = calculateSessionImprovement([take]);
                 if (result.status !== 'baseline') throw new Error('expected a score');
                 expect(scoreParts(result.current).reduce((sum, p) => sum + p.earned, 0)).toBe(result.score);
             }
-            expect(scoreParts(vector(28, 80, 100))).toEqual([{ metric: 'filler', earned: 11, max: 40 }, { metric: 'pause', earned: 30, max: 30 }, { metric: 'pace', earned: 24, max: 30 }]);
+            expect(scoreParts(vector(28, 80, 100))).toEqual([{ metric: 'filler', earned: 8, max: 30 }, { metric: 'pause', earned: 25, max: 25 }, { metric: 'pace', earned: 20, max: 25 }]);
         });
         const point = (status: 'detected' | 'not_detected' | 'unavailable', partial = false, meaningVerified = true) => ({ label: 'p', status, detectedAtSeconds: null, partial, meaningVerified });
         it('points made: 2 made, 1 partly and 1 missed of 4 is 62.5; NC: a point nobody decided gives nothing', () => {
@@ -180,7 +180,7 @@ describe('Session improvement, v1', () => {
         it('a Focus Points take earns up to 20 of its 100 for its points', async () => {
             // Pace and pauses ideal; 1 and 2 fillers a minute = 90 and 80 out of 100.
             const result = await readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async (key) => (key === id(2) ? 50 : 100) });
-            expect(result).toMatchObject({ status: 'comparison', score: 84, average: 97, points: -13, reference: { content: 100 }, current: { content: 50 } });
+            expect(result).toMatchObject({ status: 'comparison', score: 84, outOf: 100, average: 97, points: -13, reference: { content: 100 }, current: { content: 50 } });
         });
         it('without its points it has no score; an earlier take without them is only left out; a failed newest read fails', async () => {
             expect((await readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async (key) => (key === id(2) ? null : 100) })).status).toBe('partial');
@@ -189,9 +189,40 @@ describe('Session improvement, v1', () => {
             await expect(readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async () => { throw new Error('x'); } })).rejects.toThrow();
         });
     });
+    describe('PO 2026-12-27: an Open Mic transcript earns 20 points from AI feedback; without it the score is out of 80', () => {
+        const levels = (main_idea: string, support: string, ending: string) => ({ version: 'transcript_points_v1', main_idea, support, ending });
+        const read = (points: unknown[]) => {
+            const rows = new Map(points.map((_, i) => [id(i + 1), evalFor(i + 1, i === 0 ? null : i)]));
+            return readSessionImprovement(id(points.length), 'owner', { evaluation: async key => rows.get(key) ?? null,
+                sessions: async () => points.map((transcript_points, i) => ({ ...sessionFor(i + 1), filler_counts: { um: 1 }, transcript_points })) });
+        };
+        it('main idea 8, support 8, ending 4; partly is half', async () => {
+            // Pace and pauses ideal; 1 filler a minute = 27 of 30.
+            for (const [saved, content] of [[levels('clear', 'clear', 'clear'), 20], [levels('partly', 'clear', 'missing'), 12], [levels('missing', 'missing', 'missing'), 0]] as const) {
+                const result = await read([saved]);
+                expect(result).toMatchObject({ status: 'baseline', score: 77 + content, outOf: 100, measured: { transcript: { main_idea: saved.main_idea } } });
+                expect(sessionImprovementScoreLabel(result)).toBe(`${77 + content} / 100`);
+            }
+        });
+        it.each([['nothing saved', null], ['an unknown level', levels('great', 'clear', 'clear')], ['another version', { ...levels('clear', 'clear', 'clear'), version: 'v2' }],
+            ['an extra key', { ...levels('clear', 'clear', 'clear'), quote: 'words from the take' }], ['a level left out', { version: 'transcript_points_v1', main_idea: 'clear', support: 'clear' }]])(
+            'NC: %s is out of 80, never 0 of 20 and never rescaled', async (_name, saved) => {
+            const result = await read([saved]);
+            expect(result).toMatchObject({ status: 'baseline', score: 77, outOf: 80 });
+            expect(sessionImprovementScoreLabel(result)).toBe('77 / 80');
+        });
+        it('an 80 is compared only with 80s and a 100 only with 100s', async () => {
+            const clear = levels('clear', 'clear', 'clear');
+            expect(await read([null, clear, null])).toMatchObject({ status: 'comparison', score: 77, outOf: 80, average: 77, earlierTakes: 1, skipped: 1 });
+            expect(await read([clear, null, clear])).toMatchObject({ status: 'comparison', score: 97, outOf: 100, average: 97, earlierTakes: 1, skipped: 1 });
+            const first = await read([null, clear]);
+            expect(first).toMatchObject({ status: 'baseline', score: 97, outOf: 100, firstSession: false });
+            expect(sessionImprovementChangeLabel(first)).toBe('This session sets your new baseline');
+        });
+    });
     describe('PO 2026-12-27: a short newest take', () => {
         const tooShort = { status: 'unavailable', tooShort: { words: 62, seconds: 35 } } as const;
-        const scored: SessionImprovement = { status: 'baseline', score: 70, firstSession: true, current: same(70) };
+        const scored: SessionImprovement = { status: 'baseline', score: 70, outOf: 100, firstSession: true, current: same(70) };
         it('says what it lacks, from its own saved numbers', async () => {
             const evaluation = async () => ({ ...evalFor(1, null), eligible: false, cohort_key: null, word_count: 62, duration_seconds: 35 });
             expect(await readSessionImprovement(id(1), 'owner', { evaluation, sessions: async () => [] })).toEqual(tooShort);

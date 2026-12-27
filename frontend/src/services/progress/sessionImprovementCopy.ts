@@ -1,6 +1,7 @@
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { PROGRESS_ELIGIBILITY } from './buildProgressEvaluation';
-import { SCORE_POINTS, type Measured, type ScoreMetric, type SessionImprovement } from './sessionImprovement';
+import { transcriptPartPoints, type TranscriptPart } from '@/contracts/transcriptPoints';
+import { type Measured, type ScoreMetric, type SessionImprovement } from './sessionImprovement';
 
 export const SESSION_IMPROVEMENT_FAILED_COPY = 'Session improvement couldn’t load. Refresh to try again.';
 
@@ -12,7 +13,7 @@ export const SCORE_PART_COPY: Readonly<Record<ScoreMetric, { name: string; rule:
     filler: { name: 'Filler words', rule: `Full points for none, 0 points at ${FILLER_RATE_ZERO_QUALITY} or more a minute.` },
     pause: { name: 'Pauses', rule: `Full points when ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}% of the recording is silence, 0 points at ${SILENCE_IDEAL[1] + SILENCE_TOLERANCE}% or more.` },
     pace: { name: 'Pace', rule: `Full points at ${PACE_IDEAL[0]}\u2013${PACE_IDEAL[1]} words a minute, 0 points at ${PACE_IDEAL[0] - PACE_TOLERANCE} or ${PACE_IDEAL[1] + PACE_TOLERANCE}.` },
-    content: { name: 'Transcript', rule: 'Your points made. A partly made point earns half.' },
+    content: { name: 'Transcript', rule: 'Focus Points: your points made, half for a point partly made. Open Mic: main idea 8, support 8, ending 4, judged by AI feedback.' },
 };
 /** The take's own number beside each part; null where the part has none of its own. */
 export const measuredCopy = (metric: ScoreMetric, m: Measured): string | null => {
@@ -23,11 +24,16 @@ export const measuredCopy = (metric: ScoreMetric, m: Measured): string | null =>
         default: return null;
     }
 };
-/** What an Open Mic score says about the part it doesn't have. */
-export const OPEN_MIC_CONTENT_COPY = 'Transcript: not scored in Open Mic, so the other three make up the 100.';
-export const SCORE_POINTS_BY_PRODUCT = [
-    { product: 'Open Mic', points: SCORE_POINTS.open_mic }, { product: 'Focus Points', points: SCORE_POINTS.focus_points },
-] as const;
+const TRANSCRIPT_PART_COPY: Readonly<Record<TranscriptPart, { name: string; clear: string; partly: string; missing: string }>> = {
+    main_idea: { name: 'Main idea', clear: 'easy to find', partly: 'hinted at, not stated clearly', missing: 'not found' },
+    support: { name: 'Support', clear: 'reasons or examples back it up', partly: 'only a little backs it up', missing: 'no reasons or examples found' },
+    ending: { name: 'Ending', clear: 'closes with a conclusion or next step', partly: 'closes without a clear conclusion', missing: 'stops without one' },
+};
+/** One line per transcript part of an Open Mic score: "Main idea 8 / 8: easy to find". */
+export const transcriptPartLines = (m: Measured): string[] => m.transcript
+    ? transcriptPartPoints(m.transcript).map(({ part, earned, max }) => `${TRANSCRIPT_PART_COPY[part].name} ${earned} / ${max}: ${TRANSCRIPT_PART_COPY[part][m.transcript![part]]}`) : [];
+/** Why an Open Mic score is out of 80. */
+export const TRANSCRIPT_NOT_SCORED_COPY = 'Transcript: not scored, so this session is out of 80. AI feedback scores the other 20 when it is on and can read the whole take.';
 
 /** What kept a short session from having a score: "62 words, needs 75". */
 const tooShortCopy = ({ words, seconds }: { words: number; seconds: number }): string => [
@@ -52,9 +58,9 @@ export const sessionImprovementReason = (improvement: SessionImprovement | undef
     }
 };
 
-/** PO 2026-12-24: "55 / 100" once this session has a score; null otherwise. */
+/** PO 2026-12-24: "55 / 100" (or "48 / 80" without transcript points) once this session has a score; null otherwise. */
 export const sessionImprovementScoreLabel = (improvement: SessionImprovement | undefined): string | null =>
-    improvement?.status === 'comparison' || improvement?.status === 'baseline' ? `${improvement.score} / 100` : null;
+    improvement?.status === 'comparison' || improvement?.status === 'baseline' ? `${improvement.score} / ${improvement.outOf}` : null;
 
 const points = (n: number) => `${n > 0 ? '+' : n < 0 ? '\u2212' : ''}${Math.abs(n)} ${Math.abs(n) === 1 ? 'pt' : 'pts'}`;
 
@@ -73,7 +79,7 @@ export const sessionImprovementWindowDetail = (improvement: SessionImprovement |
     if (improvement?.status !== 'comparison') return null;
     const { earlierTakes, skipped } = improvement;
     const used = earlierTakes === 1 ? `Compared with your ${sessions(1)}.` : `Your recent average uses your ${sessions(earlierTakes)}.`;
-    return skipped ? `${used} Left out: ${skipped} ${skipped === 1 ? 'session' : 'sessions'} that ${skipped === 1 ? 'wasn' : 'weren'}\u2019t fully measured or counted fillers another way.` : used;
+    return skipped ? `${used} Left out: ${skipped} ${skipped === 1 ? 'session' : 'sessions'} that ${skipped === 1 ? 'wasn' : 'weren'}\u2019t fully measured, counted fillers another way or had a different total.` : used;
 };
 
 /** PO 2026-12-27: beside a score that is not the newest session's: whose it is, and why the newest one has none. */
