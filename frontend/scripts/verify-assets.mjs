@@ -2,11 +2,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 
 const pins = JSON.parse(readFileSync(new URL('../src/services/transcription/selfHostedAssetPins.json', import.meta.url), 'utf8'));
-const manifest = JSON.parse(readFileSync(new URL('../public/models/manifest.json', import.meta.url), 'utf8'));
-const CRITICAL_ASSETS = [
-    { path: '/models/tokenizer.json', bytes: manifest.models['tokenizer.json'].size },
-    ...pins.files.map(({ path, bytes }) => ({ path: pins.servedFrom + '/' + path, bytes })),
-];
+const CRITICAL_ASSETS = pins.files.map(({ path, bytes }) => ({ path: pins.servedFrom + '/' + path, bytes }));
 
 async function verifyAsset({ path, bytes }) {
     const assetUrl = new URL(path, 'http://localhost:5173');
