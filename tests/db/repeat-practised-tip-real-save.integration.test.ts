@@ -84,6 +84,8 @@ const AFTER_D2 = [
     // Focus point deciding check: one optional field on objective evidence and the finalize body that writes it. Nothing in sessions,
     // the save or retention, so the D2 oracles below run unchanged.
     '20261225140000_focus_point_decided_by.sql',
+    // Transcript points: one optional sessions column and its own save function; no save, retention or tip function changes.
+    '20261227180000_transcript_points.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

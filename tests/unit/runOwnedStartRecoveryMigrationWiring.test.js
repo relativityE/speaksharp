@@ -32,6 +32,7 @@ const TRIAL_RETRY_SAVE = '20261224154000';
 const ONE_GENERATION = '20261224230000';
 const CHARGED_DAY = '20261225100000';
 const DECIDED_BY = '20261225140000';
+const TRANSCRIPT_POINTS = '20261227180000';
 const RECOVERY_FILE = '20261217013000_run_owned_interrupted_start_recovery.sql';
 const LOCK = '20261216190000';
 const J6 = '20261215170000';
@@ -76,7 +77,8 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         expect(order.indexOf(ONE_GENERATION)).toBe(order.indexOf(TRIAL_RETRY_SAVE) + 1);
         expect(order.indexOf(CHARGED_DAY)).toBe(order.indexOf(ONE_GENERATION) + 1);
         expect(order.indexOf(DECIDED_BY)).toBe(order.indexOf(CHARGED_DAY) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(DECIDED_BY) + 1);
+        expect(order.indexOf(TRANSCRIPT_POINTS)).toBe(order.indexOf(DECIDED_BY) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
         expect(config).toMatchObject({ targetVersion: RECOVERY, targetFile: RECOVERY_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -90,9 +92,9 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, REFUND]);
             const after = applied(before, RECOVERY);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${RECOVERY_FILE}`, config)).toEqual({ files: [RECOVERY_FILE] });

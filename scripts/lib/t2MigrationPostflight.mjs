@@ -9,7 +9,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
-  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION } from './exactMigrationGate.mjs';
+  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -656,6 +656,13 @@ const FOCUS_DECIDED_BY_SUCCESSOR = [FOCUS_DECIDED_BY_MIGRATION, {
   'function:public.objective_finalize_evidence_v1__unguarded(uuid, jsonb)': 'b55c9651a311130835591247ffbb75b6',
 }];
 
+// Transcript points add one sessions column with its write guard, and one service-only function. They replace nothing, so they too are
+// admitted only as the ledger's last row, after any of those three. The column and its triggers are proven by the migration's own postflight.
+const TRANSCRIPT_POINTS_SUCCESSOR = [TRANSCRIPT_POINTS_MIGRATION, {
+  'function:public.guard_transcript_points_write_v1()': 'acaf1952b6ab1f9b8fad7ee9ed71f36f',
+  'function:public.save_transcript_points_v1(uuid, uuid, integer, jsonb, jsonb)': 'fd617fc4032faaee7083c3eb547f7992',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -689,8 +696,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const focusDecidedBy = observedAfter.at(-1) === FOCUS_DECIDED_BY_MIGRATION.version;
-  const beforeDecidedBy = focusDecidedBy ? observedAfter.slice(0, -1) : observedAfter;
+  const transcriptPoints = observedAfter.at(-1) === TRANSCRIPT_POINTS_MIGRATION.version;
+  const beforePoints = transcriptPoints ? observedAfter.slice(0, -1) : observedAfter;
+  const focusDecidedBy = beforePoints.at(-1) === FOCUS_DECIDED_BY_MIGRATION.version;
+  const beforeDecidedBy = focusDecidedBy ? beforePoints.slice(0, -1) : beforePoints;
   const coachingChargedDay = beforeDecidedBy.at(-1) === COACHING_CHARGED_DAY_MIGRATION.version;
   const beforeChargedDay = coachingChargedDay ? beforeDecidedBy.slice(0, -1) : beforeDecidedBy;
   const oneCoachingGeneration = beforeChargedDay.at(-1) === ONE_COACHING_GENERATION_MIGRATION.version;
@@ -718,7 +727,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const successors = [...admittedSuccessors.slice(0, observedSuccessors.length),
     ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : []),
     ...(coachingChargedDay ? [COACHING_CHARGED_DAY_SUCCESSOR] : []),
-    ...(focusDecidedBy ? [FOCUS_DECIDED_BY_SUCCESSOR] : [])];
+    ...(focusDecidedBy ? [FOCUS_DECIDED_BY_SUCCESSOR] : []),
+    ...(transcriptPoints ? [TRANSCRIPT_POINTS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)

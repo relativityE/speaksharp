@@ -16,7 +16,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
-  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -265,6 +265,48 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     // CONTROL: the platform's default table grants, which production may carry and row security makes harmless, are not drift.
     await pg.exec('GRANT ALL ON public.objective_evidence TO anon, authenticated');
     await pg.exec(decidedPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // Transcript points: also independent, admitted only as the last row, with or without the three before it.
+    const points = TRANSCRIPT_POINTS_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, retry.version], [...BEFORE, one.version], [...BEFORE, day.version], [...BEFORE, decided.version], ledger]) expect(() => contract([...before, points.version])).not.toThrow();
+    expect(() => contract([...BEFORE, points.version, decided.version])).toThrow();
+    const pointsPostflight = readFileSync('scripts/transcript-points-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/transcript-points-db-preflight.sql');
+    await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, points.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [points.version]);
+    ledger.push(points.version);
+    await executeRetrySql('scripts/transcript-points-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/transcript-points-db-preflight.sql', 'utf8'))).rejects.toThrow('TRANSCRIPT_POINTS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const saver = 'public.save_transcript_points_v1(uuid,uuid,integer,jsonb,jsonb)';
+    const guard = 'public.guard_transcript_points_write_v1()';
+    const bodyOf = async fn => (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${fn}')) AS body`)).rows[0].body;
+    const [saverBody, guardBody] = [await bodyOf(saver), await bodyOf(guard)];
+    for (const [drift, restore] of [[saverBody.replace(/BEGIN/, 'BEGIN /* drift */'), saverBody],
+      [`GRANT EXECUTE ON FUNCTION ${saver} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${saver} FROM authenticated`],
+      [`REVOKE EXECUTE ON FUNCTION ${saver} FROM service_role`, `GRANT EXECUTE ON FUNCTION ${saver} TO service_role`],
+      [`ALTER FUNCTION ${guard} SECURITY DEFINER`, guardBody]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+      if (drift.startsWith('ALTER FUNCTION')) await pg.exec(`ALTER FUNCTION ${guard} SECURITY INVOKER`);
+    }
+    // The column and its guard triggers are proven by this postflight alone.
+    for (const [drift, restore] of [
+      ['ALTER TABLE public.sessions DISABLE TRIGGER a_guard_transcript_points_update', 'ALTER TABLE public.sessions ENABLE TRIGGER a_guard_transcript_points_update'],
+      ["ALTER TABLE public.sessions ALTER COLUMN transcript_points SET DEFAULT '{}'::jsonb", 'ALTER TABLE public.sessions ALTER COLUMN transcript_points DROP DEFAULT']]) {
+      await pg.exec(drift);
+      await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    await pg.exec(pointsPostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

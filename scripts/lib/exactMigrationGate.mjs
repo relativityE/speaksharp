@@ -279,6 +279,14 @@ export const FOCUS_DECIDED_BY_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
+// Open Mic transcript points: one new content-free sessions column with its write guard, and one service-only function that saves it. It
+// replaces nothing. It reads the privacy choices, so it depends on the migration that made that table and nothing else.
+export const TRANSCRIPT_POINTS_MIGRATION = Object.freeze({
+    version: '20261227180000', file: '20261227180000_transcript_points.sql',
+    sha256: '16da70fcdb793d729f7875a3ded62a52dc3b9296af166fda3c487ce9ca4eeb92',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -631,6 +639,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     ONE_COACHING_GENERATION_MIGRATION,
     COACHING_CHARGED_DAY_MIGRATION,
     FOCUS_DECIDED_BY_MIGRATION,
+    TRANSCRIPT_POINTS_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -713,14 +722,16 @@ export function resolveExactMigrationConfig(env = process.env) {
         const successor = EXACT_MIGRATION_ALLOWLIST.find(entry => entry.appliesAfterInSameDispatch === target);
         if (successor) throw new Error(`migration ${target.version} is retired as a standalone target; select ${successor.version}, which applies both`);
         if (target === GOAL_SYNC_MIGRATION || target === ONE_COACHING_GENERATION_MIGRATION || target === COACHING_CHARGED_DAY_MIGRATION
-            || target === FOCUS_DECIDED_BY_MIGRATION) {
+            || target === FOCUS_DECIDED_BY_MIGRATION || target === TRANSCRIPT_POINTS_MIGRATION) {
             // Exact goal grant depends only on the payment-wall migration that owns the verified goal policies, and the charged day
             // only on that same migration, which made its wrapper; one coaching generation per take depends only on the admission
-            // it replaces, and the check that decided each Focus point only on the partial-coverage finalize body it replaces.
+            // it replaces, and the check that decided each Focus point only on the partial-coverage finalize body it replaces. Transcript
+            // points depend only on the privacy choices they check.
             // All other explicitly known ledger rows retain their applied/pending state; an unknown pending row still refuses.
             const requiredAppliedVersions = [APPLIED_WEBHOOK_PREREQUISITE,
                 target === ONE_COACHING_GENERATION_MIGRATION ? '20261019202856'
-                    : target === FOCUS_DECIDED_BY_MIGRATION ? FOCUS_PARTIAL_MIGRATION.version : '20261114170000'];
+                    : target === FOCUS_DECIDED_BY_MIGRATION ? FOCUS_PARTIAL_MIGRATION.version
+                        : target === TRANSCRIPT_POINTS_MIGRATION ? '20261117105700' : '20261114170000'];
             return {
                 targetVersion: target.version, targetFile: target.file, targetSha256: target.sha256,
                 classification: target.classification, requiresIncludeAll: false, requiredAppliedVersions,
@@ -815,7 +826,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== NEVER_BILLED_DELETION_MIGRATION.version && version !== DELETION_ADMISSION_MIGRATION.version
                             && version !== GOAL_SYNC_MIGRATION.version && version !== TRIAL_RETRY_SAVE_MIGRATION.version
                             && version !== ONE_COACHING_GENERATION_MIGRATION.version && version !== COACHING_CHARGED_DAY_MIGRATION.version
-                            && version !== FOCUS_DECIDED_BY_MIGRATION.version)
+                            && version !== FOCUS_DECIDED_BY_MIGRATION.version && version !== TRANSCRIPT_POINTS_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -838,7 +849,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                     ? [...COACHING_CHAIN, TAKE_CROSSES_EXPIRY_MIGRATION, AT_CAP_LEASE_MIGRATION, AT_CAP_FIRST_COMPLETION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, STRICT_APP_INSTANCE_MIGRATION, CLOSED_TAB_CHECKPOINT_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION,
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
-                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1277,6 +1288,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261224230000', targetFile: '20261224230000_one_coaching_generation_per_take' }),
     Object.freeze({ id: 'postflight_20261225100000', targetFile: '20261225100000_coaching_quota_charged_day' }),
     Object.freeze({ id: 'postflight_20261225140000', targetFile: '20261225140000_focus_point_decided_by' }),
+    Object.freeze({ id: 'postflight_20261227180000', targetFile: '20261227180000_transcript_points' }),
 ]);
 
 /**

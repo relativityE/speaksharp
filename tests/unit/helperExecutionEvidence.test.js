@@ -86,7 +86,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtSessionImprovementShown.ts','tests/unit/rwtSessionImprovementShown.test.ts',["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
     "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc"]],
   ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict"]],
-  ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalBarInPage","goalBarVerdict","goalDialogVerdict","goalRoundTripVerdict",
+  ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalCardInPage","goalsVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"]],
   // Nightly audit Dec 24 (human-experience checks): each new helper through the unit test that calls it.
   ['tests/live/helpers/rwtReviewNumbers.ts','tests/unit/rwtAdverseRecovery.test.ts',["readReviewNumbersInPage","formatTimerOf","expectedReviewNumbers","reviewNumbersVerdict"]],
