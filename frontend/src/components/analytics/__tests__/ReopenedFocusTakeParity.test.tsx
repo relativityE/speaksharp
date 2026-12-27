@@ -108,7 +108,7 @@ describe('a reopened Focus take shows what the review showed after Stop', () => 
     it('a partly made point is named as partly detected, with no time, in both places', async () => {
         await saveAndReopen(async () => judged(['covered', 'partial', 'missing']));
         const lines = [...screen.getByTestId('review-evidence').querySelectorAll('p')].slice(1).map((p) => p.textContent);
-        expect(lines).toEqual(['Detected: “Costs fell ten percent” at 0:06.', 'Partly detected: “Hiring two engineers”.', 'Not detected: “Launch in March”.', 'Recorded for 1:00.']);
+        expect(lines).toEqual(['Detected: “Costs fell ten percent”.', 'Partly detected: “Hiring two engineers”.', 'Not detected: “Launch in March”.', 'Recorded for 1:00.']);
         expect(text('focus-point-1-verdict')).toBe('Partly detected');
     });
 });

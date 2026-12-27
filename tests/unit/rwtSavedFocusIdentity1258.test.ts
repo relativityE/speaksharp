@@ -145,7 +145,7 @@ describe('saved Focus point identity and visible ordinal proof (#1258)', () => {
         const judged = (change: Partial<SavedFocusIdentityObservation> = {}) => savedFocusIdentityVerdict({ ...mixed, ...change });
 
         it('PASSES on its own results and FAILS when the page lost them', () => {
-            expect(mixed.visibleEvidence).toContain('Detected: “Name the value” at 0:21.');
+            expect(mixed.visibleEvidence).toContain('Detected: “Name the value”.');
             expect(judged()).toEqual({ verdict: 'PASS', mismatchedOrdinals: [], errors: [] });
             expect(judged({ visibleEvidence: full.visibleEvidence }).errors).toContain('the reopened review lost results its meaning check gave');
         });

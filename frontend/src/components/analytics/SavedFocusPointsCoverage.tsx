@@ -1,7 +1,6 @@
 import { pointsMadeCopy } from '@/services/review/savedNextAction';
 import React, { useEffect, useState } from 'react';
 import { loadSavedFocusPointsCoverage, readSavedSessionProduct, summarizeSavedMeaning, type SavedFocusPointsCoverage as Coverage } from '@/services/objective/savedFocusPointsCoverage';
-import { fmtDuration } from '@/utils/focusPace';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 
 /**
@@ -68,9 +67,8 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
                             <p className="text-neutral-body">{point.label}</p>
                             <p className={`mt-0.5 text-[12px] font-semibold ${covered ? 'text-status' : partial ? 'text-signature-text' : missing ? 'text-state-error' : 'text-neutral-muted'}`} data-testid={`focus-point-${i}-verdict`}>
                                 {covered
-                                    ? `Detected${point.detectedAtSeconds !== null ? ` at ${fmtDuration(point.detectedAtSeconds)}` : ''}`
+                                    ? 'Detected'
                                     : partial
-                                        // No time for partial: saved rows cannot tell a reliable anchor from a weak match.
                                         ? 'Partly detected'
                                         : missing ? 'Not detected' : 'Meaning unverified'}
                             </p>

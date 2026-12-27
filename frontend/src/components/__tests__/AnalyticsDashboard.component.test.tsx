@@ -569,7 +569,8 @@ describe('AnalyticsDashboard', () => {
             // PO 2026-12-23: a true per-minute rate. Newest 4 only; the measured counts (2 + 1) over their measured 20 minutes.
             // The unobservable `{}` (#1472) and the unmeasured (null) takes are left out, never counted as zero.
             const filler = screen.getByTestId('stat-card-filler_words_per_min');
-            expect(filler).toHaveTextContent('Fillers per minute · last 4 sessions');
+            expect(filler).toHaveTextContent('Fillers per minute · last 4 sessions · 2 with measured fillers');
+            expect(screen.getByTestId('stat-card-speaking_pace')).toHaveTextContent('Speaking pace · all sessions');
             expect(screen.getByTestId('stat-card-filler_words_per_min-interpretation')).toHaveTextContent(/^0\.\d\/min$/);
             expect(filler.textContent).not.toMatch(/per session/);
         });
@@ -606,6 +607,14 @@ describe('AnalyticsDashboard', () => {
             expect(screen.getByTestId('stat-card-filler_words_per_min-detail')).toHaveTextContent(/^High · target under 3$/);
             expect(within(screen.getByTestId('try-this-next')).getByTestId('try-this-next-action'))
                 .toHaveTextContent(/^You averaged 7\.0 filler words per session, about 7 a minute\.$/);
+        });
+
+        it('PO human test 2026-12-27: one measured session out of four is not called an average of four', () => {
+            renderComponent({ sessionHistory: [row(5, 140, null, 67), row(4, 140, null, 67), row(3, 140, null, 67), row(2, 140, { um: 8 }, 67)] });
+            const card = screen.getByTestId('try-this-next');
+            expect(within(card).getByTestId('rule-card-window').textContent).toBe('From your last 4 sessions · 1 with measured fillers');
+            expect(screen.getByTestId('try-this-next-action').textContent).toBe('You used 8 filler words in your one measured session, about 7 a minute.');
+            expect(screen.getByTestId('stat-card-filler_words_per_min')).toHaveTextContent('last 4 sessions · 1 with measured fillers');
         });
 
         it('CONTROL: long takes — a higher count at a low rate reads "Low · under 1 a minute" and is never the focus', () => {

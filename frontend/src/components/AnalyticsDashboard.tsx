@@ -220,6 +220,8 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
     {
         id: 'speaking_pace',
         label: 'Speaking Pace',
+        // PO human test 2026-12-27: the cards beside it cover the last few sessions, so this one says it covers them all.
+        getLabel: () => 'Speaking pace \u00b7 all sessions',
         icon: <Gauge size={24} className="text-foreground/70" />,
         getValue: (stats) => stats?.averageWPM ?? null,
         unit: 'WPM',
@@ -232,7 +234,7 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         // PO 2026-12-23: a true per-minute rate over the newest sessions, pooled over the measured duration of takes whose
         // fillers were measured. An unmeasured take is left out, never counted as zero (supersedes the #1258 D5 per-session count).
         label: 'Fillers per minute',
-        getLabel: (recent) => `Fillers per minute \u00b7 last ${plural(recent.sessions, 'session', 'sessions')}`,
+        getLabel: (recent) => `Fillers per minute \u00b7 last ${plural(recent.sessions, 'session', 'sessions')} \u00b7 ${recent.fillerMeasuredSessions ?? 0} with measured fillers`,
         icon: <TrendingUp size={24} className="text-foreground/70" />,
         getValue: (_stats, recent) => recent.fillersPerMin === null ? null : recent.fillersPerMin.toFixed(1),
         unit: '/min',
@@ -1166,6 +1168,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                         driver={recentSummary?.driver ?? null}
                         wpm={numberOrNull(recent.stats?.averageWPM)}
                         fillersPerSession={recent.fillersPerSession}
+                        fillerMeasuredSessions={recent.fillerMeasuredSessions}
                         fillersPerMin={recent.fillersPerMin}
                         clarity={numberOrNull(recent.stats?.avgClarity)}
                         pausesPerMin={numberOrNull(recent.stats?.avgPausesPerMin)}

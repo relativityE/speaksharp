@@ -13,18 +13,20 @@ import { ruleStatement, type RuleSignals } from './ruleStatement';
 
 interface RuleCardProps extends RuleSignals {
     sessionsUsed: number;
+    /** How many of those sessions had their fillers measured: the only ones a filler sentence speaks for. */
+    fillerMeasuredSessions?: number;
 }
 
-export const RuleCard: React.FC<RuleCardProps> = ({ sessionsUsed, ...signals }) => {
+export const RuleCard: React.FC<RuleCardProps> = ({ sessionsUsed, fillerMeasuredSessions = sessionsUsed, ...signals }) => {
     if (sessionsUsed < 2) return null;
-    const statement = ruleStatement(signals);
+    const statement = ruleStatement({ ...signals, fillerMeasuredSessions });
     if (!statement) return null;
     const { sentence, metric } = statement;
     return (
         <section className="rounded-[14px] border border-neutral-border-strong bg-white px-5 py-[18px]" data-testid="try-this-next">
             <div className="flex flex-wrap items-center gap-2.5">
                 <p className="text-[12px] font-extrabold uppercase tracking-[0.09em] text-neutral-secondary" data-testid="rule-card-window">
-                    From your last {sessionsUsed} sessions
+                    From your last {sessionsUsed} sessions{metric === 'fillers' && fillerMeasuredSessions < sessionsUsed ? ` \u00b7 ${fillerMeasuredSessions} with measured fillers` : ''}
                 </p>
                 {metric && (
                     <span className="rounded-full border border-signature-border bg-signature-ground px-[9px] py-[3px] text-[12px] font-extrabold text-signature-text" data-testid="rule-card-chip">

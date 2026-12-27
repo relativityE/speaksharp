@@ -18,7 +18,10 @@ export interface SavedFocusPoint {
     status: SavedPointStatus;
     /** Actual completed semantic verdict for this exact saved point. Missing/false is unverified. */
     meaningVerified?: boolean;
-    /** Seconds into the take where the point was detected; null unless detected. */
+    /**
+     * The saved offset; null unless detected. NOT when the point was said: the finished transcript is judged as one text, so every
+     * point carries the take's end (PO human test 2026-12-27: two points both "at 0:35" in a 35 s take). Never shown to a person.
+     */
     detectedAtSeconds: number | null;
     /**
      * A detected point the speaker only PARTLY made (saved `coverage = 'partial'`, migration 20261127210000), so a live

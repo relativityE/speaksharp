@@ -51,8 +51,9 @@ describe('SavedFocusPointsCoverage (Analytics session detail)', () => {
         expect(load).toHaveBeenCalledWith('s1');
         expect(screen.getByTestId('saved-coverage-total')).toHaveTextContent('2/4 points made');
         expect(screen.getByTestId('focus-point-0')).toHaveAttribute('data-status', 'covered');
-        expect(screen.getByTestId('focus-point-0')).toHaveTextContent('Detected at 0:05');
-        expect(screen.getByTestId('focus-point-1')).toHaveTextContent('Detected at 1:14');
+        // PO human test 2026-12-27: the saved offset is the take's end, not when the point was said, so no time is shown.
+        expect(screen.getByTestId('focus-point-0-verdict').textContent).toBe('Detected');
+        expect(screen.getByTestId('focus-point-1-verdict').textContent).toBe('Detected');
         expect(screen.getByTestId('focus-point-2')).toHaveAttribute('data-status', 'missing');
         expect(screen.getByTestId('focus-point-2')).toHaveTextContent('Not detected');
         expect(screen.getByTestId('focus-point-2-not-detected')).toHaveTextContent(/^We couldn’t detect this point in the transcript\.$/);
