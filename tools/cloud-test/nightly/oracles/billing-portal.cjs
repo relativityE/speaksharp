@@ -37,7 +37,7 @@ function withTimeout(p, ms) {
 }
 /**
  * One bounded attempt. The address never leaves this function: not in the verdict, not in a log line, not in an error.
- * `ports.assertTestMode` (assertTestModeFixture on the fixture, key and objects, sync or async) must return exactly true before any session is
+ * `ports.assertTestMode` (the caller's Stripe test-mode proof, sync or async) must return exactly true before any session is
  * created, so a live key never creates a live portal session.
  */
 async function portalOpensVerdict(ports, timeoutMs = PORTAL_TIMEOUT_MS) {
