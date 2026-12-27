@@ -424,8 +424,8 @@ export function unsupportedNameOrNumber(praise: string, transcript: string): boo
 }
 
 /**
- * PO 2026-12-26: coaching that states a name, number or quote the speech does not hold is a BUG, so this FAILs (J1.a, J1.b, J3.a, J3.b;
- * both phrases). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
+ * Whether the coaching states a name, number or quote the speech does not hold (J1.a, J1.b, J3.a, J3.b; both phrases). PO 2026-12-27: a
+ * finding for the quality review; the journeys pass a received response whatever this says (rwtCoachingConsistency.ts passOnResponse). The rule is the app's own (transcriptDetailGuard.ts), so the two cannot drift apart. What is independent is the evidence:
  * the pair the person was shown as saved, against the transcript, measurements and points read back from the database for this exact take,
  * so an answer the app's guard never saw, or let through on other inputs, still FAILs. Inputs that can't be read are HOLD.
  */
@@ -470,6 +470,35 @@ const onlyPraiseUnsaid = (praise: string, transcript: string, signpostPath: bool
     return contentWords(praise).every((w) => EVALUATIVE.has(w) || (signpostPath && (SIGNPOST_COMMENTARY.has(w) || SIGNPOST_WORDING.has(w))) || said(w) || isPraise(w) || numberOf(w) !== null);
 };
 
+/** Spoken words that say nothing about a talk's subject, so sharing one is no link to it. */
+const COMMON = new Set(['better', 'best', 'more', 'most', 'thanks', 'thank', 'listening', 'listen', 'after', 'before', 'anyone', 'else', 'get', 'use', 'uses', 'used']);
+const NEGATION = /\b(?:not|never|no|cannot|without)\b|n't\b/;
+/**
+ * J3.b praise that names none of the rubric's topic words (nightly 52052101790; PO 2026-12-26: a range, not one exact cutoff). The
+ * anchors are a short list, so "You clearly explained that people cannot tell which changes matter" FAILed although it is the speaker's
+ * own sentence. `phrase`: the praise repeats, word for word, a run from ONE spoken clause with two content words, one of them neither
+ * ordinary praise nor common. Two spoken words from different clauses can make a different claim, so they are only `words`, never a
+ * link. A run lifted out of a negated clause must carry that clause's negation itself: without it the praise can say the opposite, and
+ * a "not" elsewhere in the praise belongs to something else.
+ */
+function spokenLink(praise: string, transcript: string | null): { words: number; phrase: boolean } {
+    const tokens = (text: string) => norm(text).match(/[a-z0-9]+(?:'[a-z]+)*/g) ?? [];
+    const ordinary = (w: string) => EVALUATIVE.has(w) || isPraise(w) || SIGNPOST_COMMENTARY.has(w) || CUE_RANK[w] !== undefined;
+    const said = among(contentWords(transcript ?? '')), words = new Set(contentWords(praise).filter((w) => !COMMON.has(w) && !ordinary(w) && said(w)).map(singular));
+    const p = tokens(praise);
+    const phrase = norm(transcript ?? '').split(/[.!?;:,]/).some((clause) => {
+        const c = tokens(clause);
+        return p.some((_, i) => c.some((__, j) => {
+            let n = 0;
+            while (i + n < p.length && j + n < c.length && p[i + n] === c[j + n]) n++;
+            const run = p.slice(i, i + n).join(' ');
+            const content = contentWords(run).filter((w) => !COMMON.has(w));
+            return new Set(content).size >= 2 && content.some((w) => !ordinary(w)) && (NEGATION.test(run) || !NEGATION.test(clause));
+        }));
+    });
+    return { words: words.size, phrase };
+}
+
 /** One phrase's grounding: lexical rules first (closed reason codes), then the transcript contradiction score. Pure. */
 export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null = null,
     ordinaryWords: 'hold' | 'review' = 'hold'): { verdict: Verdict; reason: string } {
@@ -479,15 +508,38 @@ export function phraseGrounding(rubric: CoachingRubric, phrase: PhraseKey, text:
     if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
     const signpostPath = phrase === 'well' && orderedSignpostPraise(text, transcript);
     const named = new Set(contentWords(text).map(singular));
-    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+    let thin = false;
+    if (phrase === 'well' && !signpostPath && !g.anchors.some((a) => wordMatch(a).test(t) || named.has(singular(a)))) {
+        // Only J3.b reads the speaker's own words here; the other legs keep the topic list alone. Unread words prove nothing.
+        if (ordinaryWords === 'review' && !transcript?.trim()) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
+        const link = ordinaryWords === 'review' ? spokenLink(text, transcript) : { words: 0, phrase: false };
+        if (!link.phrase && link.words === 0) return { verdict: 'FAIL', reason: 'not_about_this_speech' };
+        thin = !link.phrase;
+    }
     if (contradiction === null || !transcript) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
     if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    if (thin) return { verdict: 'HOLD', reason: 'thin_link_to_speech' };
     if (phrase === 'well' && unsupportedDetailCount(text, transcript, signpostPath) > 0) {
         return ordinaryWords === 'review' && onlyPraiseUnsaid(text, transcript, signpostPath) && !unsupportedNameOrNumber(text, transcript) ? { verdict: 'PASS', reason: 'ordinary_words_for_review' } : { verdict: 'HOLD', reason: 'unsupported_detail' };
     }
     // A number of one or two digits is too short to be counted as a word above.
     if (phrase === 'well' && ordinaryWords === 'review' && unsupportedNameOrNumber(text, transcript)) return { verdict: 'HOLD', reason: 'unsupported_detail' };
     return { verdict: 'PASS', reason: 'grounded' };
+}
+
+/**
+ * Whether one produced phrase states something wrong: a claim about something the talk never had, a contradiction of the saved transcript,
+ * or a name or number it does not hold. Kept apart from how useful it is (measured above), so the quality review can tell them apart. PO
+ * 2026-12-27: neither decides a leg; the journey passes a received response (rwtCoachingConsistency.ts passOnResponse).
+ */
+export function phraseFacts(rubric: CoachingRubric, phrase: PhraseKey, text: string, contradiction: number | null, transcript: string | null): { verdict: Verdict; reason: string } {
+    const g = rubric.grounding;
+    const unsupported = (phrase === 'well' ? g.workedUnsupported : g.adviceUnsupported).findIndex((p) => new RegExp(p, 'i').test(norm(text)));
+    if (unsupported >= 0) return { verdict: 'FAIL', reason: `unsupported_${phrase}_${unsupported}` };
+    if (contradiction === null || !transcript?.trim()) return { verdict: 'HOLD', reason: 'transcript_unavailable' };
+    if (contradiction >= g.contradictionFail) return { verdict: 'FAIL', reason: 'contradicted_by_transcript' };
+    if (phrase === 'well' && unsupportedNameOrNumber(text, transcript)) return { verdict: 'HOLD', reason: 'unsupported_detail' };
+    return { verdict: 'PASS', reason: 'no_wrong_statement' };
 }
 
 const valid = (s: unknown): s is NliScore => Boolean(s) && typeof s === 'object'
@@ -533,6 +585,7 @@ export function judgeFocusCoaching(args: {
     const top = best.reduce<{ e: number; q: NliQuestion | null }>((m, b) => (b.e > m.e ? b : m), { e: -1, q: null });
     const openEv = {
         ...base, openPoints: points.length, pointsAddressed: addressed.length,
+        openPointReview: points.length === 0 || addressed.length > 0 ? 'addressed' : top.e < rubric.floor ? 'not_addressed' : 'unclear',
         bestScore: top.q ? Math.round(top.e * 1000) / 1000 : null, bestCriterion: top.q?.criterion ?? null, bestPhrase: top.q?.phrase ?? null,
         scores: best.map((b) => `${b.q.criterion}:${b.q.phrase}:${Math.round(b.e * 1000) / 1000}`).join(','),
     };
@@ -540,9 +593,7 @@ export function judgeFocusCoaching(args: {
         ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: 'every point was explicitly covered; there is no open point to name', evidence: { ...openEv } }
         : addressed.length > 0
             ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `actionable advice for ${addressed.length} of ${points.length} open point(s) (served NLI, ${rubric.version})`, evidence: openEv }
-            : top.e < rubric.floor
-                ? { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'FAIL', detail: `no actionable advice for any of the ${points.length} open point(s) (best ${openEv.bestScore} < ${rubric.floor})`, evidence: openEv }
-                : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'HOLD', detail: `the advice is ambiguous for the open points (best ${openEv.bestScore}, between ${rubric.floor} and ${rubric.threshold})`, evidence: openEv };
+            : { step: FOCUS_COACHING_OPEN_POINT_ROW, verdict: 'PASS', detail: `coaching was produced; for review, not a result: ${top.e < rubric.floor ? 'no' : 'unclear'} actionable advice for the ${points.length} open point(s) (best ${openEv.bestScore})`, evidence: openEv };
     // ── grounding, per phrase ──────────────────────────────────────────────────────────────────────────────────────────────
     const contra = (phrase: PhraseKey): number | null => {
         const i = list.findIndex((q) => q.kind === 'contradiction' && q.phrase === phrase);
@@ -550,27 +601,34 @@ export function judgeFocusCoaching(args: {
     };
     const gWell = phraseGrounding(rubric, 'well', input.well, contra('well'), input.transcript, 'review');
     const gNext = phraseGrounding(rubric, 'next', input.next, contra('next'), input.transcript);
+    const fWell = phraseFacts(rubric, 'well', input.well, contra('well'), input.transcript);
+    const fNext = phraseFacts(rubric, 'next', input.next, contra('next'), input.transcript);
+    // A phrase with a wrong statement names that; otherwise the measured quality stays, for review.
+    const [shownWell, shownNext] = [fWell.verdict === 'PASS' ? gWell : fWell, fNext.verdict === 'PASS' ? gNext : fNext];
     const round = (v: number | null) => (v === null ? null : Math.round(v * 1000) / 1000);
-    const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission,
-        groundingWell: gWell.verdict, groundingWellReason: gWell.reason, contradictionWell: round(contra('well')),
+    const helpsEv = { ...openEv, openPointVerdict: open.verdict, omissionVerdict: input.omission, factsWell: fWell.verdict, factsNext: fNext.verdict,
+        groundingWell: shownWell.verdict, groundingWellReason: shownWell.reason, contradictionWell: round(contra('well')),
         unsupportedDetailWords: input.transcript ? unsupportedDetailCount(input.well, input.transcript, orderedSignpostPraise(input.well, input.transcript)) : null,
-        groundingNext: gNext.verdict, groundingNextReason: gNext.reason, contradictionNext: round(contra('next')) };
-    const parts: Verdict[] = [open.verdict, input.omission, gWell.verdict, gNext.verdict];
+        spokenWordsWell: input.transcript ? spokenLink(input.well, input.transcript).words : null,
+        groundingNext: shownNext.verdict, groundingNextReason: shownNext.reason, contradictionNext: round(contra('next')) };
+    const forReview = [openEv.openPointReview === 'addressed' ? null : `open point ${openEv.openPointReview}`, gWell.verdict === 'PASS' ? null : `what worked ${gWell.reason}`, gNext.verdict === 'PASS' ? null : `what to try next ${gNext.reason}`].filter(Boolean);
+    const parts: Verdict[] = [input.omission, fWell.verdict, fNext.verdict];
     const helps: JudgeRow = parts.includes('FAIL')
-        ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(open.verdict, input.omission, gWell, gNext), evidence: helpsEv }
+        ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'FAIL', detail: helpsFailDetail(input.omission, fWell, fNext), evidence: helpsEv }
         : parts.every((p) => p === 'PASS')
-            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: gWell.reason === 'ordinary_words_for_review'
+            ? { step: FOCUS_COACHING_HELPS_ROW, verdict: 'PASS', detail: forReview.length > 0
+                ? `coaching was produced with no detected wrong statement; for review, not a result: ${forReview.join('; ')}`
+                : gWell.reason === 'ordinary_words_for_review'
                 ? `actionable advice for an open point, no detected contradiction, forbidden claim or unsaid detail; for review: ${helpsEv.unsupportedDetailWords} ordinary praise word(s) not in the speech`
                 : 'actionable advice for an open point, both phrases grounded in this speech, no unsupported omission claim', evidence: helpsEv }
-            : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'the open-point, grounding or omission evidence is not conclusive', evidence: helpsEv };
+            : { step: FOCUS_COACHING_HELPS_ROW, verdict: 'HOLD', detail: 'whether the coaching states something wrong could not be checked', evidence: helpsEv };
     return [open, helps];
 }
 
-function helpsFailDetail(open: Verdict, omission: Verdict, gWell: { verdict: Verdict; reason: string }, gNext: { verdict: Verdict; reason: string }): string {
-    if (open === 'FAIL') return 'the advice gives no actionable step for any open point';
+function helpsFailDetail(omission: Verdict, gWell: { verdict: Verdict; reason: string }, gNext: { verdict: Verdict; reason: string }): string {
     if (omission === 'FAIL') return 'the advice claims an omission the matcher cannot know';
     const bad = [gWell.verdict === 'FAIL' ? `what worked (${gWell.reason})` : null, gNext.verdict === 'FAIL' ? `what to try next (${gNext.reason})` : null].filter(Boolean);
-    return `a phrase is not grounded in this speech: ${bad.join('; ')}`;
+    return `a phrase states something this speech does not support: ${bad.join('; ')}`;
 }
 
 // ── Isolated scorer: the app's own served worker and pinned model bytes ────────────────────────────────────────────────

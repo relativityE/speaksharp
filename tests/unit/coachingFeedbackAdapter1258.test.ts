@@ -107,6 +107,44 @@ describe('#1258 coaching → feedback adapter', () => {
         expect(contractOutcome(exchange({ status: 502, diag: { outcome: 'failure', reason, status: 502 } }))).toBe(outcome);
     });
 
+    describe('a consent refusal keeps the provider call it followed, and invents none (nightly 52052101790, J1.b)', () => {
+        const refused = (diag: Record<string, unknown>, status = 503) => [exchange({ status, diag: { outcome: 'failure', reason: status === 403 ? 'consent_required' : 'consent_unavailable',
+            status, observed_model: null, ...diag } })];
+        const none = { provider_status: null, provider_attempts: 0, retry_count: 0, provider_duration_ms: 0, source: 'unknown' };
+        const verdict = (ex: CoachingExchange[]) => validateFeedbackDiagnostics(lookup(ex), expectation(ex)).verdict;
+        it.each([
+            ['after a provider timeout with no headers', refused({ provider_status: null, provider_duration_ms: 800 }), 'fresh', 'none'],
+            ['after a provider 429', refused({ provider_status: 429 }), 'fresh', '4xx'],
+            ['after a provider 503', refused({ provider_status: 503 }), 'fresh', '5xx'],
+            ['choice turned off after a provider 503', refused({ provider_status: 503 }, 403), 'fresh', '5xx'],
+            ['before the save, after an answer', refused({ provider_status: 200, phase: 'persist' }), 'fresh', '2xx'],
+            ['before any provider call, not readable', refused(none), 'unknown', 'none'],
+            ['before any provider call, not given', refused(none, 403), 'unknown', 'none'],
+        ])('PASS: %s', (_label, ex, source, provider) => {
+            expect(toAiRequestDiagnostic(ex[0], 'unavailable')).toMatchObject({ outcome: 'server_error', source, providerStatusClass: provider });
+            expect(verdict(ex)).toBe('PASS');
+        });
+        it.each([
+            ['a provider call claimed without one', refused({ ...none, source: 'fresh' })],
+            ['a provider status without a call', refused({ ...none, provider_status: 503 })],
+            ['a provider call it does not admit', refused({ provider_status: 503, source: 'unknown' })],
+            ['a cached answer', refused({ provider_status: 200, source: 'cache' })],
+            ['not readable, answered 403', refused({ reason: 'consent_unavailable' }, 403)],
+            ['not given, answered 503', refused({ reason: 'consent_required' })],
+            ['not readable, answered 500', refused({ reason: 'consent_unavailable' }, 500)],
+            ['HTTP 500 although its record says 503', [{ ...refused({ provider_status: 503 })[0], status: 500 }]],
+            ['HTTP 503 although its record says 500', refused({ provider_status: 503, status: 500 })],
+            ['HTTP 503 although its record says 403', [{ ...refused({ provider_status: 503 }, 403)[0], status: 503 }]],
+            ['a provider call without its duration', refused({ provider_status: 503, provider_duration_ms: null })],
+            ['a provider call without its duration, called unknown', refused({ provider_status: null, provider_duration_ms: null, source: 'unknown' })],
+            ['another server reason after a provider 503 is still refused', refused({ reason: 'internal_error', provider_status: 503 })],
+            ['another server reason after a timeout is still refused', refused({ reason: 'internal_error', provider_status: null })],
+        ])('CASUALTY: %s', (_label, ex) => {
+            expect(validateFeedbackDiagnostics(lookup(ex), { ...expectation([exchange()]), outcome: 'server_error', serverReason: String(ex[0].diagnostics!.reason),
+                failureCategory: 'unavailable' }).verdict).toBe('FAIL');
+        });
+    });
+
     it('a request the browser never got an answer for is client_network, timed by the client, with no server reason', () => {
         const ex = exchange({ status: null, diagnostics: null, clientMs: 30_000 });
         expect(toAiRequestDiagnostic(ex, 'network')).toMatchObject({ outcome: 'client_network', serverReason: null, statusClass: 'none', totalMs: 30_000, requestId: REQ, attemptId: ATT1 });

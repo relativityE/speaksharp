@@ -36,15 +36,14 @@ test.describe('Error State Handling', () => {
             const startButton = userPage.getByTestId('mic-start');
             await expect(startButton).toBeVisible({ timeout: 10000 });
 
-            if (await startButton.isEnabled()) {
-                await startButton.click();
-                
-                // Determine state reached via recording attribute
-                await expect(userPage.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 10000 });
+            await expect(startButton).toBeEnabled({ timeout: 15000 });
+            await startButton.click();
 
-                // App should remain functional
-                await expect(userPage.getByTestId('nav-account-avatar')).toBeVisible();
-            }
+            // Determine state reached via recording attribute
+            await expect(userPage.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 10000 });
+
+            // App should remain functional
+            await expect(userPage.getByTestId('nav-account-avatar')).toBeVisible();
 
             debugLog('[TEST] ✅ Session interaction handled gracefully');
         });

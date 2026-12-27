@@ -43,6 +43,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   testFile: 'tests/unit/coachingFeedbackAdapter1258.test.ts',
   callables: ['feedbackDiagnosticChainRow'],
 }, {
+  // The support-correlation rules, incl. the two consent refusals, through the adapter test that feeds them real response shapes.
+  helperFile: 'tests/live/helpers/feedbackDiagnosticContract.ts',
+  testFile: 'tests/unit/coachingFeedbackAdapter1258.test.ts',
+  callables: ['validateFeedbackDiagnostics'],
+}, {
   helperFile: 'tests/live/helpers/rwtMarkerObserver.ts',
   testFile: 'tests/unit/rwtMarkerObserver1593.test.ts',
   callables: ['armMarkerObserverInPage', 'freezeMarkerObserverInPage', 'classifyMarkerTiming'],
@@ -220,7 +225,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['externalParentProofGaps','receiptAcceptance','requiredAutomatedRows','validateReceipt','finalizeReceipt'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingConsistency.ts',testFile:'tests/unit/rwtCoachingConsistency1258.test.ts',
-  callables:['characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching','omissionClaimVerdict'],
+  callables:['passOnResponse','characterCeilingVerdict','fillerAdviceVerdict','takesDifferVerdict','openPointReferenceVerdict','readTwoTakesCoaching','omissionClaimVerdict'],
 }, {
   helperFile:'tests/live/helpers/rwtCoachingEvidence.ts',testFile:'tests/unit/rwtCoachingEvidence.test.ts',
   callables:['canonicalSuggestionSha256','coachingSessionBindingSha256','recomputeCoachingPromptSha256','buildRwtCoachingEvidenceArtifact','writeRwtCoachingEvidenceArtifact','approvedCoachingProvider','coachingTakeContractVerdict'],
@@ -492,7 +497,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // J1.c: the short Stop that saves nothing, its probe, save tap, rows reader and oracle row, through its own unit consumer.
   helperFile:'tests/live/helpers/rwtShortStop.ts',testFile:'tests/unit/rwtShortStop.test.ts',
-  callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","shownFacts","awaitShortStopSettled",
+  callables:["emptyShortStopObservation","armShortStopProbe","readShortStopProbe","stopFacts","awaitStopUsable","shownFacts","awaitShortStopSettled",
     "sessionRowsReader","shortStopInput","shortStopRow","shortStopTakeOf","ShortStopSaveTap#attach","ShortStopSaveTap#detach",
     "readPersistedId","sentFrom","sessionSavedSince"],
 }, {

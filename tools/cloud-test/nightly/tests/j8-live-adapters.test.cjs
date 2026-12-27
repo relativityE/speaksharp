@@ -9,7 +9,12 @@ const live = require('../j8-live-adapters.cjs');
 
 // The process runner finds its tagged processes through /proc/<pid>/environ, which exists only on Linux; the runner itself only runs
 // on GitHub's Linux runners. On another OS these five tests are reported as skipped, with this reason, never as passed.
-const LINUX_PROC = { skip: process.platform !== 'linux' && 'needs /proc (Linux-only process tagging; the J8 runner runs on Linux)' };
+// The J8 runner runs on Linux and finds its processes in /proc. A Mac has none, so there the same real processes are found with `ps`, and
+// the runner, its deadline, its kills and its pipes are exercised as they are. The /proc scan itself has its own cases below.
+const psRows = (args) => require('node:child_process').execFileSync('ps', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }).split('\n');
+const scanWithPs = (tag) => ({ complete: true, pids: psRows(['-Eww', '-axo', 'pid=,stat=,command=']).map((line) => /^\s*(\d+)\s+(\S+)\s(.*)$/.exec(line))
+    .filter((m) => m && !m[2].startsWith('Z') && Number(m[1]) !== process.pid && ` ${m[3]} `.includes(` ${live.PROC_TAG_ENV}=${tag} `)).map((m) => Number(m[1])) });
+const realRunner = (options = {}) => live.spawnRunner({ ...(process.platform === 'linux' ? {} : { drain: (tag) => live.drainTagged(tag, { list: scanWithPs }) }), ...options });
 const RELEASE = 'e'.repeat(40);
 const EXPECTATION = { requestSha256: 'a'.repeat(64), attemptSha256: 'b'.repeat(64), product: 'coaching', configuredModel: 'm', outcome: 'ok' };
 
@@ -377,8 +382,8 @@ describe('J8 live adapters', () => {
         expect((await threw.lookup({ email, runOwnedPrefix: 'rwt-journey-' })).lookup).toBe('unreadable');
     });
 
-    it('the process runner kills a process at its deadline and reports no exit code', LINUX_PROC, async () => {
-        const run = live.spawnRunner();
+    it('the process runner kills a process at its deadline and reports no exit code', async () => {
+        const run = realRunner();
         const r = await run(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { env: process.env, cwd: __dirname, timeout: 200 });
         expect({ status: r.status, timedOut: r.timedOut, drained: r.drained }).toEqual({ status: null, timedOut: true, drained: true });
         const ok = await run(process.execPath, ['-e', 'console.log("hi"); process.exit(3)'], { env: process.env, cwd: __dirname, timeout: 10_000 });
@@ -387,7 +392,11 @@ describe('J8 live adapters', () => {
 
     // Sam on 65365f36: a browser that Playwright starts sits in a process group of its own, so killing the child (or its group)
     // alone would leave it running. The runner resolves only once nothing carrying its tag is left, whether the child exits or is killed.
-    const gone = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return / Z /.test(st.slice(st.lastIndexOf(')'))); } catch { return true; } };
+    const gone = (pid) => {
+        if (process.platform === 'linux') return goneInProc(pid);
+        try { return psRows(['-o', 'stat=', '-p', String(pid)]).join('').trim().startsWith('Z'); } catch { return true; } // ps exits 1 for no such process
+    };
+    const goneInProc = (pid) => { try { const st = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return / Z /.test(st.slice(st.lastIndexOf(')'))); } catch { return true; } };
     const grandchildScript = (pidFile, then) => `const { spawn } = require('node:child_process');
         const g = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { detached: true, stdio: 'ignore' });
         require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); g.unref(); ${then}`;
@@ -417,17 +426,17 @@ describe('J8 live adapters', () => {
             expect(await written(60_000, {})).toEqual({ timedOut: true, written: false });
         } finally { fs.rmSync(pidFile, { force: true }); }
     });
-    it('the process runner drains a grandchild in its own process group when the child is killed at its deadline', LINUX_PROC, async (t) => {
+    it('the process runner drains a grandchild in its own process group when the child is killed at its deadline', async (t) => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-a`);
         t.after(() => fs.rmSync(pidFile, { force: true }));
-        const r = await live.spawnRunner({ spawn: spawnUntilWritten(pidFile) })(process.execPath, ['-e', grandchildScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
+        const r = await realRunner({ spawn: spawnUntilWritten(pidFile) })(process.execPath, ['-e', grandchildScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });
         expect({ timedOut: r.timedOut, drained: r.drained, grandchildGone: gone(pid) }).toEqual({ timedOut: true, drained: true, grandchildGone: true });
     });
-    it('the process runner drains a grandchild left running after the child exits on its own', LINUX_PROC, async () => {
+    it('the process runner drains a grandchild left running after the child exits on its own', async () => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-b`);
-        const r = await live.spawnRunner()(process.execPath, ['-e', grandchildScript(pidFile, 'process.exit(0);')], { env: process.env, cwd: __dirname, timeout: 10_000 });
+        const r = await realRunner()(process.execPath, ['-e', grandchildScript(pidFile, 'process.exit(0);')], { env: process.env, cwd: __dirname, timeout: 10_000 });
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });
         expect({ status: r.status, drained: r.drained, grandchildGone: gone(pid) }).toEqual({ status: 0, drained: true, grandchildGone: true });
@@ -437,22 +446,22 @@ describe('J8 live adapters', () => {
     const pipeHolderScript = (pidFile, then, env = 'process.env') => `const { spawn } = require('node:child_process');
         const g = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { detached: true, stdio: ['ignore', 'inherit', 'ignore'], env: ${env} });
         require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(g.pid)); g.unref(); console.log('started'); ${then}`;
-    it('the drain starts when the child exits, not when a grandchild that inherited stdout lets the pipe close', LINUX_PROC, async () => {
+    it('the drain starts when the child exits, not when a grandchild that inherited stdout lets the pipe close', async () => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-c`);
         const started = Date.now();
-        const r = await live.spawnRunner()(process.execPath, ['-e', pipeHolderScript(pidFile, 'process.exit(0);')], { env: process.env, cwd: __dirname, timeout: 10_000 });
+        const r = await realRunner()(process.execPath, ['-e', pipeHolderScript(pidFile, 'process.exit(0);')], { env: process.env, cwd: __dirname, timeout: 10_000 });
         const ms = Date.now() - started;
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });
         expect({ status: r.status, timedOut: r.timedOut, drained: r.drained, out: r.stdout.trim(), grandchildGone: gone(pid), quick: ms < 5_000 })
             .toEqual({ status: 0, timedOut: false, drained: true, out: 'started', grandchildGone: true, quick: true });
     });
-    it('the drain starts at the deadline (250 ms), not when a grandchild that inherited stdout lets the pipe close', LINUX_PROC, async (t) => {
+    it('the drain starts at the deadline (250 ms), not when a grandchild that inherited stdout lets the pipe close', async (t) => {
         const pidFile = path.join(require('node:os').tmpdir(), `j8-drain-${process.pid}-d`);
         t.after(() => fs.rmSync(pidFile, { force: true }));
         const spawn = spawnUntilWritten(pidFile);
         let started;
-        const r = await live.spawnRunner({ spawn: (...args) => { const child = spawn(...args); started = Date.now(); return child; } })(process.execPath, ['-e', pipeHolderScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
+        const r = await realRunner({ spawn: (...args) => { const child = spawn(...args); started = Date.now(); return child; } })(process.execPath, ['-e', pipeHolderScript(pidFile, 'setInterval(() => {}, 1000);')], { env: process.env, cwd: __dirname, timeout: 250 });
         const ms = Date.now() - started;
         const pid = Number(fs.readFileSync(pidFile, 'utf8'));
         fs.rmSync(pidFile, { force: true });
@@ -493,7 +502,7 @@ describe('J8 live adapters', () => {
         const started = Date.now();
         let pid;
         try {
-            const r = await live.spawnRunner({ closeGraceMs: 300 })(process.execPath, ['-e', pipeHolderScript(pidFile, 'process.exit(0);', untagged)], { env: process.env, cwd: __dirname, timeout: 10_000 });
+            const r = await realRunner({ closeGraceMs: 300 })(process.execPath, ['-e', pipeHolderScript(pidFile, 'process.exit(0);', untagged)], { env: process.env, cwd: __dirname, timeout: 10_000 });
             const ms = Date.now() - started;
             pid = Number(fs.readFileSync(pidFile, 'utf8'));
             expect({ status: r.status, timedOut: r.timedOut, drained: r.drained, quick: ms < 5_000 }).toEqual({ status: 0, timedOut: false, drained: false, quick: true });

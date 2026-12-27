@@ -19,6 +19,11 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 // --- IO / network boundaries ---
+// CI's evidence run links packages in, and Vite then refuses the speech engine's own .wasm files; no test here uses them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 's' }, usageExceeded: false }),
@@ -50,10 +55,6 @@ vi.mock('../useUsageLimit', () => ({ useUsageLimit: vi.fn(() => ({ data: { can_s
 vi.mock('../useSessionManager', () => ({ useSessionManager: () => ({ saveSession: vi.fn(async () => ({ session: { id: 's' }, error: null })) }) }));
 vi.mock('../useStreak', () => ({ useStreak: () => ({ updateStreak: vi.fn(() => ({ isNewDay: false, currentStreak: 1 })) }) }));
 vi.mock('../useUserFillerWords', () => ({ useUserFillerWords: () => ({ userFillerWords: [] }) }));
-vi.mock('@/config/env', async (importOriginal) => ({
-    ...(await importOriginal<typeof import('@/config/env')>()),
-    MIN_SESSION_DURATION_SECONDS: 5,
-}));
 
 import { useSessionLifecycle } from '../useSessionLifecycle';
 import { useProfile } from '@/hooks/useProfile';

@@ -3,6 +3,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { instanceTimeline, instanceTraceGaps } = require('./instance-timeline.cjs');
 const { HOLD_CODE_SUITES, publishedHoldCodes } = require('./hold-codes.cjs');
 const { publishedFailCodes } = require('./fail-codes.cjs');
+const { publishedQualityFindings } = require('./quality-findings.cjs');
 // Content-free failing-row diagnostics for the nightly coaching disposition (#2154 follow-up, shakeout 49002004878).
 //
 // The uploaded disposition must never carry receipt text, so it names a non-passing row only through this reviewed map:
@@ -91,6 +92,7 @@ const OPEN_MIC = [
     // PO 2026-12-20 (J1.b D2): newest-only retention retires the save take exactly at the repeat's acknowledged save.
     ['retention expired the earlier take as designed', 'retention-expired-earlier-take', 'J1.b'],
     ['coaching prompt binding', 'coaching-prompt-binding', 'J1.b'],
+    ['first take coaching prompt binding', 'first-take-prompt-binding', 'J1.a'],
     ['repeat result names the measured metric', 'repeat-names-metric', 'J1.b'],
     ['saved and displayed comparison numbers match', 'comparison-numbers-match', 'J1.b'],
     // G10 (Dec 25): J1.c's LEG runs on its own account (short-stop-own-account-j1c). In J1 this short Stop is AHT-01's designed
@@ -495,8 +497,8 @@ const PUBLISHED_FAILURE_KINDS = new Map([
     ['telemetry-decodable', new Set(['telemetry-undecodable-body', 'telemetry-eventless-body', 'telemetry-no-readable-bodies', 'telemetry-no-events'])],
     ['marker-timing-vs-audio', new Set(['marker-early', 'marker-late', 'marker-out-of-order', 'marker-unspoken', 'marker-not-fully-made',
         'marker-no-live-change', 'marker-multiple-violations'])],
-    ['coaching-prompt-binding', new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch', 'binding-multiple-violations',
-        'binding-saved-take-changed', 'binding-artifact-refused'])],
+    ...['coaching-prompt-binding', 'first-take-prompt-binding'].map(id => [id, new Set(['binding-generation-mismatch', 'binding-prompt-digest-mismatch',
+        'binding-multiple-violations', 'binding-saved-take-changed', 'binding-artifact-refused'])]),
     ['coaching-request-budget', new Set(['claude-answer-without-grant', 'claude-answers-over-cap'])],
     // PO 2026-12-22 (evidence only): which Stop/hold predicate failed the repeated take (rwtSaveHold.ts REPEAT_STOP_FAILURES).
     ['repeat-take-stopped', new Set(require('./repeat-stop-codes.cjs').REPEAT_STOP_FAIL_CODES)],
@@ -541,6 +543,25 @@ function markerTiming(value) {
     return rebuilt.includes(null) ? null : { passes, medianMs, maxMs, points: rebuilt };
 }
 
+/**
+ * PO 2026-12-27: how useful J3.b's advice was is reviewed over time and decides nothing, so its measurements are published on every verdict,
+ * a PASS included. Fixed words and small counts only; rebuilt from scratch, and anything malformed publishes nothing. `wellFacts` and
+ * `nextFacts` say whether a wrong statement was found. `ordinary_detail_not_matched` is the check's known limit, never a proven falsehood.
+ */
+const QUALITY_ROW = 'focus-coaching-helps-cover-the-chosen-points';
+const QUALITY_LEGS = Object.freeze({ 'focus-points-partial': 'J3.b' });
+const FACT_VERDICTS = Object.freeze(['PASS', 'FAIL', 'HOLD']);
+const PHRASE_QUALITY = Object.freeze(['grounded', 'ordinary_words_for_review', 'ordinary_detail_not_matched', 'thin_link_to_speech', 'not_about_this_speech',
+    'name_or_number_not_in_speech', 'transcript_unavailable', 'unsupported_claim', 'contradicted_by_transcript']);
+const QUALITY_WORDS = Object.freeze({ openPoint: ['addressed', 'not_addressed', 'unclear'], wellFacts: FACT_VERDICTS, nextFacts: FACT_VERDICTS, well: PHRASE_QUALITY, next: PHRASE_QUALITY });
+const QUALITY_COUNTS = Object.freeze(['openPoints', 'pointsAddressed']), QUALITY_OPTIONAL = Object.freeze(['unsaidDetailWords', 'spokenWords']);
+function coachingQuality(value) {
+    const small = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 9, v = value ?? {};
+    if (!Object.entries(QUALITY_WORDS).every(([k, allowed]) => allowed.includes(v[k])) || !QUALITY_COUNTS.every((k) => small(v[k]))) return null;
+    const counts = QUALITY_OPTIONAL.filter((k) => v[k] !== undefined);
+    return counts.every((k) => small(v[k])) ? Object.fromEntries([...Object.keys(QUALITY_WORDS), ...QUALITY_COUNTS, ...counts].map((k) => [k, v[k]])) : null;
+}
+
 /** One non-passing mapped row as published: its reviewed id, verdict and doubly allowlisted diagnostic classes, rebuilt from scratch. */
 function publishedDiagnosticRow(name, hit, verdict, row) {
     const kind = row?.failureKind;
@@ -567,7 +588,8 @@ function publishedDiagnosticRow(name, hit, verdict, row) {
 
 /**
  * Content-free diagnostics for mapped suites: per owner (leg or `shared`), the fixed ids of non-passing rows with a fixed
- * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list.
+ * verdict word (at most 20, the rest counted as `truncated`), plus one count of non-passing rows the map does not list. A passing coaching
+ * row that recorded a quality finding is named apart, in `qualityFindings` (quality-findings.cjs).
  * Reads `assertion`, `verdict`, and doubly allowlisted diagnostic classes. Never copies reason, detail or evidence.
  *
  * `dispatchSuites` is the publishing dispatch's own `suites` (regression-sequence.cjs: suite -> legs). A suite outside it is
@@ -588,8 +610,16 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
         const marks = assertions.filter((row) => typeof row?.assertion === 'string' && map.get(row.assertion)?.id === MARK_ROW);
         const timing = marks.length === 1 && legs.includes(MARK_LEGS[name]) ? markerTiming(marks[0].markerTiming) : null;
         if (timing) bucket(MARK_LEGS[name]).markerTiming = timing;
+        const measured = assertions.filter((row) => typeof row?.assertion === 'string' && map.get(row.assertion)?.id === QUALITY_ROW);
+        const quality = measured.length === 1 && legs.includes(QUALITY_LEGS[name]) ? coachingQuality(measured[0].coachingQuality) : null;
+        if (quality) bucket(QUALITY_LEGS[name]).coachingQuality = quality;
         for (const row of assertions) {
-            if (row?.verdict === 'PASS') continue;
+            if (row?.verdict === 'PASS') {
+                const hit = typeof row.assertion === 'string' ? map.get(row.assertion) : undefined;
+                const codes = hit && legs.includes(hit.leg) ? publishedQualityFindings(hit.id, row.qualityFindings, name) : null;
+                if (codes) (bucket(hit.leg).qualityFindings ??= []).push({ id: hit.id, codes });
+                continue;
+            }
             const verdict = VERDICTS.has(row?.verdict) ? row.verdict : 'FAIL';
             const hit = typeof row?.assertion === 'string' ? map.get(row.assertion) : undefined;
             if (!hit || (hit.leg !== SHARED && !legs.includes(hit.leg))) { out.unlisted += 1; continue; }
@@ -609,6 +639,10 @@ function rowDiagnostics(suites, { allowlist = ROW_ALLOWLIST, dispatchSuites } = 
  */
 const DIAGNOSTIC_FIELDS = Object.freeze({ kind: 'failureKind', latePoints: 'latePoints', focusArrival: 'focusArrival', timeline: 'timeline', traceGaps: 'traceGaps', holdCodes: 'holdCodes', codes: 'failCodes' });
 const count = (n) => Number.isSafeInteger(n) && n >= 0 && n <= 1000;
+/** One leg's coaching findings on passing rows, read back: each row once, that leg's own, with only its listed codes. */
+const readFindings = (owner, value, suites, allowlist) => Array.isArray(value) && value.length > 0 && new Set(value.map((r) => r?.id)).size === value.length
+    && value.every((r) => exactKeys(r, ['codes', 'id']) && suites.some(([name, legs]) => legs.includes(owner) && publishedQualityFindings(r.id, r.codes, name) !== null
+        && [...allowlist.get(name).values()].some((hit) => hit.id === r.id && hit.leg === owner)));
 const exactKeys = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && isDeepStrictEqual(Object.keys(v).sort(), keys);
 function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     if (!(allowlist instanceof Map) || !exactKeys(value, ['byOwner', 'unlisted']) || !count(value.unlisted) || value.byOwner === null || typeof value.byOwner !== 'object') return null;
@@ -616,7 +650,11 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     for (const [owner, bucket] of Object.entries(value.byOwner)) {
         const timed = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'markerTiming');
         if (timed && (!suites.some(([name, legs]) => MARK_LEGS[name] === owner && legs.includes(owner)) || bucket.markerTiming === null || !isDeepStrictEqual(markerTiming(bucket.markerTiming), bucket.markerTiming))) return null;
-        if (!exactKeys(bucket, timed ? ['markerTiming', 'notPassing', 'truncated'] : ['notPassing', 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
+        const measured = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'coachingQuality');
+        if (measured && (!suites.some(([name, legs]) => QUALITY_LEGS[name] === owner && legs.includes(owner)) || bucket.coachingQuality === null || !isDeepStrictEqual(coachingQuality(bucket.coachingQuality), bucket.coachingQuality))) return null;
+        const found = bucket !== null && typeof bucket === 'object' && Object.hasOwn(bucket, 'qualityFindings');
+        if (found && !readFindings(owner, bucket.qualityFindings, suites, allowlist)) return null;
+        if (!exactKeys(bucket, [...(measured ? ['coachingQuality'] : []), ...(timed ? ['markerTiming'] : []), 'notPassing', ...(found ? ['qualityFindings'] : []), 'truncated']) || !count(bucket.truncated) || !Array.isArray(bucket.notPassing) || bucket.notPassing.length > MAX_IDS) return null;
         for (const row of bucket.notPassing) {
             if (row === null || typeof row !== 'object' || !VERDICTS.has(row.verdict)) return null;
             const observed = Object.fromEntries(Object.entries(DIAGNOSTIC_FIELDS).map(([published, field]) => [field, row[published]]));
@@ -628,9 +666,9 @@ function readDiagnostics(value, { allowlist, dispatchSuites } = {}) {
     return value;
 }
 
-/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs); `keepTiming` keeps J3's times. */
-const bareDiagnostics = (d, keepTiming = false) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, { truncated, notPassing, markerTiming: timing }]) =>
-    [owner, { truncated, notPassing: notPassing.map(({ id, verdict }) => ({ id, verdict })), ...(keepTiming && timing ? { markerTiming: timing } : {}) }])) });
+/** Every row's id and verdict without its causes, for a disposition with no room for them (disposition-room.cjs); `keepTiming` keeps J3's times, the measured quality and the coaching findings. */
+const bareDiagnostics = (d, keepTiming = false) => ({ ...d, byOwner: Object.fromEntries(Object.entries(d.byOwner).map(([owner, { truncated, notPassing, markerTiming: timing, coachingQuality: quality, qualityFindings: findings }]) =>
+    [owner, { truncated, notPassing: notPassing.map(({ id, verdict }) => ({ id, verdict })), ...(keepTiming && timing ? { markerTiming: timing } : {}), ...(keepTiming && quality ? { coachingQuality: quality } : {}), ...(keepTiming && findings ? { qualityFindings: findings } : {}) }])) });
 /** True when there is anything to publish; an empty diagnosis adds no key to a disposition. */
 const hasDiagnostics = (d) => Object.keys(d.byOwner).length > 0 || d.unlisted > 0;
 
@@ -641,4 +679,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, markerTiming, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, markerTiming, coachingQuality, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };

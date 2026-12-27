@@ -97,3 +97,93 @@ test('receipts from another run or build are ignored by both the report and the 
     const record = buildCleanupRecord({ claim: foreign, jobs: await writerJobs({ root, needs: needs(), claim: foreign }) });
     assert.ok(Object.values(record.legs).every(l => l.cleanup === 'unproven'), JSON.stringify(record.legs));
 });
+
+/** J1's disposition as the producer itself writes it from the suite's rows, for this run. */
+async function producedJ1(rows, over = {}) {
+    const { createHash } = require('node:crypto');
+    const { runHostedCoaching } = require('../hosted-coaching-entry.cjs');
+    const { coachingPlan } = require('../hosted-coaching-plan.cjs');
+    const { withSettlement } = require('./settled-files.cjs');
+    const repo = 'relativityE/speaksharp', workflow = '.github/workflows/nightly-node.yml', plan = coachingPlan('J1');
+    const files = new Map(Object.keys(DISPATCHES.find(d => d.id === 'J1').suites).map(suite => [suite + '.receipt.json', JSON.stringify({ suite, release: SERVED, testStatus: 'passed', ...over,
+        rows: [{ step: 'receipt content-free', verdict: 'PASS' }, ...rows, { step: 'run-owned cleanup', verdict: 'PASS' }] })]));
+    const bytes = Buffer.from(JSON.stringify({ schema: 'nightly-coaching-reservation/v1', runId: RUN, attempt: 1, orchestrationSha: SRC, servedSha: SERVED, slot: claim.slot, dispatch: 'J1',
+        provider: plan.provider, providerGrant: plan.claudeLeg ? 'c88c231e-9362-46c3-bb30-5715005eb71a' : null, claudeLeg: plan.claudeLeg, requests: plan.requests, maxOwnedAccounts: 1 }));
+    return runHostedCoaching({ checkoutSha: SRC, servedSha: SERVED, dispatch: 'J1',
+        env: { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: repo, GITHUB_WORKFLOW_REF: `${repo}/${workflow}@refs/heads/main`, GITHUB_EVENT_NAME: 'schedule', GITHUB_REF: 'refs/heads/main',
+            GITHUB_REF_PROTECTED: 'true', GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: RUN, GITHUB_SHA: SRC },
+        ports: {
+            readGithub: async () => ({ id: Number(RUN), run_attempt: 1, repository: { full_name: repo }, head_repository: { full_name: repo }, event: 'schedule', head_branch: 'main', head_sha: SRC,
+                path: workflow, status: 'in_progress', created_at: '2026-12-14T03:00:01Z' }),
+            discoverServed: async () => ({ allowed: true, state: 'SERVED', releaseSha: SERVED }), isAncestor: async () => true, readServedSha: async () => SERVED,
+            readAuthorization: async () => ({ bytes, pinnedDigest: createHash('sha256').update(bytes).digest('hex') }), reserve: async () => true,
+            launchJ8: async () => assert.fail('J1 never launches J8'),
+            launchBrowser: async ({ reservation }) => ({ drained: true, executed: true, reservation, files }),
+            settle: async ({ reservation, files: f }) => ({ reservation, files: withSettlement(f), telemetryVerified: true }) } });
+}
+
+test('J1.b whose repeat got no second answer is one of the 23 executed, held and cleaned up: never PASS, never NOT RUN (nightly 52052101790)', async () => {
+    const { selectionRecord } = require('../nightly-plan.cjs');
+    const { plan } = selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SRC, input: { runId: RUN, attempt: 1 } });
+    const own = { step: 'filler "uh" vs corpus', verdict: 'PASS', evidence: { leg: 'J1.a' } };
+    const stopped = { step: 'repeated take stopped, microphone off', verdict: 'PASS' };
+    const held = { step: 'coaching differs between takes', verdict: 'HOLD', evidence: { leg: 'J1.b' } };
+    const read = async (rows) => {
+        const root = downloaded();
+        const put = (artifact, file, body) => { fs.mkdirSync(path.join(root, artifact), { recursive: true }); fs.writeFileSync(path.join(root, artifact, file), JSON.stringify(body)); };
+        put(`nightly-plan-${RUN}-1`, 'nightly-plan.json', plan);
+        const j1 = WRITER_JOBS.find(r => r.job === 'coaching-j1');
+        const produced = await producedJ1(rows);
+        assert.deepEqual([produced.executed, produced.reason], [true, 'scored-settled-receipts'], JSON.stringify(produced));
+        put(j1.artifact(RUN), j1.file, { ...produced, binding }); // hosted-j8-cli.cjs adds this run's binding as it writes
+        const report = await reportFromHostedArtifacts({ root, binding, planDigest: plan.digest });
+        const record = buildCleanupRecord({ claim, jobs: await writerJobs({ root, needs: needs(), claim }) });
+        return { report, record, leg: report.journeys.flatMap(j => j.subtests).find(l => l.id === 'J1.b') };
+    };
+    const { report, record, leg } = await read([own, stopped, held]);
+    assert.deepEqual([report.plannedExecution.required, report.plannedExecution.executed, report.plannedExecution.executionComplete, report.plannedExecution.cleanupComplete], [23, 23, true, true]);
+    assert.deepEqual(countedIds(report), [...REQUIRED].sort(), 'each leg once');
+    assert.deepEqual([leg.executed, leg.outcome, leg.cleanupVerified], [true, 'HOLD', true]);
+    assert.equal(report.selection.parents['J1.b'].status, 'NOT_SET');
+    assert.ok(report.selection.verdict !== 'PASS' && report.selection.fullPass === false, 'a held leg never lets the nightly pass');
+    assert.ok(!JSON.stringify(report).includes('no-own-evaluated-row'));
+    assert.ok(Object.values(record.legs).every(l => l.cleanup === 'complete'));
+    // Not proven to have run: still NOT RUN, by its own name, while its cleanup stays recorded apart.
+    for (const rows of [[own, held], [own, stopped, { ...held, evidence: {} }], [own, stopped, stopped, held], [own, stopped, held, held]]) {
+        const x = await read(rows), why = JSON.stringify(rows.map(r => [r.step, r.verdict]));
+        assert.deepEqual([x.leg.executed, x.leg.outcome, x.report.plannedExecution.executed], [false, 'NOT RUN', 22], why);
+        assert.deepEqual(x.report.selection.invalid.filter(i => i.leg === 'J1.b'), [{ leg: 'J1.b', reason: 'no-own-evaluated-row' }], why);
+        assert.equal(x.record.legs['J1.b'].cleanup, 'complete', why);
+    }
+});
+
+test("J1.a is judged on its own rows of the receipt it shares with J1.b: a repeat with no answer holds J1.b alone (review of #2325)", async () => {
+    const { RECEIPT_STEPS } = require('../planned-checks.cjs');
+    const { selectionRecord } = require('../nightly-plan.cjs');
+    const { plan } = selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SRC, input: { runId: RUN, attempt: 1 } });
+    const FIRST = 'first take coaching prompt binding', BOTH = 'coaching prompt binding', DIFFERS = 'coaching differs between takes', INVENTS = 'repeat coaching invents no name or number';
+    const steps = [...new Set([...Object.values(RECEIPT_STEPS['J1.a']).flat(), ...Object.values(RECEIPT_STEPS['J1.b']).flat(), 'filler "uh" vs corpus', INVENTS, 'telemetry sent'])];
+    const outcome = async (change, over = {}) => {
+        const root = downloaded();
+        const put = (artifact, file, body) => { fs.mkdirSync(path.join(root, artifact), { recursive: true }); fs.writeFileSync(path.join(root, artifact, file), JSON.stringify(body)); };
+        put(`nightly-plan-${RUN}-1`, 'nightly-plan.json', plan);
+        const rows = steps.filter((step) => change[step] !== null).map((step) => ({ step, verdict: change[step] ?? 'PASS', ...(step === DIFFERS ? { evidence: { leg: 'J1.b' } } : step.startsWith('filler') ? { evidence: { leg: 'J1.a' } } : {}) }));
+        const produced = await producedJ1(rows, over), j1 = WRITER_JOBS.find((r) => r.job === 'coaching-j1');
+        put(j1.artifact(RUN), j1.file, { ...produced, binding });
+        const { parents, fullPass } = (await reportFromHostedArtifacts({ root, binding, planDigest: plan.digest })).selection;
+        return [parents['J1.a'].status, parents['J1.b'].status, fullPass];
+    };
+    const noAnswer = { [BOTH]: 'HOLD', [DIFFERS]: 'HOLD', [INVENTS]: 'HOLD' }; // exactly what nightly 52052101790 held
+    assert.deepEqual(await outcome({}), ['PASS', 'PASS', false], 'control: every row passed (the other legs\' fixtures have no rows)');
+    assert.deepEqual(await outcome(noAnswer), ['PASS', 'NOT_SET', false]);
+    // Another leg's FAIL is never J1.b's own (hosted-coaching-entry.cjs), so its unanswered repeat stays unproven beside it.
+    assert.deepEqual(await outcome({ ...noAnswer, [FIRST]: 'FAIL' }), ['FAIL', 'NOT_SET', false]);
+    assert.deepEqual(await outcome({ ...noAnswer, [FIRST]: 'HOLD' }), ['NOT_SET', 'NOT_SET', false]);
+    assert.deepEqual(await outcome({ ...noAnswer, [FIRST]: null }), ['NOT_SET', 'NOT_SET', false], 'an unrecorded first take proves nothing');
+    // J1.b's own FAIL is J1.b's. The receipt's test ends failed because of that row, and only then is a failed test explained.
+    assert.deepEqual(await outcome({ [DIFFERS]: 'FAIL' }, { testStatus: 'failed' }), ['PASS', 'FAIL', false]);
+    for (const testStatus of ['failed', 'timedOut', 'interrupted', undefined]) assert.equal((await outcome(noAnswer, { testStatus }))[0], 'NOT_SET', String(testStatus));
+    assert.equal((await outcome({ [DIFFERS]: 'FAIL' }, { testStatus: 'timedOut' }))[0], 'NOT_SET');
+    // A row both legs share, or one no leg owns, still holds or fails both.
+    for (const [verdict, status] of [['HOLD', 'NOT_SET'], ['FAIL', 'FAIL']]) assert.deepEqual(await outcome({ 'telemetry sent': verdict }), [status, status, false], verdict);
+});

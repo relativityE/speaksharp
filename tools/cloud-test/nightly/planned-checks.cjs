@@ -50,10 +50,12 @@ const RECEIPT_STEPS = Object.freeze({
         // The first take is this owner's one completed session, counted over the whole account.
         ...COMMON, 'owner-bound': [...J1_OWNER, 'saved exactly once'],
         'fresh-first-session': ['signup', 'new-account entitlement', 'Products → Open Mic', 'no mic on navigation', 'saved exactly once'],
-        // The catalog's grounded row compares the first take with its repeat, so it also rests on J1.b's two coaching rows. The human
-        // question about the advice (`human: coaching is about this speech`) stays an open row of its own and is never read as a PASS here.
+        // J1.a is judged on its own take's coaching, its saved inputs and generation included. The two rows that also need the repeat's answer
+        // are J1.b's (PO 2026-12-27: a leg passes on the results it produced; nightly 52052101790 held J1.a only because J1.b's second
+        // answer never came). The human question about the advice (`human: coaching is about this speech`) stays an open row of its own
+        // and is never read as a PASS here.
         'grounded-coaching': ['coaching rendered', 'coaching request bound to this take', 'coaching visible = saved', 'coaching server receipt',
-            'coaching consistent with saved fillers', 'coaching differs between takes', 'coaching prompt binding', 'coaching invents no name or number'],
+            'coaching consistent with saved fillers', 'coaching invents no name or number', 'first take coaching prompt binding'],
         'open-mic-coaching-distinct': ['coaching phrases distinct'],
         // The length row was merged into this one (coaching-row-allowlist.cjs, nightly audit Dec 23).
         'open-mic-coaching-length': ['coaching visible = saved'],
@@ -66,7 +68,7 @@ const RECEIPT_STEPS = Object.freeze({
     'J1.b': Object.freeze({
         // `saved product marker` reads every saved take of the journey under this owner.
         ...COMMON, ...REPEAT, 'owner-bound': [...J1_OWNER, 'saved product marker'],
-        'same-target-repeat': ['repeat result names the measured metric'],
+        'same-target-repeat': ['repeat result names the measured metric', 'coaching differs between takes', 'coaching prompt binding'],
         'same-target-numeric': ['saved and displayed comparison numbers match'],
     }),
 });

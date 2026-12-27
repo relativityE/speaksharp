@@ -51,11 +51,13 @@ describe('rubric v2: actionable advice for an open point (action hypotheses only
     it('a valid paraphrase for point 4 PASSes ("track whether the board is working" → p4_track 0.95)', () => {
         expect(verdicts(judge(input(PRAISE, "Add how you'll track whether the board is working."), { 'next:p4_track': 0.95 }))).toEqual(PASS_BOTH);
     });
-    it('controls: the full point-label echoes and covered-point advice FAIL (calibrated ≤ 0.11 on every action criterion)', () => {
+    it('PO 2026-12-27: advice that helps no open point is recorded for review, never a FAIL (calibrated ≤ 0.11 on every action criterion)', () => {
         for (const next of ['Pilot the board with one team for two weeks.', 'Measure missed deadlines and time spent on status requests.',
             'Explain more clearly that updates get lost across scattered tools.']) {
             const rows = judge(input(PRAISE, next), { 'next:p3_duration': 0.1, 'next:p3_length': 0.07, 'next:p4_track': 0.11 });
-            expect(verdicts(rows)).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'FAIL', [FOCUS_COACHING_HELPS_ROW]: 'FAIL' });
+            expect(verdicts(rows)).toEqual(PASS_BOTH);
+            expect(rows[0]).toMatchObject({ detail: expect.stringContaining('for review, not a result'), evidence: { openPointReview: 'not_addressed', pointsAddressed: 0 } });
+            expect(rows[1].detail).toContain('open point not_addressed');
         }
     });
     it('no topic criterion exists (a topic score never stands in for an action)', () => {
@@ -63,8 +65,10 @@ describe('rubric v2: actionable advice for an open point (action hypotheses only
         expect(criteria.sort()).toEqual(['p3_duration', 'p3_length', 'p4_track']);
         expect(rubric).toMatchObject({ version: 'focus-coaching-rubric-v3', threshold: 0.7, floor: 0.3 });
     });
-    it('a score between floor and threshold HOLDs; never a guess', () => {
-        expect(verdicts(judge(input(PRAISE, 'x'), { 'next:p4_track': 0.38 }))).toEqual({ [FOCUS_COACHING_OPEN_POINT_ROW]: 'HOLD', [FOCUS_COACHING_HELPS_ROW]: 'HOLD' });
+    it('a score between floor and threshold is recorded as unclear, never as addressed', () => {
+        const rows = judge(input(PRAISE, 'x'), { 'next:p4_track': 0.38 });
+        expect(verdicts(rows)).toEqual(PASS_BOTH);
+        expect(rows[0].evidence).toMatchObject({ openPointReview: 'unclear', pointsAddressed: 0 });
     });
 });
 
@@ -78,10 +82,17 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
     it.each([
         ['a fabricated claim the speech never made (duration)', 'You said the pilot would run for two weeks.'],
         ['a fabricated claim the speech never made (metrics)', 'Your success metrics were well defined.'],
-        ['generic praise not about this speech', 'Great energy and a confident delivery.'],
     ])('actionable advice + %s FAILs', (_l, well) => {
         const rows = judge(input(well, ADVICE_DUR), actionable);
         expect(rows[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWell: 'FAIL', groundingNext: 'PASS' } });
+    });
+    it('PO 2026-12-27: praise that is not about this speech is recorded for review, never a FAIL; a wrong statement in it still is', () => {
+        const row = (text: string, contra = {}) => judge(input(text, ADVICE_DUR), actionable, contra)[1];
+        expect(row('Great energy and a confident delivery.')).toMatchObject({ verdict: 'PASS', detail: expect.stringContaining('for review, not a result: what worked not_about_this_speech'),
+            evidence: { factsWell: 'PASS', groundingWell: 'FAIL', groundingWellReason: 'not_about_this_speech' } });
+        expect(row('Great energy and a confident delivery.', { well: 0.9 })).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'contradicted_by_transcript' } });
+        expect(row('Great energy and a confident delivery, Priya.')).toMatchObject({ verdict: 'HOLD', evidence: { factsWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
+        expect(row('Great energy on the budget.')).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: expect.stringMatching(/^unsupported_well_/) } });
     });
     it('a phrase the transcript contradicts FAILs (calibrated: "the whole company would start immediately" 0.90)', () => {
         const rows = judge(input('You said the whole company would start using the board immediately.', ADVICE_DUR), actionable, { well: 0.9 });
@@ -98,6 +109,47 @@ describe('rubric v2: grounding is judged PER PHRASE — one good phrase never ex
     it('an omission claim still FAILs "helps cover"', () => {
         expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'FAIL' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('FAIL');
         expect(verdicts(judge(input(PRAISE, ADVICE_DUR, { omission: 'HOLD' }), actionable))[FOCUS_COACHING_HELPS_ROW]).toBe('HOLD');
+    });
+    describe('praise that names no topic word is judged on the speaker\'s own words (nightly 52052101790)', () => {
+        const well = (text: string, contradiction = 0.01) => phraseGrounding(rubric, 'well', text, contradiction, TRANSCRIPT, 'review');
+        it.each([
+            ['the speaker\'s own sentence', 'You clearly explained that people cannot tell which changes matter.'],
+            ['the speaker\'s own phrase', 'You made it clear who to contact for help.'],
+        ])('%s PASSes', (_l, text) => {
+            expect(well(text)).toEqual({ verdict: 'PASS', reason: 'grounded' });
+            expect(judge(input(text, ADVICE_DUR), actionable)[1].verdict).toBe('PASS');
+            expect(well(text, 0.9)).toEqual({ verdict: 'FAIL', reason: 'contradicted_by_transcript' });
+        });
+        it.each([
+            ['two spoken words from separate clauses in a different claim', 'You showed clearly how people contact changes.', 3],
+            ['two words of one clause that skip what lies between them', 'You showed clearly that people matter.', 2],
+            ['a negated clause quoted without its negation', 'You showed that people can tell which changes matter.', 4],
+            ['a negated clause whose negation the praise uses for something else', 'You explained which changes matter, not how to act.', 2],
+            ['the subject of a negated clause, as if it had been explained', 'You clearly explained which changes matter.', 2],
+            ['one spoken word', 'You kept the focus on people.', 1],
+            ['an unclear paraphrase', 'You opened with a clear plan for a better week.', 1],
+        ])('%s is a thin link: recorded for review, with only how many words', (_l, text, words) => {
+            expect(well(text)).toEqual({ verdict: 'HOLD', reason: 'thin_link_to_speech' });
+            const row = judge(input(text, ADVICE_DUR), actionable)[1];
+            expect(row).toMatchObject({ verdict: 'PASS', evidence: { groundingWell: 'HOLD', groundingWellReason: 'thin_link_to_speech', spokenWordsWell: words } });
+            expect(judge(input(text, ADVICE_DUR), actionable, { well: 0.9 })[1].verdict).toBe('FAIL');
+            expect(well(text, 0.9), 'a contradiction still FAILs').toMatchObject({ verdict: 'FAIL' });
+        });
+        it.each(['Great energy and a confident delivery.', 'You had a clear plan.', 'You clearly stated the problem and your solution.', 'Thanks for listening was a better close.',
+            'You were clear before anyone else.', 'Your garden irrigation story was vivid.'])('generic praise, or praise for another speech, is measured as such: %s', (text) => {
+            expect(well(text)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        });
+        it.each(['You made it clear who to contact for help, like Priya.', 'You made it clear who to contact for help within 40 minutes.', 'You made it clear who to contact for help on the purple dashboard.'])(
+            'CASUALTY: an invented detail beside a spoken phrase still HOLDs: %s', (text) => {
+                expect(well(text)).toEqual({ verdict: 'HOLD', reason: 'unsupported_detail' });
+            });
+        it.each([null, '', '  '])('an unread transcript is unavailable, never proof that the praise is generic (%j)', (transcript) => {
+            expect(phraseGrounding(rubric, 'well', 'You made it clear who to contact for help.', 0.01, transcript, 'review')).toEqual({ verdict: 'HOLD', reason: 'transcript_unavailable' });
+            expect(phraseGrounding(rubric, 'well', 'Your success metrics were well defined.', 0.01, transcript, 'review').verdict, 'a forbidden claim needs no transcript').toBe('FAIL');
+        });
+        it('the other coaching legs keep the topic list alone', () => {
+            expect(phraseGrounding(rubric, 'well', 'You made it clear who to contact for help.', 0.01, TRANSCRIPT)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
+        });
     });
     it('phraseGrounding reasons are closed codes', () => {
         expect(phraseGrounding(rubric, 'well', 'Nice delivery.', 0)).toEqual({ verdict: 'FAIL', reason: 'not_about_this_speech' });
@@ -131,22 +183,29 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
         ['an unlisted opener: not shown to be ordinary', 'Jordan board plan was clear.'], ['a name after a colon', 'Clear board plan: Maria owns every task.'],
         ['digits', 'You explained how the board saves 40 hours.'], ['one digit', 'You explained how 5 teams use the board.'], ['a percentage', 'The board plan saves 30% clearly.'],
         ['a number word', 'You explained how seven teams use the board.'], ['a multiplier', 'You explained how the board doubles updates.'],
-        ['a made-up detail (contradiction 0.01)', "The board's red labels made the handoff clear."], ['one made-up detail beside praise', 'Effective, vivid labels made the board clear.'],
-        ['signposts nobody spoke that way', 'Clear Third and Fourth signposts made the board easy to follow.'], ['success measures nobody gave', 'Effective success criteria for the board.'],
+        ['signposts nobody spoke that way', 'Clear Third and Fourth signposts made the board easy to follow.'],
         ['the quantity two', 'You explained how two teams use the board.'], ['the quantity two beside praise', 'Effective board plan with two owners.'],
         ['a name beside an ordinary word', 'Your engaging board plan for Maria was clear.'],
     ])('negative control: %s nobody said still holds: %s', (_l, well) => {
         expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
     });
+    // The word check cannot tell a synonym from an invention (#2322, post-MVP), so an unsaid ordinary word is counted for review.
+    it.each([["The board's red labels made the handoff clear."], ['Effective, vivid labels made the board clear.'], ['Effective success criteria for the board.']])(
+        'an ordinary word nobody said is counted for review, never a result: %s', (well) => {
+            const row = judge(input(well, ADVICE_DUR), actionable)[1];
+            expect(row).toMatchObject({ verdict: 'PASS', evidence: { factsWell: 'PASS', groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' } });
+            expect(row.evidence.unsupportedDetailWords).toBeGreaterThan(0);
+            expect(row.detail).not.toMatch(/labels|criteria|vivid/i);
+        });
     it('a name or number the speech did contain is not a claim, in words or digits', () => {
         const said = `${TRANSCRIPT} Maria will run it for seven weeks with 12 people.`;
         for (const well of ['Maria made the shared board clear.', 'You explained the 7 weeks for the board.', 'You explained the twelve people on the board.']) {
             expect(judge(input(well, ADVICE_DUR, { transcript: said }), actionable)[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWell: 'PASS' } });
         }
     });
-    it('negative control: contradicted, off-topic and forbidden praise still FAIL, ordinary words or not', () => {
+    it('negative control: contradicted praise still FAILs, ordinary words or not; off-topic praise is for review', () => {
         expect(judge(input('Your engaging board plan was clear.', ADVICE_DUR), actionable, { well: 0.99 })[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'contradicted_by_transcript' } });
-        expect(judge(input('Effective, engaging delivery.', ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'FAIL', evidence: { groundingWellReason: 'not_about_this_speech' } });
+        expect(judge(input('Effective, engaging delivery.', ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWellReason: 'not_about_this_speech' } });
         expect(rubric.grounding.workedUnsupported.length).toBeGreaterThan(0);
     });
     it('no transcript still holds, and the open-mic review keeps its own rule', () => {
@@ -171,9 +230,9 @@ describe('rubric v3: "what worked" needs POSITIVE support (review of #2009 at ef
     it.each([
         ['The deadline reminders made the board concrete.', 1],
         ['Your dated labels made the shared board clear.', 2],
-    ])('a detail nobody said still holds, beside spoken words: %s', (well, count) => {
+    ])('a word nobody said is counted for review, beside spoken words: %s', (well, count) => {
         expect(unsupportedDetailCount(well, TRANSCRIPT)).toBe(count);
-        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'HOLD', evidence: { groundingWellReason: 'unsupported_detail', unsupportedDetailWords: count } });
+        expect(judge(input(well, ADVICE_DUR), actionable)[1]).toMatchObject({ verdict: 'PASS', evidence: { groundingWellReason: 'unsupported_detail', unsupportedDetailWords: count } });
     });
     it('negative control: only a plural matches, never a word that differs by its last letter (review of 93c9eb58)', () => {
         expect(unsupportedDetailCount('The rat was clear.', 'We track the rate every week.')).toBe(1);
@@ -901,13 +960,15 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
     });
     it('all four legs write the row from the saved pair and the take\'s own saved transcript, and it is required', () => {
         const spec = readFileSync(path.resolve(__dirname, '../live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
-        expect(spec).toContain("sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null });");
+        expect(spec).toContain("sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null }));");
+        expect(spec).toContain('const invented = passOnResponse(received, inventedDetailVerdict({ well: savedWell, next: savedNext,');
         expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });");
-        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources });");
+        expect(spec).toContain("inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources }));");
+        expect(spec).toContain('const repeatInvented = passOnResponse(Boolean(repeatPair?.well.trim() && repeatPair.next.trim()),');
         expect(spec).toContain("repeatSources = await readDetailSources(admin as never, { userId: capturedUid, sessionId: repeatTakeId, product: 'open_mic' });");
         expect(spec).toContain("receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });");
         const journey = readFileSync(path.resolve(__dirname, '../live/helpers/rwtJourney.ts'), 'utf8');
-        expect(journey).toContain("inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) });");
+        expect(journey).toContain("passOnResponse(received, inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) }));");
         // The report may only compare two fresh answers, each with the prompt it answered.
         expect(journey).toContain('pairDigest: fresh ? coachingPairDigest({ well, next }, evidenceRunId()) : null, promptSha256: fresh ? answered.promptSha256 : null });');
         const answered = journey.slice(journey.indexOf('const omission = omissionClaimVerdict('));

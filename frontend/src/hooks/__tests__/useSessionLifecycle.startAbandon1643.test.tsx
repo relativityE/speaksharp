@@ -258,9 +258,6 @@ vi.mock('@/services/transcription/TranscriptionPolicy', () => ({
     })),
 }));
 
-vi.mock('@/config/env', () => ({
-    MIN_SESSION_DURATION_SECONDS: 5
-}));
 
 // The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
 beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));

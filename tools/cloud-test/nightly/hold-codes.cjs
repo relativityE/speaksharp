@@ -71,10 +71,12 @@ const RECEIVED='journey telemetry received',RECEIVED_CODES=set([...READBACK_HOLD
 const received=readback=>!Array.isArray(readback?.journeys)?['readback-result-missing']
     :[...(readback.missingBindings?.length?['readback-binding-missing']:[]),...readback.journeys.filter(j=>j?.verdict==='HOLD').map(j=>named(RECEIVED_CODES,j.cause))];
 const named=(allowed,value,prefix='')=>typeof value==='string'&&allowed.has(value)?prefix+value:UNLISTED;
-const READERS=new Map([
-    ['coaching prompt binding',e=>e?.reason!==undefined
+/** Both binding rows: the take whose evidence was missing, or each take whose binding was not proven. */
+const bindingHold=e=>e?.reason!==undefined
         ?[named(TAKE,e.reason,['first','repeat'].includes(e.take)?e.take+':':'')]
-        :['first','repeat'].filter(t=>e?.[t+'Binding']==='HOLD').map(t=>named(BINDING,e[t+'Reason'],t+':'))],
+        :['first','repeat'].filter(t=>e?.[t+'Binding']==='HOLD').map(t=>named(BINDING,e[t+'Reason'],t+':'));
+const READERS=new Map([
+    ['coaching prompt binding',bindingHold],['first take coaching prompt binding',bindingHold],
     ['coaching differs between takes',(e,detail)=>[DIFFERS.get(detail)??UNLISTED,
         ...(DIFFERS.get(detail)==='repeat-behaviour-change-unproven'?[named(SCRIPTED,e?.scripted,'scripted:')]:[])]],
     ['retention expired the earlier take as designed',e=>[named(RETENTION,e?.reason)]],

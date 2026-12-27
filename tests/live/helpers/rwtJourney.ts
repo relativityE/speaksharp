@@ -55,7 +55,7 @@ import { WATCHED_FIELDS } from './rwtWatchdog';
 import { FOCUS_DECIDED_CONTRACT, focusDecidedFieldsOf, type FocusDecidedFields } from './rwtFocusDecidedEvent';
 import { runBindingState, sameRunBinding } from './runBinding';
 import {
-    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, TERMINAL_RUNTIME_STATES, armShortStopProbe, awaitShortStopSettled, emptyShortStopObservation, readPersistedId, readShortStopProbe, runtimeStateWord,
+    SHORT_STOP_SETTLE_MS, ShortStopSaveTap, TERMINAL_RUNTIME_STATES, armShortStopProbe, awaitShortStopSettled, awaitStopUsable, emptyShortStopObservation, readPersistedId, readShortStopProbe, runtimeStateWord,
     sentFrom, sessionSavedSince, shownFacts, stopFacts, type SentEventsView, type SessionRow, type ShortStopObservation,
 } from './rwtShortStop';
 
@@ -72,7 +72,7 @@ export const RWT_WRITES_ACK_VALUE = 'RWT-DISPOSABLE-ACCOUNT-WRITES';
 export { humanWorksheet, receiptAcceptance, type ReceiptRow, type Verdict };
 // #1258 (PM 6174134686): the closed coaching failure vocabulary lives with the EXTERNAL classifier, which publishes it.
 export { COACHING_FAILURE_REASONS, coachingFailureReason } from './coachingExternal';
-import { COACHING_CHARACTER_CEILING, characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict } from './rwtCoachingConsistency';
+import { COACHING_CHARACTER_CEILING, characterCeilingVerdict, omissionClaimVerdict, openPointReferenceVerdict, passOnResponse } from './rwtCoachingConsistency';
 import { FOCUS_COACHING_INTEGRITY_ROW, focusCoachingIntegrityVerdict, readCoachingClipInPage } from './rwtFocusCoachingIntegrity';
 import { FOCUS_UNDETECTED_PRAISE_ROW, undetectedPraiseVerdict } from './rwtJ3Strengthen';
 import { finalRailByEngineVerdict, legendBeforeVerdict } from './rwtRailByEngine';
@@ -1764,7 +1764,7 @@ export async function shortStopEvidence(page: Page, label: string, readRows: () 
         const sentWindow = telemetry ? sentFrom(telemetry, Date.now()) : null;
         try {
             await startBenchmarkRecording(page, label, undefined, consent);
-            await expectBenchmarkRecordingStarted(page, label);
+            await awaitStopUsable(page);
         } catch (error) {
             // A refused readback clicked nothing: no take, so no teardown; the journey stops.
             rethrowConsentStop(error);
@@ -3129,6 +3129,8 @@ export async function focusCoachingRows(
     // The model's own two sentences, from the saved pair: judged below at full strength whether or not they are on screen.
     const well = savedWell;
     const next = savedNext;
+    // PO 2026-12-27: this take's response was received, so what it says is reviewed for quality and never fails or holds a row.
+    const received = well !== '' && next !== '';
     // What this take's own saved per-point results require (unread never agrees): right after the take, the points its meaning
     // check missed, by name. The same take reopened later shows the same when its saved rows say meaning decided every point.
     const verdicts = await request.savedVerdicts?.().catch(() => null);
@@ -3156,17 +3158,19 @@ export async function focusCoachingRows(
                 : 'What went well is not the text this take requires, shown whole, or the saved coaching is over the server ceiling',
         { reason: integrity.reason, wellWords: countWords(well), nextWords: countWords(next), withinTarget, clipWell: clip?.well ?? null });
     const distinct = normalisePhraseText(well) !== normalisePhraseText(next);
-    receipt.row('Focus coaching distinct', distinct ? 'PASS' : 'FAIL', distinct ? 'two different suggestions' : 'both headings show the same phrase');
+    const distinctRow = passOnResponse(received, { verdict: distinct ? 'PASS' : 'FAIL', detail: distinct ? 'two different suggestions' : 'both headings show the same phrase' } as const);
+    receipt.row('Focus coaching distinct', distinctRow.verdict, distinctRow.detail);
     // Live run 44941790511 failed the old word match and kept no phrase, so its cause is unknown; that match also failed harmless
     // advice such as "skip the filler words" (an example of a false positive, not the observed phrase). The verdict tells a stated
     // or implied omission of a chosen point from unrelated wording; the receipt keeps only its closed form token.
     const omission = omissionClaimVerdict({ well, next, labels: request.openPoints?.labels ?? null });
-    receipt.row('Focus coaching makes no omission claim', omission.status, omission.detail, { form: omission.form });
-    // PO 2026-12-26: a name or number the speech does not hold is a bug, in either phrase. The take's saved transcript is read once,
-    // bounded, and used by the judge and the review packet below; the check reads its own inputs (unreadable = HOLD). The pair and prompt
+    const omissionRow = passOnResponse(received, { verdict: omission.status, detail: omission.detail });
+    receipt.row('Focus coaching makes no omission claim', omissionRow.verdict, omissionRow.detail, { form: omission.form });
+    // Whether either phrase names something the speech does not hold is recorded for the quality review. The take's saved transcript is read once,
+    // bounded, and used by the judge and the review packet below; the check reads its own inputs. The pair and prompt
     // digests let the nightly report compare J3.a's coaching with J3.b's; only an answer made for this request, never a saved copy.
     const { transcript, status: transcriptStatus } = await readTakeTranscript(admin as never, sessionId, uid);
-    const invented = inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) });
+    const invented = passOnResponse(received, inventedDetailVerdict({ well, next, sources: await readDetailSources(admin as never, { userId: uid, sessionId, product: 'focus_points' }) }));
     const answered = exchangeProvenance(takeExchanges, take), fresh = answered.answerSource === 'fresh';
     receipt.row(INVENTED_DETAIL_ROWS.focus, invented.verdict, invented.detail, { ...invented.evidence,
         pairDigest: fresh ? coachingPairDigest({ well, next }, evidenceRunId()) : null, promptSha256: fresh ? answered.promptSha256 : null });
@@ -3194,7 +3198,8 @@ export async function focusCoachingRows(
         const review = await readReviewEvidence(admin as never, { userId: uid, sessionId, product: 'focus_points', runId: evidenceRunId(), provenance });
         request.coachingJudge.record({ ...judgeInput, review });
     } else {
-        receipt.row('Focus coaching refers to an open point', openPoint.status, openPoint.detail);
+        const openPointRow = passOnResponse(received, { verdict: openPoint.status, detail: openPoint.detail });
+        receipt.row('Focus coaching refers to an open point', openPointRow.verdict, openPointRow.detail);
         humanObservation(receipt, 'focus_coaching_covers_points', 'Product 2 row 5', 'Focus coaching helps cover the chosen points',
             'both phrases address covering THESE points (placement, signposting or pace) supported by this speech; no invented miss');
         if (request.coachingReview) {

@@ -288,6 +288,11 @@ describe('short-stop-no-save', () => {
     it('holds when the short Stop was never exercised, and never passes on a missing flag', () => {
         expect(shortStopVerdict(read({ stopPressedWhileRecording: false })).outcome).toBe('HOLD');
         expect(shortStopVerdict(read({ stopPressedWhileRecording: undefined })).outcome).toBe('HOLD');
+        // Nightly 52052101790: a Stop that came too late is named apart from one that was never pressed while recording.
+        expect(shortStopVerdict(read({ stopPressedWhileRecording: false, stopTooLate: true }))).toMatchObject({ outcome: 'HOLD', codes: ['stop-too-late'] });
+        for (const stopTooLate of [false, null, undefined, 'yes'])
+            expect(shortStopVerdict(read({ stopPressedWhileRecording: false, stopTooLate }))).toMatchObject({ outcome: 'HOLD', codes: ['stop-not-exercised'] });
+        expect(shortStopVerdict(read({ stopTooLate: true })).outcome).toBe('PASS');
         expect(shortStopVerdict(read({ notSavedShown: 'yes' })).outcome).toBe('HOLD');
     });
     it('fails when the page does not tell the user the take was not saved', () => {

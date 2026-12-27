@@ -390,3 +390,19 @@ test('an ordinary row whose PASS its own file contradicts earns nothing, in the 
         assert.ok(r.selected('J6').every((s) => s === 'NOT_SET') && r.parent('J6') === 'NOT_SET');
     }
 });
+
+test("J1.a passes on its own take's coaching; the rows that need the repeat's answer hold J1.b alone (PO 2026-12-27, nightly 52052101790)", () => {
+    for (const step of ['coaching differs between takes', 'coaching prompt binding']) for (const verdict of ['HOLD', 'FAIL']) {
+        const checks = j1({ [step]: [verdict] });
+        assert.ok(checks['J1.a'].every((r) => r.result === 'PASS'), `J1.a, ${step} ${verdict}`);
+        assert.ok(checks['J1.b'].some((r) => r.result !== 'PASS'), `J1.b, ${step} ${verdict}`);
+    }
+    // Review of #2325: the first take's saved inputs and generation are J1.a's own, judged apart from the repeat.
+    for (const [verdict, result] of [['FAIL', 'FAIL'], ['HOLD', 'NOT_PROVEN'], [[], 'NOT_PROVEN']]) {
+        const checks = j1({ 'first take coaching prompt binding': verdict, 'coaching prompt binding': 'HOLD' });
+        assert.ok(checks['J1.a'].some((r) => r.result === result), `J1.a, first take ${verdict}`);
+    }
+    // J1.a's own coaching missing, shown differently from what was saved, or stating a detail the take does not hold is still its own.
+    for (const step of ['coaching rendered', 'coaching visible = saved', 'coaching invents no name or number'])
+        assert.ok(j1({ [step]: ['FAIL'] })['J1.a'].some((r) => r.result === 'FAIL'), step);
+});

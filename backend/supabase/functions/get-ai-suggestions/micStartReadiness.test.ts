@@ -30,7 +30,7 @@ const noPin = () => { const q = { select: () => q, eq: () => q, abortSignal: () 
 
 Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned lease can start the synthetic probe', async () => {
   const savedFetch = globalThis.fetch;
-  let aiCoaching = true, fresh = true, readRevision = 3, answerStatus = 200, valid = true, claims = 0;
+  let aiCoaching = true, fresh = true, hasAccess = true, readRevision = 3, answerStatus = 200, valid = true, claims = 0;
   let knownQuota = false;
   let catalogCalls = 0, revokeAfterCatalog = false, newerAvailable = false;
   const attempted: string[] = [];
@@ -86,7 +86,7 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     rpc: async (name: string) => {
       if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
       assert.equal(name, 'check_usage_limit'); // No user coaching quota, account admission or persistence RPC.
-      return { data: { is_pro: true }, error: null };
+      return { data: { is_pro: hasAccess }, error: null };
     },
     from: (name: string) => {
       assert.ok(['user_profiles', 'practice_privacy_choices', 'active_recording_lease'].includes(name));
@@ -124,6 +124,9 @@ Deno.test('real Edge handler: only authenticated matching opt-in and fresh owned
     assert.equal((await invoke()).status, 204);
     readRevision--; fresh = false;
     assert.equal((await invoke()).status, 204);
+    fresh = true; hasAccess = false; // consent and lease are good; only access is missing
+    assert.equal((await invoke()).status, 204);
+    hasAccess = true;
     assert.equal(claims, 0); assert.equal(prompts.length, 0); assert.equal(catalogCalls, 0);
     fresh = true;
     assert.equal((await invoke()).status, 204);

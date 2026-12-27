@@ -20,32 +20,20 @@ test.describe('Engine Lifecycle & Resilience Matrix', () => {
   test.afterEach(async () => {
   });
 
-  // SCENARIO 1: First-use trust changed the maintained contract. Browser is
-  // the default; Private is explicit. Once selected, Private must either be
-  // startable or safely blocked behind visible setup/download guidance.
-  test('Engine Lifecycle: explicit Private selection shows safe setup or ready state', async ({ proPage: page }) => {
+  // SCENARIO 1: with the mocked engine ready, the Private recorder must be startable:
+  // Start becomes usable, recording begins and Stop ends it.
+  test('Engine Lifecycle: with a ready mocked engine, Private starts and stops a recording', async ({ proPage: page }) => {
     await navigateToRoute(page, '/session');
     // #1184/#1222: Private is the only engine — there is no `stt-mode-select` and no `data-recording`
     // attribute. selectTranscriptionEngine confirms the Private recorder surface is mounted. Start (before)
     // and stop (during) are split into `mic-start` / `recorder-stop`.
     await selectTranscriptionEngine(page, 'private');
 
-    const startButton = page.getByTestId('mic-start');
-    const startReady = (await startButton.isVisible().catch(() => false))
-      && (await startButton.isEnabled({ timeout: 5_000 }).catch(() => false));
-
-    if (startReady) {
-      await startRecording(page);
-      await expect(page.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 15000 });
-      await stopRecording(page);
-    } else {
-      // Private requires a one-time on-device model download → the page shows the download/setup
-      // affordance (`mic-download`) instead of an enabled start, with visible setup guidance.
-      await expect(
-        page.getByTestId('mic-download').or(page.getByTestId('mic-card')),
-      ).toBeVisible();
-      await expect(page.locator('body')).toContainText(/Private|model setup|Download|local/i);
-    }
+    // The mocked engine is ready, so Start must become usable. A setup or download prompt here is a failure, not a second pass.
+    await expect(page.getByTestId('mic-start')).toBeEnabled({ timeout: 15_000 });
+    await startRecording(page);
+    await expect(page.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 15000 });
+    await stopRecording(page);
   });
 
   // SCENARIO 2: Fallback Negotiation (Whisper Failure -> transformers.js Success)

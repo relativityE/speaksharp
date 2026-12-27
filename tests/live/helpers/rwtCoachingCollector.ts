@@ -18,9 +18,9 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, type Page } from '@playwright/test';
 import type { CoachingExchange, CoachingSentRequest, CoachingSuggestionPair } from './coachingGenerationTap';
-import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
+import { AUTO_FALLBACK_RESPONSE_KEYS, EDGE_MAX_PROVIDER_ATTEMPTS, buildRwtCoachingEvidenceArtifact, coachingTakeContractVerdict, evaluateCoachingPromptBinding, isApprovedCoachingSelection, writeRwtCoachingEvidenceArtifact, type RenderedCoaching, type RwtCoachingTakeEvidence } from './rwtCoachingEvidence';
 import { classifyShownNext, readShownNext, renderedCoachingOf, type ShownNextRaw } from './rwtShownNext';
-import { takesDifferVerdict } from './rwtCoachingConsistency';
+import { passOnResponse, takesDifferVerdict } from './rwtCoachingConsistency';
 import { meaningDecidedEveryPoint, withDecidedBy } from './rwtSavedFocusIdentity';
 
 type Verdict = 'PASS' | 'FAIL' | 'HOLD';
@@ -315,8 +315,11 @@ export function capturedTakesDifferVerdict(first: CapturedCoachingTake, second: 
         return { status: 'FAIL', detail: 'captured coaching failed the saved-pair or take-identity contract' };
     }
     const pair = (take: RwtCoachingTakeEvidence) => ({ well: take.authorityReceipt.ai_suggestions.what_worked, next: take.authorityReceipt.ai_suggestions.what_to_try_next });
-    return takesDifferVerdict(pair(first.take), pair(second.take),
+    // Both responses were received, each bound to its own take, so whether they say different things is quality.
+    const compared = takesDifferVerdict(pair(first.take), pair(second.take),
         first.totalWords === null || second.totalWords === null ? null : first.totalWords !== second.totalWords);
+    const row = passOnResponse(true, { verdict: compared.status as string, detail: compared.detail });
+    return { status: row.verdict as typeof compared.status, detail: row.detail };
 }
 
 /**
@@ -650,6 +653,26 @@ export async function reopenBoundFocusReviewPair(page: Page, sessionId: string):
     return pair;
 }
 
+/** Open Mic (J1.a): the first take's own binding, beside the two-take row, so a repeat with no answer never hides or decides it. */
+export const FIRST_TAKE_BINDING_ROW = 'first take coaching prompt binding';
+
+/**
+ * The first take judged on its own capture: its saved identity, its take contract and its saved-input generation binding, the same checks
+ * the two-take artifact makes on it. The sentences are the two-take row's own, so one reader names the cause of either. No request is made.
+ */
+export function firstTakeBindingOutcome(first: CapturedCoachingTake | ReturnType<typeof assembleTake>, releaseSha: string): CoachingEvidenceOutcome {
+    if ('fail' in first) return { verdict: 'FAIL', detail: 'a saved take changed or does not match its run-owned identity', evidence: { reason: first.fail, take: 'first' } };
+    if ('hold' in first) return { verdict: 'HOLD', detail: 'the first take\'s evidence is unavailable', evidence: { reason: first.hold, take: 'first' } };
+    const binding = evaluateCoachingPromptBinding(first.take, releaseSha);
+    const evidence = { firstBinding: binding.verdict, firstReason: binding.reason };
+    if (binding.verdict === 'FAIL') return { verdict: 'FAIL', detail: 'a take\'s generation does not match its saved prompt inputs or binding', evidence };
+    if (coachingTakeContractVerdict(first.take, releaseSha).reason === 'take-contract-failed') {
+        return { verdict: 'FAIL', detail: 'the run\'s coaching evidence did not satisfy the restricted artifact contract', evidence: { code: 'artifact_write_refused' } };
+    }
+    return { verdict: binding.verdict, detail: binding.verdict === 'PASS' ? 'the first take\'s coaching is bound to its saved prompt inputs and the server generation receipt'
+        : 'a take\'s prompt binding could not be proven', evidence };
+}
+
 interface ReceiptLike {
     readonly rows: ReadonlyArray<{ step: string; verdict: string }>;
     row(step: string, verdict: Verdict, detail: string, evidence?: Record<string, string | number | boolean | null>): void;
@@ -657,7 +680,8 @@ interface ReceiptLike {
 
 /**
  * Row `coaching prompt binding` for one product journey: assemble the first and repeat takes and write the restricted
- * artifact. `firstRendered` is the pair the live review showed when the caller read it; otherwise (and always for the
+ * artifact. Open Mic also records the first take alone (`FIRST_TAKE_BINDING_ROW`), from the same captures.
+ * `firstRendered` is the pair the live review showed when the caller read it; otherwise (and always for the
  * repeat take, whose live review is left at once for its own repeat action) the pair is read from that take's Analytics
  * detail in a separate tab, leaving the journey's page and telemetry untouched.
  */
@@ -682,7 +706,13 @@ export async function coachingPromptBindingRow(input: {
 }): Promise<void> {
     const { receipt, page, admin, product, userId } = input;
     const repeatFixture = input.repeatFixture ?? input.fixture;
+    const firstTakeRow = (first: Parameters<typeof firstTakeBindingOutcome>[0]) => {
+        if (product !== 'open_mic') return;
+        const own = firstTakeBindingOutcome(first, input.releaseSha);
+        receipt.row(FIRST_TAKE_BINDING_ROW, own.verdict, own.detail, own.evidence);
+    };
     if ([input.fixture, repeatFixture].some((f) => f.kind !== 'synthetic' || !f.sha256)) {
+        firstTakeRow({ hold: 'collector_synthetic_only' });
         receipt.row('coaching prompt binding', 'HOLD', 'the restricted collector runs only on a synthetic fixture', { reason: 'collector_synthetic_only' });
         return;
     }
@@ -691,6 +721,7 @@ export async function coachingPromptBindingRow(input: {
     if (input.captured) {
         const firstTake = input.captured.get(input.firstSessionId);
         const repeatTake = input.captured.get(input.repeatSessionId);
+        firstTakeRow(firstTake);
         if ('fail' in firstTake || 'fail' in repeatTake) {
             receipt.row('coaching prompt binding', 'FAIL', 'a saved take changed or does not match its run-owned identity',
                 { reason: 'fail' in firstTake ? firstTake.fail : 'fail' in repeatTake ? repeatTake.fail : 'saved_identity_mismatch' });
@@ -721,6 +752,7 @@ export async function coachingPromptBindingRow(input: {
         });
     };
     const firstTake = await takeFor(input.firstSessionId, input.firstRendered, 'no_saved_take', input.fixture);
+    firstTakeRow(firstTake);
     const repeatTake = await takeFor(input.repeatSessionId, null, 'no_repeat_take', repeatFixture);
     const outcome = coachingEvidenceOutcome({ releaseSha: input.releaseSha, destination, firstTake, repeatTake });
     receipt.row('coaching prompt binding', outcome.verdict, outcome.detail, outcome.evidence);

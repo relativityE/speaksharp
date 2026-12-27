@@ -22,7 +22,7 @@ const PROVIDER_ERROR = new Set(['provider_http_4xx', 'provider_http_5xx']);
 const INVALID_RESPONSE = new Set(['missing_text', 'invalid_shape', 'over_character_ceiling', 'missing_model_version', 'provider_malformed_response']);
 const SERVER_ERROR = new Set(['invalid_request', 'auth_failed', 'profile_unavailable', 'session_not_found', 'product_mismatch',
     'focus_context_unavailable', 'transcript_unavailable', 'product_unknown', 'service_configuration', 'entitlement_unavailable',
-    'access_denied', 'quota_unavailable', 'authority_unverified', 'persist_failed', 'internal_error']);
+    'access_denied', 'quota_unavailable', 'authority_unverified', 'persist_failed', 'internal_error', 'consent_unavailable', 'consent_required']);
 
 export function statusClass(status: unknown): StatusClass {
     if (!Number.isInteger(status)) return 'none';
@@ -46,6 +46,10 @@ export function contractOutcome(exchange: CoachingExchange): AiRequestOutcome | 
     if (d.reason === 'provider_transport') return 'transport_error';
     if (INVALID_RESPONSE.has(d.reason)) return 'invalid_response';
     if (d.reason === 'quota_exceeded') return 'rate_limited';
+    // A consent refusal has one exact answer each, on the wire and in its own record, and times any provider call it followed.
+    const consentStatus = d.reason === 'consent_unavailable' ? 503 : d.reason === 'consent_required' ? 403 : null;
+    if (consentStatus !== null && (exchange.status !== consentStatus || d.status !== consentStatus
+        || (Number(d.provider_attempts) > 0 && nonNegInt(d.provider_duration_ms) === null))) return 'unmappable';
     if (SERVER_ERROR.has(d.reason)) return 'server_error';
     return 'unmappable';
 }

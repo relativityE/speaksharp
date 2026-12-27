@@ -13,7 +13,7 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
   deadlineHooks,
-  AUTO_SELECTED_GEMINI_CAP_MS,
+  AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { GEMINI_API_URL, GEMINI_GENERATION_CONFIG, geminiRequestBody } from './providers/gemini.ts';
@@ -728,6 +728,27 @@ Deno.test('#1835 unknown schema or a changed choice stops new provider attempts 
   assertEquals((await racedResponse.json()).code, 'consent_required');
   assertEquals(raced.state.authorityArgs?.p_choice_revision, 1);
   assertEquals(raced.state.updated, null);
+});
+
+Deno.test('an account without access is refused before its transcript reaches the provider', async () => {
+  // Only the FIRST access read refuses; a later read would allow it. So only the check before the provider call can pass this.
+  for (const refusal of [
+    { can_start: false, is_pro: false, error: 'trial_expired' },
+    { can_start: false, is_pro: true },
+    { can_start: true, is_pro: false },
+  ]) {
+    resetProvider();
+    const mock = mockSupabase({ entitlementReads: [{ data: refusal }] });
+    const response = await handler(request(), mock.create);
+    const body = await response.json();
+    assertEquals({
+      status: response.status, error: body.error, suggestions: body.suggestions ?? null, entitlementChecks: mock.state.entitlementChecks,
+      providerAttempts: fetchCount, quotaWrites: mock.state.quotaCount, persistCalls: mock.state.authorityRpcCount,
+    }, {
+      status: 403, error: 'Your account cannot request coaching right now.', suggestions: null, entitlementChecks: 1,
+      providerAttempts: 0, quotaWrites: 0, persistCalls: 0,
+    }, JSON.stringify(refusal));
+  }
 });
 
 Deno.test('#1899 an answer that finishes after the trial ended is neither stored nor returned', async () => {
@@ -4201,6 +4222,8 @@ async function fallbackRun(opts: {
   /** R8 (#2172): the saved row, Focus results, owner, consent reads and extra request fields this run is given. */
   session?: Record<string, unknown>; focus?: MockOptions['focus']; userId?: string;
   consentReads?: MockOptions['consentReads']; requestExtras?: Record<string, unknown>;
+  /** The caller's own signal, for a request the browser leaves. */
+  caller?: AbortSignal;
 } = {}) {
   resetProvider();
   const geminiScript = [...(opts.gemini ?? [])];
@@ -4352,8 +4375,9 @@ async function fallbackRun(opts: {
   const providerKey = (name: string) => name === 'ANTHROPIC_API_KEY' ? (opts.anthropicKey === false ? undefined : 'anthropic-test-key')
     : name === 'GEMINI_API_KEY' ? Deno.env.get('GEMINI_API_KEY') : undefined;
   try {
+    const sent = request({ sessionId: 'session-a', product: opts.product ?? 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...opts.requestExtras }, opts.caller);
     const response = await handler(
-      request({ sessionId: 'session-a', product: opts.product ?? 'open_mic', accepted_coaching_versions: CAPABLE_CLIENT, ...opts.requestExtras }),
+      sent,
       userClient as never, service as never, () => opts.readiness !== undefined, { readbackKey: () => undefined, providerKey },
       opts.servingDefault ?? INCUMBENT_DEFAULT, opts.fallback ?? FALLBACK_ON);
     const body = await response.json();
@@ -4643,16 +4667,16 @@ Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-
     assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence], [200, SONNET, suggestionB.what_worked, ['purge', 'insert']]);
     assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
   });
-  await t.step('a consent read that stalls before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
-    const r = await hardMove({ ...full, consent: consent(STALL_MS, FULL_DB_BOUNDS.consent) });
+  await t.step('a consent read that stalls twice before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
+    const r = await hardMove({ ...full, consent: [0, FULL_DB_BOUNDS.consent, STALL_MS, STALL_MS] });
     by45(r);
     assertEquals([r.status, r.body.code, r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.mock.state.updated],
       [503, 'consent_unavailable', 0, 0, null]);
     // The hang left the provider's outcome unknown: the admission is retired as unknown, never settled as refused.
     assertEquals([r.mock.state.localRetirementArgs, r.mock.state.settlementArgs], [r.mock.state.admissionArgs, null]);
   });
-  await t.step('a consent read that stalls before the save: refused as unverifiable, nothing saved or returned', async () => {
-    const r = await hardMove({ ...full, consent: consent(FULL_DB_BOUNDS.consent, STALL_MS) });
+  await t.step('a consent read that stalls twice before the save: refused as unverifiable, nothing saved or returned', async () => {
+    const r = await hardMove({ ...full, consent: [...consent(FULL_DB_BOUNDS.consent, STALL_MS), STALL_MS] });
     by45(r);
     assertEquals([r.status, r.body.code, r.body.suggestions, r.mock.state.authorityRpcCount, r.mock.state.updated],
       [503, 'consent_unavailable', undefined, 0, null]);
@@ -5234,6 +5258,81 @@ Deno.test('R8 (#2172) 1A: with coaching consent unset, off, partial, outdated or
       });
     }
   }
+});
+
+// Nightly 52052101790 (J1.b): the selected Gemini timed out, then the one consent read before Claude did not answer, so the whole
+// request ended without Claude ever being asked. That read is repeated once, in Auto only and only while everything still fits.
+Deno.test('J1.b: one consent read that does not answer is read once more before Claude and before the save; it is never taken as consent', async (t) => {
+  const NO_ANSWER = { data: null, error: { code: 'BOUNDARY_UNAVAILABLE' } };
+  const YES = { data: R8_YES };
+  const DENIED = { data: { ...R8_YES, ai_coaching: false } };
+  const CHANGED = { data: { ...R8_YES, choice_revision: R8_YES.choice_revision + 1 } };
+  // `slow.consent` also turns the read count on; an empty list slows nothing.
+  const run = (o: Parameters<typeof fallbackRun>[0]) => fallbackRun({ slow: { consent: [] }, ...o });
+  const ranked = { data: { override: null, ranking: [INCUMBENT, HYDROGEN], month_used_nano_usd: 0 }, error: null };
+  const movedToClaude = [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle'];
+
+  await t.step('before Claude: no answer within 1 s, then the same choice: Claude answers and the coaching is saved', async () => {
+    const r = await run({ gemini: [{ hang: true }], slow: { consent: [0, 0, STALL_MS] } });
+    assertEquals([r.status, r.calls, r.saved?.p_model, r.mock.state.consentReadCount], [200, movedToClaude, SONNET, 5]);
+    assertEquals(r.elapsed, AUTO_SELECTED_GEMINI_CAP_MS + AUTO_CONSENT_READ_MS, 'the stalled read costs its own 1 s and nothing more');
+  });
+  await t.step('before the save: no answer, then the same choice: the answer already received is saved, with no second request', async () => {
+    const r = await run({ gemini: [{ hang: true }], consentReads: [YES, YES, YES, NO_ANSWER, YES] });
+    assertEquals([r.status, r.calls, r.saved?.p_model, r.mock.state.consentReadCount], [200, movedToClaude, SONNET, 5]);
+  });
+  for (const [label, second, status, code] of [
+    ['still no answer', NO_ANSWER, 503, 'consent_unavailable'],
+    ['coaching switched off', DENIED, 403, 'consent_required'],
+    ['a newer choice', CHANGED, 403, 'consent_required'],
+  ] as const) {
+    await t.step(`before Claude: no answer, then ${label}: refused, nothing reserved or sent`, async () => {
+      const r = await run({ gemini: [{ hang: true }], consentReads: [YES, YES, NO_ANSWER, second] });
+      assertEquals([r.status, r.body.code, r.d.reason, r.calls, r.saved, r.mock.state.consentReadCount],
+        [status, code, code, [`gemini:${INCUMBENT}:hang`], null, 4]);
+    });
+    await t.step(`before the save: no answer, then ${label}: refused, nothing saved or returned`, async () => {
+      const r = await run({ gemini: [{ hang: true }], consentReads: [YES, YES, YES, NO_ANSWER, second] });
+      assertEquals([r.status, r.body.code, r.d.reason, r.body.suggestions, r.saved, r.mock.state.consentReadCount],
+        [status, code, code, undefined, null, 5]);
+    });
+  }
+  await t.step('the refusal keeps the provider call it followed, and claims none when there was none', async () => {
+    const record = (r: Awaited<ReturnType<typeof run>>) => [r.d.reason, r.d.source, r.d.provider_attempts, r.d.provider_status];
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, YES, NO_ANSWER, NO_ANSWER] })), ['consent_unavailable', 'fresh', 1, null]);
+    assertEquals(record(await run({ gemini: [{ status: 503 }], consentReads: [YES, YES, DENIED] })), ['consent_required', 'fresh', 1, 503]);
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, NO_ANSWER, NO_ANSWER] })), ['consent_unavailable', 'unknown', 0, null]);
+    assertEquals(record(await run({ gemini: [{ hang: true }], consentReads: [YES, DENIED] })), ['consent_required', 'unknown', 0, null]);
+  });
+  await t.step('a clear "off" or a newer choice is final at once: never read again', async () => {
+    for (const first of [DENIED, CHANGED]) {
+      const r = await run({ gemini: [{ hang: true }], consentReads: [YES, YES, first, YES] });
+      assertEquals([r.status, r.d.reason, r.calls, r.mock.state.consentReadCount], [403, 'consent_required', [`gemini:${INCUMBENT}:hang`], 3]);
+    }
+  });
+  await t.step('before the save, too late for a second read and everything after it: refused without one, inside 45 s', async () => {
+    // Only a late other Gemini can leave this little: it is cut 6 s before the end, and the stalled read then takes 1 s of those 6.
+    const r = await run({ gemini: [{ hang: true }, { status: 200, ms: 9_999 }], claude: [{ hang: true }], state: ranked,
+      rpcMs: { read_coaching_fallback_state_v1: 6_000 }, slow: { consent: [0, 0, 0, 0, STALL_MS] } });
+    assertEquals(r.calls.filter((c) => c.startsWith('gemini')), [`gemini:${INCUMBENT}:hang`, `gemini:${HYDROGEN}:200`]);
+    assertEquals([r.status, r.d.reason, r.saved, r.mock.state.consentReadCount], [503, 'consent_unavailable', null, 5]);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('before another provider, too late for it to answer after a second read: refused without one, inside 45 s', async () => {
+    const r = await run({ gemini: [{ hang: true }], state: ranked,
+      rpcMs: { read_coaching_fallback_state_v1: 20_500 }, consentReads: [YES, YES, NO_ANSWER, YES] });
+    assertEquals([r.status, r.d.reason, r.calls, r.mock.state.consentReadCount], [503, 'consent_unavailable', [`gemini:${INCUMBENT}:hang`], 3]);
+  });
+  await t.step('the browser left while the read was not answering: not read again, nothing sent', async () => {
+    const left = new AbortController();
+    const leaves = { get data() { left.abort(); return null; }, error: NO_ANSWER.error };
+    const r = await run({ gemini: [{ hang: true }], caller: left.signal, consentReads: [YES, YES, leaves, YES] });
+    assertEquals([r.status, r.calls, r.saved, r.mock.state.consentReadCount], [503, [`gemini:${INCUMBENT}:hang`], null, 3]);
+  });
+  await t.step('fallback off: one read each time, exactly as before', async () => {
+    const r = await run({ gemini: [{ status: 503 }, { status: 200 }], fallback: FALLBACK_OFF, consentReads: [YES, YES, NO_ANSWER, YES] });
+    assertEquals([r.status, r.d.reason, r.saved, r.mock.state.consentReadCount], [503, 'consent_unavailable', null, 3]);
+  });
 });
 
 Deno.test('R8 (#2172) 1A: consent withdrawn mid-take stops every later request (no fallback, no retry)', async (t) => {

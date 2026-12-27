@@ -41,6 +41,9 @@ test('the three rows of run 51804393186 publish their cause and their own bounde
     const held = { groundingWell: 'HOLD', groundingWellReason: 'unsupported_detail' };
     assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 1 }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:1']);
     assert.deepEqual(seen(J3B, HELPS, 'HOLD', { ...held, unsupportedDetailWords: 'ordinal' }), ['well:HOLD', 'well-grounding:unsupported_detail', 'unsupportedDetailWords:invalid']);
+    // A thin link says how many spoken words it had, a number only; no other reason carries it.
+    assert.deepEqual(seen(J3B, HELPS, 'HOLD', { groundingWell: 'HOLD', groundingWellReason: 'thin_link_to_speech', spokenWordsWell: 2, unsupportedDetailWords: 1 }), ['well:HOLD', 'well-grounding:thin_link_to_speech', 'spokenWordsWell:2']);
+    assert.deepEqual(seen(J3B, HELPS, 'FAIL', { groundingWell: 'FAIL', groundingWellReason: 'not_about_this_speech', spokenWordsWell: 0 }), ['well:FAIL', 'well-grounding:not_about_this_speech']);
     assert.deepEqual(seen(J3B, HELPS, 'HOLD', { openPointVerdict: 'HOLD', groundingWell: 'PASS', groundingWellReason: 'grounded', unsupportedDetailWords: 0 }), ['open-point:HOLD']);
     assert.deepEqual(seen(J3B, HELPS, 'FAIL', undefined, 'no coaching answer'), ['no-coaching-answer']);
 });

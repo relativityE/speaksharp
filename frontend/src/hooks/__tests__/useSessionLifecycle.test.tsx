@@ -259,9 +259,6 @@ vi.mock('@/services/transcription/TranscriptionPolicy', () => ({
     })),
 }));
 
-vi.mock('@/config/env', () => ({
-    MIN_SESSION_DURATION_SECONDS: 5
-}));
 
 // The signed-in user's recorded privacy choice: without an answer from the server, no Start is accepted.
 beforeEach(() => grantPracticePrivacy({ ownerId: 'test-user' }));
@@ -898,6 +895,50 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         });
         expect(mockStartListening).not.toHaveBeenCalled();
         expect(speechRuntimeController.startRecording).not.toHaveBeenCalled();
+    });
+
+    it('asks for the stop, with its reason, after 5 minutes without new transcript, not before, and new words restart the wait', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.mocked(useUsageLimit).mockReturnValue({
+                data: { can_start: true, subscription_status: 'pro', is_pro: true, streak_count: 0 },
+                isLoading: false, isError: false, error: null, status: 'success',
+            } as unknown as UseQueryResult<UsageLimitCheck, Error>);
+            const mockStore = createTestSessionStore({
+                sttMode: 'private', isListening: true, runtimeState: 'RECORDING',
+                elapsedTime: 0,                   // the test ends at 401 s, under the 600 s cap: only the missing transcript can stop this take
+                startTime: Date.now(),
+            });
+            (useSessionStore as unknown as Mock).mockImplementation(mockStore);
+            (useSessionStore as unknown as { getState: typeof mockStore.getState }).getState = mockStore.getState;
+            (useSessionStore as unknown as { setState: typeof mockStore.setState }).setState = mockStore.setState;
+            const heard = (transcript: string) => vi.mocked(useSpeechRecognition).mockReturnValue({
+                transcript: { ...baseTranscript, transcript }, chunks: [], interimTranscript: '',
+                fillerData: { total: { count: 0, color: '' } },
+                startListening: mockStartListening, stopListening: mockStopListening,
+                isListening: true, isReady: true, isSupported: true, error: null, reset: mockReset,
+                pauseMetrics: basePauseMetrics, modelLoadingProgress: null,
+                sttStatus: { type: 'recording', message: 'Speak now' }, mode: 'private',
+                micWarning: null, micLevel: 0, hasSpeechActivity: false,
+            });
+            const wait = (seconds: number) => act(async () => { await vi.advanceTimersByTimeAsync(seconds * 1000); });
+
+            heard('first words');
+            const { rerender } = renderHook(() => useSessionLifecycle(), {
+                wrapper: ({ children }) => <TranscriptionProvider>{children}</TranscriptionProvider>,
+            });
+            await wait(100);
+            heard('first words and more');
+            rerender();
+            await wait(299);
+            expect(speechRuntimeController.stopRecording, 'still recording 299 s after the last words').not.toHaveBeenCalled();
+            await wait(2); // the first one-second check past 300 s; the stand-in stop never ends the take, so do not wait longer
+            expect(speechRuntimeController.stopRecording, 'asked to stop once, just after 300 s without new transcript').toHaveBeenCalledTimes(1);
+            expect(mockStore.getState().automaticStopReason, 'the saved screen can say why').toContain('5 minutes of inactivity');
+        } finally {
+            vi.useRealTimers();
+            vi.mocked(useUsageLimit).mockReturnValue(mockUsageLimitQuery as unknown as UseQueryResult<UsageLimitCheck, Error>);
+        }
     });
 
     it('stops and saves the take when its microphone disconnects, and says so', async () => {

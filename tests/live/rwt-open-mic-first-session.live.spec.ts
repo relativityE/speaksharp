@@ -63,7 +63,7 @@ import { HarnessParityTap, numericComparisonRow, probeSaveIsolationRow, readRepe
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
-import { fillerAdviceVerdict } from './helpers/rwtCoachingConsistency';
+import { fillerAdviceVerdict, passOnResponse } from './helpers/rwtCoachingConsistency';
 import { coachingClipVerdict, cutShortOf, readCoachingClip } from './helpers/rwtCoachingClip';
 import { INVENTED_DETAIL_ROWS, coachingReviewRecord, evidenceRunId, exchangeProvenance, inventedDetailVerdict, openMicAdvisoryRows, openMicReviewRubricFor, readDetailSources, readReviewEvidence, readTakeTranscript, writeCoachingReview, type CoachingProvenance, type CoachingRubric, type ReviewEvidence, type TranscriptReadStatus } from './helpers/rwtCoachingJudge';
 import { transientPrivateDir } from './helpers/rwtTransientFile';
@@ -967,10 +967,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const binding = coachingRequestBindingRow(generations, persistedId);
                 receipt.row('coaching request bound to this take', binding.verdict, binding.detail, { requestBoundToSession: binding.bound });
                 const distinct = twoPhrases && samePhrase(shownWell, modelNext) === false;
-                const distinctRow = successDependentRow(coachingParent, {
+                // PO 2026-12-27: once a response is received, what it says is reviewed for quality and never fails or holds a row.
+                const distinctRow = successDependentRow(coachingParent, passOnResponse(twoPhrases, {
                     verdict: distinct ? 'PASS' : twoPhrases ? 'FAIL' : 'HOLD',
                     detail: distinct ? 'the two phrases are different suggestions' : twoPhrases ? 'both headings show the same phrase' : 'no phrases to compare',
-                });
+                }));
                 receipt.row('coaching phrases distinct', distinctRow.verdict, distinctRow.detail);
                 // M1/M2 (nightly audit Dec 23, PM): "coaching length" (a soft target that never FAILs) and "coaching within the
                 // character ceiling" merge into "coaching visible = saved" below, which also proves each phrase is shown whole. The
@@ -1112,19 +1113,22 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const fillerAdvice = fillerAdviceVerdict({ next: savedNext, savedFillerTotal: coachable });
                 const shownStepText = shownNextState.kind === 'saved_action' ? shownNextState.title : '';
                 const aNextStep = nextStepRuleVerdict({ take: 'A', steps: [shownStepText, savedNext], actionCode: null, paceRequired: false });
-                const aConsistent = fillerAdvice.status === 'FAIL' || aNextStep.verdict === 'FAIL'
+                // The step on screen is the app's own, so filler advice there still FAILs; the AI tip is reviewed for quality.
+                const received = savedWell !== '' && savedNext !== '';
+                const appStep = nextStepRuleVerdict({ take: 'A', steps: [shownStepText], actionCode: null, paceRequired: false });
+                const aConsistent = passOnResponse(received && appStep.verdict !== 'FAIL', fillerAdvice.status === 'FAIL' || aNextStep.verdict === 'FAIL'
                     ? { verdict: 'FAIL' as const, detail: fillerAdvice.status === 'FAIL' ? fillerAdvice.detail : aNextStep.detail }
                     : fillerAdvice.status === 'HOLD' || aNextStep.verdict === 'HOLD'
                         ? { verdict: 'HOLD' as const, detail: fillerAdvice.status === 'HOLD' ? fillerAdvice.detail : aNextStep.detail }
-                        : { verdict: 'PASS' as const, detail: 'the next step is not filler advice and is consistent with the saved count' };
+                        : { verdict: 'PASS' as const, detail: 'the next step is not filler advice and is consistent with the saved count' });
                 const fillerAdviceRow = coachingParentOutcome
                     ? successDependentRow(coachingParentOutcome, aConsistent)
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching consistent with saved fillers', fillerAdviceRow.verdict, fillerAdviceRow.detail,
                     { savedCoachable: coachable, nextStepRule: aNextStep.reason });
-                // PO 2026-12-26: a name or number the speech does not hold is a bug, in either saved phrase.
-                const invented = inventedDetailVerdict({ well: savedWell, next: savedNext,
-                    sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null });
+                // Whether either phrase names something the speech does not hold is recorded for the quality review.
+                const invented = passOnResponse(received, inventedDetailVerdict({ well: savedWell, next: savedNext,
+                    sources: capturedUid ? await readDetailSources(admin as never, { userId: capturedUid, sessionId: persistedId, product: 'open_mic' }) : null }));
                 const inventedRow = coachingParentOutcome ? successDependentRow(coachingParentOutcome, invented)
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row(INVENTED_DETAIL_ROWS.first, inventedRow.verdict, inventedRow.detail, { leg: 'J1.a', ...invented.evidence });
@@ -1538,6 +1542,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                     ? { status: 'PASS' as const, detail: 'the user slowed from above 150 wpm to 130-150 wpm, the saved next step moved from slow down to maintain, and each take\'s own coaching differs' }
                     : pace.verdict === 'FAIL'
                         ? { status: 'FAIL' as const, detail: 'a saved next step contradicts its own saved pace' }
+                        // Both responses were received for their own takes; saying the same thing twice is quality.
+                        : pace.reason === 'pairs-identical'
+                            ? { status: 'PASS' as const, detail: 'the user slowed into 130-150 wpm and each take received its own response; for the quality review, not a result: the two responses are the same' }
                         : { status: 'HOLD' as const, detail: 'the repeat\'s change in coached behaviour was not proven' };
                 // #40 (nightly audit Dec 23): B's and C's saved next steps follow the coaching rules: never filler advice, and never
                 // against their own saved pace action (B is SLOW_DOWN: no "speed up"; C is MAINTAIN: neither "slow down" nor "speed up").
@@ -1545,11 +1552,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     nextStepRuleVerdict({ take: 'B', steps: baselinePair ? [baselinePair.next] : [], actionCode: bPace?.actionCode ?? null, paceRequired: true }),
                     nextStepRuleVerdict({ take: 'C', steps: repeatPair ? [repeatPair.next] : [], actionCode: repeatPace?.actionCode ?? null, paceRequired: true }),
                 ]);
-                const differWithSteps = nextSteps.verdict === 'FAIL' ? { status: 'FAIL' as const, detail: nextSteps.detail }
-                    : differ.status === 'PASS' && nextSteps.verdict !== 'PASS' ? { status: 'HOLD' as const, detail: nextSteps.detail }
-                        : differ;
+                // PO 2026-12-27: those rules judge the AI's wording, so with both responses received they are recorded and decide nothing.
+                const differWithSteps = differ.status === 'PASS' && nextSteps.verdict !== 'PASS'
+                    ? passOnResponse(true, { verdict: nextSteps.verdict, detail: nextSteps.detail }) : { verdict: differ.status, detail: differ.detail };
                 const differRow = coachingParentOutcome
-                    ? successDependentRow(coachingParentOutcome, { verdict: differWithSteps.status, detail: differWithSteps.detail })
+                    ? successDependentRow(coachingParentOutcome, differWithSteps)
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row('coaching differs between takes', oneCoachingRequest ? 'HOLD' : differRow.verdict,
                     oneCoachingRequest ? 'later provider sends were withheld; distinct saved replies are checked in controlled CI' : differRow.detail,
@@ -1557,8 +1564,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                         scripted: pace.reason, baselineAudio, repeatAudio, repeatEndingSaved, repeatContract: cContract.reason, baselineContract: bContract.reason,
                         baselineWpm: bPace?.wpm ?? null, repeatWpm: repeatPace?.wpm ?? null,
                         baselineAction: bPace?.actionCode ?? null, repeatAction: repeatPace?.actionCode ?? null, nextStepRule: nextSteps.reason });
-                // PO 2026-12-26: the repeat's coaching too. The save take's own transcript has expired by design (the retention row above).
-                const repeatInvented = inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources });
+                // The repeat's coaching too, for the quality review. The save take's own transcript has expired by design (the retention row above).
+                const repeatInvented = passOnResponse(Boolean(repeatPair?.well.trim() && repeatPair.next.trim()),
+                    inventedDetailVerdict({ well: repeatPair?.well ?? '', next: repeatPair?.next ?? '', sources: repeatSources }));
                 const repeatInventedRow = coachingParentOutcome ? successDependentRow(coachingParentOutcome, repeatInvented)
                     : { verdict: 'HOLD' as const, detail: 'the coaching step did not settle' };
                 receipt.row(INVENTED_DETAIL_ROWS.repeat, repeatInventedRow.verdict, repeatInventedRow.detail, { leg: 'J1.b', ...repeatInvented.evidence });

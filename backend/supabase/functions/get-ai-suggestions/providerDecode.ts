@@ -83,6 +83,8 @@ export const LOCAL_COACHING_ERROR_STRINGS = Object.freeze({
   authority_unverified: 'The coaching request authority could not be verified.',
   persist_failed: 'The coaching response could not be saved.',
   internal_error: 'The coaching request could not be completed.',
+  consent_unavailable: 'The practice privacy choices could not be verified.',
+  consent_required: 'Transcript saving and AI coaching are not both turned on.',
   request_cancelled: 'The coaching request was cancelled.',
   provider_malformed_response: 'The coaching response could not be read.',
   cors_denied: 'Origin not allowed.',
