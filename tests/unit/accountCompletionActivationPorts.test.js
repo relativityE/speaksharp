@@ -1,43 +1,72 @@
 // @vitest-environment node
-// Real-port wiring for the deletion operator step, with every effect injected. Synthetic values only: no database, no
-// network, no credential. The central property: with the reviewed collector as it is today, enable can only refuse, and it
-// refuses before any registration, proposal or confirmation.
+// Real-port wiring for the deletion operator step against a stand-in provider and deployed worker. Synthetic values only: no
+// database, network or credential. Enable succeeds only when the release record, the live versions and the worker's own report
+// agree; every single disagreement refuses before a proposal exists.
 import { readFileSync } from 'node:fs';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { createPsql, runAccountCompletionActivationCommand } from '../../scripts/account-completion-activation.mjs';
-import { ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS, ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 as RUNNER_SCHEMA,
+import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 as RUNNER_SCHEMA,
   createAccountCompletionActivationPorts } from '../../scripts/lib/accountCompletionActivationPorts.mjs';
-import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 as WORKER_SCHEMA }
+import { createWorkerEvidence, DELETION_WORKERS } from '../../scripts/lib/accountDeletionWorkerEvidence.mjs';
+import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 as WORKER_SCHEMA, readAccountClosureCompletionRuntimeBinding }
   from '../../backend/supabase/functions/_shared/accountClosureCompletionRuntimeBinding.ts';
-import { createAccountClosureCurrentFacts } from '../../scripts/lib/accountClosureCurrentFacts.mjs';
 
 const projectId = 'abcdefghijklmnopqrst';
 const url = `https://${projectId}.supabase.co`;
 const SHA = 'a'.repeat(40);
 const SERVICE = 'synthetic-service-credential';
 const ACTIVATION = '11111111-1111-4111-8111-111111111111';
+const TOKEN = 'synthetic-management-token';
 const PIN = '0f8f6b1e-1111-4222-8333-444455556666';
-const environment = { RELEASE_REF: '123-1', EXPECTED_HEAD_SHA: SHA, SUPABASE_URL: url, SUPABASE_PROJECT_ID: projectId, SUPABASE_SERVICE_ROLE_KEY: SERVICE };
-const holdWithFacts = () => ({ status: 'HOLD', reason: 'MISSING_AUTHORITATIVE_DRAIN_EVIDENCE', activationAuthorized: false,
-  facts: { configDigest: 'b'.repeat(64), functions: [{ function: 'account-closure', id: PIN, version: 41, candidateSha: SHA }],
-    effectiveRuntimeObservations: [{ function: 'account-closure', projectId, deploymentId: `${projectId}_${PIN}_41` }] } });
+const environment = { RELEASE_REF: '123-1', EXPECTED_HEAD_SHA: SHA, SUPABASE_URL: url, SUPABASE_PROJECT_ID: projectId, SUPABASE_SERVICE_ROLE_KEY: SERVICE, SUPABASE_ACCESS_TOKEN: TOKEN };
+const RELEASED = ['get-ai-suggestions', ...DELETION_WORKERS];
+const receipt = () => ({ schemaVersion: 1, deployOutcome: 'success', allAdvanced: true,
+  functions: RELEASED.map(slug => ({ slug, before: 40, after: 41, status: 'ACTIVE', advanced: true })) });
+const DEPLOYED = Date.now() - 3_600_000;
+const liveList = () => [...RELEASED, 'assemblyai-token'].map(slug => ({ slug, id: PIN, version: 41, status: 'ACTIVE', updated_at: DEPLOYED }));
+const configuration = { paymentsEnabled: false, configuredStripeMode: 'live', capturedStripeMode: 'live', stripeModeMatches: true,
+  siteOrigin: 'https://speaksharp-public.vercel.app', proPriceId: 'price_synthetic', anonConfigured: true };
+const json = (status, value) => new Response(JSON.stringify(value), { status });
 
-/** Records every statement and request. State reads answer dormant; everything else answers as scripted. */
+/** The database's switch, the provider's API and the deployed worker, as small honest stand-ins. */
 function world(over = {}) {
   const calls = { sql: [], fetch: [], authorize: 0, out: [] };
-  const state = over.state ?? { enabled: false, scopeDigest: null, open: null };
-  return { calls,
-    dependencies: { environment: over.environment ?? environment, stdout: text => calls.out.push(text),
+  let state = over.state ?? { enabled: false, scopeDigest: null, open: null }, manifest = null, proposed = null;
+  const binding = () => readAccountClosureCompletionRuntimeBinding(name => ({ ACCOUNT_COMPLETION_RUNTIME_BINDING: manifest ?? undefined, SUPABASE_URL: url,
+    DENO_DEPLOYMENT_ID: `${projectId}_${PIN}_41` })[name]);
+  const fetcher = async (endpoint, init) => {
+    calls.fetch.push({ endpoint, init });
+    const answer = over.fetch?.(endpoint, init, calls);
+    if (answer !== undefined) return answer;
+    const body = init.body === undefined ? undefined : JSON.parse(init.body);
+    if (endpoint === `https://api.supabase.com/v1/projects/${projectId}/functions`) return json(200, (over.live ?? liveList)(calls));
+    if (endpoint === `https://api.supabase.com/v1/projects/${projectId}/secrets`) { manifest = body[0].value; return json(201, {}); }
+    if (endpoint.endsWith('?__operator_config=1')) return json(200, { version: 1, function: 'account-closure', nonce: body.nonce, projectId,
+      deploymentId: body.expectedDeploymentId, region: 'us-east-1', executionId: PIN, observedAt: Date.now(), configuration, ...over.report });
+    if (endpoint.endsWith('/completion-activation')) {
+      let scope; try { scope = (await binding()).scopeDigest; } catch { return json(503, { outcome: 'unavailable' }); }
+      if (!body.activationId) return json(400, { outcome: 'invalid' });
+      if (scope !== proposed) return json(409, { outcome: 'refused', reason: 'not_confirmable' });
+      state = { enabled: true, scopeDigest: scope, open: { activationId: ACTIVATION, confirmed: true, scopeDigest: scope } };
+      return json(200, { outcome: 'activated', scopeDigest: scope });
+    }
+    throw new Error(`unexpected request ${endpoint}`);
+  };
+  return { calls, manifest: () => manifest,
+    dependencies: { environment: over.environment ?? environment, stdout: text => calls.out.push(text), receipt: over.receipt ?? receipt(),
       authorize: () => { calls.authorize += 1; if (over.notGreen) throw new Error('not green'); },
-      readFacts: over.readFacts,
       sql: (text, options = {}) => {
         calls.sql.push({ text, readOnly: options.readOnly, vars: options.vars });
         if (over.sql) { const answer = over.sql(text, options); if (answer !== undefined) return answer; }
         if (text.includes("jsonb_build_object('enabled'")) return `${JSON.stringify(state)}\n`;
+        if (text.includes('propose_account_completion_activation_v2(:')) {
+          proposed = options.vars.scope; state = { enabled: false, scopeDigest: null, open: { activationId: ACTIVATION, confirmed: false, scopeDigest: proposed } };
+          return `${JSON.stringify({ outcome: 'proposed', activationId: ACTIVATION })}\n`;
+        }
         return 'ok\n';
       },
-      fetcher: async (endpoint, init) => { calls.fetch.push({ endpoint, init }); return new Response('{}', { status: 500 }); } } };
+      fetcher } };
 }
 const writes = calls => calls.sql.filter(call => call.readOnly !== true);
 const lastLine = calls => JSON.parse(calls.out.at(-1));
@@ -47,41 +76,72 @@ describe('account completion activation: real ports fail closed', () => {
     expect(RUNNER_SCHEMA).toBe(WORKER_SCHEMA);
   });
 
-  it('enable with no collector configured refuses before any write, registration, proposal or confirm request', async () => {
+  it('enable goes live only through the released workers, the published manifest and the worker\'s own confirmation', async () => {
     const w = world();
-    expect(await runAccountCompletionActivationCommand(['enable'], w.dependencies)).toBe(1);
-    expect(lastLine(w.calls)).toEqual({ operation: 'enable', outcome: 'refused', reason: 'worker_scope_unavailable',
-      activationBlockers: ['AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE', 'PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK'] });
-    expect(w.calls.authorize).toBe(1);
-    expect(writes(w.calls)).toEqual([]);
-    expect(w.calls.fetch).toEqual([]);
+    expect(await runAccountCompletionActivationCommand(['enable'], w.dependencies)).toBe(0);
+    const line = lastLine(w.calls);
+    expect(line).toEqual({ operation: 'enable', outcome: 'activated', reason: 'confirmed', activationId: ACTIVATION, scopeDigest: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(JSON.parse(w.manifest()).scopeDigest).toBe(line.scopeDigest);
+    expect(JSON.parse(w.manifest()).context).toMatchObject({ candidateSha: SHA, projectId, environment: 'production' });
+    expect(writes(w.calls)).toHaveLength(1);
+    const workers = JSON.parse(writes(w.calls)[0].vars.workers);
+    expect(Object.keys(workers)).toEqual([...DELETION_WORKERS]);
+    for (const row of Object.values(workers)) expect(row).toEqual({ version: '41', release: SHA, deployedAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT[\d:.]{12}Z$/) });
+    // Each credential goes to its one party.
+    for (const { endpoint, init } of w.calls.fetch) {
+      expect(init.redirect).toBe('error');
+      expect(init.headers.Authorization).toBe(`Bearer ${endpoint.startsWith('https://api.supabase.com/') ? TOKEN : SERVICE}`);
+    }
+    expect(w.calls.out.join('')).not.toMatch(new RegExp(`${SERVICE}|${TOKEN}|speaksharp-public`));
   });
 
-  it('enable with the collector holding (as it always does today) refuses at drain authority with nothing written or requested', async () => {
-    let reads = 0;
-    const w = world({ readFacts: async () => { reads += 1; return holdWithFacts(); } });
+  const changed = (index, change) => () => liveList().map((row, i) => (i === index ? { ...row, ...change } : row));
+  const badReceipt = change => ({ receipt: { ...receipt(), ...change } });
+  const oneRow = change => badReceipt({ functions: receipt().functions.map(row => (row.slug === 'stripe-checkout' ? { ...row, ...change } : row)) });
+  it.each([
+    ['the release stopped midway', badReceipt({ deployOutcome: 'failure' })],
+    ['a function did not advance', badReceipt({ allAdvanced: false })],
+    ['checkout was not part of the release', badReceipt({ functions: receipt().functions.filter(row => row.slug !== 'stripe-checkout') })],
+    ['checkout kept its old version', oneRow({ advanced: false })],
+    ['the webhook was deployed again since', { live: changed(RELEASED.indexOf('stripe-webhook'), { version: 42 }) }],
+    ['the billing portal is not active', { live: changed(RELEASED.indexOf('stripe-billing-portal'), { status: 'THROTTLED' }) }],
+    ['a deployment time in the future', { live: changed(RELEASED.indexOf('stripe-checkout'), { updated_at: Date.now() + 60_000 }) }],
+    ['an unreviewed function is still deployed', { live: () => [...liveList(), { slug: 'test-import', id: PIN, version: 67, status: 'ACTIVE', updated_at: 1 }] }],
+    ['the provider refuses the list', { fetch: endpoint => (endpoint.endsWith('/functions') ? json(403, {}) : undefined) }],
+    ['the worker does not answer', { fetch: endpoint => (endpoint.includes('__operator_config') ? json(503, {}) : undefined) }],
+    ['the worker answers an older question', { report: { nonce: 'e'.repeat(64) } }],
+    ['another worker version answers', { report: { deploymentId: `${projectId}_${PIN}_40` } }],
+    ['the worker holds a test payment key', { report: { configuration: { ...configuration, configuredStripeMode: 'test', capturedStripeMode: 'test' } } }],
+    ['the app address is not configured', { report: { configuration: { ...configuration, siteOrigin: null } } }],
+    ['no management credential', { environment: { ...environment, SUPABASE_ACCESS_TOKEN: undefined } }],
+  ])('enable refuses before publishing or proposing anything: %s', async (_name, over) => {
+    const w = world(over);
     expect(await runAccountCompletionActivationCommand(['enable'], w.dependencies)).toBe(1);
-    expect(lastLine(w.calls)).toMatchObject({ operation: 'enable', outcome: 'refused', reason: 'drain_authority_unavailable',
-      activationBlockers: ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS });
-    // Fresh evidence for the scope and again for the drain; never a registration, a proposal or a confirm request.
-    expect(reads).toBe(2);
+    expect(lastLine(w.calls)).toEqual({ operation: 'enable', outcome: 'refused', reason: 'worker_evidence_unavailable' });
+    expect(w.manifest()).toBeNull();
     expect(writes(w.calls)).toEqual([]);
-    expect(w.calls.sql.some(call => call.text.includes('SELECT public.propose_account_completion_activation_v1('))).toBe(false);
-    expect(w.calls.fetch).toEqual([]);
   });
 
-  it('the reviewed collector itself can only hold: its named missing capabilities are exactly the listed blockers', async () => {
-    // Every read is refused, so nothing is observed; what matters is the only status the collector can return.
-    const collector = createAccountClosureCurrentFacts({ url, projectId, environment: 'production', candidateSha: SHA,
-      managementToken: 'synthetic', serviceKey: SERVICE, stripeKey: 'synthetic', stripeAccountId: 'acct_synthetic',
-      artifacts: ['stripe-checkout', 'account-closure'].map(name => ({ function: name, id: PIN, version: 1, bundleDigest: 'c'.repeat(64), candidateSha: SHA })) },
-      async () => new Response('{}', { status: 403 }));
-    const result = await collector.readAvailableFacts();
-    expect(result.status).toBe('HOLD');
-    expect(result.activationAuthorized).toBe(false);
-    const source = (await import('node:fs')).readFileSync('scripts/lib/accountClosureCurrentFacts.mjs', 'utf8');
-    for (const blocker of ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS) expect(source).toContain(`'${blocker}'`);
-    expect(source.match(/status: '([A-Z_]+)'/g).every(status => status === "status: 'HOLD'")).toBe(true);
+  it('a worker replaced while the manifest is being published refuses before a proposal', async () => {
+    const w = world({ live: calls => liveList().map(row => ({ ...row, version: calls.fetch.some(call => call.endpoint.endsWith('/secrets')) ? 42 : 41 })) });
+    expect(await runAccountCompletionActivationCommand(['enable'], w.dependencies)).toBe(1);
+    expect(lastLine(w.calls)).toEqual({ operation: 'enable', outcome: 'refused', reason: 'worker_binding_unavailable' });
+    expect(writes(w.calls)).toEqual([]);
+  });
+
+  it('waits for the worker to read its manifest, and gives up without proposing when it never does', async () => {
+    let asked = 0; const waits = [];
+    const w = world({ fetch: endpoint => (endpoint.endsWith('/completion-activation') && ++asked < 3 ? json(503, {}) : undefined) });
+    const make = fetcher => createWorkerEvidence({ receipt: receipt(), fetcher, target: { url, projectId }, candidateSha: SHA, accessToken: TOKEN, serviceKey: SERVICE, pause: async ms => { waits.push(ms); } });
+    const ports = createAccountCompletionActivationPorts({ sql: w.dependencies.sql, fetcher: w.dependencies.fetcher, authorize: () => {}, receipt: receipt(),
+      target: { url, projectId }, candidateSha: SHA, serviceKey: SERVICE, accessToken: TOKEN });
+    const seen = await ports.workerEvidence();
+    await make(w.dependencies.fetcher).publish(seen.manifestJson, seen);
+    expect(waits).toEqual([5000, 5000]);
+    const never = world({ fetch: endpoint => (endpoint.endsWith('/completion-activation') ? json(503, {}) : undefined) });
+    await expect(make(never.dependencies.fetcher).publish(seen.manifestJson, seen)).rejects.toThrow('ACCOUNT_DELETION_WORKERS_BINDING_NOT_READ');
+    const refused = world({ fetch: endpoint => (endpoint.endsWith('/secrets') ? json(403, {}) : undefined) });
+    await expect(make(refused.dependencies.fetcher).publish(seen.manifestJson, seen)).rejects.toThrow('ACCOUNT_DELETION_WORKERS_BINDING_NOT_PUBLISHED');
   });
 
   it.each([
@@ -89,27 +149,17 @@ describe('account completion activation: real ports fail closed', () => {
     ['deletion already enabled', { state: { enabled: true, scopeDigest: 'd'.repeat(64), open: { activationId: ACTIVATION, confirmed: true, scopeDigest: 'd'.repeat(64) } } }, 'not_dormant'],
     ['unreadable state', { sql: text => (text.includes("jsonb_build_object('enabled'") ? 'not json\n' : undefined) }, 'state_unreadable'],
     ['two state rows', { sql: text => (text.includes("jsonb_build_object('enabled'") ? '{"enabled":false}\n{"enabled":false}\n' : undefined) }, 'state_unreadable'],
-    ['drifted install', { sql: text => { if (text.includes('never-billed routine differs')) throw new Error('drift'); return undefined; } }, 'postflight_failed'],
+    ['drifted install', { sql: text => { if (text.includes('deletion routine differs')) throw new Error('drift'); return undefined; } }, 'postflight_failed'],
   ])('enable refuses with nothing written: %s', async (_name, over, reason) => {
-    const w = world({ readFacts: async () => holdWithFacts(), ...over });
+    const w = world(over);
     expect(await runAccountCompletionActivationCommand(['enable'], w.dependencies)).toBe(1);
     expect(lastLine(w.calls)).toMatchObject({ outcome: 'refused', reason });
     expect(writes(w.calls)).toEqual([]);
     expect(w.calls.fetch).toEqual([]);
   });
 
-  it('a stale expected scope (worker redeployed since the manifest was prepared) refuses before any proposal', async () => {
-    const ports = createAccountCompletionActivationPorts({ sql: () => 'ok\n', fetcher: fetch, authorize: () => {}, readFacts: async () => holdWithFacts(),
-      target: { url, projectId }, candidateSha: SHA, serviceKey: SERVICE, expectedScopeDigest: 'f'.repeat(64) });
-    await expect(ports.workerScope()).rejects.toThrow('ACCOUNT_COMPLETION_PORT_SCOPE_STALE');
-    const fresh = createAccountCompletionActivationPorts({ sql: () => 'ok\n', fetcher: fetch, authorize: () => {}, readFacts: async () => holdWithFacts(),
-      target: { url, projectId }, candidateSha: SHA, serviceKey: SERVICE });
-    expect(await fresh.workerScope()).toMatch(/^[a-f0-9]{64}$/);
-    await expect(fresh.drain()).rejects.toMatchObject({ message: 'ACCOUNT_COMPLETION_PORT_DRAIN_EVIDENCE_MISSING' });
-  });
-
   it('values reach SQL only as variables, writes are the only non-read-only statements, and the confirm request goes to the one fixed route', async () => {
-    const w = world();
+    const w = world({ fetch: () => json(500, {}) });
     const ports = createAccountCompletionActivationPorts({ sql: w.dependencies.sql, fetcher: w.dependencies.fetcher, authorize: () => {},
       target: { url, projectId }, candidateSha: SHA, serviceKey: SERVICE });
     w.dependencies.sql = undefined;
@@ -120,12 +170,12 @@ describe('account completion activation: real ports fail closed', () => {
     expect(await scripted.deactivateExact('123-1', ACTIVATION)).toEqual(answer);
     expect(await scripted.deactivate('123-1')).toEqual(answer);
     await scripted.propose({ releaseRef: '123-1', scope: 'd'.repeat(64), challengeHash: 'e'.repeat(64),
-      drain: { attestationId: ACTIVATION, generation: '7', bindingDigest: 'b'.repeat(64), context: { candidateSha: SHA } } });
+      workers: { 'account-closure': { version: '41' } } });
     const issued = w.calls.sql.slice(-3);
     expect(issued.map(call => call.readOnly)).toEqual([false, false, false]);
     expect(issued[0].vars).toEqual({ release_ref: '123-1', activation_id: ACTIVATION });
     expect(issued[1].vars).toEqual({ release_ref: '123-1' });
-    expect(issued[2].vars).toMatchObject({ generation: '7', context: JSON.stringify({ candidateSha: SHA }) });
+    expect(issued[2].vars).toMatchObject({ workers: JSON.stringify({ 'account-closure': { version: '41' } }) });
     for (const call of issued) for (const value of Object.values(call.vars)) expect(call.text).not.toContain(value);
     await ports.readState();
     expect(w.calls.sql.at(-1).readOnly).toBe(true);
@@ -154,7 +204,7 @@ describe('account completion activation: real ports fail closed', () => {
   });
 
   it('nothing sensitive is printed, a wrong target or argument refuses, and held exits 3', async () => {
-    const w = world({ readFacts: async () => holdWithFacts() });
+    const w = world();
     await runAccountCompletionActivationCommand(['enable'], w.dependencies);
     expect(w.calls.out.join('')).not.toContain(SERVICE);
     const wrong = world({ environment: { ...environment, SUPABASE_URL: 'https://example.com' } });
@@ -218,10 +268,9 @@ describe('account deletion operations in the deliberate release workflow', () =>
     expect(validate.needs).toBeUndefined();
   });
 
-  it('the service credential exists in exactly one step (enable), no provider credential anywhere, and no workflow input reaches a script', () => {
+  it('the service credential exists in exactly one step (enable), no payment credential anywhere, and no workflow input reaches a script', () => {
     const service = [enable, disable, validate].flatMap(stepEnv).filter(entry => entry.value.includes('SUPABASE_SERVICE_ROLE_KEY'));
-    expect(service).toEqual([{ step: 'Enable account deletion (refuses until the drain evidence exists)', name: 'SUPABASE_SERVICE_ROLE_KEY',
-      value: '${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}' }]);
+    expect(service).toEqual([{ step: 'Enable account deletion', name: 'SUPABASE_SERVICE_ROLE_KEY', value: '${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}' }]);
     for (const job of [enable, disable, validate]) {
       expect(JSON.stringify(job)).not.toMatch(/STRIPE/i);
       const body = script(job);
@@ -235,8 +284,13 @@ describe('account deletion operations in the deliberate release workflow', () =>
     expect(script(disable)).toContain('node scripts/account-completion-activation.mjs disable');
   });
 
-  it('the workflow states that enable is not production-ready and names both blockers', () => {
-    expect(text).toContain('NOT PRODUCTION-READY');
-    for (const blocker of ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS) expect(text).toContain(blocker);
+  it('enable reads the version record of a successful Edge release of exactly this commit, and refuses without one', () => {
+    const names = enable.steps.map(step => step.name), read = enable.steps.find(step => step.name === "Read this commit's Edge release record");
+    expect(names.indexOf(read.name)).toBeLessThan(names.indexOf('Enable account deletion'));
+    expect(read.env.EXPECTED_HEAD_SHA).toBe('${{ github.sha }}');
+    expect(read.run).toContain('head_sha=$EXPECTED_HEAD_SHA&event=workflow_dispatch&status=success');
+    expect(read.run.trimEnd().endsWith('exit 1')).toBe(true);
+    expect(script(enable)).toContain('export EDGE_RECONCILIATION_FILE="$RUNNER_TEMP/edge-release/edge-version-reconciliation.json"');
+    expect(text).not.toContain('NOT PRODUCTION-READY');
   });
 });

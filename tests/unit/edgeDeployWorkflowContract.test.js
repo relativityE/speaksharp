@@ -85,7 +85,8 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     expect(steps[reconcile].run).toContain('advanced: (($a.version // 0) > ($b.version // 0))');
     expect(steps[reconcile].run).toContain('if [ "$DEPLOY_OUTCOME" = success ] && [ "$(jq -r .allAdvanced edge-version-reconciliation.json)" != true ]; then');
     expect(steps[keep].uses).toBe('actions/upload-artifact@v6');
-    expect(steps[keep].with['retention-days']).toBe(1);
+    // Account deletion is switched on against this record, days after the release if need be.
+    expect(steps[keep].with['retention-days']).toBe(14);
     expect(steps[keep].with.path).toBe('edge-version-reconciliation.json');
   });
 });

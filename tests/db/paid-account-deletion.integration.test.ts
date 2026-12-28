@@ -5,12 +5,14 @@ import { PGlite } from '@electric-sql/pglite';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { completionBootstrap } from './account-completion-fixture.mjs';
+import { buildActivePostflightSql, buildPreEnablePostflightSql } from '../../scripts/lib/accountCompletionActivePostflight.mjs';
 
 const MIG = 'backend/supabase/migrations';
 const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20260810120000_retention_purge_ai_suggestions.sql',
     '20261024083000_account_coaching_unknown_fence_1643.sql', '20261027192550_account_completion_billing_settlement.sql',
     '20261110173548_account_coaching_local_retirement.sql', '20261128220000_account_completion_qualification_single_use.sql'];
 const CANDIDATE = `${MIG}/20261227190000_account_deletion_for_paying_customers.sql`;
+const POSTFLIGHT = 'scripts/account-deletion-db-postflight.sql';
 const asOwner = (file: string) => `SET ROLE closure_owner; ${readFileSync(file, 'utf8')} RESET ROLE;`;
 const scope = 'd'.repeat(64); const REL = '52000000000-1'; const CHALLENGE = '7'.repeat(64);
 const sha = (value: string) => createHash('sha256').update(value).digest('hex');
@@ -76,7 +78,8 @@ const checkout = (a: Account) => service('SELECT begin_account_checkout($1)', [a
 const openPortal = (a: Account) => service('SELECT begin_account_portal_v1($1)', [a.user]) as Promise<string | null>;
 const closePortal = (a: Account, op: string) => service('SELECT finish_account_portal_v1($1,$2)', [a.user, op]);
 
-const fileSha = () => createHash('sha256').update(readFileSync(CANDIDATE)).digest('hex'); const consumed = fileSha();
+const fileSha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
+const consumed = [CANDIDATE, POSTFLIGHT].map(file => ({ file, sha256: fileSha(file) }));
 beforeAll(async () => { db = new PGlite(); await chain(db); await db.exec(asOwner(CANDIDATE)); }, 60_000);
 beforeEach(async () => {
     await rows('UPDATE account_completion_activations SET deactivated_at=now(),deactivation_ref=$1 WHERE deactivated_at IS NULL', [REL]);
@@ -88,7 +91,7 @@ afterAll(async () => {
     const binding = JSON.parse(process.env.TEST_EFFICACY_BINDING ?? 'null');
     if (binding?.sql) writeFileSync(binding.sql.witnessFile, JSON.stringify({ schemaVersion: 1, phaseId: binding.phaseId,
         bindingSha256: sha(JSON.stringify(binding)), consumer: 'tests/db/paid-account-deletion.integration.test.ts',
-        consumed: [{ file: CANDIDATE, sha256: consumed, beforeSha256: consumed, afterSha256: fileSha() }] }));
+        consumed: consumed.map(item => ({ ...item, beforeSha256: item.sha256, afterSha256: fileSha(item.file) })) }));
 });
 
 describe('applying it', () => {
@@ -112,6 +115,61 @@ describe('applying it', () => {
         }
         for (const role of ['anon', 'authenticated']) await expect(rows('SELECT begin_account_portal_v1($1)', [crypto.randomUUID()], role)).rejects.toThrow(/permission denied/);
     });
+});
+
+describe('the read-only check after applying, and before and after switching on', () => {
+    const LEDGER = `CREATE SCHEMA IF NOT EXISTS supabase_migrations; CREATE TABLE IF NOT EXISTS supabase_migrations.schema_migrations(version text PRIMARY KEY);
+        INSERT INTO supabase_migrations.schema_migrations VALUES ('20261222160000'),('20261223020000') ON CONFLICT DO NOTHING;`;
+    const refuses = (d: PGlite, sql: string, message: string) => expect(d.exec(sql)).rejects.toThrow(message);
+    it('passes on the exact dormant install and refuses each drift', async () => {
+        const d = new PGlite(); const check = readFileSync(POSTFLIGHT, 'utf8');
+        try {
+            await chain(d); await d.exec(asOwner(CANDIDATE)); await d.exec(LEDGER);
+            await refuses(d, check, 'account deletion ledger rows absent');
+            await d.exec("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261227190000')");
+            await d.exec(check);
+            for (const [drift, message, restore] of [
+                ['GRANT EXECUTE ON FUNCTION public.propose_account_completion_activation_v2(text,text,text,jsonb) TO service_role',
+                    'deletion routine grants differ: public.propose_account_completion_activation_v2', 'REVOKE EXECUTE ON FUNCTION public.propose_account_completion_activation_v2(text,text,text,jsonb) FROM service_role'],
+                ['GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid) TO authenticated',
+                    'deletion routine grants differ: public.begin_account_portal_v1', 'REVOKE EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid) FROM authenticated'],
+                ['GRANT SELECT ON public.account_portal_operations TO service_role', 'portal openings are not closed to the API roles', 'REVOKE SELECT ON public.account_portal_operations FROM service_role'],
+                ['CREATE FUNCTION public._account_never_billed_v1(uuid,uuid) RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$',
+                    'a replaced deletion routine is still present: public._account_never_billed_v1', 'DROP FUNCTION public._account_never_billed_v1(uuid,uuid)'],
+                [`UPDATE account_completion_configuration SET enabled=true,scope_digest='${scope}'`, 'deletion is not dormant after apply', 'UPDATE account_completion_configuration SET enabled=false,scope_digest=NULL'],
+            ]) { await d.exec(drift); await refuses(d, check, message); await d.exec(restore); await d.exec(check); }
+            // A weakened eligibility rule is caught by its body, even with the same signature and grants.
+            await d.exec(`SET ROLE closure_owner; CREATE OR REPLACE FUNCTION public._account_deletion_eligible_v1(p_user_id uuid,p_execution_id uuid) RETURNS boolean
+                LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $f$ SELECT true $f$; RESET ROLE;`);
+            await refuses(d, check, 'deletion routine differs: public._account_deletion_eligible_v1');
+        } finally { await d.close(); }
+    }, 60_000);
+    it('the pre-enable and active checks carry every routine check, and each reads the real switch', async () => {
+        const install = readFileSync(POSTFLIGHT, 'utf8'); const pins = install.match(/\('public\.[^\n]+, '[0-9a-f]{64}', (?:true|false)\)/g) ?? [];
+        expect(pins).toHaveLength(27);
+        const active = (id: unknown, s = scope) => buildActivePostflightSql({ activationId: String(id), scopeDigest: s });
+        const pre = buildPreEnablePostflightSql(); const ANY = '11111111-1111-4111-8111-111111111111';
+        for (const sql of [pre, active(ANY)]) for (const pin of pins) expect(sql).toContain(pin);
+        expect(() => active("x'; DROP TABLE t; --")).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_INPUT_INVALID');
+        expect(() => active(ANY, 'SCOPE')).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_INPUT_INVALID');
+        expect(() => buildPreEnablePostflightSql(install.replace('deletion is not dormant after apply', 'reworded'))).toThrow('ACCOUNT_COMPLETION_POSTFLIGHT_SOURCE_CHANGED');
+        await db.exec(LEDGER); await db.exec("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261227190000') ON CONFLICT DO NOTHING");
+        await db.exec(pre);
+        const { activationId } = await propose(workers());
+        await refuses(db, pre, 'deletion is not dormant before enable');
+        await refuses(db, active(activationId), 'deletion is not enabled for the expected scope');
+        // An unconfirmed proposal past its window can never be confirmed, so it does not block the next attempt.
+        await rows("UPDATE account_completion_activations SET proposed_at=now()-interval '20 minutes',confirm_by=now()-interval '11 minutes' WHERE activation_id=$1", [activationId]);
+        await db.exec(pre);
+        await rows("UPDATE account_completion_activations SET proposed_at=clock_timestamp(),confirm_by=clock_timestamp()+interval '9 minutes' WHERE activation_id=$1", [activationId]);
+        expect((await service('SELECT confirm_account_completion_activation_v1($1,$2,$3)', [activationId, CHALLENGE, scope]) as { outcome: string }).outcome).toBe('activated');
+        await db.exec(active(activationId));
+        await refuses(db, pre, 'deletion is not dormant before enable');
+        await refuses(db, active(activationId, 'e'.repeat(64)), 'deletion is not enabled for the expected scope');
+        await refuses(db, active(ANY), 'the expected activation is not the one confirmed open activation');
+        await rows('UPDATE account_completion_activations SET deactivated_at=now(),deactivation_ref=$1 WHERE activation_id=$2', [REL, activationId]);
+        await refuses(db, active(activationId), 'the expected activation is not the one confirmed open activation');
+    }, 60_000);
 });
 
 describe('switching deletion on', () => {

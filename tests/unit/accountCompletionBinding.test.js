@@ -1,7 +1,7 @@
 // Binding prerequisite: the prepared manifest is exactly what the deployed worker verifies, and anything short of
 // independently agreeing identity evidence prepares nothing. Synthetic values only.
 import { describe, expect, it } from 'vitest';
-import { createWorkerScopePort, prepareAccountCompletionBinding } from '../../scripts/lib/accountCompletionBinding.mjs';
+import { prepareAccountCompletionBinding } from '../../scripts/lib/accountCompletionBinding.mjs';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding }
   from '../../backend/supabase/functions/_shared/accountClosureCompletionRuntimeBinding.ts';
 
@@ -63,17 +63,5 @@ describe('account completion binding prerequisite', () => {
     expect(prepareAccountCompletionBinding({ evidence: evidence(v42), ...context }).scopeDigest).not.toBe(base);
     expect(prepareAccountCompletionBinding({ evidence: evidence(), ...context, configDigest: 'd'.repeat(64) }).scopeDigest).not.toBe(base);
     expect(prepareAccountCompletionBinding({ evidence: evidence(), ...context, migrationDigest: 'e'.repeat(64) }).scopeDigest).not.toBe(base);
-  });
-
-  it('the scope port takes fresh evidence each time and refuses a scope that went stale', async () => {
-    let current = evidence(); let reads = 0;
-    const expected = prepareAccountCompletionBinding({ evidence: current, ...context }).scopeDigest;
-    const port = createWorkerScopePort({ acquireEvidence: async () => { reads += 1; return current; }, context, expectedScopeDigest: expected });
-    expect(await port()).toBe(expected);
-    current = evidence({ pin: { version: 42 }, observed: { deploymentId: `${projectId}_0f8f6b1e-1111-4222-8333-444455556666_42` } });
-    await expect(port()).rejects.toThrow('ACCOUNT_COMPLETION_BINDING_STALE');
-    expect(reads).toBe(2);
-    const failing = createWorkerScopePort({ acquireEvidence: async () => { throw new Error('READ_REFUSED'); }, context });
-    await expect(failing()).rejects.toThrow('READ_REFUSED');
   });
 });

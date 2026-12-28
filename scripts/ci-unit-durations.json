@@ -847,7 +847,6 @@
     "tests/unit/accountClosureCompletionRuntimeBinding.test.ts": 589,
     "tests/unit/accountClosureCompletionStatus.test.ts": 630,
     "tests/unit/accountClosureConfigProbe.test.ts": 682,
-    "tests/unit/accountClosureCurrentFacts.test.js": 936,
     "tests/unit/accountClosureDeploymentGuard.test.js": 812,
     "tests/unit/accountClosureDrainAttestation.test.js": 525,
     "tests/unit/accountClosureLocalTarget.test.ts": 575,

@@ -1,4 +1,4 @@
-// Operator step for general (never-billed) account deletion: propose under fresh drain authority, let the DEPLOYED worker
+// Operator step for account deletion: propose under fresh evidence of the released workers, let the DEPLOYED worker
 // confirm with the scope of its own runtime identity, then read the result back. Pure orchestration over injected ports, so
 // every gate and every failure path is exercised without a network, a database or a credential.
 //
@@ -61,25 +61,19 @@ export async function enableAccountDeletion(ports, { releaseRef }) {
   let pinned;
   try { pinned = await ports.postflight(); } catch { pinned = false; }
   if (pinned !== true) return done('refused', 'postflight_failed');
-  // 3. The scope is the deployed worker's own verified scope, never this runner's computation.
-  let scope;
-  try { scope = await ports.workerScope(); } catch { return done('refused', 'worker_scope_unavailable'); }
-  if (!HEX64.test(String(scope))) return done('refused', 'worker_scope_unavailable');
-  // 4. Fresh drain authority: the only proposal authority.
-  let drain;
-  // A registration whose outcome is unknown may have been recorded: that is held, never retried and never called a refusal.
-  try { drain = await ports.drain(); }
-  catch (error) { return error?.registrationOutcome === 'unknown' ? done('held', 'registration_unreadable') : done('refused', 'drain_authority_unavailable'); }
-  if (!drain || !UUID.test(String(drain.attestationId)) || !/^[0-9]{1,19}$/.test(String(drain.generation))
-    || !HEX64.test(String(drain.bindingDigest)) || drain.context === null || typeof drain.context !== 'object') {
-    return done('refused', 'drain_authority_unavailable');
-  }
+  // 3. Fresh evidence that all four workers run this one released commit, and the scope of the deployed worker's own identity.
+  let evidence;
+  try { evidence = await ports.workerEvidence(); } catch { return done('refused', 'worker_evidence_unavailable'); }
+  if (!evidence || !HEX64.test(String(evidence.scope)) || evidence.workers === null || typeof evidence.workers !== 'object') return done('refused', 'worker_evidence_unavailable');
+  const { scope, workers } = evidence;
+  // 4. The worker is given the manifest naming itself. The database is still disabled, so this alone switches nothing on.
+  try { await ports.bindWorker(evidence); } catch { return done('refused', 'worker_binding_unavailable'); }
   // 5. One in-memory challenge; only its hash reaches the database.
   const challenge = ports.challenge();
   if (!HEX64.test(String(challenge))) return done('refused', 'challenge_unavailable');
   const challengeHash = createHash('sha256').update(challenge, 'utf8').digest('hex');
   let proposal;
-  try { proposal = await ports.propose({ releaseRef, scope, challengeHash, drain }); }
+  try { proposal = await ports.propose({ releaseRef, scope, challengeHash, workers }); }
   catch { proposal = undefined; }
   if (proposal === undefined) {
     // The proposal call itself is unreadable: one may exist. Identify it only by this operation's own scope and release.
@@ -135,26 +129,3 @@ export async function disableAccountDeletion(ports, { releaseRef }) {
 
 /** Only `activated` (enable) and `disabled` (disable) succeed. Held and failed both fail the job, with distinct codes. */
 export const exitCodeFor = result => (result.outcome === 'activated' || result.outcome === 'disabled' ? 0 : result.outcome === 'held' ? 3 : 1);
-
-/**
- * Drain authority for the proposal, through the reviewed attestation service only (no parallel authority source). Fresh
- * evidence is acquired now; without it nothing is recorded. REGISTERED is a mutation receipt: the SQL proposal re-requires
- * the live authority itself. Registration is its own protected production write and is disclosed as such.
- */
-export function createDrainPort({ service, acquireRequest }) {
-  return async () => {
-    const request = await acquireRequest();
-    const result = await service.register(request);
-    if (!result || result.status !== 'REGISTERED') {
-      const error = new Error('ACCOUNT_COMPLETION_DRAIN_UNAVAILABLE');
-      error.registrationOutcome = result?.mutationOutcome === 'unknown' ? 'unknown' : 'none';
-      throw error;
-    }
-    const a = request.attestation;
-    if (result.attestationId !== request.attestationId || result.generation !== String(request.expectedGeneration)
-      || result.activationAuthorized !== false) throw new Error('ACCOUNT_COMPLETION_DRAIN_UNAVAILABLE');
-    return { attestationId: result.attestationId, generation: result.generation, bindingDigest: a.bindingDigest,
-      context: { candidateSha: a.candidateSha, configDigest: a.configDigest, migrationDigest: a.migrationDigest,
-        projectId: a.target.projectId, environment: a.target.environment } };
-  };
-}

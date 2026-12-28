@@ -1,8 +1,8 @@
 // Binding prerequisite for general account deletion. The deployed worker refuses every completion route unless its runtime
 // holds a manifest naming the ACTUAL executing worker, and its scope is the digest of that identity. This module only
-// PREPARES that manifest from the release controller's existing, independently verified identity evidence (the same
-// current-facts observation the drain gate uses: the Management API pin plus the worker's own nonce-bound report). It never
-// guesses an identity, never reads or writes a secret, and never publishes anything: publication is a separate decision.
+// PREPARES that manifest from the release controller's independently verified identity evidence
+// (accountDeletionWorkerEvidence.mjs: the provider's metadata plus the worker's own nonce-bound report). It never guesses an
+// identity, never reads or writes a secret, and never publishes anything.
 import { createHash } from 'node:crypto';
 
 const SHA40 = /^[a-f0-9]{40}$/, SHA64 = /^[a-f0-9]{64}$/, PROJECT = /^[a-z0-9-]{1,63}$/;
@@ -37,16 +37,4 @@ export function prepareAccountCompletionBinding({ evidence, candidateSha, config
   const manifest = { version: 1, deploymentId,
     context: { candidateSha, configDigest, migrationDigest, projectId, environment: 'production' }, scopeDigest };
   return Object.freeze({ deploymentId, scopeDigest, manifestJson: JSON.stringify(manifest) });
-}
-
-/**
- * The enable operation's scope port. Fresh evidence is taken now; a redeploy since preparation changes the worker identity
- * and therefore the scope, so a stale prepared scope refuses before any proposal.
- */
-export function createWorkerScopePort({ acquireEvidence, context, expectedScopeDigest }) {
-  return async () => {
-    const prepared = prepareAccountCompletionBinding({ evidence: await acquireEvidence(), ...context });
-    if (expectedScopeDigest !== undefined && prepared.scopeDigest !== expectedScopeDigest) stop('STALE');
-    return prepared.scopeDigest;
-  };
 }

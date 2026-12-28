@@ -7,7 +7,7 @@
 // The two values interpolated into the active variant are validated as a UUID and a 64-hex digest before use.
 import { readFileSync } from 'node:fs';
 
-const INSTALL = new URL('../never-billed-deletion-db-postflight.sql', import.meta.url);
+const INSTALL = new URL('../account-deletion-db-postflight.sql', import.meta.url);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
 const EMPTY_HISTORY = `  IF EXISTS (SELECT 1 FROM public.account_completion_superseded_executions)
@@ -18,7 +18,7 @@ const DORMANT = `  IF EXISTS (SELECT 1 FROM public.account_completion_configurat
     OR EXISTS (SELECT 1 FROM public.account_completion_activations)
   THEN RAISE EXCEPTION 'deletion is not dormant after apply'; END IF;
 END $$;
-SELECT 'never-billed deletion installed and dormant; nothing was proposed, activated or changed';
+SELECT 'account deletion installed and dormant; nothing was proposed, activated or changed';
 `;
 function stop(code) { throw new Error(`ACCOUNT_COMPLETION_POSTFLIGHT_${code}`); }
 
@@ -38,7 +38,7 @@ export function buildPreEnablePostflightSql(source) {
       AND NOT (confirmed_at IS NULL AND confirm_by <= clock_timestamp()))
   THEN RAISE EXCEPTION 'deletion is not dormant before enable'; END IF;
 END $$;
-SELECT 'never-billed deletion installed and dormant; no activation is open';
+SELECT 'account deletion installed and dormant; no activation is open';
 `, source);
 }
 
@@ -55,6 +55,6 @@ export function buildActivePostflightSql({ activationId, scopeDigest }, source) 
   IF NOT public._account_completion_general_live_v1('${scopeDigest}')
   THEN RAISE EXCEPTION 'general deletion is not live for the expected scope'; END IF;
 END $$;
-SELECT 'never-billed deletion active for the expected scope and activation';
+SELECT 'account deletion active for the expected scope and activation';
 `, source);
 }
