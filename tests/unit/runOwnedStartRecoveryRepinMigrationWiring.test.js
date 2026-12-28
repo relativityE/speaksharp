@@ -53,7 +53,7 @@ const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: REPIN });
 // follow-up are accepted either way and left as they are.
 const productionInstalled = () => new Set([...config.requiredAppliedVersions, ACTIVATION, BILLING]);
 const ledger = (installed, { refundApplied = false } = {}) => [matched, '20260812002000 | 20260812002000 |',
-    ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+    ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REFUND).map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
     refundApplied ? `${REFUND} | ${REFUND} |` : `${REFUND} | |`,
 ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
 const applied = (text, version) => text.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -78,7 +78,8 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(order.indexOf(TRANSCRIPT_POINTS)).toBe(order.indexOf(DECIDED_BY) + 1);
         expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
         expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(PAID_DELETION) + 1);
+        expect(order.indexOf(REFUND)).toBe(order.indexOf(PAID_DELETION) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUND) + 1);
         expect(config).toMatchObject({ targetVersion: REPIN, targetFile: REPIN_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -114,7 +115,7 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
     });
 
     it('no other target but its own lint fix requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(REPIN)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === REPIN && row.mustRemainPending === true)).toEqual([]);

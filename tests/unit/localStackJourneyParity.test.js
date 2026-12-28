@@ -100,6 +100,11 @@ function manualView(job, archived) {
         once(start.run, lines);
         start.run = start.run.replace(lines, '').replace(held, 'supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare || start_status=$?');
     }
+    // Deletion for paying customers: the grant step also names the TEST price, one of the settings the served worker must match.
+    // Exactly that value on exactly that step; everything else in it must still equal the contract.
+    const priced = view.steps.filter(s => s.id === 'grant' && s.env?.STRIPE_PRO_PRICE_ID !== undefined);
+    expect(priced.map(s => s.env.STRIPE_PRO_PRICE_ID)).toEqual(archived.steps.some(s => s.id === 'grant') ? ['${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}'] : []);
+    for (const step of priced) delete step.env.STRIPE_PRO_PRICE_ID;
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {

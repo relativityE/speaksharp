@@ -80,7 +80,7 @@ const many = (tables: readonly string[], cls: RunInventorySurfaceClass, why: str
  */
 export const RUN_INVENTORY_SURFACES: readonly RunInventorySurface[] = Object.freeze([
     ...many([
-        'account_closure_tokens', 'account_coaching_operations', 'active_app_instance', 'active_recording_lease',
+        'account_closure_tokens', 'account_coaching_operations', 'account_portal_operations', 'active_app_instance', 'active_recording_lease',
         'ai_suggestion_authority_receipts', 'ai_suggestion_usage_daily', 'coaching_review_evidence',
         'formatter_usage_daily', 'objective_account_capability', 'objective_action', 'objective_action_dispute',
         'objective_brief', 'objective_brief_point', 'objective_evidence', 'objective_project', 'objective_session',

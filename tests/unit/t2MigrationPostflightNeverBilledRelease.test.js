@@ -17,7 +17,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
   COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -361,6 +361,52 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await pg.exec(`GRANT EXECUTE ON FUNCTION ${portal} TO authenticated`);
     await expect(verify()).rejects.toThrow(`T2 catalog mismatch: function:${portal}`);
     await pg.exec(`REVOKE EXECUTE ON FUNCTION ${portal} FROM authenticated`);
+    expect((await verify()).passed).toBe(true);
+
+    // The refund follow-up signal is applied last although its version sorts early: it needs all four of this release's other updates.
+    const refund = STRIPE_REFUND_FOLLOWUPS_MIGRATION;
+    expect(() => contract([...ledger, refund.version].sort())).not.toThrow();
+    for (const missing of [DELETION_ADMISSION_MIGRATION, points, reply, paid]) {
+      expect(() => contract([...ledger.filter(v => v !== missing.version), refund.version].sort())).toThrow();
+    }
+    const refundPreflight = readFileSync('scripts/stripe-refund-followups-db-preflight.sql', 'utf8');
+    const refundPostflight = readFileSync('scripts/stripe-refund-followups-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/stripe-refund-followups-db-preflight.sql');
+    await expect(pg.exec(refundPostflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    // Order: with any of the four not recorded, the preflight refuses.
+    await pg.query('DELETE FROM supabase_migrations.schema_migrations WHERE version=$1', [paid.version]);
+    await expect(pg.exec(refundPreflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [paid.version]);
+    await apply(refund);
+    ledger.sort();
+    await executeRetrySql('scripts/stripe-refund-followups-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(refundPreflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const recorder = 'public.record_stripe_refund_followup(text,text,boolean,text)';
+    const closer = 'public.reconcile_stripe_refund_followup(text,text,text,text)';
+    const recorderBody = await bodyOf(recorder);
+    const signals = 'public.stripe_refund_followups';
+    const [reasonRule] = (await pg.query(`SELECT conname, pg_get_constraintdef(oid) AS body FROM pg_constraint
+      WHERE conrelid='${signals}'::regclass AND contype='c' AND pg_get_constraintdef(oid) LIKE '%partial_refund%'`)).rows;
+    for (const [drift, restore] of [[recorderBody.replace(/BEGIN/, 'BEGIN /* drift */'), recorderBody],
+      [`GRANT EXECUTE ON FUNCTION ${recorder} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${recorder} FROM authenticated`],
+      [`REVOKE EXECUTE ON FUNCTION ${recorder} FROM service_role`, `GRANT EXECUTE ON FUNCTION ${recorder} TO service_role`],
+      [`GRANT EXECUTE ON FUNCTION ${closer} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${closer} FROM service_role`],
+      [`GRANT SELECT ON ${signals} TO service_role`, `REVOKE SELECT ON ${signals} FROM service_role`],
+      [`ALTER TABLE ${signals} DISABLE ROW LEVEL SECURITY`, `ALTER TABLE ${signals} ENABLE ROW LEVEL SECURITY`],
+      [`CREATE POLICY drift ON ${signals} FOR SELECT TO authenticated USING (true)`, `DROP POLICY drift ON ${signals}`],
+      [`ALTER TABLE ${signals} ALTER COLUMN status DROP DEFAULT`, `ALTER TABLE ${signals} ALTER COLUMN status SET DEFAULT 'unresolved'`],
+      [`ALTER TABLE ${signals} DROP CONSTRAINT ${reasonRule.conname}`, `ALTER TABLE ${signals} ADD CONSTRAINT ${reasonRule.conname} ${reasonRule.body}`]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(refundPostflight)).rejects.toThrow('REFUND_FOLLOWUPS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(refundPostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

@@ -54,7 +54,7 @@ describe('C1 ordered exact-operation enforcement', () => {
         expect(index).toBeLessThan(job.steps.findIndex(step => step.uses?.startsWith('supabase/setup-cli@')));
         expect(index).toBeLessThan(job.steps.findIndex(step => /\bsupabase\s/.test(step.run ?? '')));
         const guard = job.steps[index];
-        expect(guard.if).toBe("${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261205030000' || inputs.target_version == '20261205160000' || inputs.target_version == '20261207140000' || inputs.target_version == '20261203180000' || inputs.target_version == '20261208010000' || inputs.target_version == '20261209023000' || inputs.target_version == '20261215170000' || inputs.target_version == '20261216190000' || inputs.target_version == '20261217013000' || inputs.target_version == '20261217140000' || inputs.target_version == '20261217180000' || inputs.target_version == '20261219020000' || inputs.target_version == '20261219235500' || inputs.target_version == '20261222160000' || inputs.target_version == '20261223020000' || inputs.target_version == '20261224025117' || inputs.target_version == '20261224154000' || inputs.target_version == '20261224230000' || inputs.target_version == '20261225100000' || inputs.target_version == '20261225140000' || inputs.target_version == '20261227180000' || inputs.target_version == '20261227181000' || inputs.target_version == '20261227190000' }}");
+        expect(guard.if).toBe("${{ inputs.target_version == '20261024083000' || inputs.target_version == '20261025021046' || inputs.target_version == '20261110173548' || inputs.target_version == '20261112133000' || inputs.target_version == '20261114100000' || inputs.target_version == '20261114170000' || inputs.target_version == '20261117105700' || inputs.target_version == '20261119120000' || inputs.target_version == '20261119200000' || inputs.target_version == '20261027192550' || inputs.target_version == '20261126005433' || inputs.target_version == '20261127144500' || inputs.target_version == '20261127210000' || inputs.target_version == '20261129190000' || inputs.target_version == '20261129230000' || inputs.target_version == '20261128220000' || inputs.target_version == '20261129233000' || inputs.target_version == '20261204120000' || inputs.target_version == '20261205030000' || inputs.target_version == '20261205160000' || inputs.target_version == '20261207140000' || inputs.target_version == '20261203180000' || inputs.target_version == '20261208010000' || inputs.target_version == '20261209023000' || inputs.target_version == '20261215170000' || inputs.target_version == '20261216190000' || inputs.target_version == '20261217013000' || inputs.target_version == '20261217140000' || inputs.target_version == '20261217180000' || inputs.target_version == '20261219020000' || inputs.target_version == '20261219235500' || inputs.target_version == '20261222160000' || inputs.target_version == '20261223020000' || inputs.target_version == '20261224025117' || inputs.target_version == '20261224154000' || inputs.target_version == '20261224230000' || inputs.target_version == '20261225100000' || inputs.target_version == '20261225140000' || inputs.target_version == '20261227180000' || inputs.target_version == '20261227181000' || inputs.target_version == '20261227190000' || inputs.target_version == '20261112130000' }}");
         expect(guard['continue-on-error']).toBeUndefined();
         expect(guard.env).toBeUndefined();
         expect(job.env.SUPABASE_DB_PASSWORD).toBe('${{ secrets.SUPABASE_DB_PASSWORD }}');
@@ -202,7 +202,7 @@ describe('migration 129 completion-settlement exact-operation enforcement', () =
         expect(steps[terminal].run).toContain('steps.postflight_20261027192550.outcome');
         const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: version });
         expect(config.requiredAppliedVersions).toContain('20261119200000');
-        expect(config.excludedMigrations.map(row => row.version)).toEqual(['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000', '20261128220000', '20261129233000', '20261204120000', '20261205030000', '20261205160000', '20261207140000', '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000', '20261227180000', '20261227181000', '20261227190000', '20260812042000', '20261112130000']);
+        expect(config.excludedMigrations.map(row => row.version)).toEqual(['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000', '20261128220000', '20261129233000', '20261204120000', '20261205030000', '20261205160000', '20261207140000', '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000', '20261227180000', '20261227181000', '20261227190000', '20261112130000', '20260812042000']);
         const base = { apply: 'success', verify: 'success', lint: 'success', targetFile: config.targetFile };
         const postflights = Object.fromEntries(TARGET_POSTFLIGHT_GATES.map(gate => [gate.id,'skipped']));
         expect(() => assertTerminalOutcome({ ...base, postflights })).toThrow();
@@ -555,8 +555,9 @@ describe('exact migration gate', () => {
             actualPhrases.push(expectedAuthorizationPhrase(sha, config));
             const prefix = target.classification === 'commercial-activation' ? 'ACTIVATE COMMERCIAL TRIAL WITH' : 'APPLY';
             // Migration 129 sorts before already-applied entries, so its phrase discloses the isolated --include-all too; so do
-            // the privacy and strict app-instance targets, which sort before the applied coaching fallback.
-            const outOfOrderDisclosure = ['20260811143000', '20261027192550', '20261128220000', '20261129233000', '20261203180000'].includes(target.version) ? ' USING ISOLATED --include-all' : '';
+            // the privacy and strict app-instance targets, which sort before the applied coaching fallback, and deletion admission and
+            // the refund follow-up, which later applied updates overtook.
+            const outOfOrderDisclosure = ['20260811143000', '20261027192550', '20261128220000', '20261129233000', '20261203180000', '20261223020000', '20261112130000'].includes(target.version) ? ' USING ISOLATED --include-all' : '';
             const named = [...(first ? [first] : []), target].map(({ version, file, sha256 }) => `${version} ${file} SHA256 ${sha256}`).join(' THEN ');
             expectedPhrases.push(`${prefix} ${named}${outOfOrderDisclosure} AT ${sha}`);
         }
@@ -689,15 +690,18 @@ describe('exact migration gate', () => {
             const paidDeletion = EXACT_MIGRATION_ALLOWLIST.find(entry => entry.version === '20261227190000');
             // Paid deletion requires what deletion admission requires; every independent row between the two keeps its own state.
             const isPaidDeletion = target.version === '20261227190000';
+            // The refund follow-up signal is last: it also requires the two independent updates of this release and paid deletion itself.
+            const isRefund = target.version === refund.version;
+            const refundSignal = EXACT_MIGRATION_ALLOWLIST.find(entry => entry.version === refund.version);
             const besidePaid = [goal, retry, oneGeneration, chargedDay, decidedBy, transcriptPoints, feedbackReply].map(({ version, file }) => ({ version, file }));
-            const optionalEarlier = isPaidDeletion ? [...besidePaid, independentBilling] : isRetry ? [...[neverBilled, deletionAdmission, goal].map(({ version, file }) => ({ version, file })),
+            const optionalEarlier = isRefund ? [...besidePaid.slice(0, 5), independentBilling] : isPaidDeletion ? [...besidePaid, independentBilling] : isRetry ? [...[neverBilled, deletionAdmission, goal].map(({ version, file }) => ({ version, file })),
                 independentBilling, ...[qualificationPin, retention].map(({ version, file }) => ({ version, file }))]
                 : isStandalone ? EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).filter(row => row.version !== standaloneAfter).map(({ version, file }) => ({ version, file }))
                 : isFallback ? [independentBilling, ...[qualificationPin, retention].map(({ version, file }) => ({ version, file }))]
                 // #2062 leaves #1900, #2079 and #2090 (allowlisted before it) as they are, like the privacy entries.
                 : isAppInstance ? [independentBilling, ...[qualificationPin, retention, takeCrossesExpiry, atCapLease, atCapFirstCompletion].map(({ version, file }) => ({ version, file }))]
                 : (isReadiness || isNeverBilled) ? [independentBilling]
-                : isActivation ? [readiness, checks, partial, review, claude, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, qualificationPin, retention, appInstance, closedTab, canaryObserver, reloadHandoff, fenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave, neverBilled, deletionAdmission, goal, retry, oneGeneration, chargedDay, decidedBy, transcriptPoints, feedbackReply, paidDeletion].map(({ version, file }) => ({ version, file })) : [];
+                : isActivation ? [readiness, checks, partial, review, claude, fallback, takeCrossesExpiry, atCapLease, atCapFirstCompletion, qualificationPin, retention, appInstance, closedTab, canaryObserver, reloadHandoff, fenceOpenLock, runOwnedRecovery, runOwnedRecoveryRepin, runOwnedRecoveryRepinTyped, canaryRefresh, j1eRecovery, refusedSave, neverBilled, deletionAdmission, goal, retry, oneGeneration, chargedDay, decidedBy, transcriptPoints, feedbackReply, paidDeletion, refundSignal].map(({ version, file }) => ({ version, file })) : [];
             const optionalVersions = optionalEarlier.map(row => row.version);
             const withheld = target.version === '20261110173548' ? [billing]
                 : ['20261112133000', '20261114100000', '20261114170000', '20261117105700', '20261119120000', '20261119200000'].includes(target.version) ? [billing, refund]
@@ -705,7 +709,7 @@ describe('exact migration gate', () => {
                         : isPrivacy ? [refund, ...(target.version === qualification.version ? [{ ...retention, mustRemainPending: true }] : [])] : [];
             // #1276, migration 129 and both privacy targets (once the coaching fallback is applied) sort before already-applied
             // history; each pushes from an isolated workspace.
-            expect(config.requiresIncludeAll).toBe(targetIndex === 0 || [billing.version, qualification.version, retention.version, appInstance.version].includes(target.version));
+            expect(config.requiresIncludeAll).toBe(targetIndex === 0 || [billing.version, qualification.version, retention.version, appInstance.version, deletionAdmission.version, refund.version].includes(target.version));
             expect(config.requiredAppliedVersions).toEqual([
                 '20260812002000',
                 ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex).filter(row => row !== first).map(({ version }) => version).filter(version => !optionalVersions.includes(version)),
@@ -713,13 +717,15 @@ describe('exact migration gate', () => {
             // 129 is both a later allowlisted entry and a reviewed hold for the six targets before it: it is excluded ONCE,
             // at its allowlist position, still pinned by hash and still required to remain pending.
             const later = EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1).map(({ version, file }) => ({ version, file }));
-            expect(config.excludedMigrations).toEqual(isPaidDeletion ? [...besidePaid, ...later, independentBilling, ...withheld] : isRetry ? [...optionalEarlier.slice(0, 3), ...later, ...optionalEarlier.slice(3), ...withheld] : isStandalone ? [...optionalEarlier, ...later, ...withheld] : [
-                ...later.map(row => withheld.find(hold => hold.version === row.version) ?? row),
+            const laterHeld = later.map(row => withheld.find(hold => hold.version === row.version) ?? row);
+            const split = isRefund ? 5 : isPaidDeletion ? besidePaid.length : isRetry ? 3 : optionalEarlier.length;
+            expect(config.excludedMigrations).toEqual((isRefund || isPaidDeletion || isRetry || isStandalone) ? [...optionalEarlier.slice(0, split), ...laterHeld, ...optionalEarlier.slice(split)] : [
+                ...laterHeld,
                 ...optionalEarlier,
                 ...withheld.filter(hold => !later.some(row => row.version === hold.version)),
             ]);
             expect(config.excludedMigrations.filter(row => row.version === billing.version).length)
-                .toBe(target.version === billing.version ? 0 : isReadiness || isAppInstance || isNeverBilled || isStandalone || isRetry || later.some(row => row.version === billing.version) ? 1 : 0);
+                .toBe(target.version === billing.version ? 0 : isReadiness || isAppInstance || isNeverBilled || isStandalone || isRetry || isRefund || later.some(row => row.version === billing.version) ? 1 : 0);
 
             const fixture = mkdtempSync(join(tmpdir(), `allowlisted-${target.version}-`));
             try {
@@ -956,17 +962,17 @@ describe('migration 129 exact apply (completion billing settlement): out of orde
     const index = EXACT_MIGRATION_ALLOWLIST.findIndex(({ version }) => version === settlement);
     const list = (settlementApplied = false, refundApplied = false) => [
         matched, ' 20260812002000 | 20260812002000 | applied',
-        ...EXACT_MIGRATION_ALLOWLIST.map(({ version }, i) => i < index || (i === index && settlementApplied)
+        ...EXACT_MIGRATION_ALLOWLIST.filter(({ version }) => version !== refund).map(({ version }, i) => i < index || (i === index && settlementApplied)
             ? ` ${version} | ${version} | applied` : ` ${version} |                | pending`),
         refundApplied ? ` ${refund} | ${refund} | applied` : ` ${refund} | | pending`,
     ].join('\n');
 
     it('is pushed with an isolated --include-all, disclosed in the phrase, after every earlier allowlisted target', () => {
-        expect(index).toBe(EXACT_MIGRATION_ALLOWLIST.length - 34); // before the five coaching and two privacy targets, then the coaching fallback, #1900, #2079, #2090, app-instance, J5.c, the J6 handoff, the J7.c fence-open lock, the J7.c recovery, its one pin repair and that repair's lint fix, never-billed deletion, with activation last
+        expect(index).toBe(EXACT_MIGRATION_ALLOWLIST.length - 35); // before the five coaching and two privacy targets, then the coaching fallback, #1900, #2079, #2090, app-instance, J5.c, the J6 handoff, the J7.c fence-open lock, the J7.c recovery, its one pin repair and that repair's lint fix, never-billed deletion, with activation last
         expect(config.requiresIncludeAll).toBe(true);
         expect(expectedAuthorizationPhrase('a'.repeat(40), config)).toContain('USING ISOLATED --include-all');
         expect(config.requiredAppliedVersions.at(-1)).toBe('20261119200000');
-        expect(config.excludedMigrations.map(({ version }) => version)).toEqual(['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000', '20261128220000', '20261129233000', '20261204120000', '20261205030000', '20261205160000', '20261207140000', '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000', '20261227180000', '20261227181000', '20261227190000', '20260812042000', refund]);
+        expect(config.excludedMigrations.map(({ version }) => version)).toEqual(['20261126005433', '20261127144500', '20261127210000', '20261129190000', '20261129230000', '20261128220000', '20261129233000', '20261204120000', '20261205030000', '20261205160000', '20261207140000', '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000', '20261227180000', '20261227181000', '20261227190000', refund, '20260812042000']);
         expect(config.excludedMigrations.find(({ version }) => version === refund)?.mustRemainPending).toBe(true);
     });
 
@@ -992,14 +998,14 @@ it('coaching readiness applies only itself and preserves existing completion bil
     for (const billingApplied of [false, true]) {
         const installed = new Set([...config.requiredAppliedVersions, '20260812042000', ...(billingApplied ? [billing] : [])]);
         const ledger = [matched, '20260812002000 | 20260812002000 |',
-            ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+            ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== refund).map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
             `${refund} | |`,
         ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
         const next = ['20261127144500', '20261127210000', '20261129190000', '20261129230000', qualification, '20261129233000', '20261204120000', '20261205030000', '20261205160000', '20261207140000', '20261203180000', '20261208010000', '20261209023000', '20261215170000', '20261216190000', '20261217013000', '20261217140000', '20261217180000', '20261219020000', '20261219210000', '20261219235500', '20261222160000', '20261223020000', '20261224025117', '20261224154000', '20261224230000', '20261225100000', '20261225140000', '20261227180000', '20261227181000', '20261227190000'];
         const pending = billingApplied ? [version, ...next, refund] : [billing, version, ...next, refund];
         expect(assertBeforeApply(ledger, config).pending).toEqual(pending);
         expect(ledgerAwareConfig(ledger, config).excludedMigrations.map(row => row.version))
-            .toEqual(billingApplied ? [...next, refund] : [...next, billing, refund]);
+            .toEqual(billingApplied ? [...next, refund] : [...next, refund, billing]);
         expect(assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}`, config).files).toEqual([config.targetFile]);
         expect(() => assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}\n • ${refund}_stripe_refund_followups.sql`, config)).toThrow();
         const after = ledger.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -1032,7 +1038,7 @@ it('2026-11-30 Claude path: the coaching targets accept the real Production pend
             sha256: 'bdedf4d20fa526c5c9db9b2887f0b29b7df37746d855d309a669d7764fbf0ebc', mustRemainPending: true });
         const installed = new Set([...config.requiredAppliedVersions, '20260812042000', '20261027192550']);
         const rows = (extra = []) => [matched, '20260812002000 | 20260812002000 |',
-            ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== qualification || !extra.some(line => line.startsWith(qualification)))
+            ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== refund && (row.version !== qualification || !extra.some(line => line.startsWith(qualification))))
                 .map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
             `${refund} | |`, ...extra,
         ].filter((row, i, all) => all.indexOf(row) === i);
@@ -1303,6 +1309,54 @@ it('feedback reply address and paying-customer deletion: each has its own exact 
     expect(paid.requiredAppliedVersions).toContain('20261222160000');
     expect(paid.excludedMigrations.map(m => m.version)).toEqual(expect.arrayContaining(['20261227180000', '20261227181000']));
     checked('20261227190000', 'scripts/account-deletion-db-postflight.sql');
+});
+
+it('refund follow-up signal: applied last, out of order, only after the other four, with its own read-only checks', () => {
+    const [refund, admission, points, reply, paid] = ['20261112130000', '20261223020000', '20261227180000', '20261227181000', '20261227190000'];
+    const configFor = version => resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: version });
+    // Production before this release: everything applied except these five.
+    const rows = pending => [matched, '20260812002000 | 20260812002000 |',
+        ...EXACT_MIGRATION_ALLOWLIST.map(({ version }) => `${version} | ${pending.includes(version) ? '' : version} |`)].join('\n');
+    const order = [admission, points, reply, paid, refund];
+    order.forEach((version, i) => {
+        const config = configFor(version);
+        const before = rows(order.slice(i));
+        expect(assertBeforeApply(before, config).pending.sort()).toEqual(order.slice(i).sort());
+        expect(assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}`, config).files).toEqual([config.targetFile]);
+        expect(assertAfterApply(before, rows(order.slice(i + 1)), config).appliedDelta).toBe(`${version}:pending->applied`);
+        // An update older than what Production already holds is pushed only with the isolated, disclosed --include-all.
+        const newestApplied = EXACT_MIGRATION_ALLOWLIST.map(row => row.version).filter(row => !order.slice(i).includes(row)).sort().at(-1);
+        expect(config.requiresIncludeAll).toBe(version < newestApplied);
+        expect(expectedAuthorizationPhrase('a'.repeat(40), config).includes(' USING ISOLATED --include-all AT ')).toBe(version < newestApplied);
+    });
+    // The two pushed with --include-all: the push may hold that one file and nothing else, and every other ledger row must read back
+    // unchanged, whether it was still waiting or already applied.
+    for (const [version, i] of [[admission, 0], [refund, 4]]) {
+        const config = configFor(version);
+        const before = rows(order.slice(i)), after = rows(order.slice(i + 1));
+        for (const extra of [EXACT_MIGRATION_ALLOWLIST.find(row => row.version === (i === 0 ? refund : admission)).file, '20261225140000_focus_point_decided_by.sql']) {
+            expect(() => assertExactDryRun(`Would push these migrations:\n • ${config.targetFile}\n • ${extra}`, config)).toThrow(/target-only/);
+        }
+        const unapplied = after.replace('20261225140000 | 20261225140000 |', '20261225140000 |  |');
+        expect(unapplied).not.toBe(after);
+        expect(() => assertAfterApply(before, unapplied, config)).toThrow();
+        expect(() => assertAfterApply(before, before, config)).toThrow();
+    }
+    expect(() => assertAfterApply(rows(order), rows(order.slice(2)), configFor(admission))).toThrow();
+    // The refund signal cannot go before any of the four, and none of the four can go after it.
+    for (const missing of [admission, points, reply, paid]) {
+        expect(() => assertBeforeApply(rows([missing, refund]), configFor(refund))).toThrow();
+        expect(() => assertBeforeApply(rows(order.slice(order.indexOf(missing)).filter(v => v !== refund)), configFor(missing))).toThrow(/must remain pending/);
+    }
+    const steps = yaml.load(readFileSync('.github/workflows/apply-exact-allowlisted-migration.yml', 'utf8')).jobs['apply-one-allowlisted-migration'].steps;
+    const apply = steps.findIndex(step => step.id === 'apply');
+    const pre = steps.findIndex(step => step.run?.includes('scripts/stripe-refund-followups-db-preflight.sql'));
+    const post = steps.findIndex(step => step.id === `postflight_${refund}`);
+    expect(pre).toBeGreaterThanOrEqual(0); expect(pre).toBeLessThan(apply); expect(steps[pre].if).toContain(`== '${refund}'`);
+    expect(post).toBeGreaterThan(apply); expect(steps[post].if).toContain(`== '${refund}'`);
+    expect(steps[post].run).toContain('scripts/stripe-refund-followups-db-postflight.sql');
+    expect(steps.find(step => step.id === 'connectivity_preflight').if).toContain(`target_version == '${refund}'`);
+    expect(TARGET_POSTFLIGHT_GATES).toContainEqual({ id: `postflight_${refund}`, targetFile: '20261112130000_stripe_refund_followups' });
 });
 
 it('every target postflight outcome reaches the terminal gate: no line of its command is cut off', () => {

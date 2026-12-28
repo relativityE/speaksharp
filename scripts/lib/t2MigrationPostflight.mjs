@@ -10,7 +10,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
   ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION } from './exactMigrationGate.mjs';
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -695,6 +695,16 @@ const PAID_ACCOUNT_DELETION_SUCCESSOR = [PAID_ACCOUNT_DELETION_MIGRATION, {
   'table:public.account_portal_operations': '03a983523add8b9b38c6bc3ae630b48a',
 }];
 
+// The refund follow-up signal adds one table and two functions and replaces nothing. It sorts early but is applied last, so it is admitted in
+// its version place only on a ledger that ends with paying-customer deletion and holds this release's other rows. The functions and the
+// table's closed grants are fingerprinted here; its own postflight proves its rules. Confirmed on native PostgreSQL 17
+// (tests/db/account-closure-admission-realpg.test.mjs).
+const STRIPE_REFUND_FOLLOWUPS_SUCCESSOR = [STRIPE_REFUND_FOLLOWUPS_MIGRATION, {
+  'function:public.reconcile_stripe_refund_followup(text, text, text, text)': '84db0d4efc2c801548b90575cd2de6da',
+  'function:public.record_stripe_refund_followup(text, text, boolean, text)': '7f1f9c81aed518611d2df401623b05ad',
+  'table:public.stripe_refund_followups': 'ad638beed8acff0682c23bbeb2d4a025',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -713,7 +723,12 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (strictAppInstance && JSON.stringify(originalLedger) !== JSON.stringify([...new Set(originalLedger)].sort())) {
     throw new Error(instanceMessage);
   }
-  const ledgerWithObserver = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion) : originalLedger;
+  // Without every one of the four before it, the refund row stays in place and is refused below like any unknown row.
+  const refundFollowups = strictAppInstance && originalLedger.includes(STRIPE_REFUND_FOLLOWUPS_MIGRATION.version)
+    && [DELETION_ADMISSION_MIGRATION, TRANSCRIPT_POINTS_MIGRATION, FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION]
+      .every(({ version }) => originalLedger.includes(version));
+  const ledgerWithObserver = strictAppInstance ? originalLedger.filter(version => version !== instanceVersion
+    && !(refundFollowups && version === STRIPE_REFUND_FOLLOWUPS_MIGRATION.version)) : originalLedger;
   // PO 2026-11-29 (Claude path): the review evidence table (20261129190000) follows Focus partial coverage, and the Claude
   // provider migration (20261129230000) follows it. Each is admitted only with its predecessor and its exact reviewed bytes.
   const exactSource = (migration, message) => {
@@ -767,7 +782,8 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(focusDecidedBy ? [FOCUS_DECIDED_BY_SUCCESSOR] : []),
     ...(transcriptPoints ? [TRANSCRIPT_POINTS_SUCCESSOR] : []),
     ...(feedbackReply ? [FEEDBACK_REPLY_EMAIL_SUCCESSOR] : []),
-    ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : [])];
+    ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : []),
+    ...(refundFollowups ? [STRIPE_REFUND_FOLLOWUPS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)

@@ -50,7 +50,7 @@ const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: TYPED });
 // 20261112130000 and the repair), so today only the refund follow-up stays pending beside this target.
 const productionInstalled = () => new Set([...config.requiredAppliedVersions, ACTIVATION, BILLING, QUALIFICATION, RETENTION]);
 const ledger = (installed, { refundApplied = false } = {}) => [matched, '20260812002000 | 20260812002000 |',
-    ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+    ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REFUND).map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
     refundApplied ? `${REFUND} | ${REFUND} |` : `${REFUND} | |`,
 ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
 const applied = (text, version) => text.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -76,7 +76,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
         expect(order.indexOf(TRANSCRIPT_POINTS)).toBe(order.indexOf(DECIDED_BY) + 1);
         expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
         expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(PAID_DELETION) + 1);
+        expect(order.indexOf(REFUND)).toBe(order.indexOf(PAID_DELETION) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUND) + 1);
         expect(config).toMatchObject({ targetVersion: TYPED, targetFile: TYPED_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -105,7 +106,7 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
     it('only the observer refresh requires it, and none holds it pending', () => {
         for (const target of SELECTABLE_MIGRATION_TARGETS.filter(row => row.version !== TYPED)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE, PAID_DELETION].includes(target.version));
+            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE, PAID_DELETION, REFUND].includes(target.version));
             expect(other.excludedMigrations.filter(row => row.version === TYPED && row.mustRemainPending === true)).toEqual([]);
         }
     });

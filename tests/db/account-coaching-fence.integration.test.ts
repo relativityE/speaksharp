@@ -56,6 +56,7 @@ const edgeRead = (a: Account, alter: (data: unknown) => unknown = data => data) 
     },
   }),
   currentBinding: async () => ({ ...edgeBinding }),
+  paymentsSetting: () => 'false',
   authenticate: async () => { throw new Error('a status read never authenticates'); },
 }).read({ requestId: a.request, token: statusToken(a) });
 const readStatus = (a: Account) => value<Record<string, unknown> | null>(service(`SELECT read_account_completion_status_v1('${a.request}','${statusHash(a)}','${scope}')-'expiresAt'`));

@@ -31,7 +31,8 @@ export const SQL_CONTRACTS=Object.freeze([
       'scripts/transcript-points-db-preflight.sql','backend/supabase/migrations/20261227180000_transcript_points.sql',
       'scripts/transcript-points-db-postflight.sql',
       'scripts/feedback-reply-email-db-preflight.sql','backend/supabase/migrations/20261227181000_feedback_reply_email.sql',
-      'scripts/feedback-reply-email-db-postflight.sql'])}),
+      'scripts/feedback-reply-email-db-postflight.sql',
+      'scripts/stripe-refund-followups-db-preflight.sql','scripts/stripe-refund-followups-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',

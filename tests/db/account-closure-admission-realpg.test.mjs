@@ -26,6 +26,7 @@ const CHAIN = ['20261020230653_account_pending_completion_journal_1643.sql', '20
   '20261222160000_account_completion_never_billed_activation.sql'];
 const CANDIDATE = `${MIG}/20261223020000_account_closure_admission_requires_live_completion.sql`;
 const PAID = `${MIG}/20261227190000_account_deletion_for_paying_customers.sql`;
+const REFUND = `${MIG}/20261112130000_stripe_refund_followups.sql`;
 const scope = 'd'.repeat(64);
 const REL = '46100000000-1';
 const workers = () => Object.fromEntries(STACK_WORKERS.map(name => [name,
@@ -148,6 +149,49 @@ test('deletion admission: native two-session serialization with every availabili
     sql("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261227190000')");
     assert.equal(config(), 'false|null');
     assert.equal(rows(legacy), '1|1|1');
+
+    await t.test('refund follow-up signal, applied last: its read-only checks and its release fingerprints hold on real PostgreSQL', () => {
+      const preflight = readFileSync('scripts/stripe-refund-followups-db-preflight.sql', 'utf8');
+      const postflight = readFileSync('scripts/stripe-refund-followups-db-postflight.sql', 'utf8');
+      const recorder = 'public.record_stripe_refund_followup(text,text,boolean,text)';
+      const closer = 'public.reconcile_stripe_refund_followup(text,text,text,text)';
+      const signals = 'public.stripe_refund_followups';
+      const source = readFileSync('scripts/lib/t2MigrationPostflight.mjs', 'utf8');
+      const block = source.slice(source.indexOf('[STRIPE_REFUND_FOLLOWUPS_MIGRATION, {'));
+      const pins = Object.fromEntries([...block.slice(0, block.indexOf('}];')).matchAll(/'((?:function|table):public\.[^']+)': '([0-9a-f]{32})'/g)].map(m => [m[1], m[2]]));
+      assert.equal(Object.keys(pins).length, 3);
+      const query = t2CatalogQuery({functions: ['reconcile_stripe_refund_followup', 'record_stripe_refund_followup'],
+        tables: ['stripe_refund_followups'], triggers: ['no_such_trigger']}).replace(/;\s*$/, '');
+      const snapshot = prefix => JSON.parse(sql(`${prefix}${query};`).split('\n').at(-1));
+
+      // Only the ledger rows of this release's two independent updates: the refund signal touches nothing they install.
+      assert.throws(() => sql(preflight), /REFUND_FOLLOWUPS_LEDGER_MISMATCH/);
+      sql("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261227180000'),('20261227181000')");
+      sql(preflight);
+      sql(`SET ROLE closure_owner;\n${readFileSync(REFUND, 'utf8')}\nRESET ROLE;`);
+      assert.throws(() => sql(postflight), /REFUND_FOLLOWUPS_LEDGER_MISMATCH/);
+      sql("INSERT INTO supabase_migrations.schema_migrations VALUES ('20261112130000')");
+      const verified = () => {
+        assert.equal(sql(postflight).split('\n').at(-1), 'refund follow-up signal postflight: exact catalog verified');
+        assert.deepEqual(snapshot(''), pins);
+      };
+      verified();
+      assert.throws(() => sql(preflight), /REFUND_FOLLOWUPS_LEDGER_MISMATCH/);
+      // Each drift is committed, refused by both checks, and undone.
+      for (const [drift, restore] of [
+        [`GRANT EXECUTE ON FUNCTION ${recorder} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${recorder} FROM authenticated`],
+        [`GRANT EXECUTE ON FUNCTION ${closer} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${closer} FROM service_role`],
+        [`GRANT SELECT ON ${signals} TO service_role`, `REVOKE SELECT ON ${signals} FROM service_role`],
+        [`ALTER TABLE ${signals} DISABLE ROW LEVEL SECURITY`, `ALTER TABLE ${signals} ENABLE ROW LEVEL SECURITY`],
+        [`ALTER FUNCTION ${recorder} SECURITY INVOKER`, `ALTER FUNCTION ${recorder} SECURITY DEFINER`],
+      ]) {
+        sql(drift);
+        assert.throws(() => sql(postflight), /REFUND_FOLLOWUPS_CATALOG_MISMATCH/, drift);
+        assert.notDeepEqual(snapshot(''), pins, drift);
+        sql(restore);
+      }
+      verified();
+    });
 
     await t.test('off, and a raw enable with no activation: nothing is written natively', () => {
       clean(); const a = person();
@@ -299,6 +343,12 @@ test('deletion admission: native two-session serialization with every availabili
       assert.equal(word(r2), 'refused');
       assert.equal(fence(a), 'pending');
       assert.equal(sql(`SELECT count(*) FROM account_portal_operations WHERE user_id='${a.user}'`), '0');
+      // The final step of a deletion (and the nightly's cleanup) hard-deletes the sign-in account: its portal opening goes with it.
+      const openings = () => sql(`SELECT count(*) FROM account_portal_operations WHERE user_id='${other.user}'`);
+      assert.equal(openings(), '1');
+      sql(`DELETE FROM auth.users WHERE id='${other.user}'`);
+      assert.equal(sql(`SELECT count(*) FROM user_profiles WHERE id='${other.user}'`), '0');
+      assert.equal(openings(), '0');
     });
 
     await t.test('portal opening first: a deletion confirmation waits, then is unavailable until that opening is finished', async () => {

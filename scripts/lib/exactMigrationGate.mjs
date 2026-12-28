@@ -21,8 +21,8 @@ const RETIREMENT_WITHHELD_BILLING = Object.freeze({
     mustRemainPending: true,
 });
 
-// Reviewed absence prerequisite for the #1831 start-abandonment target, NOT an apply target: the #1829 refund
-// follow-up ships separately (PO hold), so exact abandonment application must leave it pending.
+// Reviewed absence prerequisite for every earlier target: the #1829 refund follow-up ships after all of them
+// (STRIPE_REFUND_FOLLOWUPS_MIGRATION below is its own apply target), so applying any of them must leave it pending.
 const ABANDONMENT_WITHHELD_REFUND = Object.freeze({
     version: '20261112130000',
     file: '20261112130000_stripe_refund_followups.sql',
@@ -301,6 +301,14 @@ export const PAID_ACCOUNT_DELETION_MIGRATION = Object.freeze({
     version: '20261227190000', file: '20261227190000_account_deletion_for_paying_customers.sql',
     sha256: 'b60febd88c5d0444f9022db1e81e6d9ab32c5e3f935e4729bcfe92f29292fc6a',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
+});
+
+// The refund follow-up signal (#1829), held until now. The webhook refuses to acknowledge an uncertain refund it cannot record here, so
+// this is required before LIVE payments. It is the last of this release's updates: it requires the four before it, and every one of them
+// still requires it pending, so the order holds from both sides. It creates one table and two functions and replaces nothing.
+export const STRIPE_REFUND_FOLLOWUPS_MIGRATION = Object.freeze({
+    version: ABANDONMENT_WITHHELD_REFUND.version, file: ABANDONMENT_WITHHELD_REFUND.file, sha256: ABANDONMENT_WITHHELD_REFUND.sha256,
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
@@ -658,6 +666,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     TRANSCRIPT_POINTS_MIGRATION,
     FEEDBACK_REPLY_EMAIL_MIGRATION,
     PAID_ACCOUNT_DELETION_MIGRATION,
+    STRIPE_REFUND_FOLLOWUPS_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -722,8 +731,11 @@ function parseExcludedMigrations(env) {
 // Allowlisted targets whose version sorts before already-applied migrations. `supabase db push` refuses such a file
 // without --include-all; the isolated workspace leaves it the ONLY pending file, and the dry-run gate proves that.
 // Retention joins them with the coaching fallback (PO 2026-12-04): once 20261204120000 is applied, 20261129233000 sorts before it.
+// Deletion admission joins them too: it was held while four later updates (20261224025117 to 20261225140000) were applied. The refund
+// follow-up signal sorts before nearly all of them.
 export const OUT_OF_ORDER_TARGETS = Object.freeze([RETIREMENT_WITHHELD_BILLING.version, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION.version,
-    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version, STRICT_APP_INSTANCE_MIGRATION.version]);
+    ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION.version, STRICT_APP_INSTANCE_MIGRATION.version, DELETION_ADMISSION_MIGRATION.version,
+    STRIPE_REFUND_FOLLOWUPS_MIGRATION.version]);
 
 // One exclusion per version: an allowlisted later entry and a reviewed hold can name the same migration (129 is both).
 const uniqueExclusions = rows => {
@@ -774,6 +786,17 @@ export function resolveExactMigrationConfig(env = process.env) {
                 requiredAppliedVersions: [APPLIED_WEBHOOK_PREREQUISITE,
                     ...EXACT_MIGRATION_ALLOWLIST.filter(m => required.has(m.version)).map(m => m.version)],
                 excludedMigrations: predecessor.excludedMigrations.filter(m => m.version !== target.version),
+            };
+        }
+        if (target === STRIPE_REFUND_FOLLOWUPS_MIGRATION) {
+            // Last of this release: everything paying-customer deletion requires, that migration, transcript points and the reply address.
+            const predecessor = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: PAID_ACCOUNT_DELETION_MIGRATION.version });
+            const requiredAppliedVersions = [...predecessor.requiredAppliedVersions, TRANSCRIPT_POINTS_MIGRATION.version,
+                FEEDBACK_REPLY_EMAIL_MIGRATION.version, PAID_ACCOUNT_DELETION_MIGRATION.version];
+            return {
+                targetVersion: target.version, targetFile: target.file, targetSha256: target.sha256,
+                classification: target.classification, requiresIncludeAll: true, allowlisted: true, requiredAppliedVersions,
+                excludedMigrations: predecessor.excludedMigrations.filter(m => m.version !== target.version && !requiredAppliedVersions.includes(m.version)),
             };
         }
         if (target === PAID_ACCOUNT_DELETION_MIGRATION) {
@@ -857,7 +880,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== GOAL_SYNC_MIGRATION.version && version !== TRIAL_RETRY_SAVE_MIGRATION.version
                             && version !== ONE_COACHING_GENERATION_MIGRATION.version && version !== COACHING_CHARGED_DAY_MIGRATION.version
                             && version !== FOCUS_DECIDED_BY_MIGRATION.version && version !== TRANSCRIPT_POINTS_MIGRATION.version
-                            && version !== FEEDBACK_REPLY_EMAIL_MIGRATION.version && version !== PAID_ACCOUNT_DELETION_MIGRATION.version)
+                            && version !== FEEDBACK_REPLY_EMAIL_MIGRATION.version && version !== PAID_ACCOUNT_DELETION_MIGRATION.version
+                            && version !== STRIPE_REFUND_FOLLOWUPS_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -881,7 +905,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
                         NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1324,6 +1348,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261227181000', targetFile: '20261227181000_feedback_reply_email' }),
     // Deletion for paying customers: every routine of the deletion path and its grants exact, deletion dormant (read-only).
     Object.freeze({ id: 'postflight_20261227190000', targetFile: '20261227190000_account_deletion_for_paying_customers' }),
+    Object.freeze({ id: 'postflight_20261112130000', targetFile: '20261112130000_stripe_refund_followups' }),
 ]);
 
 /**
