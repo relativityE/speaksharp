@@ -61,9 +61,41 @@ export function oldPortalClass(answer: OldPortalAnswer): string {
   return `status_${Number.isInteger(answer.status) ? answer.status : 'none'}_page_${kind}_words_${words || 'none'}`;
 }
 
+/** Which kinds of change a page offers, in fixed words only, so a page without the expected Cancel can be told from an empty one. */
+export function portalControlWords(controls: readonly string[] | null): string {
+  if (controls === null) return 'unread';
+  const text = controls.join('\n').toLowerCase();
+  return ['cancel', 'renew', 'resume', 'restart', 'reactivate', 'update', 'change', 'add', 'pay'].filter(word => new RegExp(`\\b${word}\\b`).test(text)).join('_') || 'none';
+}
+
+/** What this proof does to a page, one action each. A press that does not land must reject. */
+export type StillOpenPage = { seen(): Promise<OldPortalAnswer>; cancelVisible(): Promise<boolean>; pressCancel(): Promise<unknown>;
+  confirmVisible(): Promise<boolean>; pressConfirm(): Promise<unknown> };
+/**
+ * The billing page that was open before the deletion, judged as it stands and before its link is opened again. It holds only if the page
+ * itself says it is over and offers no change, or if its own Cancel (and Stripe's confirmation, when shown) was really pressed; the caller
+ * then reads that nothing changed at Stripe. A page that only offers other changes, a press that missed, or a page that merely shows no
+ * control proves nothing and fails here.
+ */
+export async function tryStillOpenPage(page: StillOpenPage): Promise<'said_over' | 'pressed' | 'pressed_and_confirmed'> {
+  const land = async (press: () => Promise<unknown>, code: string) => { try { await press(); } catch { throw new Error(`BILLING_JOURNEY:${code}`); } };
+  if (await page.cancelVisible()) {
+    await land(page.pressCancel, 'old_page_cancel_not_pressed');
+    if (!await page.confirmVisible()) return 'pressed';
+    await land(page.pressConfirm, 'old_page_confirm_not_pressed');
+    return 'pressed_and_confirmed';
+  }
+  const answer = await page.seen();
+  const seen = oldPortalClass(answer);
+  requireFact(answer.page?.readable && answer.controls !== null, `old_page_unreadable_${seen}`);
+  requireFact(!portalCanChangeBilling(answer.controls), `old_page_untried_controls_${portalControlWords(answer.controls)}`);
+  requireFact(answer.page.ended, `old_page_not_over_${seen}`);
+  return 'said_over';
+}
+
 /**
  * Checks beside the deletion itself. Each one that fails is named at once and still fails the run at the end, but it never stops the
- * deletion from being tried: run 52383567029 stopped on a billing-page check, so a paid deletion had still never been attempted.
+ * deletion from being tried, or hides another fact read after it: run 52383567029 stopped on a billing-page check, so a paid deletion had still never been attempted.
  */
 export function sideChecks(note: (error: unknown) => void) {
   const failed: unknown[] = [];

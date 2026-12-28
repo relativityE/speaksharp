@@ -30,7 +30,7 @@ import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teard
 import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
 import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
 import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
-  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, sideChecks } from './paidAccountDeletion';
+  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
 type ProofJourney = typeof PROOF_JOURNEYS[number] | typeof RELEASE_PROOF_JOURNEYS[number];
@@ -1520,27 +1520,30 @@ class SandboxJourney {
     const must = <T>(action: Promise<T>, code: string): Promise<T> => action.catch(() => { throw new Error(`BILLING_JOURNEY:${code}`); });
     await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_opened');
     const side = sideChecks(error => this.checkpoint(safeFailureReason(error)));
-    const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
-    const seen = async (status: number | null) => ({ status, url: portal.url(), controls: await labels(portal),
-      page: await portal.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
-    const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i })).first();
-    let issued: string | null = null;
+    const seen = async (page: Page, status: number | null) => ({ status, url: page.url(), controls: await labels(page),
+      page: await page.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
+    let old: { portal: Page; issued: string } | null = null;
     await side.check(async () => {
+      const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
       // The link is read from the app's own navigation to Stripe, which is stopped here so that this tab stays on SpeakSharp and the
       // other tab is the first to open the link.
       const toStripe = (url: URL) => url.origin === 'https://billing.stripe.com';
       await must(this.page.route(toStripe, route => route.abort()), 'portal_link_not_caught');
-      const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
-        { timeout: 180_000 }).then(request => request.url(), () => null);
-      await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
-      issued = issuedPortalLink(await sent ?? '');
-      await must(this.page.unroute(toStripe), 'portal_link_not_caught');
-      // The control for everything below: this page can change billing now. What it shows instead is named in fixed words only.
+      let issued: string;
+      try {
+        const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
+          { timeout: 180_000 }).then(request => request.url(), () => null);
+        await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
+        issued = issuedPortalLink(await sent ?? '');
+      } finally { await must(this.page.unroute(toStripe), 'portal_link_still_caught'); }
+      // The control for everything below: this page can change billing now. What it shows is named in fixed words only.
       const opened = await must(portal.goto(issued), 'portal_not_opened');
       await this.poll(async () => portalCanChangeBilling(await labels(portal) ?? []), Boolean, 'portal_not_actionable_before_deletion').catch(async () => {
-        const shown = await seen(opened?.status() ?? null);
+        const shown = await seen(portal, opened?.status() ?? null);
         throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}`);
       });
+      this.checkpoint(`portal_offers_${portalControlWords(await labels(portal))}`);
+      old = { portal, issued };
       this.steps.add('portal_opened');
     });
 
@@ -1572,72 +1575,95 @@ class SandboxJourney {
     }, Boolean, 'deletion_not_finished');
     requireFact(finished === 'deleted', `deletion_ended_${finished}`);
 
+    // The deletion was tried and answered. Each fact below is read and judged on its own, so one that is missing or unreadable is
+    // named and fails the run at the end without hiding the others.
     const read = async () => [await this.stripe(`subscriptions/${this.subscription}`), await this.stripe(`customers/${this.customer}`)] as const;
-    assertBillingSettled(...await read());
-    const removed = await this.poll(() => this.eventsOf('customer.deleted'), events => events.length > 0, 'customer_deletion_not_proven');
-    let journal: string;
-    try {
-      journal = execFileSync('psql', [localDbUrl(env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', closureJournalSql(this.uid)],
-        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
-    } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
-    const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
-    // Judged now and named in the progress, but thrown at the end: the account, data and billing results below are independent of it.
+    let removed: unknown[] = [];
     await side.check(async () => {
+      assertBillingSettled(...await read());
+      removed = await this.poll(() => this.eventsOf('customer.deleted'), events => events.length > 0, 'customer_deletion_not_proven');
+      this.steps.add('customer_deleted');
+    });
+    await side.check(async () => {
+      let journal: string;
+      try {
+        journal = execFileSync('psql', [localDbUrl(env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', closureJournalSql(this.uid)],
+          { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+      } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
+      const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
       assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
         { customer: this.customer, subscription: this.subscription, closureRequest });
       this.steps.add('subscription_ended_first');
     });
-    this.steps.add('customer_deleted');
 
     const gone = async () => authPresence(await this.admin.auth.admin.getUserById(this.uid)) === 'absent';
-    requireFact(await gone(), 'auth_user_not_deleted');
-    const residue = await this.admin.rpc('verify_account_closure_residue', { p_user_id: this.uid, p_email: this.email });
-    requireFact(!residue.error && residue.data === true, 'account_data_remains');
-    this.steps.add('account_deleted');
-    requireFact(await savedTakes() === 0, 'saved_take_remains');
-    this.steps.add('take_removed');
-    const fresh = createClient(this.targets.api, env.BILLING_SANDBOX_ANON_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
-    const { data, error } = await fresh.auth.signInWithPassword({ email: this.email, password: this.password });
-    requireFact(signInOutcome({ session: data?.session ?? null, error: error ? { status: error.status ?? null, code: error.code ?? null, message: error.message } : null })
-      === 'refused', 'deleted_account_signed_in');
-    this.steps.add('sign_in_refused');
+    await side.check(async () => {
+      requireFact(await gone(), 'auth_user_not_deleted');
+      const residue = await this.admin.rpc('verify_account_closure_residue', { p_user_id: this.uid, p_email: this.email });
+      requireFact(!residue.error && residue.data === true, 'account_data_remains');
+      this.steps.add('account_deleted');
+    });
+    await side.check(async () => {
+      requireFact(await savedTakes() === 0, 'saved_take_remains');
+      this.steps.add('take_removed');
+    });
+    await side.check(async () => {
+      const fresh = createClient(this.targets.api, env.BILLING_SANDBOX_ANON_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
+      const { data, error } = await fresh.auth.signInWithPassword({ email: this.email, password: this.password });
+      requireFact(signInOutcome({ session: data?.session ?? null, error: error ? { status: error.status ?? null, code: error.code ?? null, message: error.message } : null })
+        === 'refused', 'deleted_account_signed_in');
+      this.steps.add('sign_in_refused');
+    });
 
-    // The deleted account's own earlier session asks for billing again. Read before the old page, so a Stripe page this proof does
-    // not recognise can never hide this answer.
-    for (const [what, name, body] of [['portal', 'stripe-billing-portal', {}],
-      ['checkout', 'stripe-checkout', { plan: 'pro', conversionSource: 'billing_user_journey' }]] as const) {
-      const answer = await this.member.functions.invoke(name, { body });
-      const response = (answer.error as { context?: unknown } | null)?.context;
-      assertBillingRefused(answer.error ? response instanceof Response ? response.status : null : 200,
-        response instanceof Response ? await response.json().catch(() => null) : answer.data, what);
-    }
     const stillOver = async () => {
       requireFact((await this.eventsOf('customer.subscription.created')).length === 1, 'subscription_created_after_deletion');
       assertBillingSettled(...await read());
       requireFact(await gone(), 'account_came_back');
     };
-    await stillOver();
-    this.steps.add('no_new_billing');
-
-    // The page opened before the deletion: press what it still shows, then open the SAME issued link once more. Stripe must
-    // refuse it or say it is over, and Stripe's own records must be unchanged. A refusal is not credited to the deletion: whether
-    // the link could have been opened again before it is unknown. What is proven is that neither gives billing access now.
-    // One attempt: an outage or an unreadable page fails.
-    // The progress line names which of the two was seen, so the result is never read as more than it is.
+    // The deleted account's own earlier session asks for billing again. Read before the old page, so a Stripe page this proof does
+    // not recognise can never hide this answer.
     await side.check(async () => {
-      requireFact(issued !== null && this.steps.has('portal_opened'), 'old_portal_never_opened');
+      for (const [what, name, body] of [['portal', 'stripe-billing-portal', {}],
+        ['checkout', 'stripe-checkout', { plan: 'pro', conversionSource: 'billing_user_journey' }]] as const) {
+        const answer = await this.member.functions.invoke(name, { body });
+        const response = (answer.error as { context?: unknown } | null)?.context;
+        assertBillingRefused(answer.error ? response instanceof Response ? response.status : null : 200,
+          response instanceof Response ? await response.json().catch(() => null) : answer.data, what);
+      }
+      await stillOver();
+      this.steps.add('no_new_billing');
+    });
+
+    // Two separate facts about the billing page opened before the deletion, and the step needs both. First the page itself, still
+    // open: it says it is over, or its own Cancel was really pressed and changed nothing. Then the SAME issued link opened once
+    // more: Stripe refuses it or says it is over. That refusal says nothing about the page that was already open, and it is not
+    // credited to the deletion: whether the link could have been opened again before it is unknown. One attempt each: an outage, a
+    // missed press or an unreadable page fails.
+    let pageHeld = false;
+    await side.check(async () => {
+      requireFact(old, 'old_page_never_opened');
+      const { portal } = old;
       const settled = billingState(...await read());
-      await cancel.click({ timeout: 15_000 }).catch(() => undefined);
+      const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i }));
+      const outcome = await tryStillOpenPage({ seen: () => seen(portal, null),
+        cancelVisible: () => cancel.first().isVisible(), pressCancel: () => cancel.first().click({ timeout: 15_000 }),
+        confirmVisible: async () => { await sleep(5_000); return cancel.last().isVisible(); }, pressConfirm: () => cancel.last().click({ timeout: 15_000 }) });
+      this.checkpoint(`old_page_${outcome}`);
       await sleep(5_000);
-      const confirm = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
-      if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 15_000 }).catch(() => undefined);
+      requireFact(billingState(...await read()) === settled, 'old_page_changed_billing');
+      pageHeld = true;
+    });
+    await side.check(async () => {
+      requireFact(old, 'old_link_never_opened');
+      const { portal, issued } = old;
+      const settled = billingState(...await read());
       const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
       await sleep(10_000);
-      const oldPortal = assertOldPortalRefused(await seen(reopened?.status() ?? null));
-      this.checkpoint(`old_portal_${oldPortal}`);
+      const answer = assertOldPortalRefused(await seen(portal, reopened?.status() ?? null));
+      this.checkpoint(`old_portal_${answer}`);
       requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
       await stillOver();
-      this.steps.add('old_portal_powerless');
+      if (pageHeld) this.steps.add('old_portal_powerless');
     });
     side.settle();
   }
