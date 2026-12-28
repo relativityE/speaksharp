@@ -37,7 +37,8 @@ const signature = (body: string, secret: string, ts: number): string =>
 async function deliver(
   deps: CommercialDeps, supabase: SupabaseLike, event: Obj, opts: { forgeSignature?: boolean } = {},
 ): Promise<number> {
-  const body = JSON.stringify(event);
+  // As Stripe sends it: the event states its mode, and the handler refuses one that doesn't match its own TEST key.
+  const body = JSON.stringify({ livemode: false, ...event });
   const ts = Math.floor(Date.now() / 1000);
   const sig = opts.forgeSignature
     ? `t=${ts},v1=${"0".repeat(64)}`
@@ -50,6 +51,7 @@ async function deliver(
     // STRIPE_PRO_PRICE_ID — the name the handler actually reads. Supplying STRIPE_PRICE_ID left the
     // approved price unresolved and the handler answered HTTP 500, which read as a binding failure
     // rather than as the configuration mistake it was.
+    if (k === "STRIPE_SECRET_KEY") return deps.secretKey;
     if (k === "STRIPE_PRO_PRICE_ID") return deps.priceId;
     if (k === "STRIPE_PRICE_CURRENCY") return "usd";
     return undefined;
