@@ -90,7 +90,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'Why wasn’t my session counted toward progress?',
                 answer: [
                     'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, a finished filler count, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
-                    'Session improvement also needs measured pauses. If a session is missing a measure, it gets no score rather than a guess, and we say what was missing and your Progress page shows your latest scored session. If a valid saved count finds no fillers, that earns full filler points, on a best-effort basis: a filler can be missed. That does not establish that you spoke without fillers. Earlier sessions that weren’t fully measured, or whose fillers were counted in a different way, are left out of your average. If none are left, or your practice mode or transcription setup changed, the session sets a new baseline.',
+                    'Session improvement also needs measured pauses. If a session is missing a measure, it gets no score rather than a guess, and we say what was missing. Progress shows the latest scored session among your most recent 20 sessions, if one has a score. If a valid saved count finds no fillers, that earns full filler points, on a best-effort basis: a filler can be missed. That does not establish that you spoke without fillers. Earlier sessions that weren’t fully measured, or whose fillers were counted in a different way, are left out of your average. If none are left, or your practice mode or transcription setup changed, the session sets a new baseline.',
                 ],
             },
             {
@@ -114,7 +114,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'How do goals work?',
                 answer: [
                     'Press “Set goals” on your Progress page and pick what you want to improve: pauses, filler words, pace or the latest AI feedback. Pick any, all or none. The order you click is your priority. Each shows where you are now and where you were before, except AI feedback, which is something to practice, not a score. Goals never change your score, and your choice stays in this browser.',
-                    'Session improvement shows your latest scored session’s score out of 100 (or 80 without transcript points) and its points against the average of your earlier matching sessions (up to four). If your newest session has no score, the card says why.',
+                    'Session improvement shows the latest scored session among your most recent 20 sessions, with its score out of 100 (or 80 without transcript points) and its points against the average of your earlier matching sessions (up to four). If your newest session has no score, the card says why.',
                 ],
             },
             {

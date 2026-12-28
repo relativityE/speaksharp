@@ -1,9 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '../../../tests/support/test-utils';
 import { PrivacyPage, TermsPage } from '../LegalPage';
 import { legalSectionId } from '../legalSectionId';
 import { PROVIDER_DETAIL_HREF } from '@/components/session/reviewCopy';
 import { enablePaymentsForTest } from '../../../tests/support/payments';
+
+// This UI suite does not load speech assets. The isolated evidence copy symlinks dependencies;
+// stub only the packaged WASM URL module, not the runtime or the behavior under test.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 describe('TermsPage product-truth contract', () => {
   it('shows the free-beta/no-checkout contract when payments are disabled', () => {

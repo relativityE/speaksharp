@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { FAQ_SECTIONS } from '../faqSections';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
+import { DASHBOARD_PAGINATION_LIMIT } from '@/config/env';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, SILENCE_IDEAL } from '@/utils/aggregateProgress';
 import { TRANSCRIPT_PARTS } from '@/contracts/transcriptPoints';
 import { calculateSessionImprovement, SCORE_POINTS } from '@/services/progress/sessionImprovement';
@@ -43,6 +44,9 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(answerOf('progress-goals')).toMatch(/pauses, filler words, pace or the latest AI feedback/);
         expect(answerOf('progress-goals')).not.toMatch(/week/i);
         expect(answerOf('progress-goals')).not.toMatch(/clarity|Clear delivery/i);
+        for (const id of ['progress-goals', 'why-not-counted']) {
+            expect(answerOf(id)).toContain(`latest scored session among your most recent ${DASHBOARD_PAGINATION_LIMIT} sessions`);
+        }
     });
 
     it('CASUALTY (#1254): Focus Points vocabulary is the UI\'s "Detected", never "Covered"', () => {

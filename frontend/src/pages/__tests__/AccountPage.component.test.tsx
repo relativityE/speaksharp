@@ -10,6 +10,13 @@ import { profileService } from '@/services/domainServices';
 import { useQueryClient } from '@tanstack/react-query';
 import { useUsageLimit } from '@/hooks/useUsageLimit';
 
+// This UI suite does not load speech assets. The isolated evidence copy symlinks dependencies;
+// stub only the packaged WASM URL module, not the runtime or the behavior under test.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/hooks/useUserProfile', () => ({ useUserProfile: vi.fn() }));
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
 vi.mock('@/config/appRuntimeConfig', () => ({ arePaymentsEnabled: vi.fn() }));

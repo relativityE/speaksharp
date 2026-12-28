@@ -13,6 +13,13 @@ import { PracticeSurfaceProvider, usePracticeSurface } from '@/components/practi
 import type { PracticeSurface } from '@/services/pageContext';
 import React from 'react';
 
+// This UI suite does not load speech assets. The isolated evidence copy symlinks dependencies;
+// stub only the packaged WASM URL module, not the runtime or the behavior under test.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock modules
 vi.mock('../../contexts/AuthProvider');
 // #1258 (PM 2026-09-25): opening the Products menu is a runbook control with its own content-free event.
