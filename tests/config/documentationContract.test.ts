@@ -74,11 +74,12 @@ describe('documentation contract — product_release/', () => {
       'the only mention of the retired name must be the Supersedes provenance line').toBe(true);
   });
 
-  it('PROGRESS_AND_NEXT_ACTION.md prohibits absolute scores, grades and cross-user comparison (#1045)', () => {
+  it('PROGRESS_AND_NEXT_ACTION.md permits personal delivery assessment, not universal grades or cross-user comparison (#1045)', () => {
     const doc = read('PROGRESS_AND_NEXT_ACTION.md');
     // The prohibitions are the contract's reason for existing — they must be stated, not implied.
     for (const phrase of [
-      'No universal or absolute score',
+      'No universal speaking grade',
+      'personal delivery assessment defined in §5b (out of 100, or 80 for Open Mic without transcript points)',
       'No grade',
       'No cross-user comparison',
       'overall speaking quality',

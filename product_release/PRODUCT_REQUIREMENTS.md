@@ -78,14 +78,7 @@ Requirements:
 
 - **Open Mic is primary.** A user can begin an unscripted practice without preparing an objective.
 - **Focus Points is optional guidance.** A user may prepare a brief and review point coverage, but Focus Points state must never leak into a later Open Mic take.
-  - **How a point is judged.** During recording the live rail uses keyword detection. After Stop, the **meaning check** (#1995) gives a
-    meaning-based verdict from a model that runs on the user's device; the transcript never leaves the device for it. It is on by
-    default with no separate opt-in: opening Focus Points loads the model from the device cache or downloads it once,
-    with visible progress. It is used only when already loaded and answering within its time limit; otherwise the keyword verdict
-    stands. Each point is detected (green), partly detected
-    (yellow) or not detected; partial is saved and reopens as partial. While recording, a point turns green only when it was
-    fully made; "partly detected" and "not detected" appear only after Stop (PO 2026-12-25). Production control: `VITE_FOCUS_MEANING_MATCHER_ENABLED`
-    (see `OPERATIONS_AND_SECURITY.md`).
+  - **How a point is judged.** Focus Points uses an on-device meaning check during recording and after Stop. The transcript never leaves the device for this check. Opening Focus Points prepares speech and meaning models from cache or by one-time download; Start waits for both. While recording only a verified fully made point turns green; after Stop a verified partly detected point is yellow and a verified not detected point is red. Unverified meaning stays neutral, not a keyword-based final meaning verdict. The matcher can miss heavy rewording. Production control: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (see `OPERATIONS_AND_SECURITY.md`). This is the product contract, not proof of live timing or every paraphrase.
 - Every successfully finalized recording persists the user-owned evidence required for review and comparable Progress.
 - Progress is measured against the user's own eligible practice history, never an unexplained universal grade.
 - The product presents one next action at a time.

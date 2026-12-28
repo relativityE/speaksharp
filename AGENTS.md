@@ -7,6 +7,7 @@ Follow applicable nested instructions and the Product Owner’s current directio
 
 - **We test first, ask questions later.** Run the smallest safe test now. Escalate only real permission, spend, or production blockers.
 - **Default to action.** When in doubt, take the highest-value reversible step. Investigate only enough to choose a path, then build and test it.
+- **Validate demand before optimising infrastructure.** Prioritise genuine users signing up, completing practices, returning and choosing to pay. Keep costs low during the free pilot. Once real users start paying, review actual usage and pricing across the stack, prioritising reliable AI coaching and the highest-leverage bottlenecks; no speculative pre-launch optimisation or added gates.
 - **Ship the full agreed outcome.** Batch related changes when they can be reviewed, tested, and rolled back together. Split only for a real dependency or risk. A split does not reduce the scope.
 - **Finish first. Never idle.** Stay on the highest-priority outcome. If it can’t move, advance the next approved task that can, then return as soon as the blocker clears. Don’t invent side work.
 - **Raise blockers within 15 minutes.** If stuck, spend at most 15 minutes trying to clear the blocker. Raise known approval, access, or dependency blockers immediately. Say what you tried, what’s needed, who can clear it, and what you’re doing meanwhile.

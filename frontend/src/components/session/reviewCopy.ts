@@ -8,7 +8,7 @@
  * includes its saved topic, points/results and relevant speaking measurements. Audio is not sent.
  *
  * PO 2026-11-11 (#1820): the card says "an AI service" so the wording survives a provider change, and links to
- * the Privacy Policy's Service Providers section, the one maintained place that names the current provider.
+ * the Privacy Policy's Service Providers section, the maintained description of the third-party AI service and what is shared.
  * Do not hard-code the provider here. Exact PO wording: do not edit without PO approval.
  */
 export const OPEN_MIC_DISCLOSURE =
@@ -16,7 +16,7 @@ export const OPEN_MIC_DISCLOSURE =
 export const FOCUS_POINTS_DISCLOSURE =
   'Your transcript is sent to an AI service for coaching. Your Focus Points topic, points and results and relevant speaking measurements go with it; audio is never sent.';
 
-/** The maintained privacy detail that names the current AI provider. */
+/** The maintained privacy detail describing what is shared with an AI service. */
 export const PROVIDER_DETAIL_HREF = '/privacy#service-providers';
 export const PROVIDER_DETAIL_LABEL = 'What we share for coaching';
 

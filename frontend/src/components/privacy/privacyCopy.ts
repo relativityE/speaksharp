@@ -47,5 +47,5 @@ export const PRIVACY_SETTINGS_COPY = {
   failed: 'Your change couldn’t be saved. Your settings show what’s in effect now.',
   changed: 'Your privacy settings changed elsewhere. Review the current settings before trying again.',
   stopTitle: 'Stop saving transcripts?',
-  stopBody: 'New sessions won’t keep their transcript. AI coaching will turn off too, because it needs a saved transcript. Transcripts you’ve already saved stay until you delete them.',
+  stopBody: 'New sessions won’t keep their transcript. AI coaching will turn off too, because it needs a saved transcript. Turning this off does not itself delete previously saved content; normal retention still applies.',
 } as const;

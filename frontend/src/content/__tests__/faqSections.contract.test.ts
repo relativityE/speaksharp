@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { FAQ_SECTIONS } from '../faqSections';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
+import { DASHBOARD_PAGINATION_LIMIT } from '@/config/env';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, SILENCE_IDEAL } from '@/utils/aggregateProgress';
 import { TRANSCRIPT_PARTS } from '@/contracts/transcriptPoints';
 import { calculateSessionImprovement, SCORE_POINTS } from '@/services/progress/sessionImprovement';
@@ -43,6 +44,9 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(answerOf('progress-goals')).toMatch(/pauses, filler words, pace or the latest AI feedback/);
         expect(answerOf('progress-goals')).not.toMatch(/week/i);
         expect(answerOf('progress-goals')).not.toMatch(/clarity|Clear delivery/i);
+        for (const id of ['progress-goals', 'why-not-counted']) {
+            expect(answerOf(id)).toContain(`latest scored session among your most recent ${DASHBOARD_PAGINATION_LIMIT} sessions`);
+        }
     });
 
     it('CASUALTY (#1254): Focus Points vocabulary is the UI\'s "Detected", never "Covered"', () => {
@@ -128,22 +132,27 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(text).not.toMatch(/audio is not recorded/i);
     });
 
-    it('what is saved: the transcript is stored in the account and sent to an AI service, named in the Privacy Policy', () => {
+    it('what is saved: separate transcript saving and AI coaching choices, with generic disclosure', () => {
         expect(answerOf('what-is-saved')).toMatch(/stored in your account/i);
         expect(answerOf('what-is-saved')).toMatch(/sent to an AI service/i);
         expect(answerOf('what-is-saved')).toMatch(/when you choose AI coaching/i);
         expect(answerOf('what-is-saved')).toMatch(/detected fillers per minute, words per minute and measured pause rhythm/i);
         expect(answerOf('what-is-saved')).toMatch(/saved point evidence/i);
-        expect(answerOf('what-is-saved')).toMatch(/Privacy Policy names the current provider/i);
-        // Akin 2026-11-11: product copy says "AI service" so it survives a provider change; only the policy names it.
+        expect(answerOf('what-is-saved')).toMatch(/Privacy Policy explains what is shared with the AI service/i);
+        expect(answerOf('what-is-saved')).toMatch(/only if you opt in to saving it/i);
+        expect(answerOf('what-is-saved')).toMatch(/separate choice and requires a saved transcript/i);
+        expect(answerOf('what-is-saved')).toMatch(/most recent saved transcript/i);
+        // PO Dec 11, reaffirmed Dec 28: public copy and Privacy Policy say AI service without provider names.
         expect(answerOf('what-is-saved')).not.toMatch(/Gemini/i);
     });
 
-    it('CASUALTY: claims no retention schedule while newest-one retention is only installed, not activated', () => {
+    it('CASUALTY: claims no unverified time-based retention schedule', () => {
         expect(text).not.toMatch(/newest[- ](one|two)|deleted after|kept for \d+|automatically deleted/i);
     });
 
     it('the model cache is described as usual, not guaranteed', () => {
+        expect(answerOf('model-download')).toMatch(/still preparing, wait for it to unlock/i);
+        expect(answerOf('model-download')).toMatch(/if the press starts a model download, recording starts when setup succeeds/i);
         expect(answerOf('model-download')).toMatch(/normally keeps it/i);
         expect(answerOf('model-download')).toMatch(/can download again/i);
     });

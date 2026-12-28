@@ -44,7 +44,7 @@ export const LANDING_TIERS: readonly [LandingTier, LandingTier] = [
         price: '$0',
         features: [
             'Open Mic and Focus Points sessions',
-            'Full feedback and review after every run',
+            'Delivery feedback and optional AI coaching',
             'Private transcription, audio stays local',
         ],
     },
