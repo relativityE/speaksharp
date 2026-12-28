@@ -441,7 +441,7 @@ export const vitestExecutionTimeoutMs = testFile => VITEST_EXECUTION_TIMEOUT_OVE
 
 // Vitest only: an increment that changes many test files needs more than native's eight batches. Still finite, still eight
 // files a batch and still refused, never trimmed, beyond it. The native and Python ceilings are unchanged.
-export const VITEST_MAX_BATCHES=12;
+export const VITEST_MAX_BATCHES=15;
 
 export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}={}) {
   const selected=(helpersOnly?[]:evidenceFiles
