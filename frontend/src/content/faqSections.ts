@@ -48,7 +48,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'model-download',
                 question: 'Why does Private transcription download a model?',
                 answer: [
-                    'The speech model runs on your device, so your browser downloads it the first time. You will see its progress on the mic. Focus Points also needs the on-device meaning model. Press the mic once and wait for Speak now; when the required models are ready, that same press starts recording.',
+                    'The speech model runs on your device, so your browser downloads it the first time. You will see its progress on the mic. Focus Points also needs the on-device meaning model. If the mic is still preparing, wait for it to unlock. Press the mic once and wait for Speak now; if the press starts a model download, recording starts when setup succeeds.',
                     'Your browser normally keeps it, so later sessions usually start without downloading it again. It can download again if the browser clears this site’s storage or runs short of space.',
                 ],
             },

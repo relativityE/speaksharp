@@ -7,8 +7,8 @@ optional brief when you want specific guidance.
 
 1. Create an account. The complete product is free for 30 days.
 2. Open **Practice** and choose **Open Mic** or **Focus Points**.
-3. Press the mic once, allow microphone access, and complete the one-time Private model setup if prompted.
-4. Wait for **Speak now** before you start talking. When setup succeeds, your first press starts recording; do not press again. Your audio is transcribed on this device.
+3. If the mic is still preparing, wait for it to unlock. Press the mic once, allow microphone access, and complete the one-time Private model setup if prompted.
+4. Wait for **Speak now** before you start talking. If your press starts a model download, recording begins when setup succeeds; do not press again. Your audio is transcribed on this device.
 5. Press **Stop** to finish. After the app confirms the save, review the available feedback. Open saved takes from History; only eligible takes count toward Progress. Saved transcripts and AI coaching depend on your privacy choices.
 
 Each recording has a ten-minute technical cap. Active-trial and paid accounts have no accumulated daily or

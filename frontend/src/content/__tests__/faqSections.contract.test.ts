@@ -147,6 +147,8 @@ describe('FAQ claims match the shipped contracts', () => {
     });
 
     it('the model cache is described as usual, not guaranteed', () => {
+        expect(answerOf('model-download')).toMatch(/still preparing, wait for it to unlock/i);
+        expect(answerOf('model-download')).toMatch(/if the press starts a model download, recording starts when setup succeeds/i);
         expect(answerOf('model-download')).toMatch(/normally keeps it/i);
         expect(answerOf('model-download')).toMatch(/can download again/i);
     });

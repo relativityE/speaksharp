@@ -167,7 +167,7 @@ Product Owner decisions, 24 and 27 December 2026: Session improvement uses **poi
 - The scoring read uses saved measures, meaning coverage or saved transcript-level ratings; it never fetches transcript text or calls the AI service again. Open Mic transcript-level ratings are persisted with session measurements.
 - The existing clear-delivery and linked-repeat comparisons are supporting evidence, not this headline.
 
-Show it on the after-recording screen, the saved review’s general Progress panel, the Progress stat card and the goals card, all from the one calculation and the one copy module. Do not require an explicit Practice Again link. Leave linked-repeat detail and the single next action separate. Progress searches the latest 50 sessions for the latest scored take. Set goals ranks pauses, fillers, pace and AI feedback independently of the score; the weekly practice target is separate.
+Show it on the after-recording screen, the saved review’s general Progress panel, the Progress stat card and the goals card, all from the one calculation and the one copy module. Do not require an explicit Practice Again link. Leave linked-repeat detail and the single next action separate. Progress searches every session in the loaded dashboard history (currently up to 20, `DASHBOARD_PAGINATION_LIMIT`) for the latest scored take. Set goals ranks pauses, fillers, pace and AI feedback independently of the score; the weekly practice target is separate.
 
 Implementation checks:
 - Convert each take’s raw pace and pause values to their delivery measures before averaging. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.

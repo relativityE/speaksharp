@@ -70,10 +70,10 @@ How to test the Practice Loop
 1. Sign in to SpeakSharp. You should land on the Practice page.
 2. On your first visit, the Practice page asks two privacy questions. Choose whether to save transcripts and whether to get AI coaching. Saving allows the latest transcript to be reopened later. AI coaching is optional and requires saving; delivery measurements are saved either way.
 3. Start with Open Mic.
-4. Press the mic once. If this is your first session, allow the one-time Private transcription setup. Recording begins from that press when setup finishes; wait until the session says “Speak now”.
+4. If the mic is still preparing, wait for it to unlock. Press the mic once. If that press starts the one-time Private transcription setup, recording begins when setup succeeds; wait until the session says “Speak now”.
 5. When the session says “Speak now”, speak for approximately 1–2 minutes, then stop. Do not press the mic a second time to start after setup.
 6. Keep the page open while the transcript finishes on your device.
-7. The session saves automatically once the transcript finishes. Then review your transcript and delivery evidence, and the suggested next action if you opted in to AI coaching and a review is available.
+7. The session saves automatically once the transcript finishes. Then review your transcript and delivery evidence, and the suggested next action when there is one. AI coaching adds a written review if you opted in and it is available.
 8. Open the saved session again from Progress (under Recent sessions). If a PDF report is available, open or export it.
 9. If you see a suggested next action, try it on another Open Mic take. Try Focus Points separately; its results aren’t compared with Open Mic.
 10. Use Share Feedback from any page — whenever something is confusing, broken, slow, inaccurate, or surprising, and equally when you have a suggestion, a question, or something that worked well.
@@ -86,7 +86,7 @@ What to evaluate
 - Did the saved review preserve the beginning and end of your take?
 - Did the saved recording visualization and session details look correct after the session?
 - Did the filler-word, pacing, and pause feedback appear reasonable?
-- If you chose AI coaching and received a next action, was it specific enough to use in another take?
+- If you received a next action, was it specific enough to use in another take?
 - If you tried Focus Points, did “detected / partly detected / not detected” feel truthful?
 - In Focus Points, the meaning check sets itself up automatically. It runs only on your device, and downloads once if it
   isn't already stored. The on-device meaning check can mark fully made points while you speak and distinguishes detected, partly detected, not detected or meaning unverified after you stop. Did it recognise points you made in your own words?
@@ -128,7 +128,7 @@ Akin
 ```text
 I'm opening a small controlled beta for SpeakSharp, a private speaking-practice coach. Start with Open Mic, record a 1–2 minute take using Private transcription on your device, let it save and review it, then repeat once using the suggested next action. You can also try Focus Points when specific ideas must land.
 
-When Practice asks, choose whether to save transcripts and whether to enable AI coaching. AI coaching is optional and requires a saved transcript. Use one browser tab. Nothing records until you press the mic; that one press remains authoritative through any model preparation. The complete product is free for 30 days, and no card is needed for this test. Use Share Feedback for anything confusing, inaccurate, slow, or broken — and for suggestions, questions, or things that worked well.
+When Practice asks, choose whether to save transcripts and whether to enable AI coaching. AI coaching is optional and requires a saved transcript. Use one browser tab. Nothing records until you press the mic. If the mic is still preparing, wait for it to unlock; if your press starts a model download, recording begins when setup succeeds. The complete product is free for 30 days, and no card is needed for this test. Use Share Feedback for anything confusing, inaccurate, slow, or broken — and for suggestions, questions, or things that worked well.
 
 Beta link: https://speaksharp-public.vercel.app/
 ```
@@ -160,7 +160,7 @@ After trying SpeakSharp, please tell us:
 4. Did the transcript preserve the beginning and end of your take?
 5. Did the recording visualization behave correctly both during and after the session?
 6. Did the delivery evidence feel plausible?
-7. If you chose AI coaching and received a next action, was it specific enough to use in another take?
+7. If you received a next action, was it specific enough to use in another take?
 8. In Focus Points, did “detected / partly detected / not detected” feel truthful?
 9. What frustrated you or made you consider leaving?
 10. What one change would make you return tomorrow?
