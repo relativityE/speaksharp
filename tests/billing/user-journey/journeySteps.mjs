@@ -78,8 +78,8 @@ export const REQUIRED_STEPS = Object.freeze({
   // Outcome 8 (#1822) owns this list in paidLoopSteps.mjs; this file only lists it.
   paid_value_loop: PAID_LOOP_STEPS,
   // One paying account: billing page opened, account deleted from the Account page, then Stripe's own test records and the old page.
-  paid_account_deletion: Object.freeze([...PAID, 'portal_opened', 'deletion_confirmed', 'subscription_ended_first', 'customer_deleted',
-    'account_deleted', 'sign_in_refused', 'old_portal_powerless', 'no_new_billing', 'cleanup']),
+  paid_account_deletion: Object.freeze([...PAID, 'take_saved', 'portal_opened', 'deletion_confirmed', 'subscription_ended_first', 'customer_deleted',
+    'account_deleted', 'take_removed', 'sign_in_refused', 'old_portal_powerless', 'no_new_billing', 'cleanup']),
   // Its own fixture is made, then the test times out on purpose: `stalled_past_timeout` is never recorded, so it never passes.
   teardown_timeout: Object.freeze(['fixture_ready', 'stalled_past_timeout', 'cleanup']),
 });

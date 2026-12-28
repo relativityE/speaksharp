@@ -16,20 +16,103 @@ export function portalCanChangeBilling(labels: readonly string[] | null): boolea
   return labels.some(label => PORTAL_CONTROL.test(label));
 }
 
+/** The exact TEST billing link Stripe issued to this account; the only address the after-deletion attempt may open. */
+export function issuedPortalLink(raw: string): string {
+  let url: URL; try { url = new URL(raw); } catch { throw new Error('BILLING_JOURNEY:portal_link_unexpected'); }
+  requireFact(url.origin === 'https://billing.stripe.com' && /^\/p\/session\/test_[A-Za-z0-9_-]+/.test(url.pathname), 'portal_link_unexpected');
+  return url.toString();
+}
+
+/** What the reopened page says, as fixed facts only: whether it is readable, whether it says the link is over, and known words. */
+export type OldPortalFacts = { readable: boolean; ended: boolean; words: string[] };
 /**
- * The app ended the subscription itself BEFORE it deleted the customer. Deleting a Stripe customer also ends its subscriptions,
- * so the ended subscription alone proves nothing: the two must come from two different API requests, one event each.
+ * Runs INSIDE the page, on its body, so the billing page's own text never reaches the test, a log or a receipt. Self-contained:
+ * the browser gets this function alone.
  */
-export function assertEndedBeforeCustomerDeletion(ended: readonly unknown[], removed: readonly unknown[],
-  ids: { customer: string; subscription: string }): void {
+export function oldPortalFacts(body: { innerText?: string | null }): OldPortalFacts {
+  const text = (body.innerText ?? '').trim();
+  return {
+    readable: text.length >= 10,
+    ended: /\b(session|link|page|portal)\b[^.!?]{0,80}\b(expired|no longer (valid|available|active|exists)|(is|was) (invalid|not found))\b/i.test(text)
+      || /\b(customer|account)\b[^.!?]{0,80}\b(deleted|no longer exists|(could not|cannot|can't) be found|not found)\b/i.test(text),
+    words: ['expired', 'invalid', 'deleted', 'found', 'error', 'wrong', 'log in', 'sign in', 'email'].filter(word => text.toLowerCase().includes(word)),
+  };
+}
+
+/** What opening the issued link again answered: the document's status, where it ended, those facts and its visible controls. */
+export type OldPortalAnswer = { status: number | null; url: string; page: OldPortalFacts | null; controls: readonly string[] | null };
+/**
+ * What an unproven page was, in fixed words only, so the one run can be diagnosed without its text or address: the document status,
+ * the kind of Stripe page it ended on, and which of the known words it carries.
+ */
+export function oldPortalClass(answer: OldPortalAnswer): string {
+  let kind = 'elsewhere';
+  try {
+    const url = new URL(answer.url);
+    if (url.origin === 'https://billing.stripe.com') kind = url.pathname.startsWith('/p/session/') ? 'session' : url.pathname.startsWith('/p/login') ? 'login' : 'other';
+  } catch { kind = 'unknown'; }
+  const words = (answer.page?.words ?? []).join('_').replaceAll(' ', '');
+  return `status_${Number.isInteger(answer.status) ? answer.status : 'none'}_page_${kind}_words_${words || 'none'}`;
+}
+
+/**
+ * The issued link gives no billing access on this attempt: a readable page, from Stripe, that says it is over (`said_over`) or that
+ * Stripe refused with a definite client error (`refused`). `refused` does not prove that Stripe ended the session, and neither proves
+ * that an earlier press on the old page reached Stripe; Stripe's unchanged records are read separately. An outage, a rate limit, a
+ * blank page, or a page that merely shows no control is a failure, never the proof.
+ */
+export function assertOldPortalRefused(answer: OldPortalAnswer): 'said_over' | 'refused' {
+  const { status, page, controls } = answer;
+  const seen = oldPortalClass(answer);
+  requireFact(status !== null && status < 500 && status !== 408 && status !== 429, `old_portal_outage_${seen}`);
+  let origin: string | null = null; try { origin = new URL(answer.url).origin; } catch { /* judged below */ }
+  requireFact(origin === 'https://billing.stripe.com', `old_portal_left_stripe_${seen}`);
+  requireFact(page?.readable && controls !== null, `old_portal_unreadable_${seen}`);
+  requireFact(!portalCanChangeBilling(controls), 'old_portal_still_offers_changes');
+  requireFact([400, 401, 403, 404, 410].includes(status) || page.ended, `old_portal_not_refused_${seen}`);
+  return page.ended ? 'said_over' : 'refused';
+}
+
+/**
+ * The app's own ordered deletion journal for this account, one `request|key|phase|transaction` line per stage
+ * (accountDeletionLocalStack.mjs closureJournalSql). Each stage's row was last written by the transaction that completed it, and
+ * the app starts a stage only after the one before it is recorded as completed. Returns the closure request the stages belong to.
+ */
+export function assertBillingSettledBeforeCustomerDeletion(journal: string, subscription: string): string {
+  const stages = journal.split('\n').map(line => line.trim()).filter(Boolean).map(line => line.split('|'));
+  requireFact(stages.length > 0 && stages.every(stage => stage.length === 4 && stage[2] === 'completed' && /^[1-9][0-9]*$/.test(stage[3])),
+    'deletion_journal_unreadable');
+  requireFact(new Set(stages.map(stage => stage[0])).size === 1 && UUID.test(stages[0][0]), 'deletion_journal_unreadable');
+  const cancels = stages.filter(stage => stage[1].startsWith('cancel:'));
+  requireFact(cancels.length === 1 && cancels[0][1] === `cancel:${subscription}`, 'deletion_journal_wrong_subscription');
+  const at = (key: string) => {
+    const found = stages.filter(stage => stage[1] === key);
+    requireFact(found.length === 1, 'deletion_journal_incomplete');
+    return BigInt(found[0][3]);
+  };
+  requireFact(at(cancels[0][1]) < at('settle_billing') && at('settle_billing') < at('delete_customer'), 'deletion_journal_out_of_order');
+  return stages[0][0];
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Stripe's own records name the same two effects. The one subscription-end event was caused by the app's own cancellation for this
+ * closure (its exact idempotency key), so it was not a side effect of deleting the customer; the one customer deletion is another
+ * request and is not dated earlier. Request ids and one-second dates alone never prove the order: the journal above does.
+ */
+export function assertProviderEffectsAreTheApps(ended: readonly unknown[], removed: readonly unknown[],
+  ids: { customer: string; subscription: string; closureRequest: string }): void {
   const about = (event: unknown) => row(row(row(event).data).object);
   const ends = ended.filter(event => about(event).id === ids.subscription && about(event).customer === ids.customer);
   const deletes = removed.filter(event => about(event).id === ids.customer);
   requireFact(ends.length === 1 && about(ends[0]).status === 'canceled', 'subscription_end_not_proven');
   requireFact(deletes.length === 1, 'customer_deletion_not_proven');
-  const [end, removal] = [row(row(ends[0]).request).id, row(row(deletes[0]).request).id];
-  requireFact(typeof end === 'string' && end && typeof removal === 'string' && removal, 'deletion_requests_unreadable');
-  requireFact(end !== removal, 'subscription_ended_only_by_customer_deletion');
+  const [end, removal] = [row(row(ends[0]).request), row(row(deletes[0]).request)];
+  requireFact(end.idempotency_key === `account-closure:${ids.closureRequest}:${ids.subscription}`, 'subscription_not_ended_by_the_app');
+  requireFact(typeof end.id === 'string' && end.id && typeof removal.id === 'string' && removal.id && end.id !== removal.id,
+    'deletion_requests_not_distinct');
+  const [endedAt, removedAt] = [row(ends[0]).created, row(deletes[0]).created];
+  requireFact(typeof endedAt === 'number' && typeof removedAt === 'number' && endedAt <= removedAt, 'customer_deleted_before_subscription_ended');
 }
 
 /** The billing fields an old billing page could change. Compared in memory only. */

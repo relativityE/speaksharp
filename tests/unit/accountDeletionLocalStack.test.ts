@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { COMPLETION_SCHEMA_SHA256, GRANT_WINDOW_MS, LOCAL_TARGET, REFUSAL, STACK_WORKERS, WORKER_AGE_MS, activationUrl, buildDeletionGrant,
-    closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
+    closureJournalSql, closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
     from '../billing/user-journey/accountDeletionLocalStack.mjs';
 import { createHash } from 'node:crypto';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding }
@@ -159,6 +159,10 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(closurePhaseSql('d0110000-0000-4000-8000-000000000001'))
             .toBe("SELECT phase FROM public.account_closure_attempts WHERE user_id='d0110000-0000-4000-8000-000000000001'::uuid;");
         expect(() => closurePhaseSql("x' OR true --")).toThrow('uuid');
+        const journal = closureJournalSql('d0110000-0000-4000-8000-000000000001');
+        expect(journal).toMatch(/^SELECT [^;]+WHERE e\.user_id='d0110000-0000-4000-8000-000000000001'::uuid ORDER BY s\.xmin::text::bigint, s\.key;$/);
+        expect(journal).not.toMatch(/INSERT|UPDATE|DELETE/);
+        expect(() => closureJournalSql("x' OR true --")).toThrow('uuid');
         const spec = readFileSync('tests/billing/user-journey/account-deletion.billing.spec.ts', 'utf8');
         // Run 45407419238: service_role has no grant on account_closure_attempts, so this read returned `unread`.
         expect(spec).not.toMatch(/admin\.from\('account_closure_attempts'\)/);

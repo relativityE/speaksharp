@@ -464,6 +464,8 @@ jobs:
             --activation-file "$RUNNER_TEMP/deletion-activation" --challenge-file "$RUNNER_TEMP/deletion-challenge" \
             --scope-file "$RUNNER_TEMP/deletion-scope"
           LOCAL_DB_URL="$db" node tests/billing/user-journey/accountDeletionLocalStack.mjs live --scope-file "$RUNNER_TEMP/deletion-scope"
+          # For the journey's one read of the app's own deletion journal; this stack's loopback database only.
+          echo "LOCAL_DB_URL=$db" >> "$GITHUB_ENV"
 
       - name: Build and serve this commit's app on the local origin
         env:

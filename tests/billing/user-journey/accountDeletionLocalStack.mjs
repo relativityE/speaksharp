@@ -188,6 +188,17 @@ export function closurePhaseSql(userId) {
     return `SELECT phase FROM public.account_closure_attempts WHERE user_id='${userId}'::uuid;`;
 }
 
+/**
+ * READ-ONLY: the app's own deletion journal for one run-owned user, in the order its stages were completed, as
+ * `request|key|phase|transaction` lines. `xmin` is the transaction that last wrote the row, which for a completed stage is its
+ * completion. service_role has no grant on these tables, so this too reads the stack's own loopback database.
+ */
+export function closureJournalSql(userId) {
+    if (!UUID.test(String(userId))) throw new Error('closure journal: the user id must be a uuid');
+    return `SELECT e.request_id||'|'||s.key||'|'||s.phase||'|'||s.xmin::text FROM public.account_completion_executions e
+      JOIN public.account_completion_stages s ON s.execution_id=e.execution_id WHERE e.user_id='${userId}'::uuid ORDER BY s.xmin::text::bigint, s.key;`;
+}
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The run's own disposable address shape (smokeIdentity): no quote, backslash or whitespace can reach the SQL. */
 const SAFE_EMAIL = /^[a-z0-9._+-]{1,64}@[a-z0-9.-]{1,190}$/i;

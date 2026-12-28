@@ -161,13 +161,14 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // J1.f / J7.d: the run's disposable deletion grant, its proposal seed and env lines, the served worker's confirmation, the
   // live-completion read and the read-only retained-data count.
   helperFile:'tests/billing/user-journey/accountDeletionLocalStack.mjs',testFile:'tests/unit/accountDeletionLocalStack.test.ts',
-  callables:['buildDeletionGrant','seedSql','envFileLines','localDbUrl','closurePhaseSql','retainedDataSql','proposedActivationId',
+  callables:['buildDeletionGrant','seedSql','envFileLines','localDbUrl','closurePhaseSql','closureJournalSql','retainedDataSql','proposedActivationId',
     'liveCompletionSql','activationUrl','confirmActivation'],
 }, {
   // The paid-account deletion proof: what Stripe's records and an old billing page must show. Its browser part runs only in the
   // protected local-stack workflow.
   helperFile:'tests/billing/user-journey/paidAccountDeletion.ts',testFile:'tests/billing/user-journey/paidAccountDeletion.test.ts',
-  callables:['portalCanChangeBilling','assertEndedBeforeCustomerDeletion','billingState','assertBillingSettled','assertBillingRefused'],
+  callables:['portalCanChangeBilling','issuedPortalLink','oldPortalFacts','oldPortalClass','assertOldPortalRefused','assertBillingSettledBeforeCustomerDeletion',
+    'assertProviderEffectsAreTheApps','billingState','assertBillingSettled','assertBillingRefused'],
 }, {
   // J1.f / J7.d scoring: each leg's deletion facts plus the stack's teardown, destruction proof and Stripe residue.
   helperFile:'tests/billing/user-journey/deletionReceipt.mjs',testFile:'tests/billing/user-journey/deletionReceipt.test.ts',
