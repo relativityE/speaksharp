@@ -1,6 +1,7 @@
 /**
  * The connection drops in the middle of a take. The recording must keep going, words spoken while offline must be kept, Stop
- * must offer Retry Save instead of losing the take, and once the connection is back Retry Save must save all of it, once.
+ * must offer Retry Save instead of losing the take, and once the connection is back Retry Save must store all of it, once.
+ * "Stored" means the row in the test client's own session store; the real database's side is proven by the database tests.
  *
  * The e2e app talks to the test-injected client on `window.supabase`, not the network, so `setOffline` alone proves nothing here.
  * This drops every call on that client while the connection is down, and also sends the browser its real offline/online events.
@@ -9,6 +10,10 @@ import type { Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording } from './helpers';
 import { TEST_IDS } from '../constants';
+
+/** What the app logs, on purpose, when a save is dropped. Only these, and only once the connection has been cut. */
+const OUTAGE_ERRORS = [/Session completion RPC failed/, /SaveConfirmationUncertainError: SESSION_COMPLETION_FAILED/, /net::ERR_INTERNET_DISCONNECTED/];
+const SESSION_STORE = '__SS_E2E_SESSION_DB__';
 
 interface Connection { down: boolean; dropped: Record<string, number>; savedTranscripts: string[] }
 type ConnectionWindow = { __connection__: Connection };
@@ -55,8 +60,14 @@ async function controlConnection(page: Page) {
 
 test('the connection drops mid-recording: the take keeps going, Stop offers Retry Save, and Retry saves all of it', async ({ page }) => {
     test.setTimeout(120_000);
-    // The outage is logged by the app on purpose; uncaught page errors still fail this test.
+    // The shared fixture fails on any logged error. Here the outage's own errors are expected, so this replaces that one rule
+    // with a narrower one: every other logged error still fails, and uncaught page errors still fail through the fixture.
+    let cut = false;
+    const unexpected: string[] = [];
     page.removeAllListeners('console');
+    page.on('console', (msg) => {
+        if (msg.type() === 'error' && !(cut && OUTAGE_ERRORS.some((known) => known.test(msg.text())))) unexpected.push(msg.text());
+    });
     await programmaticLoginWithRoutes(page, { userType: 'pro', practicePrivacy: { transcriptSave: true, aiCoaching: false } });
     await navigateToRoute(page, '/session');
     const connection = await controlConnection(page);
@@ -67,6 +78,7 @@ test('the connection drops mid-recording: the take keeps going, Stop offers Retr
     await simulateTranscription(page, 'we agreed the budget in March', true);
     await expect(page.getByTestId(TEST_IDS.LIVE_TRANSCRIPT)).toContainText('budget', { timeout: 15_000 });
 
+    cut = true;
     await connection.drop();
     // Two missed check-ins (every 5 s): a lost connection is not another device taking over, so nothing stops the take.
     await expect.poll(() => connection.dropped('heartbeat_recording_lease'), { message: 'the take is still checking in, so it was not stopped', timeout: 20_000 }).toBeGreaterThanOrEqual(2);
@@ -86,8 +98,13 @@ test('the connection drops mid-recording: the take keeps going, Stop offers Retr
     await expect(recovery, 'the recovery resolves').toHaveCount(0, { timeout: 30_000 });
     await expect(shell).toHaveAttribute('data-session-state', 'after', { timeout: 15_000 });
     await expect(page.getByTestId('verdict-practice-again')).toBeEnabled({ timeout: 15_000 });
-    const saved = await connection.savedTranscripts();
-    expect(saved, 'saved once').toHaveLength(1);
-    expect(saved[0], 'words from before the drop').toContain('budget');
-    expect(saved[0], 'and words from during it').toContain('engineers');
+    expect(await connection.savedTranscripts(), 'one save reached the store').toHaveLength(1);
+    const stored = await page.evaluate((key) => (JSON.parse(sessionStorage.getItem(key) ?? '{}').sessions ?? [])
+        .filter((row: { transcript?: string | null }) => /budget|engineers/.test(row.transcript ?? ''))
+        .map((row: { status?: string; transcript: string }) => ({ status: row.status, transcript: row.transcript })), SESSION_STORE) as { status: string; transcript: string }[];
+    expect(stored, 'the take is stored once').toHaveLength(1);
+    expect(stored[0]!.status).toBe('completed');
+    expect(stored[0]!.transcript.match(/budget/g), 'words from before the drop, once').toHaveLength(1);
+    expect(stored[0]!.transcript.match(/engineers/g), 'and words from during it, once').toHaveLength(1);
+    expect(unexpected, 'no logged error besides the outage itself').toEqual([]);
 });

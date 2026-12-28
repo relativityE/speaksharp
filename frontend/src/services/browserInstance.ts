@@ -33,11 +33,13 @@ export function ownBrowserInstance(
             update('active');
             await held;
         }).catch(() => {
+            clearTimeout(timer);
             if (disposed) return;
             // The bounded wait ran out with the other tab still open: that is a refusal, not a browser failure.
             update(waiting?.signal.aborted ? 'occupied' : 'unavailable');
         });
     } catch {
+        clearTimeout(timer);
         if (!disposed) update('unavailable');
     }
     return stop;
