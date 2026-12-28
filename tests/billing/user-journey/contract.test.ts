@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { test } from 'vitest';
-import { RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
+import { assertTrialCheckoutRefused, RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
   isCorrelatedDelivery, assertSandboxConfiguration, safeFailureReason, testClockCreateFields, localStackStatus,
   hostedFieldUnavailable, hostedEmailDecision, assertCheckoutIdentity, type HostedField, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, hostedEmailFieldAction,
   HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken ,
@@ -1184,4 +1184,25 @@ test('a journey that signed in before the trial ended never logs in again on the
   const excluded = [...late[0][1].matchAll(/this\.journey !== '([a-z_]+)'/g)].map((m) => m[1]).sort();
   assert.deepEqual(excluded, [...signedInEarly].sort());
   assert.doesNotMatch(setup.slice(expiry), /^\s*await this\.login\(\);$/m, 'no unconditional post-expiry login');
+});
+
+test('a checkout during the free trial must be refused for that reason and leave nothing billable', async () => {
+  const none = { stripe_customer_id: null, stripe_subscription_id: null, subscription_id: null };
+  const answer = (status: number, code: string) => ({ data: null, error: { context: new Response(JSON.stringify({ error: { code } }), { status }) } });
+  await assertTrialCheckoutRefused(answer(409, 'trial_active'), none);
+  const caught: [Parameters<typeof assertTrialCheckoutRefused>, RegExp][] = [
+    [[{ data: { checkoutUrl: 'https://checkout.stripe.com/c/pay/cs_test_1' }, error: null }, none], /trial_checkout_not_refused/],
+    [[{ data: null, error: new Error('network') }, none], /trial_checkout_not_refused/],
+    [[answer(403, 'payments_disabled'), none], /trial_checkout_refusal_reason/],
+    [[answer(500, 'trial_active'), none], /trial_checkout_refusal_reason/],
+    [[{ data: null, error: { context: new Response('oops', { status: 409 }) } }, none], /trial_checkout_refusal_reason/],
+    [[answer(409, 'trial_active'), { ...none, stripe_customer_id: 'cus_1' }], /trial_checkout_left_billing/],
+    [[answer(409, 'trial_active'), {}], /trial_checkout_left_billing/],
+  ];
+  for (const [args, reason] of caught) await assert.rejects(assertTrialCheckoutRefused(...args), reason);
+  for (const file of ['journey', 'paid-value-loop']) {
+    const spec = readFileSync(`tests/billing/user-journey/${file}.billing.spec.ts`, 'utf8');
+    const refused = spec.indexOf('await assertTrialCheckoutRefused('), expired = spec.indexOf('trial_expires_at: new Date(Date.now() - 60_000)');
+    assert.ok(refused > 0 && refused < expired, `${file}: refused while the trial runs, before the fixture ends it`);
+  }
 });

@@ -21,6 +21,15 @@ export function requireFact(value: unknown, code: string): asserts value {
   if (!value) throw new Error(`BILLING_JOURNEY:${code}`);
 }
 
+/** An account inside its free trial is refused by the deployed checkout for that reason, and nothing billable is left behind. */
+export async function assertTrialCheckoutRefused(answer: { data: unknown; error: unknown }, billing: Record<string, unknown>): Promise<void> {
+  const context = (answer.error as { context?: unknown } | null)?.context;
+  requireFact(answer.error && context instanceof Response, 'trial_checkout_not_refused');
+  const body = await context.clone().json().catch(() => null) as { error?: { code?: unknown } } | null;
+  requireFact(context.status === 409 && body?.error?.code === 'trial_active', 'trial_checkout_refusal_reason');
+  requireFact(['stripe_customer_id', 'stripe_subscription_id', 'subscription_id'].every(key => billing[key] === null), 'trial_checkout_left_billing');
+}
+
 /** The fields the journey fills on Stripe's hosted Checkout page (or the portal), named content-free. */
 export type HostedField = 'email' | 'card_number' | 'card_expiry' | 'card_cvc' | 'billing_country' | 'postal_code' | 'card_name';
 const HOSTED_FIELDS: readonly HostedField[] = ['email', 'card_number', 'card_expiry', 'card_cvc', 'billing_country', 'postal_code', 'card_name'];

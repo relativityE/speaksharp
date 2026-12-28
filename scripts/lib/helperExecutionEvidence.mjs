@@ -138,7 +138,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['trackDocuments','documentTrackerOf'],
 }, {
   helperFile:'tests/billing/user-journey/contract.ts',testFile:'tests/billing/user-journey/contract.test.ts',
-  callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice',
+  callables:['requireFact','assertTrialCheckoutRefused','safeFailureReason','receipt','assertTestPrice','assertInvoice',
     'isCorrelatedDelivery','assertSandboxConfiguration','historySeedFailure','retentionActive','retentionActivationFailure',
     'retentionRowsFailure','retentionViewFailure','portalClickBlocker'],
 }, {
