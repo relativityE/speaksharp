@@ -98,6 +98,54 @@ test('off the disposable local stack the journey is refused before any account o
   assert.deepEqual(await drive(false, 'conversion'), { called: ['setup', 'checkout'], error: null });
 });
 
+test('SpeakSharp stays in one tab: the billing link is opened again in the other tab before deletion, and every stop has its own code (run 52343691764)', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const head = '  async deletedWhilePaying(): Promise<void> {'; const start = spec.indexOf(head);
+  const stop = spec.indexOf('    const ownDeletionLink = await this.deletionLinkFromInbox();', start);
+  assert.ok(start > 0 && stop > start);
+  const body = ts.transpile(`(async function (this: any) {${spec.slice(start + head.length, stop)}})`, { target: ts.ScriptTarget.ES2022 });
+  const app = 'http://localhost:5173'; const link = 'https://billing.stripe.com/p/session/test_abc';
+  const drive = async (missing: string | null) => {
+    const tabs: { address: string }[] = []; const steps: string[] = []; const reopened: string[] = [];
+    // As SingleBrowserInstance: a second SpeakSharp tab shows none of the app's controls while another one is open.
+    const context = { newPage: async () => { if (missing === 'new tab') throw new Error('Target closed'); return tab(); } };
+    const tab = () => {
+      const page = { address: 'about:blank', url: () => page.address, context: () => context,
+        goto: async (to: string) => { if (missing === to) throw new Error('navigation failed'); page.address = to; if (to === link) reopened.push(steps.at(-1)!); },
+        control: (name: string, stripe: boolean) => {
+          const here = stripe ? page.address === link : page.address.startsWith(app) && tabs.filter(t => t.address.startsWith(app)).length === 1;
+          const act = async () => { if (!here || missing === name) throw new Error('Timeout 120000ms exceeded.'); };
+          const found = { click: async () => { await act(); if (name === 'Manage billing') page.address = link; if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
+            waitFor: act, first: () => found, or: () => found };
+          return found;
+        },
+        getByRole: (_role: string, options: { name: string | RegExp }) => page.control(String(options.name), options.name instanceof RegExp),
+        getByTestId: (id: string) => page.control(id, false), getByText: () => ({}),
+        waitForURL: async (match: (url: URL) => boolean) => { if (!match(new URL(page.address))) throw new Error('Timeout'); },
+        locator: () => ({ allInnerTexts: async () => page.address === link ? ['Cancel subscription'] : [] }) };
+      tabs.push(page); return page;
+    };
+    const rows = { select: () => ({ eq: async () => ({ data: [{ id: 'take' }], error: null }) }) };
+    const run = new Function('requireFact', 'assertTakeReadable', 'issuedPortalLink', 'portalCanChangeBilling', 'expect', `return ${body}`)(
+      (value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); }, () => undefined, issuedPortalLink, portalCanChangeBilling,
+      () => ({ toBeVisible: async () => undefined })) as (this: unknown) => Promise<void>;
+    const page = tab(); page.address = `${app}/session`;
+    const error = await run.call({ page, targets: { app }, admin: { from: () => rows }, savedSession: 'take', record: async () => undefined, history: async () => [],
+      steps: { add: (step: string) => steps.push(step) }, checkpoint: () => undefined }).then(() => null, (e: Error) => e);
+    return { reason: error && safeFailureReason(error), steps, reopened, inApp: tabs.filter(t => t.address.startsWith(app)).length };
+  };
+  // The link is opened again while the account is still paying, so a refusal after the deletion means something.
+  assert.deepEqual(await drive(null), { reason: null, steps: ['take_saved', 'portal_opened'], reopened: ['take_saved'], inApp: 1 });
+  for (const [missing, reason] of [['Manage billing', 'manage_billing_unavailable'], ['new tab', 'portal_tab_not_opened'], [link, 'portal_link_not_reopened_before_deletion'],
+    ['account-delete-link', 'delete_account_link_unavailable'], ['Email me a verification link', 'deletion_email_button_unavailable']]) {
+    assert.equal((await drive(missing)).reason, reason, missing);
+  }
+  // No bare page action is left anywhere in the journey up to the server's answer: one would end as `unclassified_step_failure`.
+  const all = spec.slice(start, spec.indexOf("requireFact(finished === 'deleted'", start));
+  assert.deepEqual(all.match(/await (?:this\.page|portal|complete|check)\.[^\n]*/g) ?? [],
+    all.match(/await (?:this\.page|portal|complete|check)\.[^\n]*\.catch\([^\n]*/g) ?? []);
+});
+
 test('billing is settled, and any change made afterwards is seen', () => {
   const sub = { id: 'sub_1', status: 'canceled', canceled_at: 5, ended_at: 5, cancel_at_period_end: false, default_payment_method: null, latest_invoice: 'in_1' };
   const gone = { id: 'cus_1', deleted: true };
