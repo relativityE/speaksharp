@@ -9,7 +9,7 @@ import {
   trackConversionCtaViewed,
   type ConversionSource,
 } from '@/services/conversionFunnel';
-import { startProCheckout } from '@/services/proCheckout';
+import { checkoutFailureMessage, startProCheckout } from '@/services/proCheckout';
 import { offerDisclosureChips, PAID_CONTINUATION_UNAVAILABLE } from '@/components/pricing/offerDisclosure';
 import { PRICING_HEADING, PRICING_TIERS, pricingIntro, type PricingTier } from '@/components/pricing/pricingTiers';
 import { toast } from '@/lib/toast';
@@ -59,7 +59,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
       await startProCheckout(source);
     } catch (err: unknown) {
       logger.error({ err, tier: tier.name }, 'Error creating Stripe checkout session:');
-      toast.error('Unable to start checkout. Please try again or use Share Feedback if it continues.');
+      toast.error(await checkoutFailureMessage(err));
       setIsSubmitting(false);
     }
   };
