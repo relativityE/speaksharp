@@ -4,11 +4,10 @@
 // and every validator refuses that combination on a hosted project (_shared/accountClosureLocalTarget.ts).
 //
 // Deletion is switched on here the way it is everywhere else, never by a direct data write:
-//   1. `prepare` (this file) writes the env-file lines (closure + completion runtime bindings for one run-generated worker id),
-//      a one-time activation challenge (its own 0600 file; only its sha256 reaches SQL), the scope file and the seed SQL, which
-//      in ONE transaction records an OFFLINE_VALID drain attestation for this run (deletion still off) and has the stack's owner
-//      role PROPOSE the activation for exactly this worker's scope. The seed calls those two reviewed RPCs and nothing else; a
-//      refused proposal raises, so the whole transaction rolls back and nothing is left behind.
+//   1. `prepare` (this file) writes the env-file lines (the completion binding for one run-generated worker id), a one-time
+//      activation challenge (its own 0600 file; only its sha256 reaches SQL), the scope file and the seed SQL, which has the stack's
+//      owner role PROPOSE the activation for exactly this worker's scope, naming this commit's four billing and deletion workers.
+//      The seed calls that one reviewed RPC and nothing else; a refused proposal raises, so nothing is left behind.
 //   2. the functions are served with PAYMENTS_ENABLED=false (payments off on this server);
 //   3. `confirm` (this file) has the SERVED worker confirm the proposal through its own /account-closure/completion-activation
 //      route, which re-derives the scope from its runtime identity, requires payments off before and after, and lets SQL re-check
@@ -17,37 +16,35 @@
 //
 // The grant is RUN-OWNED: its stack project must be `billing-local-stack-<release ref>` (the job's own run id and attempt), its
 // worker id is fresh per run, and the served worker must answer with exactly that scope.
-// NO checkout-drain flag is written. The never-billed pending path (begin_account_closure_pending, then the
-// account_pending_completion stages) never reads account_billing_coordination; only the legacy `*_with_drain` claim does, and the
-// served worker always takes the pending path, so on this stack that legacy authority stays refused (native control).
-// The attestation's validity window is the RPC's maximum (15 minutes) and the proposal's is 10, so `prepare` runs immediately
-// before the functions are served and `confirm` right after.
+// The four workers' release times are a labelled fixture: this stack is new and empty, so no earlier worker can exist on it. On the
+// hosted project the same evidence is read back from the release record and the provider, never written by hand.
+// The proposal's window is 10 minutes, so `prepare` runs immediately before the functions are served and `confirm` right after.
 // Every refusal is reported as a fixed code only (REFUSAL): never a server body, a command line, a stderr line or a value.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
 
-/** _shared/accountClosureRuntimeBinding.ts ACCOUNT_CLOSURE_RUNTIME_SCHEMA_SHA256 (a unit control keeps them equal). */
-export const CLOSURE_SCHEMA_SHA256 = 'af9b30892558978c4adab16d5867ff0a5dd9afa4a377c66eb12f6ca25c88eeff';
 /** _shared/accountClosureCompletionRuntimeBinding.ts ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 (a unit control keeps them equal). */
-export const COMPLETION_SCHEMA_SHA256 = 'dc21c7b3cdb1184ca945e75989bbc845b6e3aebc974292d14ac99bc767069781';
+export const COMPLETION_SCHEMA_SHA256 = '6187cdcd10bb9c711c60971d80fc4f6446cdc17d0b2e7bdd2b7e6ff4493f56ce';
 /** The only target this grant is for: the CLI stack's gateway, as the served function sees it. */
 export const LOCAL_TARGET = 'http://kong:8000';
-/** Below the attestation RPC's 15-minute maximum. */
-export const GRANT_WINDOW_MS = 14 * 60_000;
+/** The four workers activation requires on one released commit (20261227190000 _account_workers_settled_v1). */
+export const STACK_WORKERS = Object.freeze(['account-closure', 'stripe-billing-portal', 'stripe-checkout', 'stripe-webhook']);
+/** Past the RPC's 15-minute minimum since release. */
+export const WORKER_AGE_MS = 20 * 60_000;
+/** The proposal's own confirmation window. */
+export const GRANT_WINDOW_MS = 10 * 60_000;
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const PROJECT = /^[a-z0-9-]{1,63}$/;
 const COMMIT = /^[a-f0-9]{40}$/;
-/** propose_account_completion_activation_v1's release reference: `<run id>-<attempt>`. */
+/** propose_account_completion_activation_v2's release reference: `<run id>-<attempt>`. */
 const RELEASE_REF = /^[0-9]{1,20}-[0-9]{1,3}$/;
 const HEX64 = /^[a-f0-9]{64}$/;
-/** The label this fixture attestation carries in its own record (record_account_closure_drain_attestation keeps the operator id). */
-export const DRAIN_OPERATOR = 'disposable-billing-local-stack-fixture-attestation';
-/** Every refusal reason SQL or the activation route can name (20261222160000); anything else is reported as `unexpected`. */
-const KNOWN_REASONS = new Set(['activation_open', 'challenge_invalid', 'checkout_unsettled', 'completion_not_disabled', 'coverage_active',
-    'drain_authority_unavailable', 'grant_active', 'invalid', 'not_confirmable', 'release_ref_invalid', 'scope_invalid']);
+/** Every refusal reason SQL or the activation route can name (20261227190000); anything else is reported as `unexpected`. */
+const KNOWN_REASONS = new Set(['activation_open', 'challenge_invalid', 'completion_not_disabled', 'coverage_active',
+    'grant_active', 'invalid', 'not_confirmable', 'release_ref_invalid', 'scope_invalid', 'workers_not_settled']);
 const KNOWN_OUTCOMES = new Set(['activated', 'refused', 'unavailable', 'unauthorized', 'invalid']);
 /** The fixed, content-free refusal codes this helper ever prints. */
 export const REFUSAL = Object.freeze({
@@ -67,36 +64,23 @@ export function buildDeletionGrant({ projectId, candidateSha, releaseRef, now = 
     if (projectId !== `billing-local-stack-${releaseRef}`) throw new Error('deletion grant: the stack project must be this run\'s own (billing-local-stack-<release ref>)');
     const challenge = ids.challenge ?? randomBytes(32).toString('hex');
     if (!HEX64.test(challenge)) throw new Error('deletion grant: malformed challenge');
-    const attestationId = ids.attestationId ?? randomUUID();
     const deploymentId = `${projectId}_account-closure_${ids.worker ?? randomUUID().replace(/-/g, '')}`;
     const configDigest = sha256(`disposable-billing-local-stack:${projectId}:${candidateSha}`);
-    const bindingDigest = ids.bindingDigest ?? sha256(`binding:${attestationId}`);
-    const evidenceDigest = ids.evidenceDigest ?? sha256(`evidence:${attestationId}`);
-    const closureContext = { candidateSha, configDigest, migrationDigest: CLOSURE_SCHEMA_SHA256, projectId, environment: 'disposable' };
-    const closureManifest = { version: 1, deploymentId,
-        scope: { attestationId, generation: '0', bindingDigest, context: closureContext } };
     const completionContext = { candidateSha, configDigest, migrationDigest: COMPLETION_SCHEMA_SHA256, projectId, environment: 'disposable' };
     // The completion binding's canonical tuple (accountClosureCompletionRuntimeBinding.ts), including the worker and target.
     const completionScopeDigest = sha256(JSON.stringify([1, deploymentId, candidateSha, configDigest, COMPLETION_SCHEMA_SHA256,
         projectId, 'disposable', LOCAL_TARGET]));
     const completionManifest = { version: 1, deploymentId, context: completionContext, scopeDigest: completionScopeDigest };
-    const createdAt = new Date(now - 1_000).toISOString();
     const expiresAt = new Date(now + GRANT_WINDOW_MS).toISOString();
-    // record_account_closure_drain_attestation's closed 15-key record and 6-key validation (20261016090000).
-    const record = { version: 1, candidateSha, mainSha: candidateSha, migrationDigest: CLOSURE_SCHEMA_SHA256,
-        target: { projectId, environment: 'disposable' }, deployments: [], configDigest,
-        payments: { frontendEnabled: false, backendEnabled: false }, operatorId: DRAIN_OPERATOR,
-        createdAt, expiresAt, evidenceDigest, bindingDigest, legacyWriters: [], inventory: {} };
-    const validation = { version: 1, validation: 'OFFLINE_VALID', activationAuthorized: false, bindingDigest, evidenceDigest, quarantined: [] };
+    const deployedAt = new Date(now - WORKER_AGE_MS).toISOString();
+    const workers = Object.fromEntries(STACK_WORKERS.map((name) => [name, { version: '1', release: candidateSha, deployedAt }]));
     const env = {
-        ACCOUNT_CLOSURE_RUNTIME_BINDING: JSON.stringify(closureManifest),
         ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify(completionManifest),
         DENO_DEPLOYMENT_ID: deploymentId,
     };
     const challengeHash = sha256(challenge);
-    return { projectId, deploymentId, attestationId, completionScopeDigest, closureManifest, completionManifest, record, validation, env,
-        expiresAt, releaseRef, challenge, challengeHash,
-        seedSql: seedSql({ attestationId, record, validation, completionScopeDigest, releaseRef, challengeHash, bindingDigest, closureContext }) };
+    return { projectId, deploymentId, completionScopeDigest, completionManifest, workers, env, expiresAt, releaseRef, challenge, challengeHash,
+        seedSql: seedSql({ workers, completionScopeDigest, releaseRef, challengeHash }) };
 }
 
 /** Dollar-quoted JSON (no tag inside the values: they are digests, ids, timestamps and fixed words). */
@@ -107,21 +91,19 @@ function jsonLiteral(value) {
 }
 
 /**
- * The disposable proposal, in one transaction: the drain attestation (as service_role, the RPC's grantee), then the owner role's
- * proposal for exactly this worker's scope. Two reviewed RPC calls and no direct data write; completion stays disabled. A refused
- * proposal raises, so all of it rolls back. The proposed activation id is the one output line tagged `activation=`.
+ * The disposable proposal, in one transaction: the owner role proposes exactly this worker's scope. One reviewed RPC call and no
+ * direct data write; completion stays disabled. A refused proposal raises, so it rolls back. The proposed activation id is the one
+ * output line tagged `activation=`.
  */
-export function seedSql({ attestationId, record, validation, completionScopeDigest, releaseRef, challengeHash, bindingDigest, closureContext }) {
-    if (!/^[a-f0-9-]{36}$/.test(attestationId) || !HEX64.test(completionScopeDigest) || !HEX64.test(challengeHash) || !HEX64.test(bindingDigest)
-        || !RELEASE_REF.test(String(releaseRef))) throw new Error('deletion grant: malformed id');
+export function seedSql({ workers, completionScopeDigest, releaseRef, challengeHash }) {
+    if (!HEX64.test(completionScopeDigest) || !HEX64.test(challengeHash) || !RELEASE_REF.test(String(releaseRef))) {
+        throw new Error('deletion grant: malformed id');
+    }
     return [
         '\\set ON_ERROR_STOP on',
         'BEGIN;',
-        'SET LOCAL ROLE service_role;',
-        `SELECT public.record_account_closure_drain_attestation('${attestationId}'::uuid, 0, ${jsonLiteral(record)}, ${jsonLiteral(validation)});`,
-        'RESET ROLE;',
         'DO $propose$ DECLARE r jsonb; BEGIN',
-        `  r := public.propose_account_completion_activation_v1('${releaseRef}', '${completionScopeDigest}', '${challengeHash}', '${attestationId}'::uuid, 0, '${bindingDigest}', ${jsonLiteral(closureContext)});`,
+        `  r := public.propose_account_completion_activation_v2('${releaseRef}', '${completionScopeDigest}', '${challengeHash}', ${jsonLiteral(workers)});`,
         "  IF r->>'outcome' IS DISTINCT FROM 'proposed' THEN RAISE EXCEPTION 'disposable activation proposal refused: %', coalesce(r->>'reason', 'unknown'); END IF;",
         'END $propose$;',
         `SELECT 'activation=' || activation_id FROM public.account_completion_activations WHERE deactivated_at IS NULL AND confirmed_at IS NULL AND scope_digest='${completionScopeDigest}';`,

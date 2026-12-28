@@ -19,7 +19,7 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
-  // #2079, then one coaching generation per take, then the charged coaching day, then the deciding check of each Focus point, then transcript points: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
+  // #2079, then one coaching generation per take, then the charged coaching day, then the deciding check of each Focus point, then transcript points, then the feedback reply address: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
   Object.freeze({consumer:'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js',
     files:Object.freeze(['scripts/trial-retry-save-db-preflight.sql',
       'backend/supabase/migrations/20261224154000_trial_retry_save_same_admission_2079.sql',
@@ -31,7 +31,9 @@ export const SQL_CONTRACTS=Object.freeze([
       'scripts/focus-point-decided-by-db-preflight.sql','backend/supabase/migrations/20261225140000_focus_point_decided_by.sql',
       'scripts/focus-point-decided-by-db-postflight.sql',
       'scripts/transcript-points-db-preflight.sql','backend/supabase/migrations/20261227180000_transcript_points.sql',
-      'scripts/transcript-points-db-postflight.sql'])}),
+      'scripts/transcript-points-db-postflight.sql',
+      'scripts/feedback-reply-email-db-preflight.sql','backend/supabase/migrations/20261227181000_feedback_reply_email.sql',
+      'scripts/feedback-reply-email-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
@@ -79,6 +81,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/account-closure-admission.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261223020000_account_closure_admission_requires_live_completion.sql',
       'scripts/deletion-admission-db-postflight.sql'])}),
+  // Deletion for paying customers: the exact migration and its read-only check (install, pre-enable and active forms, with negative
+  // controls) run in PGlite on the completion chain. Single session, WASM; no live database and no Stripe call.
+  Object.freeze({consumer:'tests/db/paid-account-deletion.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql',
+      'scripts/account-deletion-db-postflight.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),

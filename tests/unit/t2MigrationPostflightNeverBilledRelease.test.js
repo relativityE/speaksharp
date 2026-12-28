@@ -16,7 +16,8 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
-  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -307,6 +308,59 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       await pg.exec(restore);
     }
     await pg.exec(pointsPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // The feedback reply address: also independent, admitted only as the last row.
+    const reply = FEEDBACK_REPLY_EMAIL_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, points.version], ledger]) expect(() => contract([...before, reply.version])).not.toThrow();
+    expect(() => contract([...BEFORE, reply.version, points.version])).toThrow();
+    const replyPostflight = readFileSync('scripts/feedback-reply-email-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/feedback-reply-email-db-preflight.sql');
+    await expect(pg.exec(replyPostflight)).rejects.toThrow('FEEDBACK_REPLY_EMAIL_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, reply.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [reply.version]);
+    ledger.push(reply.version);
+    await executeRetrySql('scripts/feedback-reply-email-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/feedback-reply-email-db-preflight.sql', 'utf8'))).rejects.toThrow('FEEDBACK_REPLY_EMAIL_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const ownerCheck = 'public.enforce_report_session_ownership()';
+    const ownerCheckBody = await bodyOf(ownerCheck);
+    const safe = 'user_issue_reports_reply_email_safe';
+    const safeCheck = (await pg.query(`SELECT pg_get_constraintdef(oid) AS body FROM pg_constraint WHERE conname='${safe}'`)).rows[0].body;
+    for (const [drift, restore] of [[ownerCheckBody.replace(/NEW\.reply_email := NULL;/, 'NULL;'), ownerCheckBody],
+      ['ALTER TABLE public.user_issue_reports DISABLE TRIGGER trg_enforce_report_session_ownership', 'ALTER TABLE public.user_issue_reports ENABLE TRIGGER trg_enforce_report_session_ownership'],
+      [`ALTER TABLE public.user_issue_reports DROP CONSTRAINT ${safe}`, `ALTER TABLE public.user_issue_reports ADD CONSTRAINT ${safe} ${safeCheck}`],
+      ['CREATE POLICY drift ON public.user_issue_reports FOR SELECT TO authenticated USING (true)', 'DROP POLICY drift ON public.user_issue_reports'],
+      ['ALTER TABLE public.user_issue_reports DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.user_issue_reports ENABLE ROW LEVEL SECURITY']]) {
+      await pg.exec(drift);
+      await expect(pg.exec(replyPostflight)).rejects.toThrow('FEEDBACK_REPLY_EMAIL_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    // CONTROL: the platform's default table grants are not drift, because row security decides who reads.
+    await pg.exec('GRANT ALL ON public.user_issue_reports TO anon, authenticated');
+    await pg.exec(replyPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // Deletion for paying customers needs both earlier deletion migrations, is the last row, and leaves every other expectation as it was.
+    const paid = PAID_ACCOUNT_DELETION_MIGRATION;
+    expect(() => contract([...BEFORE, paid.version])).toThrow();
+    expect(() => contract([...BEFORE, NEVER.version, paid.version])).toThrow();
+    expect(() => contract([...BEFORE, NEVER.version, DELETION_ADMISSION_MIGRATION.version, paid.version])).not.toThrow();
+    expect(() => contract([...ledger.filter(v => v !== points.version && v !== reply.version), paid.version, points.version])).toThrow();
+    // Production order: deletion admission is still held there, so it is applied after the later independent rows, just before this one.
+    await apply(DELETION_ADMISSION_MIGRATION);
+    ledger.sort();
+    expect((await verify()).passed).toBe(true);
+    await apply(paid);
+    await pg.exec(readFileSync('scripts/account-deletion-db-postflight.sql', 'utf8'));
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    const portal = 'public.begin_account_portal_v1(uuid)';
+    await pg.exec(`GRANT EXECUTE ON FUNCTION ${portal} TO authenticated`);
+    await expect(verify()).rejects.toThrow(`T2 catalog mismatch: function:${portal}`);
+    await pg.exec(`REVOKE EXECUTE ON FUNCTION ${portal} FROM authenticated`);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

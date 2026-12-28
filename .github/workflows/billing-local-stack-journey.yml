@@ -830,7 +830,7 @@ jobs:
           for _ in $(seq 1 30); do curl -fsS -o /dev/null "$LOCAL_APP_URL/" && break; sleep 2; done
           curl -fsS -o /dev/null "$LOCAL_APP_URL/" || { echo '::error::Local app did not come up.'; exit 1; }
 
-      # Last before the functions and the journeys: the grant's attestation is valid for 14 minutes.
+      # Last before the functions and the journeys: the proposal must be confirmed within 10 minutes.
       - name: Propose deletion on THIS stack only (the run's disposable grant; completion stays off)
         id: grant
         env:

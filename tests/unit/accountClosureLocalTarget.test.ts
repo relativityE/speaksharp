@@ -23,7 +23,7 @@ describe('isLocalDisposableTarget', () => {
     expect(['http://localhost:5173', 'http://127.0.0.1:5173', 'http://[::1]:5173'].every((u) => isLoopbackHttpOrigin(new URL(u)))).toBe(true);
     expect(['https://localhost:5173', 'http://kong:8000', 'http://example.test', 'http://localhost.example.test'].some((u) => isLoopbackHttpOrigin(new URL(u)))).toBe(false);
     const index = readFileSync('backend/supabase/functions/account-closure/index.ts', 'utf8');
-    expect(index).toContain("localDisposableStack: initialBinding.target.environment === 'disposable' && isLocalDisposableTarget(new URL(initialBinding.target.url)),");
+    expect(index).toContain("localDisposableStack: binding.environment === 'disposable' && isLocalDisposableTarget(new URL(binding.url)),");
     const request = readFileSync('backend/supabase/functions/_shared/accountClosureRequest.ts', 'utf8');
     expect(request).toContain("origin.protocol === 'https:' || (deps.localDisposableStack === true && isLoopbackHttpOrigin(origin))");
   });

@@ -9,7 +9,8 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION,
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
-  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION } from './exactMigrationGate.mjs';
+  ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -663,6 +664,36 @@ const TRANSCRIPT_POINTS_SUCCESSOR = [TRANSCRIPT_POINTS_MIGRATION, {
   'function:public.save_transcript_points_v1(uuid, uuid, integer, jsonb, jsonb)': 'fd617fc4032faaee7083c3eb547f7992',
 }];
 
+// The feedback reply address replaces only the report ownership trigger's function and adds one column, proven by its own postflight.
+// It is independent, so it too is admitted only as the ledger's last row.
+const FEEDBACK_REPLY_EMAIL_SUCCESSOR = [FEEDBACK_REPLY_EMAIL_MIGRATION, {
+  'function:public.enforce_report_session_ownership()': 'a005e56eb76f077c1280545ad1a179a0',
+}];
+
+// Deletion for paying customers replaces the never-billed rule and the activation, recovery and checkout functions, and adds the record of
+// each portal opening. It is admitted only as the ledger's last row, and only with both never-billed deletion and deletion admission
+// installed. It redefines none of the C1 functions. PostgreSQL WASM-derived, labelled so until the hosted native replay confirms them.
+const PAID_ACCOUNT_DELETION_SUCCESSOR = [PAID_ACCOUNT_DELETION_MIGRATION, {
+  'function:public._account_closure_admission_v1(uuid, text)': '77c48138af0959465874305f09970d3a',
+  'function:public._account_completion_activation_refusal_v1()': 'd43ce194b6a47f18c16c675ef6f3cb19',
+  'function:public._account_completion_lock_v1(uuid, uuid, uuid, text)': 'c59f2dc03f56eabbc11ae8c2c29931e4',
+  'function:public._account_completion_unbegun_v1(uuid, uuid)': '81a1d7d576533bc1888cad56d11b1126',
+  'function:public._account_deletion_eligible_v1(uuid, uuid)': 'adf15f8c05877117d6c91e192bd1a620',
+  'function:public._account_workers_settled_v1(jsonb)': '8f19f6af1a9a2fafad08151e1f9f0f72',
+  'function:public.acknowledge_account_completion_status_v1(uuid, uuid, text, text)': '3162c8637ae192e07cc1bbfd99a5fb7c',
+  'function:public.begin_account_checkout(uuid)': '7d458e936f63fc0b9ab96b021f7ec249',
+  'function:public.begin_account_portal_v1(uuid)': '55e7dc78f955b3c014d05fdd4e6a46bd',
+  'function:public.confirm_account_completion_activation_v1(uuid, text, text)': '809aec1ffe014b0a05cbfce5ab7eecd1',
+  'function:public.finish_account_portal_v1(uuid, uuid)': '6585116f0994292cf67c64843bfcd3ba',
+  'function:public.propose_account_completion_activation_v2(text, text, text, jsonb)': 'c233359a5d5bd036105c878bf2df1ba6',
+  'function:public.reconcile_interrupted_account_completion_v2(uuid, text)': '571f6fb067fdac848a652e9e2e208488',
+  'function:public.release_unstarted_account_completion_v2(uuid, text)': '5a7cb72a60190ffd1f7408b0f02e1817',
+  'function:public.resume_interrupted_account_completion_v2(uuid, text)': '2f5243fe9d675322bd92cac9604eab91',
+  'function:public.retire_disabled_account_completion_coverage_v2(uuid, text)': 'fcba69b229a8434206c3432530847913',
+  'table:public.account_completion_activations': 'f70dc60c548abd5585394748339c5298',
+  'table:public.account_portal_operations': 'e571f58f84a7f99b7b1a46d68b60b1bf',
+}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -696,8 +727,12 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const transcriptPoints = observedAfter.at(-1) === TRANSCRIPT_POINTS_MIGRATION.version;
-  const beforePoints = transcriptPoints ? observedAfter.slice(0, -1) : observedAfter;
+  const paidDeletion = observedAfter.at(-1) === PAID_ACCOUNT_DELETION_MIGRATION.version;
+  const beforePaid = paidDeletion ? observedAfter.slice(0, -1) : observedAfter;
+  const feedbackReply = beforePaid.at(-1) === FEEDBACK_REPLY_EMAIL_MIGRATION.version;
+  const beforeReply = feedbackReply ? beforePaid.slice(0, -1) : beforePaid;
+  const transcriptPoints = beforeReply.at(-1) === TRANSCRIPT_POINTS_MIGRATION.version;
+  const beforePoints = transcriptPoints ? beforeReply.slice(0, -1) : beforeReply;
   const focusDecidedBy = beforePoints.at(-1) === FOCUS_DECIDED_BY_MIGRATION.version;
   const beforeDecidedBy = focusDecidedBy ? beforePoints.slice(0, -1) : beforePoints;
   const coachingChargedDay = beforeDecidedBy.at(-1) === COACHING_CHARGED_DAY_MIGRATION.version;
@@ -721,6 +756,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
     || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
+    || (paidDeletion && [NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].some(({ version }) => !observedSuccessors.includes(version)))
     || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
     throw new Error(observerMessage);
   }
@@ -728,7 +764,9 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(oneCoachingGeneration ? [ONE_COACHING_GENERATION_SUCCESSOR] : []),
     ...(coachingChargedDay ? [COACHING_CHARGED_DAY_SUCCESSOR] : []),
     ...(focusDecidedBy ? [FOCUS_DECIDED_BY_SUCCESSOR] : []),
-    ...(transcriptPoints ? [TRANSCRIPT_POINTS_SUCCESSOR] : [])];
+    ...(transcriptPoints ? [TRANSCRIPT_POINTS_SUCCESSOR] : []),
+    ...(feedbackReply ? [FEEDBACK_REPLY_EMAIL_SUCCESSOR] : []),
+    ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
   if (successors.some(([migration]) => migration === J1E_COMPLETED_TAKE_RECOVERY_MIGRATION)

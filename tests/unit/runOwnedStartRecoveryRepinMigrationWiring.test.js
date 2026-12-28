@@ -31,6 +31,8 @@ const ONE_GENERATION = '20261224230000';
 const CHARGED_DAY = '20261225100000';
 const DECIDED_BY = '20261225140000';
 const TRANSCRIPT_POINTS = '20261227180000';
+const FEEDBACK_REPLY = '20261227181000';
+const PAID_DELETION = '20261227190000';
 const RECOVERY = '20261217013000';
 const LOCK = '20261216190000';
 const J6 = '20261215170000';
@@ -74,7 +76,9 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(order.indexOf(CHARGED_DAY)).toBe(order.indexOf(ONE_GENERATION) + 1);
         expect(order.indexOf(DECIDED_BY)).toBe(order.indexOf(CHARGED_DAY) + 1);
         expect(order.indexOf(TRANSCRIPT_POINTS)).toBe(order.indexOf(DECIDED_BY) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
+        expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
+        expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(PAID_DELETION) + 1);
         expect(config).toMatchObject({ targetVersion: REPIN, targetFile: REPIN_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -88,9 +92,9 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
             const after = applied(before, REPIN);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, REFUND], appliedDelta: `${REPIN}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${REPIN}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${REPIN_FILE}`, config)).toEqual({ files: [REPIN_FILE] });
@@ -110,7 +114,7 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
     });
 
     it('no other target but its own lint fix requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(REPIN)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === REPIN && row.mustRemainPending === true)).toEqual([]);

@@ -2,9 +2,9 @@ import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 import { isLocalDisposableTarget } from './accountClosureLocalTarget.ts';
 
 type Env = (name: string) => string | undefined;
-// Source identity of the ordered three account migrations plus completion SQL.
+// Source identity of the ordered account, completion and deletion migrations this worker relies on.
 // It is not a receipt that those migrations are installed on any database.
-export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = 'dc21c7b3cdb1184ca945e75989bbc845b6e3aebc974292d14ac99bc767069781';
+export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = '6187cdcd10bb9c711c60971d80fc4f6446cdc17d0b2e7bdd2b7e6ff4493f56ce';
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const closed = (value: unknown, keys: string[]): value is Record<string, unknown> => object(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));

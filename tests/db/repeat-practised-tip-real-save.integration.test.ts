@@ -86,6 +86,9 @@ const AFTER_D2 = [
     '20261225140000_focus_point_decided_by.sql',
     // Transcript points: one optional sessions column and its own save function; no save, retention or tip function changes.
     '20261227180000_transcript_points.sql',
+    // The feedback reply address and paying-customer deletion: no save, retention or tip function changes.
+    '20261227181000_feedback_reply_email.sql',
+    '20261227190000_account_deletion_for_paying_customers.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

@@ -22,7 +22,9 @@ afterEach(() => { vi.unstubAllGlobals(); });
 describe('independent inactive completion runtime binding', () => {
   it('pins exact ordered account schema sources, not a claim they are applied', () => {
     const hashes = ['20261013180000_account_closure_tokens.sql', '20261016090000_account_closure_drain_persistence.sql',
-      '20261016180000_account_closure_drain_enforcement.sql', '20261020230653_account_pending_completion_journal_1643.sql'].map(name =>
+      '20261016180000_account_closure_drain_enforcement.sql', '20261020230653_account_pending_completion_journal_1643.sql',
+      '20261222160000_account_completion_never_billed_activation.sql', '20261223020000_account_closure_admission_requires_live_completion.sql',
+      '20261227190000_account_deletion_for_paying_customers.sql'].map(name =>
       createHash('sha256').update(readFileSync(`backend/supabase/migrations/${name}`)).digest('hex'));
     expect(createHash('sha256').update(JSON.stringify(hashes)).digest('hex')).toBe(ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256);
   });
