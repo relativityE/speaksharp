@@ -98,7 +98,6 @@ const INTEGRATION_PINS=Object.freeze({
  'product_release/RELEASE_STATUS.md':'2e53046bfc9fce44a81351dcf7dddd302224cb3a2a341cc1a1e1bf5001d32aae',
  'product_release/ROADMAP.md':'ac4e34c689c8575883a33f9cdd15d95267c3bae42f82a9daa65f85e32b5e8fb7',
  'tests/live/rwt-open-mic-first-session.live.spec.ts':'955bef27970a423a0586f069c5ebbeb8eaf1e02ee63d9079695af8ae71ef2de6',
- '.github/workflows/cloud-test.yml':'33a0d4ee002f59946ee3e09c1b3cad9c30e26741ae3ea5a841c7f55a97c5c285',
  'tests/unit/modelComparisonRunAuthority.test.js':'035a381a5764bfb3f831ab97b0c89d6722d6fe171f5331ad266e322fabc23e56',
 });
 const SOURCE_PINS=Object.freeze({...TEST_PINS,...INTEGRATION_PINS});

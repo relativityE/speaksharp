@@ -65,9 +65,6 @@ vi.mock('framer-motion', () => ({
   }),
 }));
 
-vi.mock('../pages/Index', () => ({
-  default: () => <div data-testid="index-page" />,
-}));
 
 vi.mock('../pages/SignInPage', () => ({
   default: () => <div data-testid="signin-page" />,

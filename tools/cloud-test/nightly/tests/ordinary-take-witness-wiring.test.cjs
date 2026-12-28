@@ -12,7 +12,7 @@ const {executeRunOwnedBrowser}=require('../run-owned-browser.cjs');
 const {runHostedOrdinary}=require('../hosted-ordinary-entry.cjs');
 const {publishOrdinary,takeWitnessPort}=require('../hosted-ordinary-cli.cjs');
 const {legProof}=require('../leg-proof.cjs');
-const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 const {READY_FILE,WITNESSED_FILE,WITNESS_SCHEMA,takeWitnessQualifies}=require('../ordinary-take-witness.cjs');
 
 const REPO='relativityE/speaksharp',WORKFLOW='.github/workflows/nightly-node.yml';
@@ -27,7 +27,7 @@ const occurrence={repo:REPO,workflow:WORKFLOW,name:'schedule',ref:'refs/heads/ma
 const BINDING={repository:REPO,workflow:`${REPO}/${WORKFLOW}@refs/heads/main`,runId:RUN,runAttempt:'1',role:'rwt-journey'};
 const hostedEnv={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:BINDING.workflow,GITHUB_EVENT_NAME:'schedule',
     GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',GITHUB_RUN_ID:RUN,GITHUB_SHA:sha,PATH:'/usr/bin',
-    LIVE_TEST_EMAIL_DOMAIN:domain,SUPABASE_URL:'https://'+readbackContract.host,SUPABASE_SERVICE_ROLE_KEY:KEY};
+    LIVE_TEST_EMAIL_DOMAIN:domain,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,SUPABASE_SERVICE_ROLE_KEY:KEY};
 
 /** The database as the parent's read-only client sees it. `accounts` and `takes` are live arrays the fake browser edits. */
 function world({accounts=[],takes=[],leases=[],listError=false}={}) {
@@ -243,10 +243,10 @@ test('the CLI builds the read-only port for the witnessed legs alone, through th
     assert.equal(path.dirname(p.dir),temp);
     const st=await fs.lstat(p.dir);
     assert.ok(st.isDirectory()); assert.equal(st.mode&0o777,0o700); assert.deepEqual(await fs.readdir(p.dir),[]);
-    assert.deepEqual([made[0].url,made[0].key,made[0].options.auth],['https://'+readbackContract.host,KEY,{persistSession:false,autoRefreshToken:false}]);
+    assert.deepEqual([made[0].url,made[0].key,made[0].options.auth],['https://'+APPROVED_PROJECT_HOST,KEY,{persistSession:false,autoRefreshToken:false}]);
     // Every request goes through the bounded transport: a fixed number of sends, then nothing more is sent.
-    for (let i=0;i<60;i+=1) await made[0].options.global.fetch('https://'+readbackContract.host+'/x');
-    await assert.rejects(()=>made[0].options.global.fetch('https://'+readbackContract.host+'/x'),/ADMIN_ALLOWANCE/);
+    for (let i=0;i<60;i+=1) await made[0].options.global.fetch('https://'+APPROVED_PROJECT_HOST+'/x');
+    await assert.rejects(()=>made[0].options.global.fetch('https://'+APPROVED_PROJECT_HOST+'/x'),/ADMIN_ALLOWANCE/);
     assert.equal(sends,60);
     // An origin that is not the approved one, or a client that cannot be built: no port, and the leg runs as before.
     assert.equal(await takeWitnessPort('J4.a',{...env,SUPABASE_URL:'https://outside.example'},{createClient}),undefined);
@@ -259,7 +259,7 @@ test('witness ports allow each required phase but reject sends beyond that legâ€
     const temp=await fs.mkdtemp(path.join(os.tmpdir(),'take-witness-budget-'));
     t.after(()=>fs.rm(temp,{recursive:true,force:true}));
     const env={...hostedEnv,RUNNER_TEMP:temp};
-    const url='https://'+readbackContract.host+'/x';
+    const url='https://'+APPROVED_PROJECT_HOST+'/x';
     const sendsAllowed=async id=>{
         let fetchImpl;
         const made=[];

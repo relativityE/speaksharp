@@ -1764,7 +1764,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 try {
                     if (repeatSessionId && capturedUid && admin) {
                         // Bound to the numeric adapter's OWN formula version (the evaluation is unique per session + version).
-                        const pure = createRequire(import.meta.url)(fileURLToPath(new URL('../../tools/cloud-test/harness/draft-adapters/oracles/pure/progressNumericSelected.cjs', import.meta.url))) as {
+                        const pure = createRequire(import.meta.url)(fileURLToPath(new URL('../../tools/cloud-test/progress-numeric/progressNumericSelected.cjs', import.meta.url))) as {
                             PROGRESS_FORMULA_VERSION: string;
                         };
                         repeatEligibility = await readRepeatEligibility(admin as never, {

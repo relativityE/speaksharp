@@ -8,8 +8,12 @@ import { ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
 import { __resetTakeLeaseForTests, acquireTakeLease, releaseTakeLease } from '@/services/recordingLease';
 import { useSessionStore } from '@/stores/useSessionStore';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../lib/supabaseClient', () => ({ getSupabaseClient: vi.fn() }));
-vi.mock('../../utils/fetchWithRetry', () => ({ fetchWithRetry: vi.fn((fn) => fn()) }));
 vi.mock('@/services/AnalyticsBuffer', () => ({
     analyticsBuffer: {
         identify: vi.fn(), resetIdentity: vi.fn(), isIdentified: vi.fn(() => false),

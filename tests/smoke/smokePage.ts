@@ -30,12 +30,11 @@ export async function signInThroughForm(page: Page, email: string, password: str
     await page.getByTestId('password-input').fill(password);
     await page.getByTestId('sign-in-submit').click();
 }
-/** Sign out as a person would: the account menu in the header, or a visible Sign out control. Hidden duplicates are never waited on. */
+/** Sign out as a person would: the account menu in the header. Hidden duplicates are never waited on. */
 export async function signOutThroughApp(page: Page): Promise<void> {
-    const visible = page.locator('[data-testid="nav-account-avatar"]:visible, [data-testid="sign-out-button"]:visible').first();
-    await visible.waitFor({ state: 'visible', timeout: 20_000 });
-    if ((await visible.getAttribute('data-testid')) === 'sign-out-button') { await visible.click(); return; }
-    await visible.click();
+    const avatar = page.locator('[data-testid="nav-account-avatar"]:visible').first();
+    await avatar.waitFor({ state: 'visible', timeout: 20_000 });
+    await avatar.click();
     const item = page.locator('[data-testid="nav-sign-out-button"]:visible').first();
     await item.waitFor({ state: 'visible', timeout: 10_000 });
     await item.click();

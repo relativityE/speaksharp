@@ -41,7 +41,7 @@ async function harness({ holdConstructor = false, releaseFails = false } = {}) {
     ${cleanup} ${init} ${terminate} ${destroy}
   }; new Facade()`;
   const facade = runInNewContext(stripTypeScriptTypes(code), {
-    Error, Promise, Set, WeakMap,
+    Error, Promise, Set, WeakMap, setTimeout, clearTimeout, CHILD_DEFERRED_RELEASE_BOUND_MS: 1000,
     logger: { info() {}, warn() {} },
     MOONSHINE_ARCH_BY_CANDIDATE: {}, validateEngine() {}, assertEngineCanDecode() {},
     constructPrivateEngine: async () => { if (holdConstructor) await constructorBarrier; return child; },

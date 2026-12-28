@@ -14,7 +14,7 @@ const {publishOrdinary}=require('../hosted-ordinary-cli.cjs');
 const {makeRunBrowser}=require('../run-owned-browser.cjs');
 const {launchDiagnosis}=require('../launch-diagnosis.cjs');
 const {legProof}=require('../leg-proof.cjs');
-const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 const {DISPATCHES}=require('../regression-sequence.cjs');
 
 const REPO='relativityE/speaksharp',WORKFLOW='.github/workflows/nightly-node.yml';
@@ -22,7 +22,7 @@ const sha='a'.repeat(40),servedSha='b'.repeat(40),domain='nightly.example.test';
 const hostedEnv={GITHUB_ACTIONS:'true',GITHUB_REPOSITORY:REPO,GITHUB_WORKFLOW_REF:`${REPO}/${WORKFLOW}@refs/heads/main`,
     GITHUB_EVENT_NAME:'schedule',GITHUB_REF:'refs/heads/main',GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',
     GITHUB_RUN_ID:'501',GITHUB_SHA:sha,PATH:'/usr/bin',LIVE_TEST_EMAIL_DOMAIN:domain,
-    SUPABASE_URL:'https://'+readbackContract.host,SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret'};
+    SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,SUPABASE_SERVICE_ROLE_KEY:'fixture-key-not-a-secret'};
 // Planted in the browser's own output; none of it may reach the published disposition.
 const PLANTED=['PLANTED-STDOUT-DETAIL','planted.person@nightly.example.test','PLANTED-STDERR-QUOTE','fixture-key-not-a-secret'];
 

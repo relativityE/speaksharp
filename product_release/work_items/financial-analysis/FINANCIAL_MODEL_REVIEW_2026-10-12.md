@@ -45,7 +45,7 @@ The October workbook remains byte-identical at SHA-256
 Jensen's read-only package comparison against `764890c3` confirms that only
 `Checks!A18` in `xl/worksheets/sheet11.xml` differs; every other package part is unchanged.
 The original executable receipts remain in
-[`local-packets/1599-model-status-control/`](../../../local-packets/1599-model-status-control/).
+`local-packets/1599-model-status-control/`.
 
 Keep the evidence populations distinct: the **18 October** retained package records
 **20 LibreOffice recalculations / 16 controls**. The **21 October** section below is

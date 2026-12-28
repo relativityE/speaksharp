@@ -334,19 +334,18 @@ describe('the parent derivation, and evidence that never carries recognized spee
 /**
  * #1304 Task 2 — the AUTHORITATIVE benchmark specs may not name a retired control or surface.
  *
- * These three produce the rows a model down-select is decided on. They previously clicked
+ * These two produce the rows a model down-select is decided on. They previously clicked
  * `session-start-stop-button` (a combined toggle the session overhaul retired) and read
  * `transcript-container` (rendered by nothing), so their measurements came from controls that could
  * not resolve and a surface that was never there — a confident number computed from an empty string.
  *
  * A regression back to either must fail HERE, in seconds, rather than after a 40-minute live run.
- * Scope is deliberately the three authoritative specs: legacy diagnostic specs are out of scope and
+ * Scope is deliberately the two authoritative specs: legacy diagnostic specs are out of scope and
  * are not evidence producers.
  */
 const AUTHORITATIVE_BENCHMARK_SPECS = [
     'tests/live/private-decode-params-ab.live.spec.ts',
     'tests/live/private-longform-timing.live.spec.ts',
-    'tests/live/benchmark-webgpu.live.spec.ts',
 ] as const;
 
 /** Strip comments so a prose mention of the retired id in a WHY-note is not a false positive. */

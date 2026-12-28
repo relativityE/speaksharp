@@ -206,7 +206,7 @@ boundary:
 | Derived metrics | Yes | Yes | Coaching can send relevant metrics with its separate opt-in. When analytics is configured, selected content-free counts, pace and clarity may also be sent to PostHog; this path excludes audio and transcript text. |
 
 "Private STT audio never leaves the browser" is correct. It does **not** imply the transcript stays local.
-See `PRODUCT_REQUIREMENTS.md` §7.1 and the dated [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §10.1.
+See `PRODUCT_REQUIREMENTS.md` §7.1 and the dated `DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md` §10.1.
 
 <!-- clause-closeout:2026-10-28 -->
 ## Consolidated predecessor controls and interpretation

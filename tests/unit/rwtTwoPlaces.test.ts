@@ -108,7 +108,6 @@ describe('takeover-fences-old-owner — the displaced take\'s server fence stamp
         expect(migration).toContain('ADD COLUMN IF NOT EXISTS recording_fenced_reason text');
         expect(migration).toContain("SET recording_fenced_at = now(), recording_fenced_reason = 'displaced'");
         expect(DISPLACED_FENCE_COLUMNS.split(',')).toEqual(['id', 'user_id', 'recording_fenced_at', 'recording_fenced_reason']);
-        expect(src('tools/cloud-test/harness/draft-adapters/oracles/index.cjs')).toContain("old.recording_fenced_reason==='displaced'");
     });
 });
 

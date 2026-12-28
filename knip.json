@@ -1,0 +1,36 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "include": ["files", "dependencies"],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "playwright.*.config.ts",
+        "vitest.*.config.ts",
+        "tests/**/*.{test,spec}.{js,mjs,cjs,ts,tsx}",
+        "tests/**/playwright.*.config.ts",
+        "tests/**/fixtures/**/*.mjs",
+        "tests/db/save-journal-restart-runner.mjs",
+        "tests/live/helpers/sharedAliasSentinel.ts",
+        "backend/supabase/functions/*/index.ts",
+        "scripts/account-closure-{offline-preflight,recover}.{mjs,ts}",
+        "scripts/billing-qualification/{qualify,commercialQualify}.ts",
+        "scripts/{canary-ceiling,canary-identity-config,provision-canary,mutate-check,write-service-level-evidence}.mjs",
+        "scripts/diagnostics/vitest-{main,worker}-diagnostics.mjs",
+        "scripts/efficacy-{helper-vitest.config,playwright-reporter}.mjs",
+        "scripts/human-test/prepare-take.mjs",
+        "scripts/j1d-smoke/smoke-playwright-reporter.mjs",
+        "scripts/model-evaluator/{build-parakeet-runtime,parakeet-runtime.smoke}.mjs",
+        "scripts/model-evaluator/adapters/*.ts",
+        "scripts/rwt-{automated-evaluation,j8-parent-delete}.mts",
+        "tools/cloud-test/nightly/negative-controls/run.cjs",
+        "tools/cloud-test/progress-numeric/{progress-numeric.cjs,source/d100/*}",
+        "tools/cloud-test/tests/nightly_test_counts.mjs"
+      ],
+      "project": ["*.{js,mjs,cjs,ts}", "{scripts,tests,tools,backend}/**/*.{js,jsx,mjs,cjs,ts,tsx,mts,cts}"],
+      "ignore": ["**/*.d.{ts,mts,cts}"]
+    },
+    "frontend": {
+      "project": ["*.{js,mjs,cjs,ts}", "{src,tests}/**/*.{js,jsx,mjs,ts,tsx}"]
+    }
+  }
+}

@@ -99,26 +99,15 @@ export function assertProvenance(actual, expected) {
 
 // No inherited tokens, proxy settings, NODE_OPTIONS/NODE_PATH, package-manager hooks or PATH.
 // Fixed mock values match frontend/tests/setup.ts; they are not credentials.
-export function testEnvironment(directory, binding, envelopeFile, sourceEnvironment=process.env) {
+export function testEnvironment(directory, binding, envelopeFile) {
   const home=path.join(directory,'.efficacy-home');
   const temp=path.join(directory,'.efficacy-tmp');
   fs.mkdirSync(home,{recursive:true});fs.mkdirSync(temp,{recursive:true});
-  const proofCases=sourceEnvironment.CT_PROOF_CASES_DIR;
-  if(proofCases) {
-    try {if(!path.isAbsolute(proofCases)||fs.realpathSync(proofCases)!==proofCases||!fs.statSync(proofCases).isDirectory())throw new Error();}
-    catch{throw new Error('Invalid CT_PROOF_CASES_DIR');}
-  }
-  const pdfjs=sourceEnvironment.CT_EXISTING_PDFJS_DIR;
-  if(pdfjs) {
-    try {if(!path.isAbsolute(pdfjs)||fs.realpathSync(pdfjs)!==pdfjs||!fs.statSync(pdfjs).isDirectory())throw new Error();}
-    catch{throw new Error('Invalid CT_EXISTING_PDFJS_DIR');}
-  }
   return {PATH:[path.dirname(process.execPath),'/usr/bin','/bin'].join(path.delimiter),
     HOME:home,USERPROFILE:home,TMPDIR:temp,TMP:temp,TEMP:temp,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',
     CI:'true',NODE_ENV:'test',NODE_V8_COVERAGE:'',VITEST_MAX_FORKS:'1',
     VITE_SUPABASE_URL:'https://test.supabase.co',VITE_SUPABASE_ANON_KEY:'test-anon-key',
-    TEST_EFFICACY_BINDING:JSON.stringify(binding),TEST_EFFICACY_ENVELOPE:envelopeFile,
-    ...(proofCases?{CT_PROOF_CASES_DIR:proofCases}:{}),...(pdfjs?{CT_EXISTING_PDFJS_DIR:pdfjs}:{})};
+    TEST_EFFICACY_BINDING:JSON.stringify(binding),TEST_EFFICACY_ENVELOPE:envelopeFile};
 }
 
 // One immutable data input, not a generic exemption for fixtures. Its consumer must actually
@@ -163,7 +152,7 @@ const rwtRepeatAudioFixture = Object.freeze({
   key:'focus_points_partial_repeat_tts',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'0b8accc235bd6b3728e972cb766413c53045caf87e56a27e840efefbe71e3df8', consumerSha256:'bd4700356b108f2c94bdfd4d02052ac93565144f7f1fe15971ce9392b40c03d8',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'9cad133dfe6b3a817eca51297da9d33f5a0fea6893c7a3dd010bac7411f9d0a5'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'57a1c6b9ab2e364d6ea3ee5063997386d7d2000008742687143aca7f5f2401f9'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'57a1c6b9ab2e364d6ea3ee5063997386d7d2000008742687143aca7f5f2401f9'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b D2 (PO 2026-12-20 condition 2): the Open Mic review-repeat recording, same protocol; its readers are the
 // checksum-verified loader and the repeat mic source that serves it beneath the acquisition counter.
@@ -172,7 +161,7 @@ const openMicRepeatAudioFixture = Object.freeze({
   key:'open_mic_repeat_tts',
   assertion:'open-mic repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396', consumerSha256:'1289f262bc63255adf0fb4eff24f7c257e37b697e8c4cb287530bf36f2f706e4',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'9cad133dfe6b3a817eca51297da9d33f5a0fea6893c7a3dd010bac7411f9d0a5'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b pace proof (PO 2026-12-22): the save take B's fast baseline recording, same protocol and readers as the repeat.
 const openMicSaveFastAudioFixture = Object.freeze({
@@ -180,7 +169,7 @@ const openMicSaveFastAudioFixture = Object.freeze({
   key:'open_mic_save_fast_tts',
   assertion:'open-mic fast baseline recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'1ddce6f1dadd3023e1df2d895a0dd76018a02df1ee9f36b432d02b8efa562b06', consumerSha256:'56f286cbd3710f0ff5a02a5e92fc19ebfb04df0a1b7c96291bceb87f7b51ab4d',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'9cad133dfe6b3a817eca51297da9d33f5a0fea6893c7a3dd010bac7411f9d0a5'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b pace proof (PO 2026-12-22): the repeat take C's slower in-band recording, same protocol and readers.
 const openMicRepeatSlowAudioFixture = Object.freeze({
@@ -188,7 +177,7 @@ const openMicRepeatSlowAudioFixture = Object.freeze({
   key:'open_mic_repeat_slow_tts',
   assertion:'open-mic slower repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'8afe873b071e9e7077a837229224ccb65a757c4ec445b14e903f70f9972d1502', consumerSha256:'b4a4b0058db071f1872b18fae2fb01834dc1f107181f34ba99075e58df4f71fd',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'9cad133dfe6b3a817eca51297da9d33f5a0fea6893c7a3dd010bac7411f9d0a5'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // PO 2026-12-27: the full Focus Points recording — every point made, reworded and out of order, no counting words. Same protocol and readers as the repeat.
 const focusPointsAudioFixture = Object.freeze({
@@ -403,8 +392,7 @@ export function changedEvidencePaths(root, base) {
   // tests is allowed; still-registered inputs must not disappear from proof.
   // lstat retains malformed existing entries (including dangling links) for refusal.
   // Python unittest modules are named test_*.py; outside tests/ they were silently omitted, not reported UNCOVERED.
-  // A registered native helper is evidence input by registration, wherever it lives: without this a change to
-  // tools/cloud-test/scripts/prerequisite_preflight.cjs alone never reached its node:test consumer (#1787).
+  // A registered native helper is evidence input by registration, wherever it lives (#1787).
   const changed=changedPaths(root,base);
   for (const file of changed) {
     if (isRegisteredEvidenceInput(file) && fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})===undefined) {
@@ -782,8 +770,7 @@ export function validateVitestBatches(receipts,expected,root,{base,kind}={}) {
   return files;
 }
 
-export function pythonExecutionClaim(route, sourceCallObserved) {
-  if (sourceCallObserved) return 'exact registered Python method and source call observed; not browser/database/live acceptance';
+export function pythonExecutionClaim(route) {
   if (route.runner==='python-unittest-input') return 'registered input bytes read by its Python test module; not a behavioral verdict';
   return 'actual Python unittest collection and execution only; not browser/database/live acceptance';
 }
@@ -823,16 +810,13 @@ export function executionCoverage(files, {root,expected,pilot,execution,native,p
   const smokeFiles=smoke ? validateSmokeExecution(smoke,{root,expected,requiredFiles:selectedSmoke}) : new Set();
   const nativeFiles=native?validateNativeExecution(native,{root,expected,base,files}):new Set();
   const pythonFiles=python?validatePythonReceipt(python,{root,base:base||null,provenance:expected,files}):new Set();
-  // Only read call bindings after validatePythonReceipt independently revalidates each phase.
-  const pythonSourceCallFiles=new Set((Array.isArray(python)?python:python?[python]:[])
-    .flatMap(receipt=>receipt.tests.flatMap(test=>(test.phase.binding.sourceCalls??[]).map(call=>call.file))));
   if ([...executed].some(file=>!files.includes(file))) throw new Error('Unexpected execution outside changed test selection');
   const rows=files.map(file=> {
     const route=executionRoute(file,root);
     const browserSmoke=smokeFiles.has(file) || (smokeFiles.size>0 && SMOKE_HELPERS.includes(file));
     return {file,route,status:executed.has(file) && registeredSourceContract(file)?'SOURCE QUALIFIED':semanticFiles.has(file) || executed.has(file) || browser.has(file)||browserSmoke||nativeFiles.has(file)||pythonFiles.has(file)?'EXECUTED':route?'NOT RUN':'UNCOVERED',
       ...(registeredSourceContract(file)?{liveExecution:'NOT RUN'}:{}),
-      claim:browserSmoke?'disposable stack smoke execution only; no live acceptance':semanticFiles.has(file)?'registered semantic faults only':pythonFiles.has(file)?pythonExecutionClaim(route,pythonSourceCallFiles.has(file))
+      claim:browserSmoke?'disposable stack smoke execution only; no live acceptance':semanticFiles.has(file)?'registered semantic faults only':pythonFiles.has(file)?pythonExecutionClaim(route)
         :nativeFiles.has(file)?route.claim??'actual native test collection and execution only; not database/live acceptance':browser.has(file)?
         file===INFRA_PROBE_FILE?'dedicated browser health collection and execution only; not live acceptance':'ordinary CI shard collection and execution only; not live acceptance':executed.has(file)
         ?registeredSourceContract(file)?'fault-sensitive wiring/fixture contract only; live test body not executed'

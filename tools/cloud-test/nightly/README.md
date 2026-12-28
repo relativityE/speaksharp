@@ -12,9 +12,6 @@ existing GitHub test workflow. It has no default live run or nightly schedule; i
 exact-run approval and stops on release drift or unverified cleanup. The report shows one row per journey,
 with available subtest results inside each row. A diagnostic observation is not release acceptance.
 
-The vendored harness packet (`../harness/bundle`, `../harness/draft-adapters`) remains separate. See the
-#1865 handoff before modifying the harness owners' files.
-
 ## Files
 
 | File | What it does |
@@ -33,7 +30,7 @@ The vendored harness packet (`../harness/bundle`, `../harness/draft-adapters`) r
 | `signup-recovery.cjs` | Recovering a guarded signup whose reply never arrived: rebuilds the exact email with the domain the signup recorded before sending (refused if the configured domain changed), runs the complete exact-email lookup, and records only `one` as landed (scoped cleanup, id digested); every other outcome writes nothing and admission stays closed |
 | `counts.cjs` | One rule for every count a check reads: a nonnegative whole number, or the read is not observed (NaN, negative, fractional or missing is never zero) |
 | `limits.cjs` | The lowest limits that give a truthful result: exact counts for sign-ups, takes, starts, coaching (probe reserves included), identity reads and provider calls; request and time limits per journey from complete baselines plus the evidence-based margins (11% and 14%), plus each journey's cleanup reserve; dollar caps from a supplied price |
-| `oracles/*.cjs` | The new rows' checks: 30-day trial, ending a canary-tagged run-owned trial, sign-out (no unauthorized read, no stale request), payment wall and server refusal, short Stop saves nothing (HOLD unless Stop was pressed while recording; FAIL unless the page says the take wasn't saved; a new row or placeholder settled as failed is allowed, a completed or changed saved take FAILs, an unsettled discard, a duplicate row or any other change HOLDs), billing portal opens (only an explicit true counts as shown; the test-mode check and every step bounded; only an explicit true proves test mode, so a timeout or anything else FAILs with no session created; URL never logged), billing-row reconciliation, the test-mode paid fixture, kept sessions send no new coaching |
+| `oracles/*.cjs` | The new rows' checks: ending a canary-tagged run-owned trial, payment wall and server refusal, short Stop saves nothing (HOLD unless Stop was pressed while recording; FAIL unless the page says the take wasn't saved; a new row or placeholder settled as failed is allowed, a completed or changed saved take FAILs, an unsettled discard, a duplicate row or any other change HOLDs) |
 | `adapter-revalidation.cjs`, `derive-adapter-inputs.cjs`, `adapter-inputs.json` | Whether the selected adapters' inspection (sealed at `5a7bf6a1`) may be reused at a newer served release: only when every inspected input (selector/attribute/copy definitions, their transitive imports, build config, lockfile) is byte-identical there; anything changed, missing or unresolved is NOT RUN. Refusal only; never a product PASS Unit tests are hermetic (a synthetic git repository); `node derive-adapter-inputs.cjs --check` confirms the committed manifest equals the deriver at the sealed source (needs this checkout's history) |
 | `tests/*.test.cjs` | node:test files, with the expected count checked by `../tests/test_nightly_suite.py` inside the package unit tests |
 | `negative-controls/` | 275 seeded breaks: each must make its test fail and pass again once restored |

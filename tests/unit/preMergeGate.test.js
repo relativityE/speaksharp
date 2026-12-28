@@ -18,7 +18,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { guardedMerge, readExplicitReceipt, PRE_MERGE_HOLD } from '../../scripts/pre-merge-gate.mjs';
 import { collectLiveReviewReceipt } from '../../scripts/collect-review-qualification.mjs';
-import { DOCUMENTATION_EVIDENCE_ADMISSION, documentationEvidenceAdmission } from '../../scripts/review-qualification.mjs';
 
 const HEAD = 'e'.repeat(40);
 /** The authorized base: `main` at the SHA the exact-head/base authorization named. */
@@ -66,29 +65,6 @@ const thread = (isResolved, body, sha = isResolved ? PRIOR_HEAD : HEAD) => ({
 
 const RELEASE_FINDING_BODY = 'P1 Badge — a live release finding';
 
-describe('#1674 pinned documentation at the actual merge boundary', () => {
-  const makeLive = () => livePull([], { number: 1674, headRepository: { nameWithOwner: REPOSITORY },
-    files: { nodes: DOCUMENTATION_EVIDENCE_ADMISSION.files.map(({ path }) => ({ path })), pageInfo: { hasNextPage: false } },
-    documentationEvidence: { repository: REPOSITORY, number: 1674, headRepository: REPOSITORY, baseRef: 'main',
-      headSha: HEAD, baseSha: BASE, treeSha: 'c'.repeat(40), complete: true,
-      entries: DOCUMENTATION_EVIDENCE_ADMISSION.files.map(row => ({ ...row, type: 'blob' })) } });
-  it.each(['accepted', 'missing live metadata', 'changed content', 'extra runtime path', 'stale receipt', 'live P1', 'unenforced protection'])(
-    'retains guard requirements: %s', async scenario => {
-      const live = makeLive();
-      if (scenario === 'missing live metadata') delete live.documentationEvidence;
-      if (scenario === 'changed content') live.documentationEvidence.entries[0].oid = 'a'.repeat(40);
-      if (scenario === 'extra runtime path') live.files.nodes.push({ path: 'scripts/unreviewed.mjs' });
-      if (scenario === 'live P1') live.reviewThreads.nodes.push(thread(false, RELEASE_FINDING_BODY));
-      const mergeExecutor = vi.fn(async () => ({ sha: 'merged' }));
-      const outcome = await guardedMerge({ repository: REPOSITORY, prNumber: 1674,
-        expectedHeadSha: HEAD, expectedBaseSha: BASE, token: 'synthetic',
-        priorReceipt: receiptAgedMinutes(scenario === 'stale receipt' ? 90 : 1, { pullRequestNumber: 1674 }),
-        readPullRequest: async () => live,
-        readBaseProtection: async () => scenario === 'unenforced protection' ? 'not_enforced' : 'enforced', mergeExecutor });
-      expect(outcome.mergeInvoked).toBe(scenario === 'accepted');
-      expect(mergeExecutor).toHaveBeenCalledTimes(scenario === 'accepted' ? 1 : 0);
-    });
-});
 
 /**
  * The receipt the earlier green run produced. Age is the variable under test, so everything else is a
@@ -436,85 +412,6 @@ describe('#1430 P1 `3988517243` — the merge proceeds only where GitHub itself 
 });
 
 
-const FINANCE_PINS = [
-  {
-    "path": "local-packets/1599-model-status-control/README.md",
-    "oid": "82b446d7b17f64e243d1245ddf5967289dd42154",
-    "mode": "100644",
-    "size": 2927
-  },
-  {
-    "path": "local-packets/1599-model-status-control/edit.mjs",
-    "oid": "9942d9759b6ed2e09183fea1dff432212f1bb523",
-    "mode": "100644",
-    "size": 1459
-  },
-  {
-    "path": "local-packets/1599-model-status-control/inspect-native.py",
-    "oid": "e02ed0ca701232bdfa37eacbdebcd1f93b409363",
-    "mode": "100644",
-    "size": 723
-  },
-  {
-    "path": "local-packets/1599-model-status-control/native-receipts.json",
-    "oid": "058fbb2cb968b85d0cf66aee9aff08977064dc93",
-    "mode": "100644",
-    "size": 3906
-  },
-  {
-    "path": "local-packets/1599-model-status-control/preserve-package.py",
-    "oid": "ac271ead1d1c58d30a069a4b437cd6893eaf7acf",
-    "mode": "100644",
-    "size": 2442
-  },
-  {
-    "path": "local-packets/1599-model-status-control/verify-native-source.txt",
-    "oid": "aba182a343f8e4377f15577c2347a3c9520149bf",
-    "mode": "100644",
-    "size": 6526
-  },
-  {
-    "path": "product_release/ROADMAP.md",
-    "oid": "1769c07635ead0df59990bcdb6fb949e182e0838",
-    "mode": "100644",
-    "size": 23129
-  },
-  {
-    "path": "product_release/work_items/financial-analysis/FINANCIAL_MODEL_REVIEW_2026-10-12.md",
-    "oid": "5c5153087db6619e24b848b46b9c879e9bee932d",
-    "mode": "100644",
-    "size": 21193
-  },
-  {
-    "path": "product_release/work_items/financial-analysis/SpeakSharp_Updated_Financial_Model_2026-10-12.xlsx",
-    "oid": "c78f60fa0383ae2461f209bdb96a0a50b2909f5e",
-    "mode": "100644",
-    "size": 76656
-  }
-];
-describe('#1599 pinned documentation at the actual merge boundary', () => {
-  const makeLive = () => livePull([], { number: 1599, headRepository: { nameWithOwner: REPOSITORY },
-    files: { nodes: FINANCE_PINS.map(({ path }) => ({ path })), pageInfo: { hasNextPage: false } },
-    documentationEvidence: { repository: REPOSITORY, number: 1599, headRepository: REPOSITORY, baseRef: 'main',
-      headSha: HEAD, baseSha: BASE, treeSha: 'c'.repeat(40), complete: true,
-      entries: FINANCE_PINS.map(row => ({ ...row, type: 'blob' })) } });
-  it.each(['accepted', 'missing live metadata', 'changed content', 'extra runtime path', 'stale receipt', 'live P1', 'unenforced protection'])(
-    'retains guard requirements: %s', async scenario => {
-      const live = makeLive();
-      if (scenario === 'missing live metadata') delete live.documentationEvidence;
-      if (scenario === 'changed content') live.documentationEvidence.entries[0].oid = 'a'.repeat(40);
-      if (scenario === 'extra runtime path') live.files.nodes.push({ path: 'scripts/unreviewed.mjs' });
-      if (scenario === 'live P1') live.reviewThreads.nodes.push(thread(false, RELEASE_FINDING_BODY));
-      const mergeExecutor = vi.fn(async () => ({ sha: 'merged' }));
-      const outcome = await guardedMerge({ repository: REPOSITORY, prNumber: 1599,
-        expectedHeadSha: HEAD, expectedBaseSha: BASE, token: 'synthetic',
-        priorReceipt: receiptAgedMinutes(scenario === 'stale receipt' ? 90 : 1, { pullRequestNumber: 1599 }),
-        readPullRequest: async () => live,
-        readBaseProtection: async () => scenario === 'unenforced protection' ? 'not_enforced' : 'enforced', mergeExecutor });
-      expect(outcome.mergeInvoked).toBe(scenario === 'accepted');
-      expect(mergeExecutor).toHaveBeenCalledTimes(scenario === 'accepted' ? 1 : 0);
-    });
-});
 
 
 describe('#1430 fix-forward `3991388525` — a resolved same-head blocker does not merge without an authorized dismissal', () => {
@@ -621,37 +518,3 @@ describe('default API merge receipt', () => {
   });
 });
 
-describe('#2141 independently verified integration identity at protected merge', () => {
-  const pins = documentationEvidenceAdmission(REPOSITORY, 2141).files;
-  const makeLive = () => livePull([], { state: 'OPEN', number: 2141, headRepository: { nameWithOwner: REPOSITORY },
-    timelineItems: { nodes: [{ createdAt: '2026-09-10T19:00:00Z' }] },
-    headRefHistory: { complete: true, moves: [{ after: HEAD, timestamp: '2026-09-10T18:59:00Z' }] },
-    comments: { nodes: [{ author: bot, body: [
-      '<!-- codex-pull-request-review-summary -->',
-      '<!-- codex-security-review:v1 ' + JSON.stringify({ headSha: HEAD, status: 'completed' }) + ' -->',
-      '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-09-10T20:00:00Z">completed</relative-time> | `eeeeeee` | Draft marked ready |',
-      '| 🔒 **Security Review** | ✅ **Completed** <relative-time datetime="2026-09-10T20:00:00Z">completed</relative-time> | `eeeeeee` | Draft marked ready |',
-    ].join('\n') }], pageInfo: { hasPreviousPage: false } },
-    files: { nodes: pins.map(({ path }) => ({ path, changeType: 'MODIFIED' })), pageInfo: { hasNextPage: false } },
-    documentationEvidence: { repository: REPOSITORY, number: 2141, headRepository: REPOSITORY, baseRef: 'main',
-      headSha: HEAD, baseSha: BASE, treeSha: 'c'.repeat(40), mergeSha: 'd'.repeat(40), runId: 1, attempt: 1,
-      complete: true, entries: pins.map(row => ({ ...row, type: 'blob', changeType: 'MODIFIED' })) } });
-  it.each(['unchanged qualifying scope', 'reopened review', 'missing review', 'base drift', 'changed run', 'missing proof'])(
-    'rechecks the exact proof after protection read: %s', async scenario => {
-      const latest = makeLive();
-      if (scenario === 'reopened review') latest.reviewThreads.nodes.push(thread(false, RELEASE_FINDING_BODY));
-      if (scenario === 'missing review') latest.comments.nodes[0].body = latest.comments.nodes[0].body.split('\n')
-        .filter(line => !line.includes('Security Review')).join('\n');
-      if (scenario === 'base drift') latest.documentationEvidence.baseSha = 'a'.repeat(40);
-      if (scenario === 'changed run') latest.documentationEvidence.runId = 2;
-      if (scenario === 'missing proof') latest.documentationEvidence = null;
-      const mergeExecutor = vi.fn();
-      const readPullRequest = vi.fn().mockResolvedValueOnce(makeLive()).mockResolvedValueOnce(latest);
-      const result = await guardedMerge({ repository: REPOSITORY, prNumber: 2141, expectedHeadSha: HEAD,
-        expectedBaseSha: BASE, token: 'synthetic', priorReceipt: receiptAgedMinutes(1, { pullRequestNumber: 2141 }),
-        readPullRequest, readBaseProtection: async () => 'enforced', mergeExecutor });
-      expect(readPullRequest).toHaveBeenCalledTimes(2);
-      expect(result.mergeInvoked).toBe(scenario === 'unchanged qualifying scope');
-      expect(mergeExecutor).toHaveBeenCalledTimes(scenario === 'unchanged qualifying scope' ? 1 : 0);
-    });
-});

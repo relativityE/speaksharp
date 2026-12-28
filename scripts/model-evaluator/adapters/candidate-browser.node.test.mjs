@@ -24,6 +24,7 @@ test('self-hosted descriptor digest verifies exact file content, count and bytes
     playwright: { chromium: {} },
     'node:crypto': crypto, 'node:fs/promises': fs, 'node:path': path, 'node:perf_hooks': perfHooks,
     '../asset-transfer': { AssetTransferRecorder: class {} },
+    '../browser-close': { closeBrowser() {}, launchOwned() {} },
     '../source-binding': { assertServedRelease() {}, servedSourceFiles() {}, sha256() {}, viteRawSource() {} },
     '../../../frontend/src/services/transcription/candidateRegistry': { CANDIDATES: { fixture: candidate } },
     '../product-campaign': { readCandidateCatalog: () => ({ fixture: candidate }) },

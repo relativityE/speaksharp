@@ -31,8 +31,8 @@
     "types": ["node", "vite/client"]
   },
   // FULL root live-proof surface plus the helper graph those specs import. Narrowing this to the two
-  // #1306 proofs would have left the four real signature-drift defects in analytics-journey and
-  // stt-accuracy-integration invisible — which is precisely the rot this gate exists to catch.
+  // #1306 proofs would have left the four real signature-drift defects in other live
+  // specs invisible — which is precisely the rot this gate exists to catch.
   "include": [
     "tests/live/**/*.ts",
     "tests/helpers/**/*.ts",

@@ -6,7 +6,7 @@ const {isDeepStrictEqual}=require('node:util');
 const {BASE_URL,CANARY_ACK,WRITES_ACK}=require('./regression-sequence.cjs');
 const {hostedJ8Cli,readManifest}=require('./hosted-j8-cli.cjs');
 const {spawnRunner}=require('./j8-live-adapters.cjs');
-const {approvedAdminOrigin}=require('./j4a-nightly-entry.cjs');
+const {approvedAdminOrigin}=require('./approved-admin-origin.cjs');
 const out=reason=>({admitted:false,executed:false,stop:true,reason});
 const SUITE='nightly-trial-expiry-crossing';
 const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';

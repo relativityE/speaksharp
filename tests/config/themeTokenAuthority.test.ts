@@ -122,11 +122,6 @@ const BASELINE_RAW_HEX: Record<string, number> = {
 };
 
 const BASELINE_PALETTE_UTILITY: Record<string, number> = {
-    'frontend/src/components/landing/BenefitsSection.tsx': 1,
-    'frontend/src/components/landing/CTASection.tsx': 1,
-    'frontend/src/components/landing/FeaturesSection.tsx': 2,
-    'frontend/src/components/landing/HeroSection.tsx': 4,
-    'frontend/src/components/landing/HeroStatsDashboard.tsx': 7,
     'frontend/src/components/session/__tests__/StatusNotificationBar.test.tsx': 1,
     'frontend/src/lib/__tests__/utils.test.ts': 4,
 };

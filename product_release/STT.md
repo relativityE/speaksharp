@@ -7,7 +7,7 @@
 **Authority:** STT audio route, lifecycle, attribution, failure behavior, metric validity, and evidence requirements.
 **Not Authoritative For:** customer product copy (→ `PRODUCT_REQUIREMENTS.md`); commercial access mechanics (→ `ENTITLEMENTS_AND_BILLING.md`); persistence and retention (→ `ARCHITECTURE.md`); deployed status (→ `RELEASE_STATUS.md`).
 **Supersedes:** Earlier Browser/Cloud customer-engine maps, sample eligibility, and multi-engine selector requirements in this file.
-**Evidence Sources:** `tests/STT_BENCHMARKS.json`; permanent model-evaluation history at [`evidence/stt/README.md`](./evidence/stt/README.md); current `frontend/src/services/transcription/` implementation and tests; issue #1033 single-producer decision; #1044 v4 HOLD decision; qualification artifacts indexed by `EVIDENCE_INDEX.md`.
+**Evidence Sources:** `tests/STT_BENCHMARKS.json`; permanent model-evaluation history at `evidence/stt/README.md`; current `frontend/src/services/transcription/` implementation and tests; issue #1033 single-producer decision; #1044 v4 HOLD decision; qualification artifacts indexed by `EVIDENCE_INDEX.md`.
 
 <!-- pm-currentization:2026-09-15 -->
 > [!CAUTION]
@@ -253,11 +253,10 @@ Mocks, an open provider socket, a token response, local unit tests, or green PR 
 - **Filler counting is competitive parity and product quality — not a differentiator and not a moat.** It is
   **currently unqualified on annotated disfluent human speech**: the #1304 corpus is read LibriSpeech and Track A
   removes fillers by construction, so no F1 against annotated disfluency exists.
-- **Do not cite a fixed pin count.** Earlier documentation stated a total that is now stale; the pinned-asset
-  structure spans `tests/fixtures/moonshine-asset-pins.json` and the ORT runtime binaries in
-  `tests/evidence/certification/arms/runtimeAssets.ts`. Cite the fixtures, not a number that will rot.
+- **Do not cite a fixed pin count.** Earlier documentation stated a total that is now stale; the pinned assets
+  are listed in `tests/fixtures/moonshine-asset-pins.json`. Cite the fixture, not a number that will rot.
 
-Full dated audit: [`DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md`](./evidence/retained/DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md) §10.1, §10.7, §10.8.
+Full dated audit: `DOCUMENTATION_RECONCILIATION_LEDGER_2026-08-29.md` §10.1, §10.7, §10.8.
 
 <!-- clause-closeout:2026-10-28 -->
 ## Consolidated predecessor controls and interpretation

@@ -10,7 +10,7 @@ import {runInNewContext} from 'node:vm';
 import {NATIVE_REPORTER,NATIVE_HELPERS,SQL_INPUTS,SQL_CONSUMER,SQL_CONTRACTS,nativeTestRoute,selectNativeContracts,executionBatchIdentity,reconcileExecutionBatches,
   nativeCommand,nativeWarmupCommand,nativeRuntime,validateWarmup,nativeChildTracker,produceNativePhase,validateNativePhase,validateNativeReceipt,
   parseDenoJunit,validateNativeCallables,nativeDenoPolicy,nativeEnvironment,validateSyntheticSource,sqlSourceBinding,validateSqlWitness,
-  PROOF_CASES_TEST,REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST,nativeBrowserBinding,proofCasesBinding,phaseProofCasesBinding,validatePhaseProofCases,generatedProofCases,
+  MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST,nativeBrowserBinding,
   BILLING_DENO_PROFILE,nativeDependencyPin,COACHING_SELECTION_FILE,matchApprovedSelection} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase,dependencyPaths,initializeCopyRepository,cleanupOwnedCopy,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment,executionContext,sourceIdentity,executionRoute,changedEvidencePaths} from '../../scripts/lib/testExecutionEvidence.mjs';
@@ -275,7 +275,7 @@ test('INSTALLED Node reporter observes actual collection/assertion/drain and rej
   }finally{f.clean();}
 });
 
-for(const testFile of [REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
+for(const testFile of [MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST]) test(`${testFile}: native phase binds and forwards only the exact executable identity`,()=>{
   const f=fixture(),chrome=path.join(f.dir,'installed-chrome');
   fs.writeFileSync(chrome,'synthetic reviewed browser bytes');fs.chmodSync(chrome,0o700);
   const environment={...testEnvironment(f.dir,null,''),CT_CHROME:chrome,CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'untrusted'};
@@ -902,16 +902,16 @@ const nodeTestCjs="const test=require('node:test');const assert=require('node:as
 
 test('cloud-test package node:test .test.cjs routes to native node-test; other .cjs stays unrouted',()=>{
   const f=packageFixture({
-    'tools/cloud-test/harness/bundle/selftest/guard-core.test.cjs':nodeTestCjs,
-    'tools/cloud-test/harness/bundle/selftest/no-runner.test.cjs':"const assert=require('assert');assert.equal(1,1);",
+    'tools/cloud-test/tests/guard-core.test.cjs':nodeTestCjs,
+    'tools/cloud-test/tests/no-runner.test.cjs':"const assert=require('assert');assert.equal(1,1);",
     'tests/unit/outside-package.test.cjs':nodeTestCjs,
   });
   try {
-    assert.equal(nativeTestRoute('tools/cloud-test/harness/bundle/selftest/guard-core.test.cjs',f.dir)?.runner,'node-test');
-    assert.equal(executionRoute('tools/cloud-test/harness/bundle/selftest/guard-core.test.cjs',f.dir)?.runner,'node-test');
+    assert.equal(nativeTestRoute('tools/cloud-test/tests/guard-core.test.cjs',f.dir)?.runner,'node-test');
+    assert.equal(executionRoute('tools/cloud-test/tests/guard-core.test.cjs',f.dir)?.runner,'node-test');
     // A file that never imports node:test has no actual runner: it must stay UNCOVERED, never default-pass.
-    assert.equal(nativeTestRoute('tools/cloud-test/harness/bundle/selftest/no-runner.test.cjs',f.dir),null);
-    assert.equal(executionRoute('tools/cloud-test/harness/bundle/selftest/no-runner.test.cjs',f.dir),null);
+    assert.equal(nativeTestRoute('tools/cloud-test/tests/no-runner.test.cjs',f.dir),null);
+    assert.equal(executionRoute('tools/cloud-test/tests/no-runner.test.cjs',f.dir),null);
     // The new route is the reviewed package only, not every .cjs in the repository.
     assert.equal(nativeTestRoute('tests/unit/outside-package.test.cjs',f.dir),null);
   } finally {f.clean();}
@@ -936,7 +936,7 @@ test('native contracts beyond eight run as deterministic batches of eight with a
 
 test('a complete 43-contract package selection fits six batches without trimming, and 64 is the inclusive ceiling',()=>{
   for(const [count,batches] of [[43,6],[64,8]]) {
-    const files=Object.fromEntries(Array.from({length:count},(_,n)=>[`tools/cloud-test/harness/bundle/selftest/s${String(n).padStart(2,'0')}.test.cjs`,nodeTestCjs]));
+    const files=Object.fromEntries(Array.from({length:count},(_,n)=>[`tools/cloud-test/tests/s${String(n).padStart(2,'0')}.test.cjs`,nodeTestCjs]));
     const f=packageFixture(files);
     try {
       const contracts=selectNativeContracts(f.dir,Object.keys(files));
@@ -990,125 +990,12 @@ test('batch reconciliation requires every batch once with exactly its contracts'
   } finally {f.clean();}
 });
 
-test('r15 proof control requires an exact phase-owned 15-case inventory',()=>{
-  const directory=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'proof-cases-'))),cases=path.join(directory,'cases');
-  fs.mkdirSync(cases);
-  for(let n=1;n<=15;n++)fs.writeFileSync(path.join(cases,`AHT-${String(n).padStart(2,'0')}.json`),JSON.stringify({caseId:n}));
-  const contract={testFile:PROOF_CASES_TEST},generator=path.join(directory,'generator.py'),request=path.join(directory,'request.json');
-  fs.writeFileSync(generator,'reviewed generator v1');fs.writeFileSync(request,'reviewed request v1');
-  const files=Array.from({length:15},(_,n)=>{const name=`AHT-${String(n+1).padStart(2,'0')}.json`;
-    return {name,sha256:hash(fs.readFileSync(path.join(cases,name)))};});
-  const generate=()=>({sources:[{file:'generator.py',sha256:hash(fs.readFileSync(generator))},
-    {file:'request.json',sha256:hash(fs.readFileSync(request))}],files}),options={generate},environment={CT_PROOF_CASES_DIR:directory};
-  try {
-    const binding=proofCasesBinding(contract,environment,directory,options);
-    assert.equal(binding.files.length,15);assert.equal(binding.directory,directory);
-    const phase=phaseProofCasesBinding(contract,environment,randomUUID(),directory,options);
-    assert.equal(phase.files.length,15);assert.equal(phase.sourceDirectory,directory);assert.notEqual(phase.directory,directory);
-    assert.deepEqual(validatePhaseProofCases(contract,phase,directory,environment,options),phase);
-    fs.writeFileSync(path.join(phase.directory,'cases','AHT-01.json'),'changed');
-    assert.throws(()=>validatePhaseProofCases(contract,phase,directory,environment,options),/differ/);
-    fs.writeFileSync(path.join(phase.directory,'cases','AHT-01.json'),fs.readFileSync(path.join(cases,'AHT-01.json')));
-    fs.writeFileSync(generator,'stale generator');
-    assert.throws(()=>validatePhaseProofCases(contract,phase,directory,environment,options),/binding/);
-    fs.writeFileSync(generator,'reviewed generator v1');fs.writeFileSync(request,'substituted request');
-    assert.throws(()=>validatePhaseProofCases(contract,phase,directory,environment,options),/binding/);
-    fs.writeFileSync(request,'reviewed request v1');
-    fs.rmSync(phase.directory,{recursive:true,force:true});
-    assert.equal(proofCasesBinding({testFile:'tools/cloud-test/tests/other.test.cjs'},{}),null);
-    assert.throws(()=>proofCasesBinding(contract,{}),/CT_PROOF_CASES_DIR/);
-    fs.writeFileSync(path.join(cases,'unexpected.json'),'{}');
-    assert.throws(()=>proofCasesBinding(contract,environment,directory,options),/inventory/);
-    fs.rmSync(path.join(cases,'unexpected.json'));
-    fs.writeFileSync(path.join(cases,'AHT-02.json'),'arbitrary caller source');
-    assert.throws(()=>proofCasesBinding(contract,environment,directory,options),/independent generation/);
-    fs.writeFileSync(path.join(cases,'AHT-02.json'),JSON.stringify({caseId:2}));
-    const first=path.join(cases,'AHT-01.json'),outside=path.join(directory,'outside.json');
-    fs.renameSync(first,outside);fs.symlinkSync(outside,first);
-    assert.throws(()=>proofCasesBinding(contract,environment,directory,options),/Aliased proof-case/);
-  } finally {fs.rmSync(directory,{recursive:true,force:true});}
-});
-
-test('default proof generation owns both children and deletes inputs only after verified drains',()=>{
-  const calls=[];let retained;
-  const children={
-    run(command,options) {
-      calls.push({command,options});
-      if(calls.length===1)return {result:{status:0,signal:null,error:null,stderr:'',stdout:JSON.stringify({
-        path:command[0],version:'3.12.0',sha256:hash(fs.readFileSync(command[0]))})}};
-      const output=command[command.indexOf('--out')+1],cases=path.join(output,'cases');fs.mkdirSync(cases,{recursive:true});
-      for(let n=1;n<=15;n++)fs.writeFileSync(path.join(cases,`AHT-${String(n).padStart(2,'0')}.json`),JSON.stringify({caseId:n}));
-      return {result:{status:0,signal:null,error:null,stdout:'',stderr:''}};
-    },
-    assertDrained(directory){retained=directory;assert.ok(fs.existsSync(directory));},
-  };
-  const result=generatedProofCases(root,{CT_EXISTING_PDFJS_DIR:root},{children});
-  assert.equal(result.files.length,15);assert.equal(calls.length,2);
-  assert.ok(calls.every(call=>call.options.detached===true&&call.options.killSignal==='SIGKILL'));
-  assert.ok(calls.every(call=>call.command.includes('-B')));
-  assert.ok(result.command.includes('-B'));
-  assert.ok(!fs.existsSync(retained),'verified proof-generation inputs are removed after both drains');
-});
-
-test('proof generation ignores Python bytecode churn but binds reviewed source changes',()=>{
-  const copy=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'proof-generation-sources-')));
-  const write=(file,bytes='reviewed source')=>{const target=path.join(copy,file);fs.mkdirSync(path.dirname(target),{recursive:true});fs.writeFileSync(target,bytes);};
-  for(const file of ['tools/cloud-test/scripts/proof_prep_cases.py','tools/cloud-test/scripts/install_pdfjs.py',
-    'tools/cloud-test/scripts/_netguard.py','tools/cloud-test/scripts/run_env.py','tools/cloud-test/config/test-config.v1.json',
-    'tools/cloud-test/tests/fixtures/full-request.json','tools/cloud-test/tests/fixtures/plan-facts.PLACEHOLDER.json',
-    'tools/cloud-test/harness/reviewed.py','tools/cloud-test/harness-adapter/reviewed.py'])write(file);
-  const generate=()=>{
-    let call=0;
-    const children={
-      run(command) {
-        if(call++===0)return {result:{status:0,signal:null,error:null,stderr:'',stdout:JSON.stringify({
-          path:command[0],version:'3.12.0',sha256:hash(fs.readFileSync(command[0]))})}};
-        const output=command[command.indexOf('--out')+1],cases=path.join(output,'cases');fs.mkdirSync(cases,{recursive:true});
-        for(let n=1;n<=15;n++)fs.writeFileSync(path.join(cases,`AHT-${String(n).padStart(2,'0')}.json`),JSON.stringify({caseId:n}));
-        return {result:{status:0,signal:null,error:null,stdout:'',stderr:''}};
-      },
-      assertDrained(){},
-    };
-    return generatedProofCases(copy,{CT_EXISTING_PDFJS_DIR:copy},{children});
-  };
-  try {
-    write('tools/cloud-test/harness-adapter/__pycache__/reviewed.py','bound source inside cache directory');
-    const initial=generate();
-    write('tools/cloud-test/harness-adapter/__pycache__/reviewed.cpython-312.pyc','first cache bytes');
-    const cached=generate();
-    assert.deepEqual(cached.sources,initial.sources);
-    assert.equal(cached.sources.some(item=>item.file.endsWith('/__pycache__/reviewed.py')),true);
-    assert.equal(cached.sources.some(item=>item.file.endsWith('.pyc')),false);
-    write('tools/cloud-test/harness-adapter/__pycache__/reviewed.cpython-312.pyc','changed cache bytes');
-    assert.deepEqual(generate().sources,initial.sources);
-    write('tools/cloud-test/harness-adapter/__pycache__/reviewed.py','changed bound source inside cache directory');
-    assert.notDeepEqual(generate().sources,initial.sources);
-    write('tools/cloud-test/harness-adapter/__pycache__/reviewed.py','bound source inside cache directory');
-    write('tools/cloud-test/harness-adapter/reviewed.py','changed reviewed source');
-    assert.notDeepEqual(generate().sources,initial.sources);
-    write('tools/cloud-test/harness/new-reviewed.py','added reviewed source');
-    assert.notDeepEqual(generate().sources,initial.sources);
-  } finally {fs.rmSync(copy,{recursive:true,force:true});}
-});
-
-test('proof-generation timeout with an undrained descendant retains its owned inputs',()=>{
-  const children=nativeChildTracker(()=>{throw new Error('controlled descendant remains');},{spawn:()=>({
-    pid:987654,status:null,signal:'SIGKILL',error:Object.assign(new Error('controlled timeout'),{code:'ETIMEDOUT'}),stdout:'',stderr:''})});
-  let retained;
-  try {
-    assert.throws(()=>generatedProofCases(root,{CT_EXISTING_PDFJS_DIR:root},{children,identityTimeoutMs:1}),error=>{
-      retained=error.retainedCopy;assert.match(error.message,/cleanup unverified/);return true;
-    });
-    assert.ok(retained&&fs.existsSync(retained),'unverified descendant ownership must retain the generated-input directory');
-  } finally {if(retained)fs.rmSync(retained,{recursive:true,force:true});}
-});
-
 test('a script-only change to a registered native helper outside tests/ selects its consumer through the real changed-evidence filter',()=>{
-  // #1787: the route was registered, but changedEvidencePaths dropped tools/cloud-test/scripts/*.cjs before routing, so CI never saw it.
+  // #1787: the route was registered, but changedEvidencePaths dropped tools/cloud-test/scripts files before routing, so CI never saw it.
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'native-helper-diff-'));
   try {
     const git=(...args)=>execFileSync('git',['-C',dir,'-c','user.name=t','-c','user.email=t@example.invalid',...args],{encoding:'utf8'}).trim();
-    const helper='tools/cloud-test/scripts/prerequisite_preflight.cjs',plain='tools/cloud-test/scripts/other_script.cjs';
+    const helper='tools/cloud-test/scripts/resolve_rwt_served_release.mjs',plain='tools/cloud-test/scripts/other_script.mjs';
     git('init','-q');
     for(const file of [helper,plain]){fs.mkdirSync(path.join(dir,path.dirname(file)),{recursive:true});fs.writeFileSync(path.join(dir,file),'one\n');}
     git('add','-A');git('commit','-q','-m','base');const base=git('rev-parse','HEAD');
@@ -1118,7 +1005,7 @@ test('a script-only change to a registered native helper outside tests/ selects 
     assert.deepEqual(files,[helper],'only the registered helper becomes evidence input');
     const [contract,...rest]=selectNativeContracts(root,files);
     assert.equal(rest.length,0);
-    assert.equal(contract.testFile,'tools/cloud-test/tests/prerequisite-preflight.test.cjs');
+    assert.equal(contract.testFile,'tools/cloud-test/tests/rwt_served_release.test.mjs');
     assert.deepEqual(contract.helpers,[helper]);
     assert.equal(executionRoute(helper,root).runner,'node-test-helper');
   } finally {fs.rmSync(dir,{recursive:true,force:true});}

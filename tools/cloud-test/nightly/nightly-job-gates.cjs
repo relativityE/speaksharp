@@ -17,7 +17,7 @@
  *     (20261203180000_strict_app_instance.sql active_app_instance PRIMARY KEY user_id); feedback fences are keyed per run and
  *     case. J1.a-J1.d and J8.a-J8.c share an account INSIDE one job, so they stand or fall together there.
  *   - release identity: every leg checks the served build itself before it does anything (hosted-ordinary-entry.cjs,
- *     hosted-coaching-entry.cjs, hosted-trial-crossing-entry.cjs, hosted-stripe-admission.cjs) and again before scoring,
+ *     hosted-coaching-entry.cjs, hosted-trial-browser-cli.cjs, hosted-stripe-admission.cjs) and again before scoring,
  *     so a drift refuses that leg on its own evidence, not on a neighbour's.
  *   - credentials: each job is given only its own named secrets (nightly-child-secrets.test.cjs) and checks them itself
  *     (require-credentials-cli.cjs); no job can change what another job receives.

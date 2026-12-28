@@ -9,7 +9,6 @@ on:
       - 'scripts/stt-corpus-lane.ts'
       - 'scripts/validate-stt-evidence.mjs'
       - 'frontend/public/models/whisper-base.en/**'
-      - 'frontend/public/models/manifest.json'
       - 'frontend/src/benchmark/private-browser-dropin.ts'
       - 'frontend/private-dropin.html'
       - 'frontend/src/services/transcription/engines/**'

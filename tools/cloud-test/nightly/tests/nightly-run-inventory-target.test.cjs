@@ -124,24 +124,3 @@ test('one active target: the reviewed Dec 12 occurrence no longer clears by defa
     assert.equal(runInventoryClears(dec12Record, dec12Claim, '2026-12-12', undefined, '2026-12-12'), false);
     assert.equal(targetKey(DEC12), '2026-12-12');
 });
-
-test('manual key, reader itself: the write CLI never reads a date-key copy of the manual claim', async () => {
-    const { readTargetClaim } = require('../nightly-run-inventory-write-cli.cjs');
-    const OLD = '1'.repeat(40);
-    const TREE = '2'.repeat(40);
-    const BLOB = '3'.repeat(40);
-    const read = async (path) => {
-        const calls = [];
-        const api = async (method, endpoint) => {
-            calls.push(endpoint);
-            if (endpoint.endsWith('/git/ref/heads/nightly-regression-state')) return { ref: 'refs/heads/nightly-regression-state', object: { type: 'commit', sha: OLD } };
-            if (endpoint.endsWith(`/git/commits/${OLD}`)) return { sha: OLD, tree: { sha: TREE } };
-            if (endpoint.endsWith(`/git/trees/${TREE}?recursive=1`)) return { sha: TREE, truncated: false, tree: [{ path, type: 'blob', sha: BLOB }] };
-            if (endpoint.endsWith(`/git/blobs/${BLOB}`)) return { sha: BLOB, encoding: 'base64', content: Buffer.from(JSON.stringify(claim)).toString('base64') };
-            throw new Error(`unexpected ${endpoint}`);
-        };
-        return { claim: await readTargetClaim({ api }), blobRead: calls.some((c) => c.includes('/git/blobs/')) };
-    };
-    assert.deepEqual(await read(`occurrence/${KEY}.json`), { claim, blobRead: true });
-    assert.deepEqual(await read('occurrence/2026-12-16.json'), { claim: null, blobRead: false });
-});

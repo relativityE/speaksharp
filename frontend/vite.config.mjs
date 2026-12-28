@@ -197,9 +197,6 @@ export default defineConfig(({ mode }) => {
           }
         }
       },
-      treeshake: {
-        moduleSideEffects: (id) => id.endsWith('testEnv.ts'),
-      }
     },
     define: {
       // Vite automatically exposes VITE_* prefixed env vars on import.meta.env

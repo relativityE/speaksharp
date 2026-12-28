@@ -11,7 +11,7 @@ import { createClient } from '@supabase/supabase-js';
 import { describe, expect, it } from 'vitest';
 
 const req = createRequire(__filename);
-const numeric = req(resolve(__dirname, '../../tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')) as {
+const numeric = req(resolve(__dirname, '../../tools/cloud-test/progress-numeric/progress-numeric.cjs')) as {
     SOURCE_SHA: string;
     observe: (a: Record<string, unknown>) => Promise<{ result: string; facts: Record<string, unknown> }>;
     expectedText: (v: unknown) => string;

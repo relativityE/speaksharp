@@ -21,9 +21,6 @@ vi.mock('../../lib/supabaseClient', () => ({
     getSupabaseClient: vi.fn(),
 }));
 
-vi.mock('../../utils/fetchWithRetry', () => ({
-    fetchWithRetry: vi.fn((fn) => fn()),
-}));
 
 // Account-linked analytics identity (PostHog/Sentry) — assert the AuthProvider identifies by user.id.
 // isIdentified() reports whether PostHog still holds a persisted (cross-boot) account-linked identity.

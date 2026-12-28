@@ -9,10 +9,8 @@ import {spawnSync} from 'node:child_process';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 export const NATIVE_REPORTER='scripts/lib/nativeTestExecutionEvidence.mjs';
-export const PROOF_CASES_TEST='tools/cloud-test/tests/node/proof/harness-fixes-r15.offline.test.cjs';
 export const MODEL_PRIVACY_BROWSER_TEST='tests/model-dropin/errorContextPrivacy.node.test.mjs';
 export const NIGHTLY_BROWSER_TIMEOUT_TEST='tests/model-dropin/nightlyBrowserTimeout.node.test.mjs';
-export const REAL_BROWSER_TEST='tools/cloud-test/tests/node/proof/real-browser-r15.test.cjs';
 export const SQL_CONSUMER='tests/unit/accountCompletionBillingSettlement.test.ts';
 export const SQL_INPUTS=Object.freeze([
   'backend/supabase/migrations/20261027192550_account_completion_billing_settlement.sql',
@@ -58,11 +56,6 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/unit/runOwnedStartRecoveryMigration.test.js',
     files:Object.freeze(['backend/supabase/migrations/20261217013000_run_owned_interrupted_start_recovery.sql',
       'scripts/run-owned-start-recovery-db-postflight.sql'])}),
-  // The one J7.c recovery-pin repair: the exact migration and its read-only postflight run in PGlite on the full shipped chain,
-  // with synthetic accounts and claims made by the real claim writer. No live database.
-  Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-j7c.integration.test.ts',
-    files:Object.freeze(['backend/supabase/migrations/20261217140000_repin_run_owned_start_recovery_j7c.sql',
-      'scripts/run-owned-start-recovery-repin-db-postflight.sql'])}),
   // The J7.c repair's lint forward fix: the exact migration and its read-only postflight run in PGlite on the full shipped
   // chain (the reviewed repair cases re-run on the typed body). The plpgsql_check RED/GREEN runs in repin-j7c-lint-proof.yml.
   Object.freeze({consumer:'tests/db/run-owned-start-recovery-repin-typed-j7c.integration.test.ts',
@@ -195,13 +188,6 @@ export const NATIVE_HELPERS=Object.freeze([
   {file:'tests/live/helpers/fixtureAudioStream.ts',consumer:'tests/live/helpers/fixtureAudioStream.node.test.mjs',
     callables:['injectAlignedFixtureAudio','resetFixtureAudioToStart','getFixtureGetUserMediaCalls'],
     claim:'actual harness state-machine callables with fake browser objects in node:vm; browser/audio/model NOT RUN'},
-  // A change to the R10 preflight script alone must still run its test, including the spawned CLI entry (run 42059286564).
-  {file:'tools/cloud-test/scripts/prerequisite_preflight.cjs',consumer:'tools/cloud-test/tests/prerequisite-preflight.test.cjs',
-    callables:['prepare','charge'],claim:'actual preflight callables and script entry with a synthetic fetch; hosted step, credentials and Supabase NOT RUN'},
-  // The PO-approved loopback CONNECT egress service (2026-11-08): a change to the script alone must run its controls.
-  {file:'tools/cloud-test/scripts/egress_connect_proxy.cjs',consumer:'tools/cloud-test/tests/egress-connect-proxy.test.cjs',
-    callables:['createProxy','forbiddenAddress','reviewedPolicy'],
-    claim:'actual service callables, the real guard upstreamSocket and the script entry on loopback fixtures; hosted runner and production hosts NOT RUN'},
   // #1760 model comparison runner helpers: the real host-lock barrier, cleanup and launch-ownership code in temporary directories.
   {file:'tests/model-dropin/ownedCleanup.mjs',consumer:'tests/model-dropin/ownedCleanup.node.test.mjs',
     callables:['createCleanupBarrier','awaitOwnedCleanup','launchOwned'],
@@ -881,7 +867,7 @@ const coachingFillerEvidenceProfiles = coachingPrivacyAndFallbackProfiles.map(it
 // Keep prior profiles and every coaching import, selection and permission pin unchanged.
 const coachingViteSecurityProfiles = coachingFillerEvidenceProfiles.map(item => ({
   ...item, files: {...item.files,
-    'package.json': 'd3eb5988b76eb431d681514dc691990e182374d0db3b6c74f3447a683f656e46',
+    'package.json': 'e4cf75b2452ff548c6ad4f55d11083668fcfc5d136e4d2690259d4450f8519b2',
     'pnpm-lock.yaml': 'e3c389e0d0c66ef8a5b8cfeecf85c2338ae5e97e83b168f34a1ac28f98176cf0',
   },
 }));
@@ -951,10 +937,15 @@ const coachingConsentRereadProfiles=coachingAccessRefusalProfiles.map(item=>({..
     'backend/supabase/functions/get-ai-suggestions/providerDecode.ts':'cfe63eff7f9969acf034698db5b77c8cc38d6541674c0a1cb33ca93e1fc88741',
     [coachingTest]:'63f0cfc1b9727511ce90b5015b8633f114522683b6fdb49a217578e8dca1a82c',
 }}));
+// Cleanup: Knip replaces Madge and packages nothing imports are gone. Only the two package files change.
+const coachingUnusedPackagesProfiles=coachingConsentRereadProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'2b31d047d7f83cb0feceb36ce7d7e017f91a9a7ab8b156ab514aaa9607aabba6',
+    'pnpm-lock.yaml':'e16efdbcacd2c972e2377caffe62a546e9003847b1538c71950e5e8f0779e359',
+}}));
 // PO 2026-12-27: an Open Mic request also asks three closed transcript levels, and the coach is no longer given a point time. The handler,
 // its test, the new transcriptPoints.ts, the provider bodies, the evaluator and the golden change; retain every historical profile, the
 // selected model and synthetic-only permissions.
-const coachingTranscriptPointsProfiles=coachingConsentRereadProfiles.map(item=>({...item,files:{...item.files,
+const coachingTranscriptPointsProfiles=coachingUnusedPackagesProfiles.map(item=>({...item,files:{...item.files,
     'backend/supabase/functions/get-ai-suggestions/index.ts':'93d797ecbd697449bd6b7531f2a00bf388a87752d858f6543f369e830e5740be',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'a22deedfd19ca5b755eff9a1c3b113a20b45e0682b5a1f70a81cd1cc9452ea1b',
     'backend/supabase/functions/get-ai-suggestions/transcriptPoints.ts':'4eb698855c41a265ecdda4b4c0c52dc1b414341ebd131d4540948aa5d1749a6f',
@@ -965,7 +956,7 @@ const coachingTranscriptPointsProfiles=coachingConsentRereadProfiles.map(item=>(
     'backend/supabase/functions/get-ai-suggestions/evaluation/prompt.ts':'ce607803dd9ac0d61f9c8154198d4c8787b5a6ab08eccb16e62dfcecb8e97173',
     'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'681150ff8d4130c4f8127e4f589ad329907a6066c7f1a076dd70324b80d6508a',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingTranscriptPointsProfiles];
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
@@ -1035,134 +1026,13 @@ export function nativeEnvironment(cwd,environment) {
     TMPDIR:temporary,TMP:temporary,TEMP:temporary,LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',CI:'true',NODE_ENV:'test'};
 }
 export function nativeBrowserBinding(contract,environment) {
-  if(![REAL_BROWSER_TEST,MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST].includes(contract.testFile))return null;
+  if(![MODEL_PRIVACY_BROWSER_TEST,NIGHTLY_BROWSER_TIMEOUT_TEST].includes(contract.testFile))return null;
   const file=environment?.CT_CHROME;
   try {
     if(typeof file!=='string'||!path.isAbsolute(file)||fs.realpathSync(file)!==file||!fs.lstatSync(file).isFile())throw new Error();
     fs.accessSync(file,fs.constants.X_OK);
   } catch {fail('NOT RUN: bound CT_CHROME is required for the real-browser proof');}
   return {path:file,sha256:hash(fs.readFileSync(file))};
-}
-function proofCasesInventory(directory,label='proof-cases') {
-  if(typeof directory!=='string'||!path.isAbsolute(directory))fail(`NOT RUN: ${label} directory is required`);
-  const real=fs.realpathSync(directory),cases=path.join(real,'cases');
-  if(real!==directory||!fs.statSync(real).isDirectory()||fs.realpathSync(cases)!==cases)fail('Aliased proof-cases directory');
-  const expected=Array.from({length:15},(_,n)=>`AHT-${String(n+1).padStart(2,'0')}.json`);
-  const actual=fs.readdirSync(cases).sort();
-  if(JSON.stringify(actual)!==JSON.stringify(expected))fail('Proof-cases inventory is incomplete or unexpected');
-  return {directory:real,files:expected.map(name=>{
-    const file=path.join(cases,name),stat=fs.lstatSync(file);
-    if(!stat.isFile()||fs.realpathSync(file)!==file)fail('Aliased proof-case input');
-    return {name,sha256:hash(fs.readFileSync(file))};
-  })};
-}
-function proofGenerationSources(root) {
-  const entries=[];
-  const add=(relative)=>{
-    const target=path.join(root,relative),stat=fs.lstatSync(target);
-    if(stat.isSymbolicLink())fail('Aliased proof-generation source');
-    if(stat.isDirectory())for(const name of fs.readdirSync(target).sort())add(`${relative}/${name}`);
-    // Python bytecode in its conventional cache directory is an execution by-product,
-    // not reviewed source. Every other file in that directory remains source-bound.
-    else if(stat.isFile()) {
-      if(/(?:^|\/)__pycache__\/[^/]+\.pyc$/.test(relative))return;
-      entries.push({file:relative,sha256:hash(fs.readFileSync(target))});
-    }
-    else fail('Unsupported proof-generation source');
-    if(entries.length>4096)fail('Proof-generation source inventory is unbounded');
-  };
-  for(const relative of ['tools/cloud-test/scripts/proof_prep_cases.py','tools/cloud-test/scripts/install_pdfjs.py',
-    'tools/cloud-test/scripts/_netguard.py','tools/cloud-test/scripts/run_env.py','tools/cloud-test/config/test-config.v1.json',
-    'tools/cloud-test/tests/fixtures/full-request.json','tools/cloud-test/tests/fixtures/plan-facts.PLACEHOLDER.json',
-    'tools/cloud-test/harness','tools/cloud-test/harness-adapter'])add(relative);
-  return entries;
-}
-function drainGeneratedProofChild(result) {
-  if(process.platform==='win32')fail('Owned proof-generation drain requires POSIX process groups');
-  const group=result.pid;
-  if(!Number.isInteger(group)||group<=1||group===process.pid) {
-    if(result.error&&!group)return {status:'not-started'};
-    fail('Missing owned proof-generation process-group identity');
-  }
-  try{process.kill(-group,0);}
-  catch(error){
-    if(error.code==='ESRCH')return {status:'drained',group,signalled:false,zombies:[]};
-    throw new Error('Cannot inspect owned proof-generation process group',{cause:error});
-  }
-  try{process.kill(-group,'SIGKILL');}
-  catch(error){if(error.code!=='ESRCH')throw new Error('Cannot stop owned proof-generation process group',{cause:error});}
-  const deadline=Date.now()+1000;
-  do {
-    const observed=spawnSync('/bin/ps',['-axo','pid=,pgid=,stat='],
-      {encoding:'utf8',timeout:1000,maxBuffer:2*1024*1024});
-    if(observed.status!==0||observed.signal||observed.error)fail('Cannot observe owned proof-generation process group');
-    const members=observed.stdout.trim().split('\n').filter(Boolean).map(line=>{
-      const match=/^\s*(\d+)\s+(\d+)\s+(\S+)\s*$/.exec(line);
-      if(!match)fail('Unparseable proof-generation process-group observation');
-      return {pid:Number(match[1]),group:Number(match[2]),state:match[3]};
-    }).filter(item=>item.group===group);
-    if(members.every(item=>/^[ZX]/.test(item.state)))
-      return {status:'drained',group,signalled:true,zombies:members.map(item=>item.pid)};
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);
-  }while(Date.now()<deadline);
-  fail('Owned proof-generation process group did not drain within 1000ms');
-}
-export function generatedProofCases(root,environment,{children=nativeChildTracker(drainGeneratedProofChild),
-  identityTimeoutMs=5000,generatorTimeoutMs=120000}={}) {
-  const pdf=environment?.CT_EXISTING_PDFJS_DIR;
-  if(typeof pdf!=='string'||!path.isAbsolute(pdf)||fs.realpathSync(pdf)!==pdf)fail('NOT RUN: bound CT_EXISTING_PDFJS_DIR is required for proof generation');
-  const parent=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'speaksharp-r15-expected-'))),out=path.join(parent,'generated');
-  try {
-    const launcher=binary('python3'),{result:identity}=children.run([launcher,'-I','-B','-c',
-      'import hashlib,json,pathlib,sys; p=pathlib.Path(sys.executable).resolve(); print(json.dumps({"path":str(p),"version":".".join(map(str,sys.version_info[:3])),"sha256":hashlib.sha256(p.read_bytes()).hexdigest()}))'],
-    {encoding:'utf8',timeout:identityTimeoutMs,killSignal:'SIGKILL',detached:true,
-      env:{PATH:path.dirname(launcher),LANG:'C.UTF-8',LC_ALL:'C.UTF-8'}});
-    let runtime;try{runtime=JSON.parse(identity.stdout);}catch{fail('NOT RUN: malformed proof-generation Python identity');}
-    if(identity.status!==0||identity.signal||identity.error||!/^3\.12\.\d+$/.test(runtime.version)
-      ||fs.realpathSync(runtime.path)!==runtime.path||hash(fs.readFileSync(runtime.path))!==runtime.sha256)
-      fail('NOT RUN: bound Python 3.12 proof-generation runtime unavailable');
-    const python=runtime.path,generator=regular(root,'tools/cloud-test/scripts/proof_prep_cases.py');
-    const command=[python,'-I','-B',generator,'--out',out,'--packet',path.join(root,'tools/cloud-test/harness')];
-    const {result}=children.run(command,{cwd:path.join(root,'tools/cloud-test'),encoding:'utf8',timeout:generatorTimeoutMs,
-      killSignal:'SIGKILL',detached:true,
-      env:{PATH:[path.dirname(python),'/usr/bin','/bin'].join(path.delimiter),HOME:parent,CT_EXISTING_PDFJS_DIR:pdf,
-        LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',CI:'true'}});
-    if(result.status!==0||result.signal||result.error)fail('NOT RUN: independent r15 proof generation failed');
-    return {runtime,command:['<BOUND_PYTHON>','-I','-B','tools/cloud-test/scripts/proof_prep_cases.py','--out','<OWNED_OUTPUT>',
-      '--packet','tools/cloud-test/harness'],sources:proofGenerationSources(root),
-      files:proofCasesInventory(out,'independently generated proof-cases').files};
-  } finally {
-    children.assertDrained(parent);
-    fs.rmSync(parent,{recursive:true,force:true});
-  }
-}
-export function proofCasesBinding(contract,environment,root,{generate=generatedProofCases}={}) {
-  if(contract.testFile!==PROOF_CASES_TEST)return null;
-  const directory=environment?.CT_PROOF_CASES_DIR;
-  if(typeof directory!=='string'||!path.isAbsolute(directory))fail('NOT RUN: CT_PROOF_CASES_DIR is required for the r15 proof control');
-  if(!root)fail('NOT RUN: current source root is required for the r15 proof control');
-  const source=proofCasesInventory(directory,'source proof-cases'),generation=generate(root,environment);
-  if(JSON.stringify(source.files)!==JSON.stringify(generation.files))fail('Supplied proof-cases differ from current independent generation');
-  return {...source,generation};
-}
-export function phaseProofCasesBinding(contract,environment,phaseId,root,options) {
-  const source=proofCasesBinding(contract,environment,root,options);if(!source)return null;
-  const directory=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),`speaksharp-r15-${phaseId}-`))),cases=path.join(directory,'cases');
-  fs.mkdirSync(cases);
-  for(const item of source.files)fs.copyFileSync(path.join(source.directory,'cases',item.name),path.join(cases,item.name),fs.constants.COPYFILE_EXCL);
-  const phase=proofCasesInventory(directory,'phase proof-cases');
-  if(JSON.stringify(phase.files)!==JSON.stringify(source.files))fail('Phase proof-cases differ from their bound source');
-  return {sourceDirectory:source.directory,sourceFiles:source.files,generation:source.generation,...phase};
-}
-export function validatePhaseProofCases(contract,binding,root,environment,options) {
-  if(contract.testFile!==PROOF_CASES_TEST)return null;
-  if(!binding)fail('Missing phase-owned proof-cases binding');
-  const source=proofCasesBinding(contract,environment,root,options);
-  const phase=proofCasesInventory(binding.directory,'phase proof-cases');
-  const expected={sourceDirectory:source.directory,sourceFiles:source.files,generation:source.generation,...phase};
-  if(JSON.stringify(source.files)!==JSON.stringify(phase.files))fail('Phase proof-cases differ from their bound source');
-  if(JSON.stringify(binding)!==JSON.stringify(expected))fail('Wrong proof-cases generation/source binding');
-  return expected;
 }
 // Runs in Node's real test reporter, observing the runner's raw event stream.
 export default async function* nativeReporter(events) {
@@ -1322,11 +1192,10 @@ export function produceNativePhase({root,cwd,contract,provenance,inputSha256,sou
     binding.permissionPolicy=nativeDenoPolicy(contract.testFile);
     binding.dependencyPin=nativeDependencyPin(root,contract.testFile);
   }
-  const proofCases=phaseProofCasesBinding(contract,environment,binding.phaseId,root);if(proofCases)binding.proofCases=proofCases;
   const browser=nativeBrowserBinding(contract,environment);if(browser)binding.browser=browser;
   const pythonFixture=nativePythonFixtureBinding(contract);if(pythonFixture)binding.pythonFixture=pythonFixture;
   binding.command=nativeCommand(binding);
-  const env={...nativeEnvironment(cwd,environment),...(proofCases?{CT_PROOF_CASES_DIR:proofCases.directory}:{}),
+  const env={...nativeEnvironment(cwd,environment),
     ...(browser?{CT_CHROME:browser.path}:{}),
     ...(browser&&contract.testFile===NIGHTLY_BROWSER_TIMEOUT_TEST?{CT_REQUIRE_BROWSER_TIMEOUT_PROOF:'1'}:{}),
     TEST_EFFICACY_BINDING:JSON.stringify(binding),NODE_V8_COVERAGE:contract.runner==='node-test'?coverageDirectory:''};
@@ -1365,8 +1234,6 @@ export function validateNativePhase(phase,{root,provenance,inputSha256,runId,con
     ||b.inputSha256!==inputSha256||b.repoLockSha256!==hash(fs.readFileSync(path.join(root,'pnpm-lock.yaml')))
     ||JSON.stringify(b.runtime)!==JSON.stringify(nativeRuntime(root,contract.runner))
     ||JSON.stringify(b.command)!==JSON.stringify(nativeCommand(b)))fail('Wrong native source/runtime/provenance/command binding');
-  const expectedProof=validatePhaseProofCases(contract,b.proofCases,root,environment);
-  if(JSON.stringify(b.proofCases??null)!==JSON.stringify(expectedProof))fail('Wrong or changed proof-cases binding');
   const expectedBrowser=nativeBrowserBinding(contract,environment);
   if(JSON.stringify(b.browser??null)!==JSON.stringify(expectedBrowser))fail('Wrong or changed native browser binding');
   if(JSON.stringify(b.pythonFixture??null)!==JSON.stringify(nativePythonFixtureBinding(contract)))

@@ -1,8 +1,5 @@
 // AHT-05/06: `completion-attempts`, exact `retry-saved-once` and `review-reopen`, the harness checks the save-retry spec lacked.
-// The exact-save port is cross-checked against the harness's own durable-save-oracle.cjs on the same inputs.
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -12,10 +9,6 @@ import {
 } from '../live/helpers/rwtSaveRetryAttempts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const harness = createRequire(import.meta.url)(path.resolve(here, '../../tools/cloud-test/harness/draft-adapters/durable-save-oracle.cjs')) as {
-    compareSavedRows: (rows: unknown, op: unknown) => { durableSaved: boolean };
-};
-const sha = (v: string) => createHash('sha256').update(v).digest('hex');
 
 const TAKE = '11111111-1111-4111-8111-111111111111';
 const NEXT = '22222222-2222-4222-8222-222222222222';
@@ -74,14 +67,9 @@ const saved = (over: SavedRow = {}): SavedRow => ({
     ...before(), status: 'completed', duration: 42, total_words: 90, clarity_score: 81, wpm: 128, filler_counts: { um: 2 }, pause_metrics: { count: 3 },
     next_action_signal: { kind: 'pace' }, transcript: 'hello there', ...over,
 });
-const harnessSaved = (b: Record<string, unknown>, bef: SavedRow, rows: SavedRow[]) => harness.compareSavedRows(rows, {
-    operationDigest: 'x', requestBody: b, beforeRow: bef, accountSubjectSha256: sha(String(bef.user_id)), expectedSessionSha256: sha(String(b.p_session_id)),
-}).durableSaved;
-
-describe('exactRetrySaveVerdict (agrees with durable-save-oracle compareSavedRows)', () => {
+describe('exactRetrySaveVerdict', () => {
     it('refuses a completed row from a different owner even for the exact take', () => {
         const foreign = saved({ user_id: NEXT });
-        expect(harnessSaved(payload(), before(), [foreign])).toBe(false);
         expect(exactRetrySaveVerdict(payload(), before(), [foreign], TAKE).status).toBe('FAIL');
     });
     const cases: [string, Record<string, unknown>, SavedRow, SavedRow[], 'PASS' | 'FAIL'][] = [
@@ -104,7 +92,6 @@ describe('exactRetrySaveVerdict (agrees with durable-save-oracle compareSavedRow
         it(`${name} → ${expected}`, () => {
             const savedId = rows[0]?.id as string;
             expect(exactRetrySaveVerdict(b, bef, rows, String(b.p_session_id) === savedId ? savedId : TAKE).status).toBe(expected);
-            expect(harnessSaved(b, bef, rows)).toBe(expected === 'PASS');
         });
     }
     it('the page bound another session → FAIL; no payload or no Start row → HOLD', () => {

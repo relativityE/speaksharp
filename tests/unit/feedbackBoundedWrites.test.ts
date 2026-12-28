@@ -32,10 +32,6 @@ import { FEEDBACK_NO_SESSION_SUITE, FEEDBACK_OLDER_TAKE_SUITE, type ReadbackActi
 import { bindReadbackJourneys } from '../live/helpers/rwtOracles';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const harnessFault = createRequire(import.meta.url)(path.resolve(here, '../../tools/cloud-test/harness/bundle/harness/feedback-fault.cjs')) as {
-    isReplay: (error: unknown, key: string) => boolean; MODES: readonly string[];
-};
-
 const USER = '33333333-3333-4333-8333-333333333333';
 const OLD = '11111111-1111-4111-8111-111111111111';
 const K = ['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2', 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',
@@ -111,8 +107,7 @@ describe('the pre-send cap (decided before the write leaves the browser)', () =>
             'final:-:forward:false',
         ]);
     });
-    it('the leg modes are the harness feedback-fault modes (request-lost is its transport-before-send)', () => {
-        expect([...harnessFault.MODES].sort()).toEqual(['stored-response-lost', 'synthetic-42501', 'transport-before-send']);
+    it('the leg modes are the three reviewed faults, in order', () => {
         expect(FEEDBACK_FAULT_LEGS).toEqual(['synthetic-42501', 'request-lost', 'stored-response-lost']);
     });
 });
@@ -198,16 +193,16 @@ describe('the Retry is compared on the persisted draft, as the harness stableDra
     });
 });
 
-describe('the named idempotency replay agrees with the harness isReplay', () => {
-    const cases: [string, unknown][] = [
-        ['named, empty details', { code: '23505', message: 'duplicate key value violates unique constraint "user_issue_reports_idempotency_key_unique"', details: '' }],
-        ['named, this key', JSON.parse(replay409(K[0]))],
-        ['named, another key', JSON.parse(replay409(K[1]))],
-        ['another index', { code: '23505', message: 'duplicate key value violates unique constraint "other_unique"', details: '' }],
-        ['another code', { code: '42501', message: '"user_issue_reports_idempotency_key_unique"', details: '' }],
+describe('the named idempotency replay needs the exact code and index, and this key when the details name one', () => {
+    const cases: [string, unknown, boolean][] = [
+        ['named, empty details', { code: '23505', message: 'duplicate key value violates unique constraint "user_issue_reports_idempotency_key_unique"', details: '' }, true],
+        ['named, this key', JSON.parse(replay409(K[0])), true],
+        ['named, another key', JSON.parse(replay409(K[1])), false],
+        ['another index', { code: '23505', message: 'duplicate key value violates unique constraint "other_unique"', details: '' }, false],
+        ['another code', { code: '42501', message: '"user_issue_reports_idempotency_key_unique"', details: '' }, false],
     ];
-    for (const [name, error] of cases) {
-        it(`${name}: agrees with the harness`, () => expect(isNamedIdempotencyReplay(JSON.stringify(error), K[0])).toBe(harnessFault.isReplay(error, K[0])));
+    for (const [name, error, replay] of cases) {
+        it(`${name}: ${replay ? 'a replay' : 'not a replay'}`, () => expect(isNamedIdempotencyReplay(JSON.stringify(error), K[0])).toBe(replay));
     }
     it('an unreadable or absent body, or no key → not a replay', () => {
         expect(isNamedIdempotencyReplay('not json', K[0])).toBe(false);

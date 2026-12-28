@@ -16,7 +16,6 @@ import {TEST_EFFICACY_CONTRACTS,MEANINGFUL_COVERAGE_MANIFEST} from '../../script
 import {dependencyPaths,runVitestExecution,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {HELPER_CONTRACTS} from '../../scripts/lib/helperExecutionEvidence.mjs';
 import {executionBatchIdentity} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
-import {PYTHON_INPUT_CONTRACTS} from '../../scripts/lib/pythonTestExecutionEvidence.mjs';
 const framework=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 const {test:registerTest}=framework;
 // #2034: most tests here run child processes synchronously, and Vitest does not return to the event loop between
@@ -89,32 +88,12 @@ test('routes approved source contracts separately from actual live execution',()
   assert.equal(executionRoute('tests/fixtures/unconsumed.json',root),null);
   assert.equal(executionRoute('tests/live/unregistered.live.spec.ts',root).runner,'playwright-live');
 });
-test('routes the selected cloud package inputs only through their bounded Python consumers',()=>{
-  for(const contract of PYTHON_INPUT_CONTRACTS) {
-    assert.deepEqual(executionRoute(contract.inputFile,root),
-      {runner:'python-unittest-input',consumer:contract.testFile,applicable:true});
-  }
+test('an unregistered nightly package input has no route, and a live helper keeps its bound consumer',()=>{
   assert.equal(executionRoute('tools/cloud-test/tests/fixtures/unregistered.json',root),null);
   const document=executionRoute('tests/live/helpers/rwtDocumentIdentity.ts',root);
   assert.equal(document.runner,'vitest-helper');
   assert.equal(document.consumer,'tests/unit/rwtWatchdog1593.test.ts');
   assert.equal(document.applicable,true);
-});
-test('every offline J4 test fixture the nightly suite pins and reads is credited only through that suite',()=>{
-  // test_nightly_suite.py pins each candidate test source by hash and reads it at its repo path in
-  // test_every_nightly_module_is_covered_by_a_test_file; an unregistered one is reported UNCOVERED by the audit.
-  const suite='tools/cloud-test/tests/test_nightly_suite.py';
-  const source=fs.readFileSync(path.join(root,suite),'utf8');
-  const block=source.match(/REVIEWED_OFFLINE_TEST_SHA256 = \{([^}]*)\}/);
-  assert.ok(block,'pinned offline test sources not found');
-  const pinned=[...block[1].matchAll(/"([^"]+\.test\.cjs\.fixture)"/g)].map(m=>`tools/cloud-test/tests/fixtures/nightly/${m[1]}`);
-  assert.ok(pinned.length>=7);
-  assert.ok(source.includes('sources += [ROOT / "tests" / "fixtures" / "nightly" / name for name in REVIEWED_OFFLINE_TEST_SHA256]'),
-    'the suite no longer reads the pinned sources at their repo path');
-  for(const file of pinned) {
-    assert.ok(fs.existsSync(path.join(root,file)),file);
-    assert.deepEqual({file,route:executionRoute(file,root)},{file,route:{runner:'python-unittest-input',consumer:suite,applicable:true}});
-  }
 });
 test('deduplicates bound helper consumers within eight phases and batches a ninth instead of dropping it',()=>{
   // A planner fixture represents the receiving shape, not a claim that future
@@ -428,14 +407,10 @@ test('consumer rejects a stale otherwise-green output before trusting coverage c
 test('explicit child environment excludes host secrets, loaders, proxies and package hooks',()=>{
   const dir=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'quality-env-')));
   try {
-    const proofCases=path.join(dir,'proof-cases'),pdfjs=path.join(dir,'pdfjs');fs.mkdirSync(proofCases);fs.mkdirSync(pdfjs);
-    const env=testEnvironment(dir,{phaseId:'synthetic'},path.join(dir,'raw.json'),{
-      CT_PROOF_CASES_DIR:proofCases,CT_EXISTING_PDFJS_DIR:pdfjs,GITHUB_TOKEN:'not-forwarded',NODE_OPTIONS:'--import=bad'});
+    const env=testEnvironment(dir,{phaseId:'synthetic'},path.join(dir,'raw.json'));
     for (const key of ['GITHUB_TOKEN','SUPABASE_SERVICE_ROLE_KEY','NODE_OPTIONS','NODE_PATH','HTTP_PROXY','HTTPS_PROXY','npm_config_registry']) assert.equal(Object.hasOwn(env,key),false);
     assert.equal(env.NODE_ENV,'test');assert.equal(env.VITE_SUPABASE_ANON_KEY,'test-anon-key');
     assert.equal(env.HOME,path.join(dir,'.efficacy-home'));
-    assert.equal(env.CT_PROOF_CASES_DIR,proofCases);assert.equal(env.CT_EXISTING_PDFJS_DIR,pdfjs);
-    assert.throws(()=>testEnvironment(dir,null,'',{CT_EXISTING_PDFJS_DIR:path.join(dir,'missing')}),/Invalid CT_EXISTING_PDFJS_DIR/);
   } finally {fs.rmSync(dir,{recursive:true,force:true});}
 });
 
@@ -667,8 +642,8 @@ test('deleted ordinary tests remain non-executable across dirty staged and commi
 }));
 
 test('deleting or renaming a registered workflow input refuses changed evidence without credit',()=>withTrackedExecutionFixture(f=>{
-  const input='tools/cloud-test/scripts/prerequisite_preflight.cjs';
-  const replacement='tools/cloud-test/scripts/prerequisite_preflight_copy.cjs';
+  const input='tools/cloud-test/scripts/resolve_rwt_served_release.mjs';
+  const replacement='tools/cloud-test/scripts/resolve_rwt_served_release_copy.mjs';
   f.write(input,"module.exports = () => 'fixture';\n");
   f.git(['add',input]); const base=f.commit();
   f.write(input,"module.exports = () => 'modified fixture';\n");

@@ -167,7 +167,6 @@ export const PROOF_SELECTOR_EXEMPTIONS: Record<string, string> = {
     'pro-badge': 'global navigation entitlement badge, rendered outside the session surface',
     'nav-upgrade-button': 'global navigation upgrade CTA, rendered outside the session surface',
     'status-message-text': 'global status region shared across pages, not the recording surface',
-    'stt-mode-select': 'REMOVED by #1184; quarantined in liveSpecSelectorContract KNOWN_STALE',
     'private-first-run-note': 'not rendered; every use is tolerant and cannot block a run',
     'transcript-container': 'DEAD (LiveTranscriptPanel). Sole surviving use is a deliberate `.or()` '
         + 'migration fallback in the deprecated single-phase helper the six other benchmark specs call.',

@@ -8,6 +8,11 @@ import { renderWithAllProviders } from '../../tests/support/test-utils/render';
 const { mockAreInternalRoutesEnabled } = vi.hoisted(() => ({
   mockAreInternalRoutesEnabled: vi.fn(),
 }));
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/config/internalRoutes', () => ({
   areInternalRoutesEnabled: () => mockAreInternalRoutesEnabled(),
 }));
@@ -40,7 +45,6 @@ vi.mock('framer-motion', () => ({
     ),
   }),
 }));
-vi.mock('../pages/Index', () => ({ default: () => <div data-testid="index-page" /> }));
 vi.mock('../pages/SignInPage', () => ({ default: () => <div data-testid="signin-page" /> }));
 vi.mock('../pages/AuthPage', () => ({ default: () => <div data-testid="signup-page" /> }));
 vi.mock('../pages/PricingPage', () => ({ PricingPage: () => <div data-testid="pricing-page" /> }));

@@ -106,3 +106,7 @@ bench-corpus/
 
 # Model files fetched for local speech-model evaluation
 .cache/model-evaluator/
+
+# Python caches
+__pycache__/
+*.pyc

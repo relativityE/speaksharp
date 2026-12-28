@@ -1,16 +1,7 @@
 /* @vitest-environment jsdom */
-// Cloud-test Case 10 (R5 dossier, "Request allowance and remaining bound") — OBSERVED mechanisms.
-//
-// tools/cloud-test/scripts/case10_request_bound.py declares a per-component request bound from supplied integers; its own
-// unit tests check arithmetic only. These controls run the REAL product modules (recordingLease, recordProgress,
-// progressDebtRetry) on fake timers behind an instrumented Supabase boundary that counts every request the moment it is
-// transmitted — including requests that never settle and stay in flight — then run the real calculator CLI on a
-// projection of the same scenario and require every observed count to fit its declared component. Worst cases are equal.
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Requests a take sends, observed. These run the REAL product modules (recordingLease, recordProgress, progressDebtRetry) on fake
+// timers behind an instrumented Supabase boundary that counts every request the moment it is transmitted, including requests that
+// never settle and stay in flight, and pin how many each path may send.
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 type Reply = { data: unknown; error: unknown };
@@ -60,32 +51,7 @@ const {
     scheduleProgressDebtRetry, PROGRESS_DEBT_RELEASE_BOUND_MS, __resetProgressDebtRetryForTests,
 } = await import('@/services/progress/progressDebtRetry');
 
-// A string path, not `new URL(..)`: under jsdom the global URL belongs to another realm.
-const CALCULATOR = join(dirname(fileURLToPath(import.meta.url)), '../../../tools/cloud-test/scripts/case10_request_bound.py');
 const OWNER = 'owner-case10-observed';
-
-/** Every calculator input, at zero: a control sets only the inputs its scenario actually exercised. */
-const ZERO = {
-    snapshotSizes: [0, 0, 0, 0, 0, 0], leaseHeldIntervalsMs: [] as number[], scanObligationCounts: [] as number[],
-    loadQueueSizes: [] as number[], saveEvaluationInvocations: 0, distinctRetryDebtsUpperBound: 0, historyQueryLifecycles: 0,
-    recommendationSettlementInvocations: 0, leaseAcquisitions: 0, leaseConfirmations: 0, openAttemptAdvances: 0,
-    cancelledAttempts: 0, localRetrySkips: 0, bootstrap: 0, auth: 0, navigation: 0, modelAcquisition: 0, preflights: 0,
-    successorSave: 0, evidenceTail: 0,
-};
-
-/** The real calculator's declared components for a projection. A refusal fails the control; it never reads as zero. */
-function declared(projection: Partial<typeof ZERO>): Record<string, number> {
-    const dir = mkdtempSync(join(tmpdir(), 'case10-observed-'));
-    try {
-        const file = join(dir, 'projection.json');
-        writeFileSync(file, JSON.stringify({ ...ZERO, ...projection }));
-        const run = spawnSync('python3', ['-I', CALCULATOR, file], { encoding: 'utf8', timeout: 60_000 });
-        if (run.status !== 0) throw new Error(`calculator refused (exit ${run.status}): ${run.stderr}`);
-        return (JSON.parse(run.stdout) as { components: Record<string, number> }).components;
-    } finally {
-        rmSync(dir, { recursive: true, force: true });
-    }
-}
 
 const count = (name: string) => sent.filter((s) => s === name).length;
 const evaluations = () => count('rpc:record_progress_evaluation');
@@ -115,7 +81,7 @@ afterEach(() => {
 
 const leaseRpc = (fn: string) => transmit(`rpc:${fn}`);
 
-describe('Case 10 observed: recording lease (recordingLease.ts)', () => {
+describe('Requests observed: recording lease (recordingLease.ts)', () => {
     it('charges every periodic tick while the heartbeat RPC hangs, plus the immediate acquire, confirmations and release', async () => {
         handlers.set('rpc:acquire_recording_lease', () => ok({ acquired: true }));
         handlers.set('rpc:release_recording_lease', () => ok(null));
@@ -136,13 +102,11 @@ describe('Case 10 observed: recording lease (recordingLease.ts)', () => {
         expect(immediateConfirmations).toBe(2);
         expect(periodic).toBe(12);
         expect(inFlight).toBe(periodic);
-        const bound = declared({ leaseHeldIntervalsMs: [62_000], leaseAcquisitions: 1, leaseConfirmations: 2 });
-        expect(periodic).toBe(bound.heartbeat);
         expect(count('rpc:acquire_recording_lease') + count('rpc:release_recording_lease') + immediateConfirmations)
-            .toBe(bound.leaseControl);
-        expect(sent.length).toBe(bound.heartbeat + bound.leaseControl);
+            .toBe(4);
+        expect(sent.length).toBe(16);
         // Falsifier: the dossier's tick-only term alone is exceeded by the traffic actually sent.
-        expect(sent.length).toBeGreaterThan(bound.heartbeat);
+        expect(sent.length).toBeGreaterThan(periodic);
     });
 
     it('a second take releases the first before acquiring, so each take costs one acquire and one release', async () => {
@@ -154,11 +118,11 @@ describe('Case 10 observed: recording lease (recordingLease.ts)', () => {
         expect(sent).toEqual([
             'rpc:acquire_recording_lease', 'rpc:release_recording_lease', 'rpc:acquire_recording_lease', 'rpc:release_recording_lease',
         ]);
-        expect(sent.length).toBe(declared({ leaseAcquisitions: 2 }).leaseControl);
+        expect(sent.length).toBe(4);
     });
 });
 
-describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, progressDebtRetry.ts)', () => {
+describe('Requests observed: Progress evaluation and debt (recordProgress.ts, progressDebtRetry.ts)', () => {
     const save = (sessionId: string) => wireProgressEvaluationOnSave({
         sessionId, status: 'completed', attributionStatus: 'verified', metricsPersisted: true, userId: OWNER,
         takeStartedAtIso: new Date(Date.now() - 30_000).toISOString(),
@@ -171,7 +135,6 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         expect(await outcome).toEqual({ kind: 'queued' });
         expect(evaluations()).toBe(3);
         expect(inFlight).toBe(3);
-        expect(evaluations()).toBe(declared({ saveEvaluationInvocations: 1 }).evaluation);
     });
 
     it('every authenticated load attempts every owed entry, released ones included, and each load is charged again', async () => {
@@ -184,7 +147,7 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         expect(evaluations()).toBe(3);
         await reconcileProgressEvaluations(OWNER, []);
         expect(evaluations()).toBe(6);
-        expect(sent.length).toBe(declared({ loadQueueSizes: [3, 3] }).evaluation);
+        expect(sent.length).toBe(6);
     });
 
     /** One owed debt, chased by the in-page schedule until it releases; returns the declared three-attempt budget. */
@@ -194,7 +157,7 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         const run = scheduleProgressDebtRetry(OWNER);
         await vi.advanceTimersByTimeAsync(PROGRESS_DEBT_RELEASE_BOUND_MS + 5_000);
         expect((await run).released).toBe(1);
-        return declared({ distinctRetryDebtsUpperBound: 1 }).evaluation;
+        return 3;
     }
 
     it('the in-page retry schedule spends exactly the three-attempt budget on a failing debt', async () => {
@@ -222,7 +185,6 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         const run = scheduleProgressDebtRetry(OWNER);
         await vi.advanceTimersByTimeAsync(PROGRESS_RPC_ATTEMPT_TIMEOUT_MS - 1_000);
         expect(evaluations()).toBe(1);
-        expect(declared({ loadQueueSizes: [1], localRetrySkips: 30 }).evaluation).toBe(evaluations());
 
         await vi.advanceTimersByTimeAsync(PROGRESS_DEBT_RELEASE_BOUND_MS + 5_000);
         await Promise.all([load, run]);
@@ -244,9 +206,8 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
             'from:progress_recommendations', 'from:session_progress_evaluations',
             'rpc:record_progress_recommendation', 'from:progress_recommendations',
         ]);
-        const bound = declared({ saveEvaluationInvocations: 1, recommendationSettlementInvocations: 1 });
-        expect(settlement.length).toBe(bound.recommendation);
-        expect(evaluations()).toBeLessThanOrEqual(bound.evaluation);
+        expect(settlement.length).toBe(4);
+        expect(evaluations()).toBeLessThanOrEqual(3);
     });
 
     it('a take with a saved pace cue settles in the same four requests: the cue rides on the evaluation read', async () => {
@@ -270,7 +231,7 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
             'from:progress_recommendations', 'from:session_progress_evaluations',
             'rpc:record_progress_recommendation', 'from:progress_recommendations',
         ]);
-        expect(settlement.length).toBe(declared({ saveEvaluationInvocations: 1, recommendationSettlementInvocations: 1 }).recommendation);
+        expect(settlement.length).toBe(4);
     });
 
     it('advancing a bound open attempt costs up to three requests on its worst path', async () => {
@@ -286,6 +247,6 @@ describe('Case 10 observed: Progress evaluation and debt (recordProgress.ts, pro
         expect(sent).toEqual([
             'rpc:advance_recommendation_attempt', 'rpc:advance_recommendation_attempt', 'from:progress_recommendation_attempts',
         ]);
-        expect(sent.length).toBe(declared({ openAttemptAdvances: 1 }).attemptAdvance);
+        expect(sent.length).toBe(3);
     });
 });

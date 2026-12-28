@@ -161,7 +161,7 @@ test('G10 (was G9): J1\'s dispatch no longer carries J1.d, so J1.a stopping firs
 test('G10 through the real browser port: J1\'s one receipt reaches the scorer; no receipt, or a stray J1.d receipt, stops it',async t=>{
     const fs=require('node:fs/promises'), os=require('node:os'), path=require('node:path');
     const {makeCoachingBrowserPort}=require('../hosted-coaching-browser.cjs');
-    const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+    const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
     const dir=await fs.mkdtemp(path.join(os.tmpdir(),'coaching-entry-port-'));
     t.after(()=>fs.rm(dir,{recursive:true,force:true}));
     const cwd=await fs.mkdtemp(path.join(dir,'checkout-'));
@@ -170,7 +170,7 @@ test('G10 through the real browser port: J1\'s one receipt reaches the scorer; n
     const run=async written=>{
         const f=fixture('J1');
         f.ports.launchBrowser=makeCoachingBrowserPort({cwd,occurrence,readServedSha:async()=>servedSha,verifyGrant:async()=>true,
-            clock:()=>1760000000000,jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
+            clock:()=>1760000000000,jobEnv:{PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,
                 SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid'},
             launch:async()=>{
                 const out=path.join(cwd,'test-results','rwt');

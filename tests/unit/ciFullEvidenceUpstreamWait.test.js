@@ -174,16 +174,14 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     }
   });
 
-  it('keeps proof generation and every consumer after it in the same job, in the same order', () => {
-    const proof = at('Generate same-job package proof for Python execution evidence');
-    const bind = at('Bind package inputs for Python execution evidence');
+  it('keeps the native contracts, the wait and every consumer after it in the same job, in the same order', () => {
     const writer = at('Generate qualified software quality evidence');
-    expect(proof).toBeGreaterThan(-1);
-    expect(proof < bind && bind < wait && wait < writer).toBe(true);
     const begin = at('Begin fresh quality evidence attempt');
     const compare = at('Resolve exact efficacy comparison base');
     const native = at('Run changed native contracts once');
-    expect(begin > -1 && begin < compare && compare < native && native < proof).toBe(true);
+    expect(begin > -1 && begin < compare && compare < native && native < wait && wait < writer).toBe(true);
+    const integration = at('Require integration for Python execution evidence');
+    expect(native < integration && integration < wait).toBe(true);
     expect(steps[native].run).toMatch(/node scripts\/write-native-execution-handoff\.mjs/);
     expect(steps[native].run).toMatch(/NATIVE_EXECUTION_HANDOFF=.*GITHUB_ENV/);
     expect(steps[native].if).toBeUndefined();

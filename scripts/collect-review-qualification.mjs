@@ -1,13 +1,11 @@
 #!/usr/bin/env node
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { evaluateReviewQualification, formatReviewQualification, documentationEvidenceAdmission, candidateRecordPaths } from './review-qualification.mjs';
+import { evaluateReviewQualification, formatReviewQualification, candidateRecordPaths } from './review-qualification.mjs';
 import { createHash } from 'node:crypto';
 import { downloadRecord, provenanceProblems } from './save-release-record.mjs';
 import { validateReleaseRecordFile } from './lib/releaseRecordFile.mjs';
 import { collectCarryForward, carryForwardBound } from './review-carry-forward.mjs';
-import { downloadPriorCiOrigin, downloadPriorCiReviewQualification } from './lib/ciBaseOnlyEvidence.mjs';
-import { proveNamedDocumentationMergeScope, proveNamedDocumentationMergedPush, readNamedDocumentationCiCheckout } from './lib/namedDocumentationMergeScope.mjs';
 
 
 const CODEX_LOGINS = new Set(['chatgpt-codex-connector', 'chatgpt-codex-connector[bot]']);
@@ -129,9 +127,6 @@ function automaticReviewsBindHead({ body, pullRequest, head, historical = false 
   // #1438 Codex P1 `3993066903` (PM RETURN `5640173238`) — AT OR AFTER. GitHub's activity and Ready times share a
   // one-second granularity, so a move in the Ready second cannot be shown to precede Ready: it holds like a later one.
   const reviewCompletedAt = Math.max(code.completedAt, security.completedAt);
-  if (pullRequest?.number === 2141 && pullRequest?.state === 'MERGED'
-      && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp'
-      && !(reviewCompletedAt <= Date.parse(pullRequest.documentationEvidence?.mergedAt))) return false;
   if (moves.some((move) => !Number.isFinite(move.at)
     || (move.at >= readyAt && (!historical || move.at <= reviewCompletedAt)))) return false;
   const beforeReady = moves.filter((move) => move.at < readyAt);
@@ -281,11 +276,7 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
   const latest = reviews.at(-1);
   // Only consulted when no review object exists at this head: a review that reported findings must never be
   // masked by summary metadata, which establishes completion and nothing else.
-  const needsBothAutomaticReviews = pullRequest?.number === 2141
-    && pullRequest?.baseRepository?.nameWithOwner === 'relativityE/speaksharp'
-    && (pullRequest?.state === 'OPEN' || pullRequest?.state === 'MERGED');
-  const completion = !latest || needsBothAutomaticReviews ? findTrustedCompletionMetadata({ pullRequest, head, historical }) : null;
-  if (needsBothAutomaticReviews && !completion) reasons.push('named_documentation_automatic_reviews_unverified');
+  const completion = !latest ? findTrustedCompletionMetadata({ pullRequest, head, historical }) : null;
   const threadFindings = [];
   const p2DispositionFindingIds = [];
   for (const thread of pullRequest?.reviewThreads?.nodes ?? []) {
@@ -326,7 +317,6 @@ function buildExactReviewReceipt({ pullRequest, expectedHeadSha, historical = fa
     repository: pullRequest?.baseRepository?.nameWithOwner,
     pullRequestNumber: pullRequest?.number,
     baseSha: pullRequest?.baseRefOid,
-    documentationEvidence: pullRequest?.documentationEvidence,
     candidateRecordEvidence: pullRequest?.candidateRecordEvidence,
     currentSha: head,
     // #1430 P1 — stamped so a merge decision can require a receipt produced immediately beforehand.
@@ -712,64 +702,6 @@ function commentIdentity(comment) {
   return String(comment?.id ?? `${comment?.createdAt ?? ''}\u0000${comment?.author?.login ?? ''}\u0000${comment?.body ?? ''}`);
 }
 
-// Immutable Git metadata only: no document bodies, candidate manifests or executable evidence.
-const DOCUMENTATION_POSTIMAGE_IDENTITY_QUERY = `query documentationPostimageIdentity($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){number headRefOid baseRefOid baseRefName headRepository{nameWithOwner} baseRepository{nameWithOwner}}}}`;
-
-async function readDocumentationPostimages({ repository, number, pullRequest, token }) {
-  const admission = documentationEvidenceAdmission(repository, number);
-  const head = pullRequest.headRefOid, base = pullRequest.baseRefOid;
-  if (!admission || repository !== admission.repository || number !== admission.number || pullRequest.number !== number
-      || pullRequest.baseRepository?.nameWithOwner !== repository || pullRequest.headRepository?.nameWithOwner !== repository
-      || pullRequest.baseRefName !== 'main' || !/^[0-9a-f]{40}$/.test(head ?? '') || !/^[0-9a-f]{40}$/.test(base ?? '')
-      || pullRequest.files?.pageInfo?.hasNextPage !== false || !Array.isArray(pullRequest.files.nodes)) return null;
-  const changedFiles = new Map(pullRequest.files.nodes.map(row => [row.path, row.changeType]));
-  const removed = admission.removed ?? [];
-  // Modification-only applies to pinned postimages; separately pinned base paths must be actual deletions.
-  if (admission.modifiedOnly && (admission.files.some(({ path }) => changedFiles.get(path) !== 'MODIFIED')
-      || removed.some(({ path }) => changedFiles.get(path) !== 'DELETED'))) return null;
-  // A removal profile is compared against the full review scope, including each renamed-away old path.
-  const paths = removed.length ? reviewScopePaths(pullRequest.files) : pullRequest.files.nodes.map(row => row.path);
-  const expected = new Set([...admission.files, ...removed].map(row => row.path));
-  if (paths.length !== expected.size || new Set(paths).size !== paths.length || !paths.every(path => expected.has(path))) return null;
-  const commit = await githubRequest(`/repos/${repository}/git/commits/${head}`, token);
-  if (commit?.sha !== head || !/^[0-9a-f]{40}$/.test(commit?.tree?.sha ?? '')) return null;
-  const tree = await githubRequest(`/repos/${repository}/git/trees/${commit.tree.sha}?recursive=1`, token);
-  if (tree?.sha !== commit.tree.sha || tree.truncated !== false || !Array.isArray(tree.tree)) return null;
-  const seen = new Set();
-  const entries = [];
-  for (const row of tree.tree) {
-    if (typeof row?.path !== 'string' || row.path === '' || seen.has(row.path)) return null;
-    seen.add(row.path);
-    if (expected.has(row.path)) entries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size, type: row.type,
-      ...(admission.modifiedOnly ? { changeType: changedFiles.get(row.path) } : {}) });
-  }
-  let removedEntries;
-  if (removed.length) {
-    const removedPaths = new Set(removed.map(row => row.path));
-    if ([...removedPaths].some(path => seen.has(path))) return null;
-    const baseCommit = await githubRequest(`/repos/${repository}/git/commits/${base}`, token);
-    if (baseCommit?.sha !== base || !/^[0-9a-f]{40}$/.test(baseCommit?.tree?.sha ?? '')) return null;
-    const baseTree = await githubRequest(`/repos/${repository}/git/trees/${baseCommit.tree.sha}?recursive=1`, token);
-    if (baseTree?.sha !== baseCommit.tree.sha || baseTree.truncated !== false || !Array.isArray(baseTree.tree)) return null;
-    const baseSeen = new Set();
-    removedEntries = [];
-    for (const row of baseTree.tree) {
-      if (typeof row?.path !== 'string' || row.path === '' || baseSeen.has(row.path)) return null;
-      baseSeen.add(row.path);
-      if (removedPaths.has(row.path)) removedEntries.push({ path: row.path, oid: row.sha, mode: row.mode, size: row.size,
-        type: row.type, absentAtHead: !seen.has(row.path) });
-    }
-  }
-  const [owner, name] = repository.split('/');
-  const final = await githubRequest('/graphql', token, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query: DOCUMENTATION_POSTIMAGE_IDENTITY_QUERY, variables: { owner, name, number } }) });
-  const finalPr = final?.data?.repository?.pullRequest;
-  if (final?.errors?.length || !finalPr || pageIdentity(finalPr) !== pageIdentity(pullRequest)
-      || finalPr.number !== number || finalPr.baseRefName !== 'main') return null;
-  return { repository, number, headRepository: repository, baseRef: 'main', headSha: head, baseSha: base,
-    treeSha: tree.sha, complete: true, entries, ...(removedEntries ? { removedEntries } : {}) };
-}
-
 // Trust GitHub's immutable head tree, the writer and CI run attempts, and the writer's exact bytes.
 export async function verifyCandidateRecordPostimages({ repository, number, pullRequest, request, download }) {
   const head = pullRequest.headRefOid, base = pullRequest.baseRefOid;
@@ -809,7 +741,7 @@ export async function verifyCandidateRecordPostimages({ repository, number, pull
   return { repository, number, headSha: head, baseSha: base, paths };
 }
 
-export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP, currentRun, currentPush }) {
+export async function readPullRequest({ repository, number, token, pageCap = ISSUE_COMMENT_PAGE_CAP, filesPageCap = CHANGED_FILE_PAGE_CAP }) {
   const [owner, name] = repository.split('/');
   const query = PULL_REQUEST_REVIEW_QUERY;
   const requestPage = (commentsBefore = null) => githubRequest('/graphql', token, {
@@ -865,8 +797,6 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   });
   pullRequest.files = await collectRenamedPaths(pullRequest.files, pullRequest.baseRefOid, pullRequest.headRefOid,
     (base, head) => githubRequest(`/repos/${repository}/compare/${base}...${head}`, token, { signal: AbortSignal.timeout(10_000) }));
-  const namedOpen = repository === 'relativityE/speaksharp' && number === 2141 && pullRequest.state === 'OPEN';
-  const namedMerged = repository === 'relativityE/speaksharp' && number === 2141 && pullRequest.state === 'MERGED';
   pullRequest.candidateRecordEvidence = null;
   if (candidateRecordPaths(reviewScopePaths(pullRequest.files)).length) {
     try {
@@ -880,7 +810,7 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
   // #1438 PM RETURN `5639978861` — the branch moves the Ready-trigger binding is checked against.
   pullRequest.headRefHistory = await readHeadRefHistory({ pullRequest, token });
   pullRequest.reviewCarryForward = null;
-  const original = !namedOpen && !namedMerged && missingReviewOnly(buildExactReviewReceipt({
+  const original = missingReviewOnly(buildExactReviewReceipt({
     pullRequest, expectedHeadSha: pullRequest.headRefOid,
   })) ? historicalReview(pullRequest) : null;
   if (original) {
@@ -888,52 +818,6 @@ export async function readPullRequest({ repository, number, token, pageCap = ISS
       pullRequest.reviewCarryForward = await collectCarryForward(pullRequest, original,
         path => githubRequest(path, token, { signal: AbortSignal.timeout(10000) }));
     } catch { /* Missing Git evidence never carries a review forward. */ }
-  }
-  if (documentationEvidenceAdmission(repository, number) !== null) {
-    // All consumers (including the live merge guard) use this exported reader.
-    // Never retain an API-supplied/candidate field as evidence if acquisition fails.
-    pullRequest.documentationEvidence = null;
-    try {
-      if (namedOpen) {
-        const admission = documentationEvidenceAdmission(repository, number);
-        const read = path => githubRequest(path, token, { signal: AbortSignal.timeout(10_000) });
-        if (pullRequest.number !== number || pullRequest.baseRefName !== 'main'
-            || pullRequest.baseRepository?.nameWithOwner !== repository
-            || pullRequest.headRepository?.nameWithOwner !== repository) return pullRequest;
-        const args = { repository, number, head: pullRequest.headRefOid, read };
-        const checkout = await readNamedDocumentationCiCheckout({ ...args, currentRun,
-          download: artifact => downloadPriorCiOrigin({ ...artifact, token }) });
-        const scope = checkout && await proveNamedDocumentationMergeScope({ ...args, merge: checkout.merge, files: admission.files });
-        if (scope && scope.treeSha === checkout.tree) {
-          pullRequest.documentationEvidence = { ...scope, runId: checkout.runId, attempt: checkout.attempt };
-          pullRequest.baseRefOid = scope.baseSha;
-          pullRequest.files = { nodes: scope.entries.map(({ path, changeType }) => ({ path, changeType })),
-            pageInfo: { hasNextPage: false, endCursor: null } };
-        }
-      } else if (namedMerged) {
-        const admission = documentationEvidenceAdmission(repository, number);
-        if (currentPush && hasLiveReviewSurfaces(pullRequest)
-            && pullRequest.number === number && pullRequest.mergeCommit?.oid === currentPush.sha
-            && pullRequest.baseRefName === 'main' && pullRequest.baseRepository?.nameWithOwner === repository
-            && pullRequest.headRepository?.nameWithOwner === repository) {
-          const scope = await proveNamedDocumentationMergedPush({
-            repository, number, head: pullRequest.headRefOid, files: admission.files, currentPush,
-            read: path => githubRequest(path, token, { signal: AbortSignal.timeout(10_000) }),
-            download: artifact => downloadPriorCiOrigin({ ...artifact, token }),
-            downloadReview: artifact => downloadPriorCiReviewQualification({ ...artifact, token }),
-          });
-          if (scope) {
-            pullRequest.documentationEvidence = scope;
-            pullRequest.baseRefOid = scope.baseSha;
-            pullRequest.files = { nodes: scope.entries.map(({ path, changeType }) => ({ path, changeType })),
-              pageInfo: { hasNextPage: false, endCursor: null } };
-          }
-        }
-      } else {
-        pullRequest.documentationEvidence = await readDocumentationPostimages({ repository, number, pullRequest, token });
-      }
-    }
-    catch { /* Unreadable metadata keeps the named carrier unqualified. */ }
   }
   return pullRequest;
 }
@@ -1014,9 +898,8 @@ export function hasLiveReviewSurfaces(pullRequest) {
 
 /** The same read-only collector used by CI, also available to the local merge guard. */
 export async function collectLiveReviewReceipt({ repository, number, token, expectedHeadSha, expectedBaseSha,
-  readPull = readPullRequest, currentRun, currentPush, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
-  const pullRequest = await readPull({ repository, number, token, ...(currentRun ? { currentRun } : {}),
-    ...(currentPush && expectedBaseSha === undefined ? { currentPush } : {}) });
+  readPull = readPullRequest, readEnforcement = readReviewThreadResolutionEnforcement } = {}) {
+  const pullRequest = await readPull({ repository, number, token });
   // CI's post-merge target is intentionally different. The guard names the
   // exact base and this path must be a still-open PR from that API snapshot.
   if (expectedBaseSha !== undefined && (!hasLiveReviewSurfaces(pullRequest) || pullRequest?.state !== 'OPEN' || pullRequest.number !== number
@@ -1049,17 +932,7 @@ async function main() {
       baseRef: process.env.GITHUB_BASE_REF_FOR_PUSH ?? '',
     });
     // On a push this is the reviewed head, not the pushed merge commit — see resolveQualificationTarget.
-    const currentRun = number === 2141 && repository === 'relativityE/speaksharp'
-      && process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_EVENT_NAME === 'pull_request'
-      ? { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
-        merge: process.env.GITHUB_REF === 'refs/pull/2141/merge' ? process.env.GITHUB_SHA : null }
-      : undefined;
-    const currentPush = number === 2141 && repository === 'relativityE/speaksharp'
-      && process.env.GITHUB_ACTIONS === 'true' && process.env.GITHUB_EVENT_NAME === 'push'
-      && process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_SHA === expectedHeadSha
-      ? { id: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT), sha: process.env.GITHUB_SHA }
-      : undefined;
-    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha, currentRun, currentPush });
+    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha });
     if (process.env.REVIEW_QUALIFICATION_FILE) {
       writeFileSync(process.env.REVIEW_QUALIFICATION_FILE, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
     }

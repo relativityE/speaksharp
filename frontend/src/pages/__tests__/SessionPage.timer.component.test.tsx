@@ -24,6 +24,11 @@ import { TranscriptionProvider } from '@/providers/TranscriptionProvider';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 
 // Mock modules
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/hooks/useSpeechRecognition');
 vi.mock('@/stores/useSessionStore');
 vi.mock('@/hooks/useVocalAnalysis');
@@ -46,11 +51,6 @@ vi.mock('@/hooks/useUserFillerWords', () => ({
     useUserFillerWords: () => ({
         userFillerWords: ['mock-word'],
         isLoading: false,
-    }),
-}));
-vi.mock('@/hooks/useSessionManager', () => ({
-    useSessionManager: () => ({
-        saveSession: vi.fn(),
     }),
 }));
 vi.mock('@/hooks/useStreak', () => ({

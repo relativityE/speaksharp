@@ -53,7 +53,11 @@ describe('speech libraries', () => {
     expect(never).not.toHaveBeenCalled();
     let ended = false;
     const stop = new AbortController(), unwatch = watchFreeSpace(disk(100, 99), error => stop.abort(error), 5);
-    const install = (_root: string, signal: AbortSignal) => new Promise<boolean>(resolve => signal.addEventListener('abort', () => setTimeout(() => { ended = true; resolve(false); }, 50)));
+    const install = (_root: string, signal: AbortSignal) => new Promise<boolean>(resolve => {
+      const end = () => setTimeout(() => { ended = true; resolve(false); }, 50);
+      // On a slow machine the stop can arrive before the install starts; an 'abort' listener added after that never fires.
+      if (signal.aborted) end(); else signal.addEventListener('abort', end);
+    });
     await expect(ensureRuntimes(folder(), { ...base, floor: disk(100, 200), signal: stop.signal, install, verify })).rejects.toThrow('PREFLIGHT_DISK_SPACE');
     unwatch();
     expect(ended).toBe(true);

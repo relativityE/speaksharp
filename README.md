@@ -281,7 +281,6 @@ Current quality evidence lives in CI artifacts and dated reports indexed by `pro
 | Verify soak users | `pnpm test:soak:verify:local` | Checks live soak test users. |
 | Dispatch soak | `pnpm ci:dispatch:soak` | Starts the GitHub soak workflow. |
 | Dispatch and wait for soak | `pnpm ci:dispatch:soak:wait` | Starts soak and waits for result. |
-| Benchmark browser STT | `pnpm benchmark:browser` | Browser Native/Private benchmark specs. |
 
 ### Debugging And Recovery
 
