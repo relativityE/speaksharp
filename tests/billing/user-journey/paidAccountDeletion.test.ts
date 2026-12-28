@@ -34,13 +34,19 @@ test('the app\'s own journal proves the subscription was settled before the cust
     [line('cancel:sub_1', ''), ...good.slice(1)]]) assert.throws(judge(bad), code('deletion_journal_unreadable'));
 });
 
-test('Stripe\'s events are the app\'s own two effects: its exact cancellation, then a separate customer deletion', () => {
-  assert.doesNotThrow(() => assertProviderEffectsAreTheApps([end()], [removal()], ids));
-  // Deleting the customer also ends its subscription, inside that one request and without the app's key: never the app's cancellation.
-  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2', key: null })], [removal('req_2')], ids), code('subscription_not_ended_by_the_app'));
+test('Stripe\'s events are two separate requests: a cancellation, then a customer deletion', () => {
+  // Stripe says a key has no effect on a DELETE, so the event may carry the app's key or none; another request's key is refused.
+  for (const key of [KEY, null, undefined]) assert.doesNotThrow(() => assertProviderEffectsAreTheApps([end({ key })], [removal()], ids));
+  // Deleting the customer also ends its subscription, inside that one request: never the app's cancellation.
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2', key: null })], [removal('req_2')], ids), code('deletion_requests_not_distinct'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ key: `${KEY}x` })], [removal()], ids), code('subscription_not_ended_by_the_app'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2' })], [removal('req_2')], ids), code('deletion_requests_not_distinct'));
-  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: null })], [removal()], ids), code('deletion_requests_not_distinct'));
+  // A request Stripe does not name proves nothing: a canceled status alone never passes.
+  for (const unnamed of [null, '', undefined]) {
+    assert.throws(() => assertProviderEffectsAreTheApps([end({ id: unnamed, key: null })], [removal()], ids), code('deletion_requests_not_named'));
+    assert.throws(() => assertProviderEffectsAreTheApps([end({ key: null })], [removal(unnamed ?? null)], ids), code('deletion_requests_not_named'));
+  }
+  assert.throws(() => assertProviderEffectsAreTheApps([{ ...end(), request: null }], [removal()], ids), code('deletion_requests_not_named'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ created: 11 })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ created: undefined })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
   assert.throws(() => assertProviderEffectsAreTheApps([], [removal()], ids), code('subscription_end_not_proven'));

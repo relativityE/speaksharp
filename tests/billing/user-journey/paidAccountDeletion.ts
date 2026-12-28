@@ -102,9 +102,11 @@ export function assertBillingSettledBeforeCustomerDeletion(journal: string, subs
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Stripe's own records name the same two effects. The one subscription-end event was caused by the app's own cancellation for this
- * closure (its exact idempotency key), so it was not a side effect of deleting the customer; the one customer deletion is another
- * request and is not dated earlier. Request ids and one-second dates alone never prove the order: the journal above does.
+ * Stripe's own records agree with the journal above. Deleting a customer also ends its subscription, inside that one request, so
+ * the subscription's one end event must name an API request, and a different one from the customer deletion's, and not be dated later.
+ * That rules the side effect out; the journal is what names the app's own cancellation, completed only on Stripe's answer to it, and
+ * the order. A request Stripe does not name fails here. The cancellation key is no proof: Stripe says a key has no effect on a DELETE,
+ * so it may be absent, but any key that is present must be the app's own for this closure.
  */
 export function assertProviderEffectsAreTheApps(ended: readonly unknown[], removed: readonly unknown[],
   ids: { customer: string; subscription: string; closureRequest: string }): void {
@@ -114,9 +116,10 @@ export function assertProviderEffectsAreTheApps(ended: readonly unknown[], remov
   requireFact(ends.length === 1 && about(ends[0]).status === 'canceled', 'subscription_end_not_proven');
   requireFact(deletes.length === 1, 'customer_deletion_not_proven');
   const [end, removal] = [row(row(ends[0]).request), row(row(deletes[0]).request)];
-  requireFact(end.idempotency_key === `account-closure:${ids.closureRequest}:${ids.subscription}`, 'subscription_not_ended_by_the_app');
-  requireFact(typeof end.id === 'string' && end.id && typeof removal.id === 'string' && removal.id && end.id !== removal.id,
-    'deletion_requests_not_distinct');
+  requireFact((end.idempotency_key ?? null) === null || end.idempotency_key === `account-closure:${ids.closureRequest}:${ids.subscription}`,
+    'subscription_not_ended_by_the_app');
+  requireFact([end.id, removal.id].every(id => typeof id === 'string' && id), 'deletion_requests_not_named');
+  requireFact(end.id !== removal.id, 'deletion_requests_not_distinct');
   const [endedAt, removedAt] = [row(ends[0]).created, row(deletes[0]).created];
   requireFact(typeof endedAt === 'number' && typeof removedAt === 'number' && endedAt <= removedAt, 'customer_deleted_before_subscription_ended');
 }

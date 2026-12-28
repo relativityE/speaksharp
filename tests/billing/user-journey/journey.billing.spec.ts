@@ -1567,9 +1567,13 @@ class SandboxJourney {
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
     } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
     const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
-    assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
-      { customer: this.customer, subscription: this.subscription, closureRequest });
-    this.steps.add('subscription_ended_first');
+    // Judged now and named in the progress, but thrown at the end: the account, data and billing results below are independent of it.
+    let disagreement: unknown = null;
+    try {
+      assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
+        { customer: this.customer, subscription: this.subscription, closureRequest });
+      this.steps.add('subscription_ended_first');
+    } catch (error) { disagreement = error; this.checkpoint(safeFailureReason(error)); }
     this.steps.add('customer_deleted');
 
     const gone = async () => authPresence(await this.admin.auth.admin.getUserById(this.uid)) === 'absent';
@@ -1618,6 +1622,7 @@ class SandboxJourney {
     requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
     await stillOver();
     this.steps.add('old_portal_powerless');
+    if (disagreement) throw disagreement;
   }
 
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
