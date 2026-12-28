@@ -18,11 +18,14 @@ describe('PO human test 2026-12-27: Progress after a take too short to score', (
     });
     it.each([
         ['FAIL', 'score_lost', { score: null, note: null, takeId: null }], ['FAIL', 'score_differs', { score: '48 / 100', note: NOTE, takeId: 'take-c' }],
-        // The same number and a well-formed note, from a different session or from none the page names.
-        ['FAIL', 'score_of_another_take', { score: '48 / 80', note: NOTE, takeId: 'take-b' }], ['FAIL', 'score_of_another_take', { score: '48 / 80', note: NOTE, takeId: null }],
+        // The same number and a well-formed note, from a different session.
+        ['FAIL', 'score_of_another_take', { score: '48 / 80', note: NOTE, takeId: 'take-b' }],
         ['FAIL', 'no_reason_shown', { score: '48 / 80', note: null, takeId: 'take-c' }], ['HOLD', 'card_unread', null],
     ])('%s %s', (status, reason, shown) => {
         expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: 'take-c', card: shown })).toMatchObject({ status, reason });
+    });
+    it('FAIL: a score whose session the page does not name', () => {
+        expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: 'take-c', card: { score: '48 / 80', note: NOTE, takeId: null } }).reason).toBe('score_of_another_take');
     });
     it('HOLD: no short take, or no earlier score', () => {
         expect(latestScoredVerdict(null).reason).toBe('short_take_not_saved');
