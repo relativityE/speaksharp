@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AfterTakeImprovement } from '../AfterTakeImprovement';
 import { ScoreBreakdown } from '../ScoreBreakdown';
@@ -182,7 +182,7 @@ describe('what makes up the 100 points (PO 2026-12-27)', () => {
     const measured = { fillers: 8, fillersPerMin: 7.2, wpm: 118, silencePercent: 18.4, pausesPerMin: 13.3 };
     const openMic = { status: 'baseline', score: 53, outOf: 80, firstSession: true, current: { filler: 28, pace: 80, pause: 100 }, measured } satisfies Improvement;
     const show = (improvement: Improvement | undefined) => { render(<ScoreBreakdown improvement={improvement}>my score</ScoreBreakdown>); return screen.getByRole('button', { name: 'my score' }); };
-    it('hovering the score shows each part, its own number and a sum equal to the score', () => {
+    it('hovering the score shows each part, its own number and a sum equal to the score', async () => {
         const score = show(openMic);
         expect(screen.queryByTestId('score-breakdown')).toBeNull();
         fireEvent.pointerEnter(score, { pointerType: 'mouse' });
@@ -193,7 +193,21 @@ describe('what makes up the 100 points (PO 2026-12-27)', () => {
         expect(screen.getByTestId('score-breakdown')).toHaveTextContent('What makes up the 80 points');
         expect(screen.getByTestId('score-breakdown')).toHaveTextContent('Transcript: not scored, so this session is out of 80. AI feedback scores the other 20 when it is on');
         fireEvent.pointerLeave(score, { pointerType: 'mouse' });
-        expect(screen.queryByTestId('score-breakdown')).toBeNull();
+        await waitFor(() => expect(screen.queryByTestId('score-breakdown')).toBeNull());
+    });
+    it('the mouse can move onto the breakdown to scroll it; it closes once the mouse leaves both', async () => {
+        const score = show(openMic);
+        fireEvent.pointerEnter(score, { pointerType: 'mouse' });
+        const breakdown = screen.getByTestId('score-breakdown');
+        // It never grows past the room on screen, and what does not fit can be reached by mouse, touch or keyboard.
+        expect(breakdown).toHaveClass('max-h-[var(--radix-popover-content-available-height)]', 'overflow-y-auto');
+        expect(breakdown).toHaveAttribute('tabindex', '0');
+        fireEvent.pointerLeave(score, { pointerType: 'mouse' });
+        fireEvent.pointerEnter(breakdown, { pointerType: 'mouse' });
+        await new Promise(done => setTimeout(done, 300));
+        expect(screen.getByTestId('score-breakdown')).toBeInTheDocument();
+        fireEvent.pointerLeave(breakdown, { pointerType: 'mouse' });
+        await waitFor(() => expect(screen.queryByTestId('score-breakdown')).toBeNull());
     });
     it('a tap opens it too; a Focus Points take also shows its transcript points; zero fillers is best effort', () => {
         fireEvent.click(show({ ...openMic, score: 88, outOf: 100, current: { filler: 100, pace: 80, pause: 100, content: 62.5 }, measured: { ...measured, fillers: 0, fillersPerMin: 0 } }));

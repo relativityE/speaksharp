@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SCORE_POINTS, scoreParts, type ScoreMetric, type SessionImprovement } from '@/services/progress/sessionImprovement';
 import { measuredCopy, SCORE_PART_COPY, TRANSCRIPT_NOT_SCORED_COPY, transcriptPartLines } from '@/services/progress/sessionImprovementCopy';
@@ -8,6 +8,16 @@ import { measuredCopy, SCORE_PART_COPY, TRANSCRIPT_NOT_SCORED_COPY, transcriptPa
  */
 export function ScoreBreakdown({ improvement, children }: { improvement: SessionImprovement | undefined; children: ReactNode }) {
     const [open, setOpen] = useState(false);
+    const closing = useRef<ReturnType<typeof setTimeout>>();
+    useEffect(() => () => clearTimeout(closing.current), []);
+    // The mouse may travel from the score onto the breakdown, to read or scroll it, without it closing on the way.
+    const mouse = {
+        onPointerEnter: (e: PointerEvent) => { if (e.pointerType === 'mouse') { clearTimeout(closing.current); setOpen(true); } },
+        onPointerLeave: (e: PointerEvent) => {
+            if (e.pointerType !== 'mouse') return;
+            clearTimeout(closing.current); closing.current = setTimeout(() => setOpen(false), 150);
+        },
+    };
     const scored = improvement?.status === 'comparison' || improvement?.status === 'baseline' ? improvement : null;
     const parts = scored && scoreParts(scored.current);
     const measured = scored?.measured;
@@ -16,15 +26,16 @@ export function ScoreBreakdown({ improvement, children }: { improvement: Session
             <PopoverTrigger asChild>
                 <button type="button" data-testid="score-breakdown-trigger"
                     className="rounded-sm text-left underline decoration-dotted decoration-1 underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onPointerEnter={(e) => { if (e.pointerType === 'mouse') setOpen(true); }}
-                    onPointerLeave={(e) => { if (e.pointerType === 'mouse') setOpen(false); }}
+                    {...mouse}
                     // The mouse already opened it by arriving; a click must not close it again.
                     onClick={(e) => { if (open) { e.preventDefault(); } }}
                 >
                     {children}
                 </button>
             </PopoverTrigger>
-            <PopoverContent align="start" className="w-80 text-sm" data-testid="score-breakdown"
+            <PopoverContent align="start" collisionPadding={8} tabIndex={0} data-testid="score-breakdown" {...mouse}
+                // Never taller or wider than the room on screen: on a small phone it scrolls instead of losing its first rows.
+                className="max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto text-sm"
                 onOpenAutoFocus={(e) => e.preventDefault()}>
                 <p className="font-semibold">What makes up the {scored?.outOf ?? 100} points</p>
                 {parts ? <>
