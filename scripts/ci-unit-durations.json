@@ -824,7 +824,6 @@
     "tests/release/checkout-credential-pairing.test.ts": 949,
     "tests/release/coverage-merge-fail-closed.test.ts": 910,
     "tests/release/flawless-launch-product-contract-guard.test.ts": 1117,
-    "tests/release/historical-evidence-immutability.test.ts": 1109,
     "tests/release/launch-telemetry-content-free.contract.test.ts": 838,
     "tests/release/local-dev-env-guard.test.ts": 949,
     "tests/release/longform-credential-pairing.test.ts": 1117,

@@ -66,6 +66,9 @@ REVIEWED_OFFLINE_TEST_SHA256 = {
 # Every nightly test file run in the isolated candidate, named (the 7 pinned copied fixtures included). Deleting a test
 # file and its count file must also remove it here, in review.
 NIGHTLY_TEST_FILES = (
+    "admin-transport.test.cjs",
+    "approved-admin-origin.test.cjs",
+    "cleanup-attempts.test.cjs",
     "account-lookup.test.cjs",
     "account-reservation.test.cjs",
     "adapter-revalidation.test.cjs",
