@@ -164,6 +164,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:['buildDeletionGrant','seedSql','envFileLines','localDbUrl','closurePhaseSql','retainedDataSql','proposedActivationId',
     'liveCompletionSql','activationUrl','confirmActivation'],
 }, {
+  // The paid-account deletion proof: what Stripe's records and an old billing page must show. Its browser part runs only in the
+  // protected local-stack workflow.
+  helperFile:'tests/billing/user-journey/paidAccountDeletion.ts',testFile:'tests/billing/user-journey/paidAccountDeletion.test.ts',
+  callables:['portalCanChangeBilling','assertEndedBeforeCustomerDeletion','billingState','assertBillingSettled','assertBillingRefused'],
+}, {
   // J1.f / J7.d scoring: each leg's deletion facts plus the stack's teardown, destruction proof and Stripe residue.
   helperFile:'tests/billing/user-journey/deletionReceipt.mjs',testFile:'tests/billing/user-journey/deletionReceipt.test.ts',
   callables:['finaliseDeletionReceipt'],

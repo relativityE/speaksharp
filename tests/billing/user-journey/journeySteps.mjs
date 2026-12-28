@@ -18,13 +18,18 @@ export const RUNNER_JOURNEYS = Object.freeze([...BILLING_JOURNEYS, ...FULL_MODE_
  */
 export const PAID_LOOP_JOURNEYS = Object.freeze(['paid_value_loop']);
 /**
+ * A release proof, dispatched on its own and in no runner mode, so no nightly or plan counts it: a paying account deletes itself
+ * on this stack with payments on, and a billing page opened before the deletion can change nothing afterwards.
+ */
+export const RELEASE_PROOF_JOURNEYS = Object.freeze(['paid_account_deletion']);
+/**
  * Proofs about the runner itself, never billing evidence, and in no runner mode. `teardown_timeout` (run 47418828925): a journey
  * that makes its own Stripe test fixture, then stalls past a short test timeout, so the workflow's own Stripe residue check shows
  * the teardown still ran. It can never pass: its stall step is never reached.
  */
 export const PROOF_JOURNEYS = Object.freeze(['teardown_timeout']);
 /** Every journey the local-stack workflow may dispatch, and so every journey its combined receipt accepts. */
-export const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS, ...PROOF_JOURNEYS]);
+export const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_LOOP_JOURNEYS, ...RELEASE_PROOF_JOURNEYS, ...PROOF_JOURNEYS]);
 export const RUNNER_MODES = Object.freeze(['smoke', 'full']);
 
 const PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];
@@ -72,6 +77,9 @@ export const REQUIRED_STEPS = Object.freeze({
     'renewal_delivery', 'cleanup']),
   // Outcome 8 (#1822) owns this list in paidLoopSteps.mjs; this file only lists it.
   paid_value_loop: PAID_LOOP_STEPS,
+  // One paying account: billing page opened, account deleted from the Account page, then Stripe's own test records and the old page.
+  paid_account_deletion: Object.freeze([...PAID, 'portal_opened', 'deletion_confirmed', 'subscription_ended_first', 'customer_deleted',
+    'account_deleted', 'sign_in_refused', 'old_portal_powerless', 'no_new_billing', 'cleanup']),
   // Its own fixture is made, then the test times out on purpose: `stalled_past_timeout` is never recorded, so it never passes.
   teardown_timeout: Object.freeze(['fixture_ready', 'stalled_past_timeout', 'cleanup']),
 });

@@ -65,7 +65,9 @@ describe('account deletion local-stack workflow', () => {
         expect(wf).toContain('rm -f "$RUNNER_TEMP/functions.env" "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql" "$RUNNER_TEMP/deletion-challenge" "$RUNNER_TEMP/deletion-activation" "$RUNNER_TEMP/deletion-scope"');
     });
     it('leaves the billing journey workflow without any deletion wiring', () => {
-        expect(billing).not.toMatch(/account_deletion|accountDeletionLocalStack|deletionReceipt/);
+        // The archived contract only lists the paid-account deletion proof as an option; its steps exist in the active workflow alone.
+        expect(billing.split('paid_account_deletion')).toHaveLength(2);
+        expect(billing.replace('paid_account_deletion', '')).not.toMatch(/account_deletion|accountDeletionLocalStack|deletionReceipt/);
     });
 });
 

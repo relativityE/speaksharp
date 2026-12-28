@@ -32,7 +32,7 @@ on:
         required: true
         type: choice
         default: conversion
-        options: [conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop, teardown_timeout]
+        options: [conversion, renewal_recovery, portal_expiry, failed_checkout, portal_recovery, refund_period_end, restore_access, paid_account_kept, webhook_redelivery, enrollment_stop, paid_value_loop, paid_account_deletion, teardown_timeout]
 
   workflow_call:
     outputs:
@@ -284,6 +284,23 @@ jobs:
         with:
           version: 2.101.0
 
+      # Before LIVE payments, dispatched on its own and never by the nightly: the deletion link must return to the local app and land
+      # in this stack's own inbox. The four "Paid deletion proof" steps are skipped for every other journey.
+      - name: 'Paid deletion proof: local sign-in links and inbox for this stack only'
+        if: ${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}
+        run: |
+          set -euo pipefail
+          cat >> "$SUPABASE_WORKDIR/supabase/config.toml" <<TOML
+
+          [auth]
+          site_url = "$LOCAL_APP_URL"
+          additional_redirect_urls = ["$LOCAL_APP_URL", "$LOCAL_APP_URL/**"]
+
+          [inbucket]
+          enabled = true
+          port = 54324
+          TOML
+
       - name: Start the disposable local Supabase stack (migrations from this commit)
         id: stack_start
         run: |
@@ -380,6 +397,24 @@ jobs:
             > "$RUNNER_TEMP/stripe-listen.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/stripe-listen.pid"
 
+      # As in the deletion job: this stack's owner role proposes, and only its served worker can confirm. Payments are ON here.
+      - name: 'Paid deletion proof: propose deletion on this stack only'
+        if: ${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}
+        env:
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          RELEASE_REF: ${{ github.run_id }}-${{ github.run_attempt }}
+          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
+        run: |
+          set -euo pipefail
+          db="$(supabase status -o json --workdir "$SUPABASE_WORKDIR" | jq -r '.DB_URL')"
+          echo "::add-mask::$db"
+          ( umask 077; : > "$RUNNER_TEMP/deletion-grant.env" )
+          node tests/billing/user-journey/accountDeletionLocalStack.mjs prepare --payments on --project "$LOCAL_STACK_PROJECT" --commit "$COMMIT_SHA" \
+            --release-ref "$RELEASE_REF" --env-out "$RUNNER_TEMP/deletion-grant.env" --sql-out "$RUNNER_TEMP/deletion-seed.sql" \
+            --challenge-out "$RUNNER_TEMP/deletion-challenge" --scope-out "$RUNNER_TEMP/deletion-scope"
+          LOCAL_DB_URL="$db" node tests/billing/user-journey/accountDeletionLocalStack.mjs propose --sql-file "$RUNNER_TEMP/deletion-seed.sql" \
+            --activation-out "$RUNNER_TEMP/deletion-activation"
+
       - name: Serve this commit's Edge functions locally
         env:
           STRIPE_TEST_SECRET_KEY: ${{ secrets.STRIPE_TEST_SECRET_KEY }}
@@ -399,6 +434,7 @@ jobs:
               echo "BILLING_LOCAL_SANDBOX=ISOLATED-TEST-MODE-ONLY"
               echo "SITE_URL=$LOCAL_APP_URL"
               echo "GEMINI_API_KEY=${GEMINI_API_KEY:-}"
+              if [ -f "$RUNNER_TEMP/deletion-grant.env" ]; then cat "$RUNNER_TEMP/deletion-grant.env"; fi
             } > "$env_file" )
           # Fingerprints only (never the values): the runner refuses a key or price other than these before
           # any Stripe call (runnerPreflight.mjs).
@@ -417,6 +453,17 @@ jobs:
             sleep 2
           done
           [ "$code" = '204' ] || [ "$code" = '200' ] || { echo '::error::Local Edge functions did not come up.'; exit 1; }
+
+      - name: "Paid deletion proof: confirm through this stack's served worker"
+        if: ${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}
+        run: |
+          set -euo pipefail
+          db="$(supabase status -o json --workdir "$SUPABASE_WORKDIR" | jq -r '.DB_URL')"
+          echo "::add-mask::$db"
+          node tests/billing/user-journey/accountDeletionLocalStack.mjs confirm --api "$LOCAL_API_URL" \
+            --activation-file "$RUNNER_TEMP/deletion-activation" --challenge-file "$RUNNER_TEMP/deletion-challenge" \
+            --scope-file "$RUNNER_TEMP/deletion-scope"
+          LOCAL_DB_URL="$db" node tests/billing/user-journey/accountDeletionLocalStack.mjs live --scope-file "$RUNNER_TEMP/deletion-scope"
 
       - name: Build and serve this commit's app on the local origin
         env:
@@ -478,6 +525,10 @@ jobs:
 
       # G12 (Dec 25): J5.c's two isolated checks no longer run here on J2's stack; they run on their own disposable local stack in
       # their own job (nightly-local-retention-stack.yml), so a J2 that does not run no longer leaves them unrun.
+
+      - name: 'Paid deletion proof: remove the grant files'
+        if: ${{ always() && inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}
+        run: rm -f "$RUNNER_TEMP/deletion-grant.env" "$RUNNER_TEMP/deletion-seed.sql" "$RUNNER_TEMP/deletion-challenge" "$RUNNER_TEMP/deletion-activation" "$RUNNER_TEMP/deletion-scope"
 
       - name: Verify no Stripe test fixture remains
         id: stripe_residue

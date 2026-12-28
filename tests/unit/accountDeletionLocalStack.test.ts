@@ -57,6 +57,15 @@ describe('disposable deletion grant for the billing local stack', () => {
         }
         expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: undefined })).toThrow('TEST price');
     });
+    it('the paid deletion proof grants payments ON, and only a stack served that way accepts it', async () => {
+        const paid = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, paymentsEnabled: true, now: NOW,
+            ids: { worker: 'w1', challenge: CHALLENGE } });
+        const on = (k: string) => (k === 'PAYMENTS_ENABLED' ? 'true' : envFor(paid)(k));
+        expect((await readAccountClosureCompletionRuntimeBinding(on)).scopeDigest).toBe(paid.completionScopeDigest);
+        await expect(readAccountClosureCompletionRuntimeBinding(envFor(paid))).rejects.toThrow();
+        await expect(readAccountClosureCompletionRuntimeBinding((k) => (k === 'STRIPE_SECRET_KEY' ? 'sk_live_disposable' : on(k)))).rejects.toThrow();
+        expect(paid.completionScopeDigest).not.toBe(grant().completionScopeDigest);
+    });
     it('the seed names exactly the four workers the activation RPC requires, on this commit, past its minimum age', () => {
         const g = grant();
         const rpc = readFileSync('backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql', 'utf8');
