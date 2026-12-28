@@ -77,7 +77,7 @@ export const TermsPage = () => {
 export const PrivacyPage = () => (
   <LegalPage
     title="Privacy Policy"
-    updated="December 27, 2026"
+    updated="December 28, 2026"
     sections={[
       {
         heading: 'What We Process',
@@ -89,7 +89,7 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'How Data Is Used',
-        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When a session is saved, its transcript text, measurements, and coaching results are stored with the session in your account. Retention duration and deletion timing are still being finalized; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress after a transcript and its coaching are removed. For Open Mic sessions with AI coaching, these include whether your main idea, support, and ending were rated clear, partly clear, or missing. They are deleted with the session.',
+        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When a session is saved, its measurements are stored with the session in your account. Transcript text is saved only if you opt in to transcript saving. AI coaching is a separate opt-in and requires transcript saving; coaching results are stored when produced. Only the most recent saved transcript remains available in your session history. Older transcript text may remain in a restricted recovery copy, not accessible in the app. Retention duration and deletion timing for retained records are still being finalized; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress after a transcript and its coaching are removed. For Open Mic sessions with AI coaching, these include whether your main idea, support, and ending were rated clear, partly clear, or missing. They are deleted with the session.',
       },
       {
         heading: 'Service Providers',

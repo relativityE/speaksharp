@@ -156,8 +156,8 @@ describe('Account billing return with the real ProfileGuard and shared profile c
       resolveB({ data: { ...active, trial_active: false, subscription_status: 'free', is_pro: false, can_start: false }, error: null });
       await vi.advanceTimersByTimeAsync(1);
     });
-    expect(screen.getByText('Free · Free')).toBeVisible();
-    expect(within(screen.getByRole('menu')).getByText(/· Free$/)).toBeVisible();
+    expect(screen.getByText('Inactive')).toBeVisible();
+    expect(within(screen.getByRole('menu')).getByText(/· Inactive$/)).toBeVisible();
     expect(client.getQueryData(['usageLimit', ownerA.id])).toMatchObject({ trial_active: true });
     expect(client.getQueryData(['usageLimit', ownerB.id])).toMatchObject({ trial_active: false });
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();

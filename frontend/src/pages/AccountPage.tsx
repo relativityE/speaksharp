@@ -25,7 +25,7 @@ export default function AccountPage() {
   const returned = new URLSearchParams(location.search).get('billing') === 'returned';
   const membership = membershipPresentation(profile, trialPresentationState(usage));
   const membershipLabel = membership.status === 'Active' || membership.status === 'Ending'
-    ? `Pro · ${membership.status}` : membership.status === 'Free' ? 'Free · Free'
+    ? `Pro · ${membership.status}` : membership.status === 'Free' ? 'Inactive'
       : membership.status === 'Checking' ? 'Checking membership…'
         : membership.status === 'Unavailable' ? 'Membership status unavailable' : 'Trial';
   const hasPaidAccount = hasPaidProEntitlement(profile);

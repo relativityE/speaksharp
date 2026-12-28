@@ -64,7 +64,7 @@ describe('Private-only public product copy contract (#1254)', () => {
     // locked to the CONTROL'S REAL NAME — telling a user to use a button that no longer exists is the
     // failure this contract exists to prevent, so the lock moves with the rename rather than pinning
     // a stale name.
-    expect(surfaces.legal).toContain('Retention duration and deletion timing are still being finalized; use Share Feedback for a data-retention request.');
+    expect(surfaces.legal).toContain('Retention duration and deletion timing for retained records are still being finalized; use Share Feedback for a data-retention request.');
     expect(surfaces.legal).toContain('use Share Feedback for account, privacy, retention, or data questions');
     expect(surfaces.legal).toContain('continued access is $10/month');
     expect(surfaces.legal).toContain('Paid continuation is $10/month, but checkout is not yet enabled');
@@ -74,13 +74,17 @@ describe('Private-only public product copy contract (#1254)', () => {
   });
 
   // Privacy copy must match the code: audio is transcribed on-device and never uploaded, but a saved transcript is
-  // stored in the user's account (Supabase) and AI coaching sends it to Gemini, or Claude as the #2059 fallback (get-ai-suggestions,
-  // MAX_TRANSCRIPT_CHARS = 8000), automatically after a take is saved. Product copy says "an AI service" so it survives
+  // stored in the user's account (Supabase) only with opt-in; separate coaching consent allows the configured AI service
+  // to receive the saved transcript (get-ai-suggestions, MAX_TRANSCRIPT_CHARS = 8000). Product copy says "an AI service" so it survives
   // a provider change (2026-11-11); PO 2026-12-11 extended this to the Privacy Policy: it says "a third-party AI service"
   // and names no model or AI company.
   it('states where a saved transcript goes instead of implying it never leaves the device', () => {
     expect(surfaces.legal).toContain('The audio is never uploaded or saved.');
-    expect(surfaces.legal).toContain('its transcript text, measurements, and coaching results are stored with the session in your account');
+    expect(surfaces.legal).toContain('its measurements are stored with the session in your account');
+    expect(surfaces.legal).toContain('Transcript text is saved only if you opt in to transcript saving.');
+    expect(surfaces.legal).toContain('AI coaching is a separate opt-in and requires transcript saving');
+    expect(surfaces.legal).toContain('Only the most recent saved transcript remains available in your session history.');
+    expect(surfaces.legal).toContain('restricted recovery copy, not accessible in the app');
     expect(surfaces.legal).toContain('Sentry, and a third-party AI service for');
     expect(surfaces.legal).toContain('to the AI service to generate your review');
     expect(surfaces.legal).toContain('up to 8,000 characters');

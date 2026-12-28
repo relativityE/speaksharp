@@ -72,10 +72,9 @@ Each capability has exactly one owning component, so behavior cannot silently di
 - Vendor secrets (Stripe, service-role) live only in Edge Functions / Supabase / CI and MUST NOT be exposed to frontend code.
 
 **Focus Points meaning matcher (#1995).** An on-device natural-language-inference model (`nli-deberta-v3-xsmall`, self-hosted
-under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker after Stop. It is on by default
-(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it. Meaning evaluation runs on the device; it never sends transcript text to an inference server. Optional transcript saving and coaching follow §5. The post-Stop verdict uses it only when it is already loaded and finishes within a bounded time; otherwise the keyword
-verdict is saved. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
-Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only).
+under `frontend/public/models/`, every file pinned in `meaningAssetPins.json`) runs in a Web Worker during recording and after Stop. It is on by default
+(PO 2026-11-29, no separate opt-in): opening Focus Points loads it from the verified cache, or downloads it once and caches it. Meaning evaluation runs on the device; it never sends transcript text to an inference server. Optional transcript saving and coaching follow §5. When a bounded meaning check cannot verify a point, its user-visible result stays neutral; keyword-only evidence is not promoted to a semantic verdict. A worker still busy at that deadline is retired and reloaded from the cache only, never re-downloaded.
+Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = no verified meaning result).
 
 ## 5. Transcript & audio storage & retention boundaries
 
@@ -83,7 +82,7 @@ Flag: `VITE_FOCUS_MEANING_MATCHER_ENABLED` (on in production; off = keyword only
 - **Final transcript text is persisted only when the owner opted into transcript saving (#1835),** enforced by the
   `require_session_transcript_opt_in` trigger (migration `20261117105700`); AI coaching is a separate opt-in that requires
   saving, and `get-ai-suggestions` reads the owner's choice before provider work.
-- **Final transcript text is persisted only for the newest transcript-bearing saved session per user.** Saving a newer eligible transcript expires every older transcript while preserving session history, derived metrics, and the structured next action. The approved policy identity is `newest_one_v1`; any `newest_two_v1` result is a release-blocking mismatch. The server-owned `transcript_state` (`available | expired | not_captured`) is the only authority for the distinction — clients never infer expiry from an empty string. Customer disclosure must say SpeakSharp keeps only the most recent saved transcript and that saving a newer eligible session replaces it.
+- **Final transcript text is persisted only for the newest transcript-bearing saved session per user.** Saving a newer eligible transcript expires every older transcript while preserving session history, derived metrics, and the structured next action. The approved policy identity is `newest_one_v1`; any `newest_two_v1` result is a release-blocking mismatch. The server-owned `transcript_state` (`available | expired | not_captured`) is the only authority for the distinction — clients never infer expiry from an empty string. Customer disclosure must distinguish the most recent user-readable saved transcript from the restricted service-only recovery copy for older expired text; saving a newer eligible session replaces the earlier user-readable text. The newest_one_v1 activation was verified in production on 2026-12-28 (activated 2026-09-20); do not claim recovery-copy destruction or a provider retention deadline without proof.
 - **Retention boundary (ADR-2):** persisted session snapshots and issue reports are stored in Supabase under RLS; on-device Private audio is transient and never persisted server-side; CI UX screenshots are ephemeral (`retention-days: 1`). Transcript-derived `ai_suggestions` age out with transcript expiry and are absent from the current `PracticeSession` read model. The current retention policy does not replace account deletion: user/account deletion and the zero-residue contract still apply independently. Any change to what is persisted is an architectural decision recorded here.
 
 ## 6. Identity & session lifecycle

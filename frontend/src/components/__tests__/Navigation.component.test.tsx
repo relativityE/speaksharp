@@ -13,6 +13,13 @@ import { PracticeSurfaceProvider, usePracticeSurface } from '@/components/practi
 import type { PracticeSurface } from '@/services/pageContext';
 import React from 'react';
 
+// This UI suite does not load speech assets. The isolated evidence copy symlinks dependencies;
+// stub only the packaged WASM URL module, not the runtime or the behavior under test.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock modules
 vi.mock('../../contexts/AuthProvider');
 // #1258 (PM 2026-09-25): opening the Products menu is a runbook control with its own content-free event.
@@ -601,7 +608,7 @@ describe('Navigation', () => {
             mockUseUsageLimit.mockReturnValue({ data: { trial_active: false } });
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
-            expect(screen.getByText(/· Free$/)).toBeVisible();
+            expect(screen.getByText(/· Inactive$/)).toBeVisible();
             expect(screen.queryByText(/· Trial$/)).not.toBeInTheDocument();
         });
 
@@ -615,7 +622,7 @@ describe('Navigation', () => {
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
             expect(screen.getByText(usage.label)).toBeVisible();
-            expect(screen.queryByText(/· (Free|Trial|Pro)$/)).not.toBeInTheDocument();
+            expect(screen.queryByText(/· (Inactive|Trial|Pro)$/)).not.toBeInTheDocument();
         });
 
         it.each(['/session', '/session/', '/Session', '/session/abc123', '/analytics', '/ANALYTICS', '/analytics/42', '/pricing'])(
