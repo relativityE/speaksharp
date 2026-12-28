@@ -138,19 +138,16 @@ describe('Q-08 automated review qualification', () => {
     expect(isSubstantiveImplementationFile('docs/findings/final-release-qualification.md')).toBe(false);
   });
 
-  it('qualifies the exact executable marker oracle but not adjacent executables or generated seals', () => {
-    const oracle = 'tools/cloud-test/harness/draft-adapters/oracles/pure/rwtMarkerObserver.cjs';
-    const seal = 'tools/cloud-test/harness/draft-adapters/SOURCE.sha256.json';
+  it('a stale, wrong-commit or open-finding review never qualifies, and data with a test helper is not implementation', () => {
+    const script = 'tools/cloud-test/scripts/install_browser.py';
     const testFile = 'tests/live/helpers/rwtMarkerObserver.ts';
-    const changedFiles = [oracle, seal, testFile];
+    const changedFiles = [script, testFile];
     expect(evaluateReviewQualification(complete({ changedFiles }))).toMatchObject({
-      qualified: true, reviewScope: 'implementation', substantiveFiles: [oracle],
+      qualified: true, reviewScope: 'implementation', substantiveFiles: [script],
     });
-    for (const files of [[seal], [seal, testFile], [oracle.replace('rwtMarkerObserver', 'otherOracle'), seal, testFile]]) {
-      expect(evaluateReviewQualification(complete({ changedFiles: files }))).toMatchObject({
-        qualified: false, reviewScope: null, reasons: ['no_substantive_implementation'],
-      });
-    }
+    expect(evaluateReviewQualification(complete({ changedFiles: ['tools/cloud-test/config/test-config.v1.json', testFile] }))).toMatchObject({
+      qualified: false, reviewScope: null, reasons: ['no_substantive_implementation'],
+    });
     for (const override of [
       { findingCount: 1 },
       { reviewedSha: OTHER_SHA },

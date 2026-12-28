@@ -3,14 +3,13 @@ import copy
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 
 import yaml
-from _fixtures import REPO, ROOT, prerequisite, run_py
-import install_pdfjs
+
+REPO = Path(__file__).resolve().parents[3]
 
 RWT = "startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-')"
 SPEC = "tests/live/rwt-products-navigation.live.spec.ts"
@@ -121,25 +120,14 @@ class RwtArtifactBoundary(unittest.TestCase):
 
     def test_negative_control_missing_discovery_cannot_qualify_telemetry(self):
         # A failed discovery leaves steps.rwt_release.outputs.release_sha empty, and the always() readback still runs with
-        # RELEASE_SHA="". The real readback script, in an isolated checkout bound to the verified runner dependencies (the
-        # same binding test_full_plan's governed-reader control uses), must HOLD (exit 1, which the step records as HOLD and
-        # fails) on the missing release before it reads credentials or queries anything, and must never print QUALIFIED.
-        runner = Path(ROOT) / "runner"
-        for package in install_pdfjs.PLAYWRIGHT_PACKAGES:
-            prerequisite((runner / "node_modules" / package / "package.json").is_file(), "npm ci in tools/cloud-test/runner")
-        with tempfile.TemporaryDirectory(prefix="ct-missing-discovery-") as d:
-            checkout = Path(d) / "checkout"
-            (checkout / "scripts").mkdir(parents=True)
-            shutil.copy2(Path(REPO) / "scripts/telemetry-readback-qualification.mts", checkout / "scripts/telemetry-readback-qualification.mts")
-            shutil.copytree(Path(REPO) / "frontend/src", checkout / "frontend/src")
-            shutil.copy2(Path(REPO) / "frontend/package.json", checkout / "frontend/package.json")
-            bound = run_py("scripts/install_pdfjs.py", "--checkout", str(checkout), "--runner-dir", str(runner), "--bind-playwright")
-            self.assertEqual(bound.returncode, 0, bound.stderr)
+        # RELEASE_SHA="". The real readback script must HOLD (exit 1) on the missing release before it reads credentials or
+        # queries anything, and must never print QUALIFIED.
+        with tempfile.TemporaryDirectory(prefix="ct-missing-discovery-") as home:
             # Exactly the step's call shape when discovery produced nothing: an empty --release-sha and an empty RELEASE_SHA.
-            env = {"PATH": os.environ["PATH"], "HOME": d, "RELEASE_SHA": ""}
-            result = subprocess.run(["node", "--import", "tsx", str(checkout / "scripts/telemetry-readback-qualification.mts"),
+            env = {"PATH": os.environ["PATH"], "HOME": home, "RELEASE_SHA": ""}
+            result = subprocess.run(["node", "--import", "tsx", "scripts/telemetry-readback-qualification.mts",
                                      "--release-sha", "", "--journey-id", "missing-discovery-control", "--traffic-type", "canary"],
-                                    cwd=checkout, env=env, capture_output=True, text=True, timeout=120)
+                                    cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 1, result.stderr[-2000:])
             self.assertNotIn("QUALIFIED", result.stdout)
             lines = [l for l in result.stdout.splitlines() if l.startswith("TELEMETRY_READBACK_QUALIFICATION_EVIDENCE ")]

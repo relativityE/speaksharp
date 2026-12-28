@@ -102,7 +102,7 @@ describe('probe-save-isolation with Focus\'s design (the real #1812 helper)', ()
 });
 
 describe('same-target-numeric: the attempt bound to this repeat (the real harness adapter)', () => {
-    const numeric = createRequire(import.meta.url)(path.join(here, '../../tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')) as {
+    const numeric = createRequire(import.meta.url)(path.join(here, '../../tools/cloud-test/progress-numeric/progress-numeric.cjs')) as {
         SOURCE_SHA: string;
         readExpected: (a: Record<string, unknown>) => Promise<{ result?: string; facts?: { reason?: string } }>;
     };

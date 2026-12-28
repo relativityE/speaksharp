@@ -569,7 +569,7 @@ test('every hold code is a literal its producer still writes, and every HOLD tho
     const helpers = ['rwtCoachingCollector', 'rwtCoachingEvidence', 'rwtCoachingConsistency', 'rwtInterruptedTakeClaims', 'rwtNumericActive', 'rwtHarnessParity', 'rwtJourney', 'rwtFocusTakesDiffer', 'rwtCoachingOff', 'rwtRetentionSuccession']
         .map(f => read(`tests/live/helpers/${f}.ts`));
     const spec = read('tests/live/rwt-open-mic-first-session.live.spec.ts');
-    const all = [...helpers, spec, read('tools/cloud-test/harness/draft-adapters/progress-numeric.cjs')].join('\n');
+    const all = [...helpers, spec, read('tools/cloud-test/progress-numeric/progress-numeric.cjs')].join('\n');
     // The sentences those producers write for a held comparison, word for word.
     const { DIFFERS } = require('../hold-codes.cjs');
     const unescaped = all.replace(/\\'/g, "'");

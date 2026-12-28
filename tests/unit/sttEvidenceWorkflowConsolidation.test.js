@@ -34,10 +34,12 @@ describe('Private v2 STT evidence consolidation', () => {
         }
     });
 
+    // Deleted with the retired Whisper large v2 tokenizer it described; no lane reads it.
+    const retired = 'frontend/public/models/manifest.json';
     it('preserves both original PR path sets and runs both on changes to consolidation itself', () => {
         for (const [lane, name] of Object.entries(names)) {
             const original = read(archived + name);
-            expect(order(LANE_PATHS[lane])).toEqual(order(original.on.pull_request.paths.filter((path) => path !== live + name)));
+            expect(order(LANE_PATHS[lane])).toEqual(order(original.on.pull_request.paths.filter((path) => path !== live + name && path !== retired)));
             expect(workflow.on.pull_request.branches).toEqual(original.on.pull_request.branches);
         }
         expect(order(Object.keys(workflow.on))).toEqual(['pull_request', 'push', 'workflow_dispatch']);
@@ -49,7 +51,6 @@ describe('Private v2 STT evidence consolidation', () => {
 
     it('does not run the expensive worker for corpus-only inputs or corpus for worker-only inputs', () => {
         expect(selectPaths(['scripts/stt-corpus-lane.ts'])).toEqual(onlyCorpus);
-        expect(selectPaths(['frontend/public/models/manifest.json'])).toEqual(onlyCorpus);
         expect(selectPaths(['package.json'])).toEqual(onlyWorker);
         expect(selectPaths(['frontend/src/services/transcription/engines/some/deep/engine.ts'])).toEqual(onlyWorker);
         expect(selectPaths(['tests/evidence/fixtures/example.wav'])).toEqual(both);

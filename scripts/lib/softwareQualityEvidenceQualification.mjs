@@ -112,7 +112,7 @@ export const TEST_EFFICACY_CONTRACTS = Object.freeze([
         id: 'accept-wrong-owner-saved-take',
         anchor: 'row.user_id !== before.user_id',
         replacement: 'false',
-        assertion: 'exactRetrySaveVerdict (agrees with durable-save-oracle compareSavedRows) refuses a completed row from a different owner even for the exact take',
+        assertion: 'exactRetrySaveVerdict refuses a completed row from a different owner even for the exact take',
         assertionAnchor: "expect(exactRetrySaveVerdict(payload(), before(), [foreign], TAKE).status).toBe('FAIL');",
       },
     ],

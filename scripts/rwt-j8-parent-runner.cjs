@@ -6,7 +6,7 @@
  * It alone reads SUPABASE_SERVICE_ROLE_KEY. In order, with every refusal 78, content-free, and nothing built, recorded or sent:
  *   1. the entry's own CLI checks (arguments, domain, run binding, the runner step's start);
  *   2. the dispatch's two RWT acknowledgements, exactly (disposable-account writes and the run-owned canary claim);
- *   3. SUPABASE_URL and the key, and the URL must be the approved project (J4.a's approvedAdminOrigin, exact https origin).
+ *   3. SUPABASE_URL and the key, and the URL must be the approved project (approved-admin-origin.cjs, exact https origin).
  * Then it builds two clients for that project only, each over its own bounded transport: teardown's (the parent recovery) and the
  * parent operations' (the four named operations the spec reaches through loopback). The key-free adapters and `main` get an env
  * WITHOUT the key; the key is handed to the adapters only as the scoped delete child's held value, which they refuse to see in the
@@ -40,7 +40,7 @@ async function liveMain(argv, env = process.env, inject = {}) {
     if (!env.SUPABASE_URL || !env[KEY_NAME])
         return { exitCode: 78, reason: `BLOCKED_SETUP: SUPABASE_URL and ${KEY_NAME} are required in the parent` };
     let origin;
-    try { origin = require(path.join(NIGHTLY, 'j4a-nightly-entry.cjs')).approvedAdminOrigin(env.SUPABASE_URL, inject.approvedHost); }
+    try { origin = require(path.join(NIGHTLY, 'approved-admin-origin.cjs')).approvedAdminOrigin(env.SUPABASE_URL, inject.approvedHost); }
     catch (e) { return { exitCode: 78, reason: e.message }; }
     const createClient = inject.createClient ?? require('@supabase/supabase-js').createClient;
     const opts = (transport) => ({ auth: { persistSession: false, autoRefreshToken: false }, global: { fetch: transport.fetch } });

@@ -11,8 +11,7 @@ export const LANE_PATHS = Object.freeze({
         "tests/evidence/**",
         "scripts/stt-corpus-lane.ts",
         "scripts/validate-stt-evidence.mjs",
-        "frontend/public/models/whisper-base.en/**",
-        "frontend/public/models/manifest.json"
+        "frontend/public/models/whisper-base.en/**"
     ]),
     worker: Object.freeze([
         "frontend/src/benchmark/private-browser-dropin.ts",

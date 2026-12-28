@@ -26,7 +26,7 @@ import { clearLocalMeaning, isWitnessedTake, localMeaningSnapshot, selectLocalMe
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
-import fixtureManifest from '../../../../tools/cloud-test/harness/draft-adapters/oracles/pure/fixture-manifest.json';
+import fixtureManifest from '../../../../tests/fixtures/rwt/rwt-fixtures.manifest.json';
 
 // Most controller-gate cases isolate the seam. The composed cases below switch the same wrapper to the
 // REAL finalizer while keeping only its transport/persistence boundaries deterministic.

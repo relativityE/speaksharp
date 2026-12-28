@@ -6,7 +6,7 @@ import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {PYTHON_INPUT_CONTRACTS,producePythonReceipt,pythonPhaseDiagnostics,selectPythonContracts,validatePythonReceipt} from '../../scripts/lib/pythonTestExecutionEvidence.mjs';
+import {producePythonReceipt,pythonPhaseDiagnostics,selectPythonContracts,validatePythonReceipt} from '../../scripts/lib/pythonTestExecutionEvidence.mjs';
 
 const hash=value=>createHash('sha256').update(value).digest('hex');
 const here=path.dirname(fileURLToPath(import.meta.url)),repo=path.resolve(here,'../..');
@@ -26,9 +26,12 @@ function realRuntimeOptions(f) {
   return {execPath,spawn:()=>({status:0,signal:null,error:null,stdout:JSON.stringify(identity)})};
 }
 
+// A nightly count file: read by the nightly suite, so a change to it alone must run that suite.
+const INPUT={inputFile:'tools/cloud-test/nightly/test-counts/record.count',testFile:'tools/cloud-test/tests/test_nightly_suite.py'};
+
 function fixture() {
   const root=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'python-evidence-test-')));
-  for(const directory of ['scripts/lib','tools/cloud-test/tests','bin','yaml','pdfjs'])fs.mkdirSync(path.join(root,directory),{recursive:true});
+  for(const directory of ['scripts/lib','tools/cloud-test/tests','bin','yaml'])fs.mkdirSync(path.join(root,directory),{recursive:true});
   fs.copyFileSync(path.join(repo,'scripts/lib/python-unittest-reporter.py'),path.join(root,'scripts/lib/python-unittest-reporter.py'));
   const testFile='tools/cloud-test/tests/test_example.py';fs.writeFileSync(path.join(root,testFile),'import unittest\nclass Example(unittest.TestCase):\n def test_ok(self): self.assertTrue(True)\n');
   const yamlFile=path.join(root,'yaml','__init__.py');fs.writeFileSync(yamlFile,"__version__ = '6.0.2'\n");
@@ -37,12 +40,11 @@ function fixture() {
   fs.chmodSync(executable,0o755);
   fs.symlinkSync(path.basename(executable),path.join(root,'bin','python3'));
   const environment={CT_REQUIRE_INTEGRATION:'1'};
-  for(const name of ['CLOUD_TEST_YML','CT_PROOF_FILE','CT_BROWSER_RECEIPT']) {
+  for(const name of ['CT_BROWSER_RECEIPT']) {
     const file=path.join(root,name.toLowerCase());fs.writeFileSync(file,name);environment[name]=file;
   }
   const browser=path.join(root,'bin','chrome');fs.writeFileSync(browser,'installed browser');fs.chmodSync(browser,0o755);
-  environment.CT_CHROME=browser;environment.CT_EXISTING_PDFJS_DIR=path.join(root,'pdfjs');
-  fs.writeFileSync(path.join(environment.CT_EXISTING_PDFJS_DIR,'package.json'),'{}');
+  environment.CT_CHROME=browser;
   const provenance={schemaVersion:1,invocation:'00000000-0000-4000-8000-000000000001',source:'local',runId:null,runAttempt:null,
     commit:'a'.repeat(40),tree:'b'.repeat(40),snapshotSha256:'c'.repeat(64)};
   return {root,testFile,executable,provenance,environment,oldPath:process.env.PATH};
@@ -69,37 +71,25 @@ test('Python receipts bind exact source/runtime and reject result tampering',()=
   } finally {process.env.PATH=f.oldPath;fs.rmSync(f.root,{recursive:true,force:true});}
 });
 
-test('coverage distinguishes exact Python method calls, input bytes and module execution',async()=>{
-  const {executionCoverage,pythonExecutionClaim}=await import('../../scripts/lib/testExecutionEvidence.mjs');
-  assert.equal(pythonExecutionClaim({runner:'python-unittest-input',testMethod:'Fixture.test_reads_bytes'},false),
-    'registered input bytes read by its Python test module; not a behavioral verdict',
-    'an exact method selection does not by itself witness a source callable');
+test('coverage distinguishes input bytes from module execution',async()=>{
+  const {executionCoverage}=await import('../../scripts/lib/testExecutionEvidence.mjs');
   const f=fixture();
   const saved=Object.fromEntries(Object.keys(f.environment).map(key=>[key,process.env[key]]));
   process.env.PATH=[path.dirname(f.executable),f.oldPath].join(path.delimiter);
   Object.assign(process.env,f.environment);
   try {
-    const source='tools/cloud-test/scripts/aggregate_receiver.py';
-    const {inputFile}=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile.endsWith('plan-facts.PLACEHOLDER.json'));
-    const files=[source,inputFile,f.testFile];
+    const {inputFile}=INPUT;
+    const files=[inputFile,f.testFile];
     for(const file of [...files,...selectPythonContracts(files).map(item=>item.testFile)]) {
       fs.mkdirSync(path.dirname(path.join(f.root,file)),{recursive:true});
       fs.writeFileSync(path.join(f.root,file),'# synthetic receipt fixture\n');
     }
-    const body=fs.readFileSync(f.executable,'utf8');
-    const old="collected:['_evidence.test_ok'],outcomes:[{id:'_evidence.test_ok',status:'passed'}],sourceReads:b.sourceFiles??[]";
-    assert.ok(body.includes(old));
-    const replacement=`collected:[id],outcomes:[{id,status:'passed'}],sourceCalls:calls,sourceReads:(b.sourceFiles??[]).filter(row=>!calls.some(c=>c.file===row.file))`;
-    fs.writeFileSync(f.executable,body.replace('fs.writeFileSync(b.receiptFile',`const id=b.testMethod?'_evidence_'+crypto.createHash('sha256').update(b.testFile).digest('hex')+'.'+b.testMethod:'_evidence.test_ok';
-const calls=(b.sourceCalls??[]).map(call=>({...call,sha256:b.sourceFiles.find(row=>row.file===call.file).sha256}));
-fs.writeFileSync(b.receiptFile`).replace(old,replacement));
     execFileSync('git',['init','-q'],{cwd:f.root});
     const options={root:f.root,base:null,provenance:f.provenance,files,batch:0,
       environment:f.environment,drain:()=>({status:'drained'})};
     const python=producePythonReceipt(options);
     const report=executionCoverage(files,{root:f.root,base:null,expected:f.provenance,python});
     assert.deepEqual(report.rows.map(({file,status,claim})=>[file,status,claim]),[
-      [source,'EXECUTED','exact registered Python method and source call observed; not browser/database/live acceptance'],
       [inputFile,'EXECUTED','registered input bytes read by its Python test module; not a behavioral verdict'],
       [f.testFile,'EXECUTED','actual Python unittest collection and execution only; not browser/database/live acceptance'],
     ]);
@@ -114,7 +104,7 @@ fs.writeFileSync(b.receiptFile`).replace(old,replacement));
 });
 
 test('real Python reporter credits only the exact input actually consumed by its selected test',()=>{
-  const f=fixture(),contract=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile.endsWith('plan-facts.PLACEHOLDER.json'));
+  const f=fixture(),contract=INPUT;
   try {
     const consumer=`import unittest\nfrom pathlib import Path\nclass Input(unittest.TestCase):\n def test_reads_input(self):\n  source=Path(__file__).resolve().parents[3]/${JSON.stringify(contract.inputFile)}\n  self.assertEqual(source.read_text(), '{"fixture":true}\\n')\n`;
     for(const [file,bytes] of [[contract.inputFile,'{"fixture":true}\n'],[contract.testFile,consumer]]) {
@@ -136,19 +126,8 @@ test('real Python reporter credits only the exact input actually consumed by its
   } finally {fs.rmSync(f.root,{recursive:true,force:true});}
 });
 
-test('nightly synthetic template is bound only to the test that reads it',()=>{
-  const contract=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile.endsWith('nightly-template.synthetic.json'));
-  assert.deepEqual(contract,{
-    inputFile:'tools/cloud-test/tests/fixtures/nightly-template.synthetic.json',
-    testFile:'tools/cloud-test/tests/test_nightly_request.py',
-  });
-  assert.deepEqual(selectPythonContracts([contract.inputFile]),[
-    {testFile:contract.testFile,sourceFiles:[contract.inputFile],batch:0},
-  ]);
-});
-
 test('real Python reporter credits nonempty lines returned by readlines',()=>{
-  const f=fixture(),contract=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile.endsWith('plan-facts.PLACEHOLDER.json'));
+  const f=fixture(),contract=INPUT;
   try {
     const consumer=`import unittest\nfrom pathlib import Path\nclass Input(unittest.TestCase):\n def test_reads_lines(self):\n  source=Path(__file__).resolve().parents[3]/${JSON.stringify(contract.inputFile)}\n  with source.open() as handle: self.assertEqual(handle.readlines(), ['{"fixture":true}\\n'])\n`;
     for(const [file,bytes] of [[contract.inputFile,'{"fixture":true}\n'],[contract.testFile,consumer]]) {
@@ -162,7 +141,7 @@ test('real Python reporter credits nonempty lines returned by readlines',()=>{
 });
 
 test('real Python reporter refuses non-consumption, open-only, failed-open, zero-read, EOF readlines and substituted input reads',()=>{
-  const contract=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile.endsWith('plan-facts.PLACEHOLDER.json'));
+  const contract=INPUT;
   for(const mode of ['non-consumption','open-only','failed-open','zero-read','eof-readlines','substitution']) {
     const f=fixture();
     try {
@@ -215,7 +194,7 @@ test('Python package environment is exact, bounded and revalidated before credit
     const args={root:f.root,base:'d'.repeat(40),provenance:f.provenance,files:[f.testFile],batch:0,
       environment:f.environment,drain:()=>({status:'drained'}),runtimeOptions:{execPath:f.executable}};
     const receipt=producePythonReceipt(args);
-    fs.writeFileSync(f.environment.CT_PROOF_FILE,'changed proof');
+    fs.writeFileSync(f.environment.CT_BROWSER_RECEIPT,'changed receipt');
     assert.throws(()=>validatePythonReceipt(receipt,{root:f.root,base:'d'.repeat(40),provenance:f.provenance,
       files:[f.testFile],environment:f.environment}),/environment|binding/);
     assert.throws(()=>producePythonReceipt({...args,environment:{...f.environment,CT_REQUIRE_INTEGRATION:'0'}}),/CT_REQUIRE_INTEGRATION/);
@@ -316,69 +295,6 @@ test('oversized Python receipt is refused before JSON processing with bounded co
       assert.deepEqual(error.diagnostics.failedTests,[]);assert.doesNotMatch(error.message,/PRIVATE/);return true;
     });
   } finally {process.env.PATH=f.oldPath;fs.rmSync(f.root,{recursive:true,force:true});}
-});
-
-test('source-only cloud request edits require their composed Python method', async()=>{
-  const {changedEvidencePaths}=await import('../../scripts/lib/testExecutionEvidence.mjs');
-  const f=fixture();
-  try {
-    const git=(...args)=>execFileSync('git',['-C',f.root,...args],{encoding:'utf8'}).trim();
-    git('init','-q');
-    git('config','user.email','fixture@example.test');
-    git('config','user.name','Fixture');
-    const sources=['aggregate_receiver','check_gates'].map(name=>`tools/cloud-test/scripts/${name}.py`);
-    const consumer='tools/cloud-test/tests/test_init_run_inputs.py';
-    for(const file of [...sources,consumer]) {
-      fs.mkdirSync(path.dirname(path.join(f.root,file)),{recursive:true});
-      fs.writeFileSync(path.join(f.root,file),'# baseline\n');
-    }
-    git('add','.');git('commit','-qm','baseline');
-    const base=git('rev-parse','HEAD');
-    for(const file of sources)fs.appendFileSync(path.join(f.root,file),'# source-only edit\n');
-    assert.deepEqual(changedEvidencePaths(f.root,base),sources);
-    assert.deepEqual(selectPythonContracts(sources),[{
-      testFile:consumer,sourceFiles:sources,
-      testMethod:'ContinuityCheckpoint.test_prepare_admits_only_the_supplied_envelope_and_the_real_builder_binding_accepts_the_placed_bytes',
-      batch:0,
-    }]);
-  } finally {fs.rmSync(f.root,{recursive:true,force:true});}
-});
-
-test('exact cloud request method must call the two bound sources, not just import or read them',()=>{
-  const f=fixture();
-  try {
-    const files=['aggregate_receiver','check_gates'].map(name=>`tools/cloud-test/scripts/${name}.py`);
-    const [{testFile,testMethod}]=selectPythonContracts(files);
-    const method=testMethod.split('.')[1];
-    const sources=[
-      'from check_gates import authenticated_chain\ndef receive_bundle(): return authenticated_chain()\n',
-      'def authenticated_chain(): return 5\n',
-    ];
-    const put=(file,bytes)=>{
-      fs.mkdirSync(path.dirname(path.join(f.root,file)),{recursive:true});
-      fs.writeFileSync(path.join(f.root,file),bytes);
-    };
-    files.forEach((file,index)=>put(file,sources[index]));
-    const prefix=`import sys, unittest\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))\nfrom aggregate_receiver import receive_bundle\nclass ContinuityCheckpoint(unittest.TestCase):\n def ${method}(self):\n`;
-    put(testFile,prefix+"  self.assertEqual(receive_bundle(),5)\n def test_unrelated(self): self.fail()\n");
-    const options={root:f.root,base:'d'.repeat(40),provenance:f.provenance,files,environment:f.environment,
-      drain:()=>({status:'drained'}),runtimeOptions:realRuntimeOptions(f)};
-    const receipt=producePythonReceipt(options);
-    assert.deepEqual([...validatePythonReceipt(receipt,options)],files);
-    const altered=structuredClone(receipt);
-    altered.tests[0].phase.report.collected[0]='neighbor.test_unrelated';
-    altered.tests[0].phase.report.outcomes[0].id='neighbor.test_unrelated';
-    assert.throws(()=>validatePythonReceipt(altered,options),/method missing or substituted/);
-    const stale=structuredClone(receipt);
-    stale.tests[0].phase.report.sourceCalls[0].sha256='0'.repeat(64);
-    assert.throws(()=>validatePythonReceipt(stale,options),/source call absent, substituted or stale/);
-    assert.throws(()=>producePythonReceipt({...options,files:[...files,testFile]}),/execution failed/);
-    put(testFile,prefix+`  Path(${JSON.stringify(path.join(f.root,files[0]))}).read_bytes()\n`);
-    assert.throws(()=>producePythonReceipt(options),/source call absent/);
-    put(testFile,prefix+"  self.assertTrue(True)\n def test_unrelated(self): self.assertEqual(receive_bundle(),5)\n");
-    assert.throws(()=>producePythonReceipt({...options,files:[...files,testFile]}),/source call absent/,
-      'a passing neighboring method cannot lend exact-call credit to the enrolled method');
-  } finally {fs.rmSync(f.root,{recursive:true,force:true});}
 });
 
 test('only the exact failed nightly method can publish a bounded failure kind',()=>{

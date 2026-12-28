@@ -9,7 +9,7 @@ const {coachingPlan}=require('../hosted-coaching-plan.cjs');
 const {DISPATCHES}=require('../regression-sequence.cjs');
 const {createHash}=require('node:crypto');
 const {verifyManualOccurrence}=require('../manual-occurrence.cjs');
-const {readbackContract}=require('../../harness/draft-adapters/durable-save-oracle.cjs');
+const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 const servedSha='a'.repeat(40), sourceSha='b'.repeat(40);
 const occurrence={repo:'relativityE/speaksharp',workflow:'.github/workflows/nightly-node.yml',name:'schedule',
     ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',slot:'2026-12-11T03:00:00Z',sha:sourceSha};
@@ -22,7 +22,7 @@ async function fixture(t,id,approved=true,boundOccurrence=occurrence,manualGemin
         slot:occurrence.slot,dispatch:id,provider:plan.provider,providerGrant:plan.claudeLeg?'c88c231e-9362-46c3-bb30-5715005eb71a':null,
         claudeLeg:plan.claudeLeg,requests:plan.requests,maxOwnedAccounts:1};
     const calls=[];
-    const jobEnv={PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+readbackContract.host,
+    const jobEnv={PATH:'/usr/bin',RUNNER_TEMP:dir,SUPABASE_URL:'https://'+APPROVED_PROJECT_HOST,
         SUPABASE_SERVICE_ROLE_KEY:'not-real',LIVE_TEST_EMAIL_DOMAIN:'fixture.invalid',OTHER_SECRET:'should-not-print'};
     const port=makeCoachingBrowserPort({cwd,jobEnv,occurrence:boundOccurrence,clock:()=>1760000000000,readServedSha:async()=>servedSha,fallbackGrant,
         verifyGrant:async()=>approved,launch:async ({args,env,timeout})=>{

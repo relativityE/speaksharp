@@ -150,6 +150,21 @@ test('the baseline touches only user_goals\' anon and authenticated rights and r
   assert.match(sql, /schema_migrations WHERE version='20261224025117'\)\s+THEN RAISE EXCEPTION 'GOAL_SYNC_TEST_BASELINE_REFUSED'/);
 });
 
+test('the J1.d smoke stack starts the same way, under its own run-unique names only', () => {
+  for (const [project, starts] of [['j1d-smoke-52209147224-1', true], ['j1d-smoke-local-20261227214500', true], ['j1d-smoke-', false], ['j1d-smoke-local', false],
+    ['speaksharp-j1d-smoke-1-1', false], ['j1d-smoke-1-1-extra', false]] as const) {
+    const s = sandbox({ project, configProject: project, owner: project });
+    try {
+      const r = s.run();
+      assert.equal(r.status === 0, starts, `${project}: ${r.stdout}`);
+      assert.deepEqual(s.calls().slice(-1), starts ? ['migration up --workdir backend --local'] : [], project);
+    } finally { s.done(); }
+  }
+  const stack = readFileSync('scripts/j1d-smoke/stack.sh', 'utf8');
+  assert.doesNotMatch(stack, /^\s*supabase start /m);
+  assert.match(stack, /SUPABASE_WORKDIR="\$STATE\/workdir" LOCAL_STACK_PROJECT="\$PROJECT" bash scripts\/ci\/local-stack-start\.sh -x studio,imgproxy,vector,logflare\n/);
+});
+
 test('both live start sites use the held start, and a failed start records what it left before any stop', () => {
   assert.doesNotMatch(live, /^\s*supabase start /m);
   assert.equal(live.match(/bash scripts\/ci\/local-stack-start\.sh -x studio,imgproxy,vector,logflare \|\| start_status=\$\?/g)?.length, 2);

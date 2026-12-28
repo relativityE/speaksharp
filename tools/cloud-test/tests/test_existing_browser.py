@@ -11,8 +11,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from _fixtures import sample
-import install_browser
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import install_browser  # noqa: E402
+
+
+def config():
+    return json.loads((ROOT / "config" / "test-config.v1.json").read_text(encoding="utf-8"))
+
 
 REAL_NATIVE_FORMAT = install_browser.native_format
 
@@ -25,7 +31,7 @@ class ExistingBrowserOnly(unittest.TestCase):
         self.binary = self.root / "inert-browser"
         self.binary.write_bytes(b"fake executable, deliberately never launched\n")
         self.binary.chmod(0o700)
-        self.config = sample()["cfg"]
+        self.config = config()
         self.config["tools"]["browser"]["chromeBinarySha256"] = hashlib.sha256(self.binary.read_bytes()).hexdigest()
         self.path = self.root / "config.json"
         self.path.write_text(json.dumps(self.config))
@@ -121,7 +127,7 @@ class InstalledBrowserBaseline(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.config = self.root / "config.json"
-        self.config.write_text(json.dumps(sample()["cfg"]))
+        self.config.write_text(json.dumps(config()))
         self.binaries = set()
         real_check = install_browser.native_format
         patcher = mock.patch.object(install_browser, "native_format", side_effect=lambda p: "ELF" if os.path.realpath(p) in self.binaries else real_check(p))
@@ -255,21 +261,6 @@ class InstalledBrowserBaseline(unittest.TestCase):
         self.assertEqual(r["observedBinarySha256"], hashlib.sha256(self.chrome.read_bytes()).hexdigest())
         self.assertIn("launcher script", r["rejectedCandidates"][0])
 
-    def test_an_unchanged_launcher_with_a_changed_binary_is_refused_by_the_consumer(self):
-        import generate_offline_proof
-        wrapper = self.launcher("google-chrome", "Google Chrome 156.0.8078.47")
-        self.write_baselines({"github-hosted": {"minimumMajor": 156, "candidates": [str(wrapper), str(self.chrome)]}})
-        self.call()
-        receipt = str(self.root / "identity.json")
-        self.assertEqual(generate_offline_proof.pinned_chrome(str(self.chrome), {}, receipt), str(self.chrome))
-        wrapper_bytes = wrapper.read_bytes()
-        self.chrome.write_text(self.chrome.read_text() + "# swapped browser build\n")
-        self.assertEqual(wrapper.read_bytes(), wrapper_bytes)
-        for path in (self.chrome, wrapper):
-            with self.subTest(path=path.name), self.assertRaises(SystemExit) as error:
-                generate_offline_proof.pinned_chrome(str(path), {}, receipt)
-            self.assertIn("BLOCKED_SETUP", str(error.exception.code))
-
     def test_a_binary_that_changes_during_its_version_check_is_refused(self):
         self.refused("--candidate", self.fake("mutating", "Google Chrome 156.0.8078.47", body="printf '#' >> \"$0\"\n"))
 
@@ -312,197 +303,3 @@ class InstalledBrowserBaseline(unittest.TestCase):
         b = json.load(open(Path(install_browser.__file__).resolve().parents[1] / "config" / "browser-baselines.v1.json", encoding="utf-8"))
         self.assertEqual(list(b["environments"]), ["github-hosted"])
         self.assertEqual(b["environments"]["github-hosted"]["minimumMajor"], 156)
-
-
-class RecordedBrowserIsTheOneUsed(unittest.TestCase):
-    """generate_offline_proof uses exactly the browser this run's discovery recorded (same path and bytes)."""
-    def setUp(self):
-        import generate_offline_proof
-        self.pinned_chrome = generate_offline_proof.pinned_chrome
-        self.temporary = tempfile.TemporaryDirectory(prefix="ct-recorded-browser-")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
-        self.chrome = self.root / "chrome"
-        self.chrome.write_bytes(b"recorded browser bytes")
-        self.receipt = self.root / "identity.json"
-        self.receipt.write_text(json.dumps({"schema": "speaksharp.cloud-test.installed-browser.v1", "path": str(self.chrome.resolve()),
-                                            "observedBinarySha256": hashlib.sha256(self.chrome.read_bytes()).hexdigest()}))
-        self.cfg = sample()["cfg"]
-
-    def test_the_recorded_browser_is_accepted(self):
-        self.assertEqual(self.pinned_chrome(str(self.chrome), self.cfg, str(self.receipt)), str(self.chrome))
-
-    def test_changed_bytes_another_path_or_a_bad_receipt_are_refused(self):
-        other = self.root / "other"
-        other.write_bytes(b"recorded browser bytes")
-        for case, chrome, receipt in (("bytes", self.chrome, self.receipt), ("path", other, self.receipt), ("missing", self.chrome, self.root / "none.json")):
-            if case == "bytes":
-                self.chrome.write_bytes(b"swapped after discovery")
-            with self.subTest(case=case), self.assertRaises(SystemExit) as error:
-                self.pinned_chrome(str(chrome), self.cfg, str(receipt))
-            self.assertIn("BLOCKED_SETUP", str(error.exception.code))
-
-    def test_without_a_receipt_the_exact_legacy_pin_still_applies(self):
-        with self.assertRaises(SystemExit) as error:
-            self.pinned_chrome(str(self.chrome), self.cfg)
-        self.assertIn("pinned", str(error.exception.code))
-
-
-class StimulusBrowserIsTheRecordedBrowser(unittest.TestCase):
-    """The stimulus wrapper accepts only the canonical path and bytes recorded
-    by setup; these controls do not launch the inert fixture."""
-    def setUp(self):
-        import stimulus_preflight_retry
-        self.retry = stimulus_preflight_retry
-        self.bound_browser = stimulus_preflight_retry.bound_browser
-        self.temporary = tempfile.TemporaryDirectory(prefix="ct-stimulus-browser-")
-        self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name).resolve()
-        self.browser = self.root / "non-chrome-browser-name"
-        self.browser.write_bytes(b"inert preflight browser bytes")
-        self.browser.chmod(0o700)
-        self.receipt = self.root / "identity.json"
-        self.write_receipt()
-
-    def write_receipt(self, **overrides):
-        value = {"schema": "speaksharp.cloud-test.existing-browser.v1",
-                 "path": str(self.browser),
-                 "observedBinarySha256": hashlib.sha256(self.browser.read_bytes()).hexdigest()}
-        value.update(overrides)
-        self.receipt.write_text(json.dumps(value))
-
-    def test_non_chrome_basename_is_accepted_when_path_and_bytes_match(self):
-        self.assertEqual(self.bound_browser(str(self.browser), str(self.receipt)),
-                         (str(self.browser), hashlib.sha256(self.browser.read_bytes()).hexdigest()))
-
-    def test_missing_malformed_substituted_changed_and_symlinked_inputs_are_refused(self):
-        other = self.root / "other-browser"
-        other.write_bytes(self.browser.read_bytes())
-        link = self.root / "browser-link"
-        link.symlink_to(self.browser)
-        cases = [
-            ("missing", self.browser, self.root / "missing.json"),
-            ("malformed", self.browser, self.receipt),
-            ("substituted", other, self.receipt),
-            ("symlink", link, self.receipt),
-            ("changed", self.browser, self.receipt),
-        ]
-        for name, browser, receipt in cases:
-            self.write_receipt()
-            if name == "malformed":
-                self.receipt.write_text("not json")
-            elif name == "changed":
-                self.browser.write_bytes(b"changed after setup")
-            with self.subTest(name=name), self.assertRaises(SystemExit) as error:
-                self.bound_browser(str(browser), str(receipt))
-            self.assertIn("BLOCKED_SETUP", str(error.exception.code))
-            if name == "changed":
-                self.browser.write_bytes(b"inert preflight browser bytes")
-
-    def test_browser_replacement_during_stimulus_is_refused(self):
-        original_sha = hashlib.sha256(self.browser.read_bytes()).hexdigest()
-
-        def replace_browser(*_args, **_kwargs):
-            self.browser.write_bytes(b"replacement bytes during stimulus")
-            return self.retry.subprocess.CompletedProcess([], 0, "", "")
-
-        with mock.patch.object(self.retry.subprocess, "run", side_effect=replace_browser), \
-                self.assertRaises(SystemExit) as error:
-            self.retry.attempt("/fixture/harness", "/fixture/plan.json", str(self.browser),
-                               str(self.receipt), original_sha, str(self.root), str(self.root / "out.json"))
-        self.assertIn("BLOCKED_SETUP", str(error.exception.code))
-
-
-class RealBrowserSetupCopyBoundary(unittest.TestCase):
-    """Exercise browser-setup.cjs's real copy-boundary implementation in a
-    private root while stubbing only privileged ownership commands."""
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(prefix="ct-browser-copy-")
-        self.addCleanup(self.temporary.cleanup)
-        self.base = Path(self.temporary.name).resolve()
-        self.source_dir = self.base / "supplied-browser"
-        self.source_dir.mkdir()
-        self.source = self.source_dir / "company-browser-bin"
-        self.source.write_bytes(b"explicit nondefault browser bytes")
-        self.source.chmod(0o700)
-        self.expected = hashlib.sha256(self.source.read_bytes()).hexdigest()
-        self.root = self.base / "private-root"
-        self.conflicting = self.root / "default-cache" / "chrome"
-        self.conflicting.parent.mkdir(parents=True)
-        self.conflicting.write_bytes(b"different cached browser that must be ignored")
-        self.module = Path(__file__).resolve().parents[1] / "harness" / "bundle" / "harness" / "browser-setup.cjs"
-
-    def invoke(self, mode="clean"):
-        if self.root.is_symlink():
-            self.root.unlink()
-            self.root.mkdir()
-        elif not self.root.exists():
-            self.root.mkdir()
-        self.root.chmod(0o755)
-        script = r"""
-const fs=require('fs'),path=require('path');
-const [mod,source,root,expected,mode]=process.argv.slice(1);
-const {copyBoundBrowser}=require(mod);
-const copyDirectory=(src,dst)=>{fs.cpSync(src,dst,{recursive:true});if(mode==='copied-tamper')fs.writeFileSync(path.join(dst,path.basename(source)),'tampered copied bytes');if(mode==='source-during-copy')fs.writeFileSync(source,'tampered source bytes');};
-try{
- if(mode==='writable-root')fs.chmodSync(root,0o777);
- if(mode==='root-symlink'){const target=root+'-target';fs.rmSync(root,{recursive:true,force:true});fs.mkdirSync(target);fs.symlinkSync(target,root);}
- const actual=fs.statSync(mode==='root-symlink'?root+'-target':root);
- const out=copyBoundBrowser({sourceExecutable:source,expectedSha256:expected,root,copyDirectory,
-  preparePrivateDirectory:p=>{fs.mkdirSync(p,{recursive:true});fs.chmodSync(p,0o700);},
-  setOwnership:()=>{},setPermissions:()=>{},
-  setWrapperOwnership:p=>{if(mode==='wrapper-tamper')fs.writeFileSync(p,'replaced wrapper bytes');},
-  expectedRootUid:mode==='foreign-owner'?actual.uid+1:actual.uid,expectedRootGid:actual.gid});
- console.log(JSON.stringify(out));
-}catch(e){console.error(String(e.message||e));process.exit(78);}
-"""
-        return subprocess.run(
-            ["node", "-e", script, str(self.module), str(self.source), str(self.root), self.expected, mode],
-            capture_output=True, text=True,
-        )
-
-    def test_real_copy_uses_explicit_nondefault_nonchrome_browser_and_ignores_conflicting_cache(self):
-        result = self.invoke()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        receipt = json.loads(result.stdout)
-        copied = Path(receipt["copiedExecutable"])
-        self.assertEqual(copied.name, "chrome")
-        self.assertEqual(copied.read_bytes(), self.source.read_bytes())
-        self.assertNotEqual(copied.read_bytes(), self.conflicting.read_bytes())
-
-    def test_real_copy_does_not_require_a_default_browser_cache(self):
-        self.conflicting.unlink()
-        result = self.invoke()
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        receipt = json.loads(result.stdout)
-        self.assertEqual(Path(receipt["copiedExecutable"]).read_bytes(), self.source.read_bytes())
-
-    def test_real_copy_refuses_source_and_copied_byte_tampering(self):
-        self.source.write_bytes(b"changed before copy")
-        before = self.invoke()
-        self.assertEqual(before.returncode, 78, before.stdout + before.stderr)
-        self.assertIn("changed after outer setup", before.stderr)
-        self.source.write_bytes(b"explicit nondefault browser bytes")
-        for mode in ("copied-tamper", "source-during-copy"):
-            with self.subTest(mode=mode):
-                result = self.invoke(mode)
-                self.assertEqual(result.returncode, 78, result.stdout + result.stderr)
-                self.assertRegex(result.stderr, r"copied chrome binary differs|changed during copy")
-
-    def test_real_copy_refuses_foreign_writable_or_symlink_browser_roots(self):
-        for mode, message in (("foreign-owner", "foreign ownership"),
-                              ("writable-root", "writable by group or other users"),
-                              ("root-symlink", "canonical directory")):
-            with self.subTest(mode=mode):
-                result = self.invoke(mode)
-                self.assertEqual(result.returncode, 78, result.stdout + result.stderr)
-                self.assertIn(message, result.stderr)
-
-    def test_real_copy_stages_and_verifies_wrapper_before_atomic_install(self):
-        result = self.invoke("wrapper-tamper")
-        self.assertEqual(result.returncode, 78, result.stdout + result.stderr)
-        self.assertIn("staged wrapper differs", result.stderr)
-
-
-if __name__ == "__main__":
-    unittest.main()

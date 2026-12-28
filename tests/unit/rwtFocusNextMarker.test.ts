@@ -1,8 +1,7 @@
 // AHT-02 / AHT-03 `next point marked` (catalog focus-next-point-marked). Owner decision (Akin, 2026-11-11): the "Still to cover"
-// marker must always be on the FIRST pending point; it is not required to move. The verdict mirrors the harness `markerVerdict`
-// (tools/cloud-test/harness/draft-adapters/focus-oracle.cjs, read-only), and the parity block runs both over the same timelines.
+// marker must always be on the FIRST pending point; it is not required to move. Each timeline below names its own expected
+// verdict.
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -13,10 +12,6 @@ import {
 } from '../live/helpers/rwtFocusNextMarker';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
-const harness = require(path.resolve(here, '../../tools/cloud-test/harness/draft-adapters/focus-oracle.cjs')) as {
-    markerVerdict: (o: unknown) => { result: 'PASS' | 'FAIL' | 'NOT RUN'; facts: { resultBasis: string } };
-};
 
 const P = 'pending', PA = 'partial', C = 'covered';
 const observed = (timeline: MarkerSample[], over: Partial<MarkerObservation> = {}): MarkerObservation =>
@@ -84,16 +79,6 @@ describe('nextPointMarkedVerdict — first pending point, movement not required'
     it('expectedNextMarker is the first pending row; partial and covered never carry the marker', () => {
         expect(expectedNextMarker([C, PA, P, P])).toBe(2);
         expect(expectedNextMarker([C, PA, C, C])).toBeNull();
-    });
-});
-
-describe('parity with the harness markerVerdict (focus-oracle.cjs)', () => {
-    const toHarness = (v: 'PASS' | 'FAIL' | 'HOLD') => (v === 'HOLD' ? 'NOT RUN' : v);
-    it.each(CASES)('%s (ours %s): same result as the harness', (_, _expected, o) => {
-        const mine = nextPointMarkedVerdict(o);
-        const theirs = harness.markerVerdict(o);
-        expect(toHarness(mine.verdict)).toBe(theirs.result);
-        expect(mine.basis).toBe(theirs.facts.resultBasis);
     });
 });
 

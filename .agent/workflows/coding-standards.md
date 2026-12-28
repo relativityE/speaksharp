@@ -68,7 +68,6 @@ Remediation strategy focusing on "defense in depth" across frontend, edge functi
 - **Pattern 26-27: LifeCycle Orchestration**: Serial `commandChain` for lifecycle; UI-First state reversion.
 - **Pattern 28: Historical adapters**: Retired Cloud/Native examples are not customer entitlements. Customer recording is Private-only; server entitlement is authoritative.
 - **Pattern 29: CI Diagnostic Logging**: Use `FORCE_COLOR=1 ... | tee log.txt` for color-safe CI output.
-- **Pattern 30: Modular Benchmarking**: Tiered hardware spec files (`benchmark-cpu`, etc.).
 - **Pattern 31: Root-Env Resolution**: Vite resolves the repository root with `envDir: path.resolve(__dirname, '..')`. This does not authorize reading, copying, or exposing secrets.
 - **Pattern 32-35: Atomic Webhooks & PDF**: Immutable Callback Proxy; Logger Mock Standardization; Atomic Webhook RPC; Concurrent PDF Parsing.
 

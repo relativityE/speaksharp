@@ -11,7 +11,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 // Proves, in production:
 //  - correct canonical page-context per page (pageKey/pageLabel/canonicalRoute) stored in metadata;
 //  - the sanitized route TEMPLATE is stored in page_url + metadata.route (never a full URL/query);
-//  - the owned session UUID appears ONLY in session_id — never in page_url or metadata;
+//  - a session page's route alone attaches no session (nothing was saved in this login), and its UUID is stored nowhere;
 //  - an unregistered route FAILS CLOSED to `/other` with no path content retained;
 //  - reports persist independently of telemetry.
 // Runs the same maintained test account as the attribution live spec; read-only report access is sufficient.
@@ -137,7 +137,7 @@ test.describe('Live page-aware Issue Report context (#1018, free account)', () =
     await expect(body).toBeHidden({ timeout: 15000 });
   }
 
-  test('stores correct canonical page-context per page; owned UUID only in session_id; unknown fails closed', async ({ page }) => {
+  test('stores correct canonical page-context per page; a session route alone attaches no session; unknown fails closed', async ({ page }) => {
     await signIn(page);
 
     await navigateToRoute(page, ROUTES.SESSION);
@@ -181,8 +181,8 @@ test.describe('Live page-aware Issue Report context (#1018, free account)', () =
     expect(owned.metadata.pageKey).toBe('analytics_session');
     expect(owned.metadata.canonicalRoute).toBe('/progress/:sessionId');
     expect(owned.page_url).toBe('/progress/:sessionId');
-    // The concrete UUID lives ONLY in session_id — never in page_url or metadata.
-    expect(owned.session_id).toBe(ownedSessionId);
+    // Nothing was saved in this login, so the route alone attaches no session, and its UUID is not kept anywhere else.
+    expect(owned.session_id, 'the route alone attaches no session').toBeNull();
     expect(owned.page_url).not.toContain(ownedSessionId);
     expect(JSON.stringify(owned.metadata)).not.toContain(ownedSessionId);
 

@@ -15,62 +15,6 @@ const PROCESS_ERRORS=new Set(['EACCES','EAGAIN','EBADF','EINTR','EINVAL','EIO','
 const CLEANUP_STATES=new Set(['drained','not-started','error']);
 const OUTCOME_STATES=new Set(['passed','failed','error','skipped','expected-failure','unexpected-success']);
 export const PYTHON_REPORTER='scripts/lib/python-unittest-reporter.py';
-// Non-test inputs are credited only through the exact Python consumer that reads
-// or integrity-checks them.  This is deliberately a closed inventory: an
-// unregistered fixture remains UNCOVERED rather than borrowing a nearby suite.
-const FULL_REQUEST_TEST='tools/cloud-test/tests/test_init_run_inputs.py';
-const FULL_REQUEST_METHOD='ContinuityCheckpoint.test_prepare_admits_only_the_supplied_envelope_and_the_real_builder_binding_accepts_the_placed_bytes';
-const FULL_REQUEST_CALLS=Object.freeze({
-  'tools/cloud-test/scripts/aggregate_receiver.py':'receive_bundle',
-  'tools/cloud-test/scripts/check_gates.py':'authenticated_chain',
-});
-export const PYTHON_INPUT_CONTRACTS=Object.freeze([
-  {inputFile:'tools/cloud-test/config/required-test-ids.v1.json',testFile:'tools/cloud-test/tests/test_required_test_ids.py'},
-  {inputFile:'tools/cloud-test/harness/draft-adapters/source/d100/20260731120000_session_progress_evaluations.sql',testFile:'tools/cloud-test/tests/test_runnable_package.py'},
-  {inputFile:'tools/cloud-test/harness/draft-adapters/source/d100/20260731130000_progress_recommendations.sql',testFile:'tools/cloud-test/tests/test_runnable_package.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/accepted-comparison-R5-vs-R4C.json',testFile:'tools/cloud-test/tests/test_pipeline_and_report.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/cloud-test.yml',testFile:'tools/cloud-test/tests/test_workflow_policy.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/completion-42423408284/comment-6644906621.json',testFile:'tools/cloud-test/tests/test_unqualified_completion.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/completion-42423408284/completion-attestation.json',testFile:'tools/cloud-test/tests/test_unqualified_completion.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/completion-42423408284/journal-tail.json',testFile:'tools/cloud-test/tests/test_reservation_binding.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/completion-42423408284/occurrence.json',testFile:'tools/cloud-test/tests/test_unqualified_completion.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/completion-42423408284/settle-receipt.json',testFile:'tools/cloud-test/tests/test_unqualified_completion.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/full-request.json',testFile:'tools/cloud-test/tests/test_pipeline_and_report.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly-control-plane.yml.proposed',testFile:'tools/cloud-test/tests/test_nightly_regression.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly-request.json',testFile:'tools/cloud-test/tests/test_nightly_regression.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly-template.synthetic.json',testFile:'tools/cloud-test/tests/test_nightly_request.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/j4a-offline-packet.patch.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/original-r15-pins.json',testFile:'tools/cloud-test/tests/test_runnable_package.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/partial-request.json',testFile:'tools/cloud-test/tests/test_pipeline_and_report.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/plan-facts.PLACEHOLDER.json',testFile:'tools/cloud-test/tests/test_selected_full_case_route.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/r10-aht01-grant.expired.json',testFile:'tools/cloud-test/tests/test_one_case_selection.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/settled/admitted-42494152179.json',testFile:'tools/cloud-test/tests/test_one_case_selection.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/settled/jobs-42483030590.json',testFile:'tools/cloud-test/tests/test_settled_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/settled/record-before-42483030590.md',testFile:'tools/cloud-test/tests/test_settled_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/settled/run-42483030590.json',testFile:'tools/cloud-test/tests/test_settled_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/synthetic-history/inputs.v1.json',testFile:'tools/cloud-test/tests/test_full_coverage.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/tested-release-reopen-route-5a7bf6a1.json',testFile:'tools/cloud-test/tests/test_tested_release_route_fixture.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/cloud-test-live.22918b44.yml',testFile:'tools/cloud-test/tests/test_rejected_before_any_step.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/cloud-test-live.8f9f9451.yml',testFile:'tools/cloud-test/tests/test_unexecuted_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/jobs-41960376782.json',testFile:'tools/cloud-test/tests/test_unexecuted_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/jobs-42406851270.json',testFile:'tools/cloud-test/tests/test_rejected_before_any_step.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/run-41960376782.json',testFile:'tools/cloud-test/tests/test_unexecuted_attempt_evidence.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/unexecuted/run-42406851270.json',testFile:'tools/cloud-test/tests/test_rejected_before_any_step.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-guarded-owner.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-nightly-entry.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-save-journal-guard.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-save-retry.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-supervised-adapter.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-supervised-entrypoint.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/tests/fixtures/nightly/j4a-supervisor-termination.test.cjs.fixture',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/j4a-entry-child.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/j4a-guarded-child.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/j4a-retry-child.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/j4a-supervised-child.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/j4a-writer-proof.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-  {inputFile:'tools/cloud-test/nightly/tests/fixtures/no-proc-shim.cjs',testFile:'tools/cloud-test/tests/test_nightly_suite.py'},
-]);
-
 function regular(root,file) {
   if(typeof file!=='string'||path.isAbsolute(file)||file.includes('\\')||path.posix.normalize(file)!==file||file.startsWith('../'))fail('Invalid Python evidence path');
   const target=path.join(root,file),stat=fs.lstatSync(target,{throwIfNoEntry:false});
@@ -84,30 +28,11 @@ function absoluteFile(file,label) {
   if(real!==file||!stat.isFile())fail(`Aliased or missing ${label}`);
   return {path:real,sha256:hash(fs.readFileSync(real))};
 }
-function directoryManifest(directory,label) {
-  if(typeof directory!=='string'||!path.isAbsolute(directory))fail(`NOT RUN: ${label} is required`);
-  const real=fs.realpathSync(directory);
-  if(real!==directory||!fs.lstatSync(real).isDirectory())fail(`Aliased or missing ${label}`);
-  const files=[];
-  const walk=(current,prefix='')=>{
-    for(const name of fs.readdirSync(current).sort()) {
-      const target=path.join(current,name),relative=prefix?`${prefix}/${name}`:name,stat=fs.lstatSync(target);
-      if(stat.isSymbolicLink())fail(`Aliased ${label} entry`);
-      if(stat.isDirectory())walk(target,relative);
-      else if(stat.isFile())files.push({name:relative,sha256:hash(fs.readFileSync(target))});
-      else fail(`Unsupported ${label} entry`);
-      if(files.length>4096)fail(`${label} inventory is unbounded`);
-    }
-  };walk(real);
-  if(!files.length)fail(`Empty ${label}`);
-  return {path:real,files};
-}
 export function pythonEnvironment(environment=process.env) {
   if(environment.CT_REQUIRE_INTEGRATION!=='1')fail('NOT RUN: CT_REQUIRE_INTEGRATION=1 is required');
-  const files=Object.fromEntries(['CLOUD_TEST_YML','CT_PROOF_FILE','CT_CHROME','CT_BROWSER_RECEIPT']
+  const files=Object.fromEntries(['CT_CHROME','CT_BROWSER_RECEIPT']
     .map(name=>[name,absoluteFile(environment[name],name)]));
-  return {literal:{CT_REQUIRE_INTEGRATION:'1'},files,
-    directories:{CT_EXISTING_PDFJS_DIR:directoryManifest(environment.CT_EXISTING_PDFJS_DIR,'CT_EXISTING_PDFJS_DIR')}};
+  return {literal:{CT_REQUIRE_INTEGRATION:'1'},files};
 }
 
 // The nightly suite's per-file test counts and its count reporter are read by test_nightly_suite.py, which
@@ -119,9 +44,6 @@ const NIGHTLY_COUNT_FILE=/^tools\/cloud-test\/nightly\/test-counts\/[a-z0-9][a-z
 export function pythonTestRoute(file) {
   if(file===NIGHTLY_COUNT_REPORTER)return {runner:'python-unittest-input',consumer:NIGHTLY_SUITE,applicable:true};
   if(NIGHTLY_COUNT_FILE.test(file))return {runner:'python-unittest-input',consumer:NIGHTLY_SUITE,applicable:true,removable:true};
-  if(Object.hasOwn(FULL_REQUEST_CALLS,file))return {runner:'python-unittest-input',consumer:FULL_REQUEST_TEST,applicable:true,testMethod:FULL_REQUEST_METHOD};
-  const input=PYTHON_INPUT_CONTRACTS.find(item=>item.inputFile===file);
-  if(input)return {runner:'python-unittest-input',consumer:input.testFile,applicable:true};
   return /^tools\/cloud-test\/(?:.*\/)?test_[^/]+\.py$/.test(file)
     ?{runner:'python-unittest',consumer:file,applicable:true}:null;
 }
@@ -133,13 +55,11 @@ export function selectPythonContracts(files) {
     const contract=selected.get(route.consumer)??{testFile:route.consumer,sourceFiles:[],consumerExecution:false};
     if(route.runner==='python-unittest-input')contract.sourceFiles.push(file);
     else contract.consumerExecution=true;
-    if(route.testMethod)contract.testMethod=route.testMethod;
     selected.set(route.consumer,contract);
   }
   const contracts=[...selected.values()].map(contract=>({testFile:contract.testFile,
     ...(contract.sourceFiles.length?{sourceFiles:contract.sourceFiles}:{}),
-    ...(contract.consumerExecution?{consumerExecution:true}:{}),
-    ...(contract.testMethod?{testMethod:contract.testMethod}:{})}));
+    ...(contract.consumerExecution?{consumerExecution:true}:{})}));
   if(contracts.length>NATIVE_BATCH_SIZE*NATIVE_MAX_BATCHES)fail(`NOT RUN: Python execution exceeds ${NATIVE_MAX_BATCHES} batches of ${NATIVE_BATCH_SIZE} files`);
   return contracts.map((contract,index)=>({...contract,batch:Math.floor(index/NATIVE_BATCH_SIZE)}));
 }
@@ -179,7 +99,6 @@ function fixedEnvironment(directory,binding) {
   const directories=[path.dirname(binding.runtime.execPath),...Object.values(binding.runtime.tools).map(item=>path.dirname(item.path))];
   const selected={CT_REQUIRE_INTEGRATION:'1'};
   for(const [name,item] of Object.entries(binding.environment.files))selected[name]=item.path;
-  for(const [name,item] of Object.entries(binding.environment.directories))selected[name]=item.path;
   return {PATH:[...new Set(directories)].join(path.delimiter),HOME:home,USERPROFILE:home,TMPDIR:temporary,TMP:temporary,TEMP:temporary,...selected,
     LANG:'C.UTF-8',LC_ALL:'C.UTF-8',TZ:'UTC',CI:'true',PYTHONHASHSEED:'0',PYTHONDONTWRITEBYTECODE:'1',
     PYTHON_TEST_EVIDENCE_BINDING:JSON.stringify(binding)};
@@ -227,13 +146,6 @@ function failPhase(message,phase,contract) {
   throw error;
 }
 
-function methodBinding(contract) {
-  if(!contract.testMethod)return {};
-  return {testMethod:contract.testMethod,wholeModule:contract.consumerExecution===true,
-    sourceCalls:(contract.sourceFiles??[]).filter(file=>Object.hasOwn(FULL_REQUEST_CALLS,file))
-      .map(file=>({file,callable:FULL_REQUEST_CALLS[file]}))};
-}
-
 export function producePythonReceipt({root,base,provenance,files,batch=0,drain,spawn=spawnSync,runtimeOptions,environment=process.env}={}) {
   const contracts=selectPythonContracts(files),count=Math.ceil(contracts.length/NATIVE_BATCH_SIZE);
   if(!Number.isInteger(batch)||batch<0||batch>=Math.max(count,1))fail('NOT RUN: Python batch outside selection');
@@ -248,7 +160,6 @@ export function producePythonReceipt({root,base,provenance,files,batch=0,drain,s
       const binding={schemaVersion:1,phase:'python-unittest',phaseId,runId,root:fs.realpathSync(root),testFile:contract.testFile,
         testSha256:hash(fs.readFileSync(testFile)),receiptDirectory,receiptFile,base:base??null,provenance,runtime,environment:environmentBinding};
       if(sourceFiles.length)binding.sourceFiles=sourceFiles;
-      Object.assign(binding,methodBinding(contract));
       const command=[runtime.execPath,'-I',regular(root,PYTHON_REPORTER)],result=spawn(command[0],command.slice(1),{
         cwd:root,env:fixedEnvironment(receiptDirectory,binding),encoding:'utf8',timeout:120000,killSignal:'SIGKILL',detached:true,maxBuffer:4*1024*1024});
       let processCleanup;
@@ -278,8 +189,6 @@ export function validatePythonPhase(phase,{root,base,provenance,runId,contract,r
   if(!b||b.schemaVersion!==1||b.phase!=='python-unittest'||b.runId!==runId||!b.phaseId||b.root!==fs.realpathSync(root)
     ||b.testFile!==contract.testFile||b.testSha256!==hash(fs.readFileSync(regular(root,contract.testFile)))||b.base!==(base??null)
     ||!isDeepStrictEqual(b.sourceFiles??[],(contract.sourceFiles??[]).map(file=>({file,sha256:hash(fs.readFileSync(regular(root,file)))})))
-    ||!isDeepStrictEqual(Object.fromEntries(['testMethod','wholeModule','sourceCalls']
-      .filter(key=>Object.hasOwn(b,key)).map(key=>[key,b[key]])),methodBinding(contract))
     ||!isDeepStrictEqual(b.provenance,provenance)||!isDeepStrictEqual(b.runtime,runtime)
     ||!isDeepStrictEqual(b.environment,pythonEnvironment(environment))
     ||JSON.stringify(phase.command)!==JSON.stringify([runtime.execPath,'-I',regular(root,PYTHON_REPORTER)]))failPhase('Wrong Python source/runtime/provenance/command binding',phase,contract);
@@ -293,14 +202,7 @@ export function validatePythonPhase(phase,{root,base,provenance,runId,contract,r
   if(!boundedInventory||new Set(report.collected).size!==report.collected.length
     ||report.collected.length>MAX_RECEIPT_ITEMS||!Array.isArray(report.outcomes)||report.outcomes.length>MAX_RECEIPT_ITEMS
     ||report.outcomes.length!==report.collected.length)failPhase('Python collection absent, duplicated or stale',phase,contract);
-  const callFiles=new Set((b.sourceCalls??[]).map(item=>item.file));
-  const observedCalls=(b.sourceCalls??[]).map(item=>({...item,sha256:b.sourceFiles.find(source=>source.file===item.file).sha256}));
-  if(!isDeepStrictEqual(report.sourceCalls??[],observedCalls))failPhase('Python source call absent, substituted or stale',phase,contract);
-  if(b.testMethod) {
-    const id='_evidence_'+hash(b.testFile)+'.'+b.testMethod;
-    if(!report.collected.includes(id)||(!b.wholeModule&&report.collected.length!==1))failPhase('Required Python method missing or substituted',phase,contract);
-  }
-  if(!isDeepStrictEqual(report.sourceReads??[],(b.sourceFiles??[]).filter(item=>!callFiles.has(item.file))))failPhase('Python input consumption absent, substituted or stale',phase,contract);
+  if(!isDeepStrictEqual(report.sourceReads??[],b.sourceFiles??[]))failPhase('Python input consumption absent, substituted or stale',phase,contract);
   const outcomes=new Map();
   for(const item of report.outcomes) {
     if(!item||typeof item.id!=='string'||item.status!=='passed'||outcomes.has(item.id))failPhase('Python tests failed, skipped, duplicated or malformed',phase,contract);

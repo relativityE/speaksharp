@@ -81,7 +81,7 @@ export async function createMicStreamImpl(
   }: MicStreamOptions = {}
 ): Promise<MicStream> {
   // In test mode, return a mock stream to avoid hardware errors in CI.
-  // CRITICAL: Bypass mock if we are explicitly running driver-dependent tests.
+  // CRITICAL: Bypass mock if we are explicitly running the real engine.
   if (ENV.isTest && ENV.engineType !== 'real') {
     logger.info('Mocking microphone stream for TEST_ENVIRONMENT');
     const mockStream: MicStream = {

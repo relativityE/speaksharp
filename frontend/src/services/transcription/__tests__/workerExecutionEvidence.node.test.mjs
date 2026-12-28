@@ -32,14 +32,14 @@ async function engineFor(name) {
     options: { resolvedCandidate: CANDIDATES['v2:base.en'] },
     worker: null, transcriber: null, runtimeEvidence: null, acquisitionReceipt: null,
     activeAttempt: { token: 'current' }, activeLoadRequestId: 2,
-    pendingWorkerRequests: new Map([[2, { resolve: noop, reject: noop, timeoutId: undefined }]]),
+    pendingWorkerRequests: new Map([[2, { resolve: noop, reject: noop, clearTimers: noop }]]),
   });
   const deliver = (response) => engine.handleWorkerMessage(response, { MODEL_ID: 'model', DTYPE: {} });
   const loaded = (id, device = 'wasm') => ({ id, type: 'loaded', model: 'model', device, loadTimeMs: 1 });
   return { engine, deliver, loaded };
 }
 
-for (const family of ['TransformersJSEngine', 'TransformersJSV4Engine']) {
+for (const family of ['TransformersJSEngine']) {
   test(`${family}: stale/duplicate load cannot replace evidence, cached load needs no receipt`, async () => {
     const { engine, deliver, loaded } = await engineFor(family);
     deliver(loaded(1, 'webgpu'));

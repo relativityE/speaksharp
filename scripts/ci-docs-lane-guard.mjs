@@ -48,8 +48,6 @@ export const NOT_TEST_SURFACES = Object.freeze({
  * any changed path that ends with it. tests/unit/ciDocsLaneGuard.test.js fails on an entry that no longer matches.
  */
 export const REVIEWED_MARKDOWN_MENTIONS = Object.freeze({
-    'tools/cloud-test/config/test-config.v1.json::**/*.md':
-        'release.testPathPatterns: a path classifier for tools/cloud-test/scripts/verify_release.py, which ci.yml never runs; it selects no file to read',
     'scripts/validate-env.mjs::See README.md for setup instructions.':
         'console.error text printed when environment variables are missing; nothing is read',
 });

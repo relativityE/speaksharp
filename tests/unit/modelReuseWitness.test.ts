@@ -63,7 +63,7 @@ describe('which model a request belongs to', () => {
 
 describe('the same files the release audit counts as model requests', () => {
     it.each([`${SITE.speechRoot}/onnx/encoder_model_quantized.onnx`, `${SITE.meaningRoot}/onnx/model_quantized.onnx`, '/assets/transformers-v2-ort/ort-wasm-simd.wasm',
-        '/models/tokenizer.json', '/assets/index-abc.js', '/favicon.ico', '/progress'])('%s', (path) => {
+        '/assets/index-abc.js', '/favicon.ico', '/progress'])('%s', (path) => {
         const { modelRequests } = auditExactSiteModelLoad({ origin: SITE.origin, shipped: new Map(), required: [], requests: [{ url: at(path) }], mode: 'cold' } as never) as { modelRequests: number };
         expect(modelFamilyOf(at(path), SITE) !== null).toBe(modelRequests === 1);
     });

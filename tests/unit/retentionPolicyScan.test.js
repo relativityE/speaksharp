@@ -39,7 +39,6 @@ const HISTORICAL = new Map([
   ['backend/supabase/migrations/20260804000000_transcript_retention_converge_on_save.sql', 'applied migration — immutable history'],
   ['backend/supabase/migrations/20260805000000_transcript_retention_preflight.sql', 'applied migration — immutable history'],
   ['backend/supabase/migrations/20260908120000_transcript_retention_newest_one.sql', 'the correction — names the old function in order to DROP it'],
-  ['tests/db/transcript-retention-newest-two.integration.test.ts', 'proves the superseded contract in isolation'],
   ['tests/db/retention-contract-shipped.integration.test.ts', 'proves the superseded contract in isolation'],
   ['tests/db/transcript-retention-preflight.integration.test.ts', 'proves the superseded preflight in isolation'],
   ['tests/db/transcript-retention-converge-on-save.integration.test.ts', 'proves the superseded coordinator in isolation'],

@@ -80,9 +80,4 @@ describe('human-test evidence documentation review scope', () => {
       qualified: false, reviewScope: 'implementation', reasons: ['reviewed_sha_is_not_current_head'],
     });
   });
-
-  it('does not bypass named pinned-documentation carrier checks', () => {
-    expect(receipt({ repository: 'relativityE/speaksharp', pullRequestNumber: 1674 }).reasons)
-      .toContain('pinned_documentation_postimages_unverified');
-  });
 });

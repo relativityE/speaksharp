@@ -9,7 +9,7 @@ const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
 const { JOURNEYS } = require('../journey-plan.cjs');
 const {
-    ACCOUNT_DELETION, CLEANUP_REQUEST_DEADLINE_S, CleanupUndefined, SOURCE_COUNTS, cleanupReserve, MAINTAINED_CASES, reserveMinutes, runOwnedAccounts,
+    ACCOUNT_DELETION, CLEANUP_REQUEST_DEADLINE_S, CleanupUndefined, SOURCE_COUNTS, cleanupReserve, reserveMinutes, runOwnedAccounts,
 } = require('../cleanup-plan.cjs');
 const { ADMISSION_LOCK, AdmissionRefused, admitRun, beginRun, recordRecovery, writeCleanupEvidence } = require('../cleanup-evidence.cjs');
 
@@ -65,7 +65,6 @@ describe('cleanup reserve: structural worst case, read from the cleanup code', (
         // since G10 signs up and deletes its own account) and one for J1.e/J1.f. (The legacy planner still files J1.c under AHT-01.)
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J7'))).toBe(4);
         expect(runOwnedAccounts(JOURNEYS.find((x) => x.id === 'J1'))).toBe(3);
-        expect(MAINTAINED_CASES).toEqual([]);
         expect(cleanupReserve('J6').requests).toBe(perAccount + starts('J6'));
         expect(cleanupReserve('J5').requests).toBe(3 * perAccount + starts('J5'));
         expect(cleanupReserve('J1').requests).toBe(3 * perAccount + starts('J1') + 3);
