@@ -8,15 +8,22 @@ import { handleClosureRequest } from '../_shared/accountClosureRequest.ts';
 const OWNER = '10000000-0000-4000-8000-000000000001';
 const REQUEST = '20000000-0000-4000-8000-000000000002';
 
+/** What the deployed worker runs with, and the digest of it written out in the order the release evidence uses. */
+const LIVE_SETTINGS = { STRIPE_SECRET_KEY: 'sk_live_synthetic', PAYMENTS_ENABLED: 'true', SITE_URL: 'https://example.test',
+  STRIPE_PRO_PRICE_ID: 'price_synthetic1', SUPABASE_ANON_KEY: 'synthetic-anon' };
+const hex = async (value: unknown) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)))),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+const liveDigest = () => hex([true, 'live', 'live', true, 'https://example.test', 'price_synthetic1', true]);
+
 async function completionFixture() {
-  const context = { candidateSha: 'b'.repeat(40), configDigest: 'c'.repeat(64),
+  const context = { candidateSha: 'b'.repeat(40), configDigest: await liveDigest(),
     migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, projectId: 'fixture-project', environment: 'production' };
   const deploymentId = 'fixture-project_function_2', target = 'https://fixture-project.supabase.co';
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, target],
   ))));
   const scopeDigest = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
-  const settings: Record<string, string> = { SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId, PAYMENTS_ENABLED: 'false',
+  const settings: Record<string, string> = { ...LIVE_SETTINGS, SUPABASE_URL: target, DENO_DEPLOYMENT_ID: deploymentId,
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-unused-network-key',
     ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId, context, scopeDigest }) };
   const calls: { name: string; args: unknown }[] = [];
@@ -140,10 +147,12 @@ async function fixture() {
   const settings = { pendingFailure: '' as '' | 'missing' | 'lost',
     issueResult: { outcome: 'issued', requestId: REQUEST } as unknown, confirmResult: null as unknown,
     // The billing question asked before a request is written: nothing billed and nothing unsettled, unless a case says otherwise.
-    profile: { stripe_customer_id: null } as { stripe_customer_id: string | null } | null, unsettled: [] as unknown };
-  const environment: Record<string, string> = { SITE_URL: 'https://example.test', SUPABASE_URL: 'https://fixture-project.supabase.co',
-    DENO_DEPLOYMENT_ID: 'fixture-project_function_1', STRIPE_SECRET_KEY: 'sk_test_synthetic' };
-  const context = { candidateSha: 'b'.repeat(40), configDigest: 'c'.repeat(64),
+    profile: { stripe_customer_id: null } as { stripe_customer_id: string | null } | null, unsettled: [] as unknown,
+    /** Billing pages whose answer was never recorded, and who the auth service says this account is. */
+    portals: [] as unknown, account: { live_customer: true } as Record<string, unknown>, asked: [] as string[] };
+  const environment: Record<string, string> = { ...LIVE_SETTINGS, SUPABASE_URL: 'https://fixture-project.supabase.co',
+    DENO_DEPLOYMENT_ID: 'fixture-project_function_1' };
+  const context = { candidateSha: 'b'.repeat(40), configDigest: await liveDigest(),
     migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, projectId: 'fixture-project', environment: 'production' };
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify([1, environment.DENO_DEPLOYMENT_ID,
     context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, environment.SUPABASE_URL]))));
@@ -153,6 +162,8 @@ async function fixture() {
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: settings.profile, error: null }) }) }) }),
     rpc: async (name: string, args: Record<string, unknown>) => {
       if (name === 'inspect_account_checkout') return { data: settings.unsettled, error: null };
+      if (name === 'inspect_account_portal_v1') return { data: settings.portals, error: null };
+      if (name === 'finish_account_portal_v1') { settings.asked.push(`finish:${args.p_operation_id}`); return { data: true, error: null }; }
       calls.push({ name, args });
       if (settings.pendingFailure === 'lost') throw new Error('private lost reply');
       if (settings.pendingFailure === 'missing') return { data: null, error: { code: 'PGRST202', message: 'missing pending function' } };
@@ -161,6 +172,8 @@ async function fixture() {
           ?? { requestId: REQUEST, phase: 'pending', destructiveEnabled: false, checkoutPending: 1 } : null;
       return { data, error: null };
     },
+    auth: { admin: { getUserById: async (id: string) => ({ error: null, data: { user: { id, email: 'person@customer-mail.com',
+      email_confirmed_at: '2026-10-13', app_metadata: settings.account } } }) } },
   } as unknown as SupabaseClient;
   const auth = { rpc: async (name: string) => {
     calls.push({ name, args: {} });
@@ -172,9 +185,12 @@ async function fixture() {
     getUser: async () => ({ data: { user: { id: OWNER, email: 'user@example.test', email_confirmed_at: '2026-10-13' } }, error: null }),
     signInWithOtp: async (args: unknown) => { calls.push({ name: 'sendLink', args }); return { error: null }; },
   } } as unknown as SupabaseClient;
-  const stripe = { checkout: { sessions: { list: async () => ({ data: [], has_more: false }) } },
-    customers: { retrieve: async (id: string) => ({ id, deleted: false }) },
-    subscriptions: { list: async () => ({ has_more: false, data: [{ id: 'sub', status: 'canceled', customer: 'cus' }] }) },
+  // Every call to Stripe is recorded: an account that may not use this key must cause none.
+  const stripe = { checkout: { sessions: { list: async () => { settings.asked.push('sessions'); return { data: [], has_more: false }; } } },
+    customers: { retrieve: async (id: string) => { settings.asked.push('customer'); return { id, deleted: false }; } },
+    subscriptions: { list: async () => { settings.asked.push('subscriptions'); return { has_more: false, data: [{ id: 'sub', status: 'canceled', customer: 'cus' }] }; } },
+    billingPortal: { sessions: { create: async (params: { customer: string }, options: { idempotencyKey: string }) => {
+      settings.asked.push(options.idempotencyKey); return { url: 'https://billing.example', customer: params.customer, livemode: true }; } } },
   } as unknown as Stripe;
   const env = (key: string) => environment[key];
   const deps = compose(env, admin, auth, stripe, await readAccountClosureCompletionRuntimeBinding(env));
@@ -318,10 +334,10 @@ for (const [label, change] of [
   });
 }
 Deno.test('admission: a paying customer Stripe ties to this account is admitted, with payments on', async () => {
-  const { deps, calls, environment, settings, stripe, scope } = await fixture();
-  environment.PAYMENTS_ENABLED = 'true'; settings.profile = { stripe_customer_id: 'cus' };
-  const owned = { livemode: false, customer: 'cus', metadata: { userId: OWNER } };
-  Object.assign(stripe.customers, { retrieve: async (id: string) => ({ id, livemode: false }) });
+  const { deps, calls, settings, stripe, scope } = await fixture();
+  settings.profile = { stripe_customer_id: 'cus' };
+  const owned = { livemode: true, customer: 'cus', metadata: { userId: OWNER } };
+  Object.assign(stripe.customers, { retrieve: async (id: string) => ({ id, livemode: true }) });
   Object.assign(stripe.checkout.sessions, { list: async () => ({ has_more: false, data: [{ id: 'cs', status: 'complete', client_reference_id: OWNER, ...owned }] }) });
   Object.assign(stripe.subscriptions, { list: async () => ({ has_more: false, data: [{ id: 'sub', status: 'active', ...owned }] }) });
   await handleClosureRequest(post({ action: 'request' }), deps); await handleClosureRequest(post(confirmBody), deps);
@@ -357,4 +373,36 @@ Deno.test('admission: an unavailable reply with extra fields is unverified (503)
   const { deps, settings } = await fixture(); settings.confirmResult = { outcome: 'unavailable', requestId: REQUEST };
   const response = await handleClosureRequest(post(confirmBody), deps);
   assertEquals(response.status, 503);
+});
+const OPENING = { operation_id: 'op-lost', request: { customer: 'cus', flow: 'manage', subscription: null, returnUrl: 'https://example.test/account?billing=returned' } };
+for (const [label, account] of [['a test account', { live_customer: true, test_account: true }], ['an account nobody enrolled', { provider: 'email' }]] as const) {
+  Deno.test(`isolation: ${label} never reaches LIVE Stripe when it asks to be deleted`, async () => {
+    // Nothing billed: it is deletable, and Stripe is not asked anything at all.
+    const free = await fixture(); free.settings.account = account;
+    await handleClosureRequest(post({ action: 'request' }), free.deps); await handleClosureRequest(post(confirmBody), free.deps);
+    assertEquals(scopeOf(free.calls, 'begin_account_closure_pending'), free.scope); assertEquals(free.settings.asked, []);
+    // A Stripe customer, an unsettled checkout or an unanswered billing page would need a LIVE call: refused without one.
+    for (const over of [{ profile: { stripe_customer_id: 'cus' } }, { unsettled: [{ operation_id: 'op', session_id: 'cs', phase: 'open' }] },
+      { profile: { stripe_customer_id: 'cus' }, portals: [OPENING] }]) {
+      const f = await fixture(); Object.assign(f.settings, over, { account });
+      await handleClosureRequest(post({ action: 'request' }), f.deps); await handleClosureRequest(post(confirmBody), f.deps);
+      assertEquals(scopeOf(f.calls, 'issue_account_closure_pending_token'), null);
+      assertEquals(scopeOf(f.calls, 'begin_account_closure_pending'), null);
+      assertEquals(f.settings.asked, []);
+    }
+  });
+}
+Deno.test('an unanswered billing page is asked for again with its own key before a customer is admitted', async () => {
+  const f = await fixture(); f.settings.profile = { stripe_customer_id: 'cus' }; f.settings.portals = [OPENING];
+  await handleClosureRequest(post({ action: 'request' }), f.deps);
+  assertEquals(f.settings.asked.slice(0, 2), ['billing-portal:op-lost', 'finish:op-lost']);
+});
+Deno.test('settings changed while deletion is on: every deletion request is unavailable before anything is read or written', async () => {
+  for (const [key, value] of [['STRIPE_SECRET_KEY', 'sk_test_synthetic'], ['PAYMENTS_ENABLED', 'false'], ['STRIPE_PRO_PRICE_ID', 'price_other1']]) {
+    const { environment, deps, calls } = await fixture(); environment[key] = value;
+    for (const body of [{ action: 'request' }, { action: 'status' }, confirmBody]) assertEquals((await handleClosureRequest(post(body), deps)).status, 503);
+    assertEquals(calls, []);
+    const f = await completionFixture(); f.settings[key] = value;
+    assertEquals((await handler(f.request(), f.env, f.factory)).status, 503); assertEquals(f.calls, []);
+  }
 });

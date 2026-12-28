@@ -2,7 +2,9 @@
 // all run ONE released commit, shown by three independent reads that must agree:
 //   the Edge release's own version reconciliation (kept by the release run of exactly this commit),
 //   the provider's live function metadata, read now,
-//   and the deletion worker's own report of its identity and configuration, bound to a fresh nonce.
+//   and each of the four workers' own report of its identity and settings, bound to a fresh nonce. All four must run the same
+//   settings: LIVE Stripe, payments on, this app's address and price. The deletion worker checks the digest of those settings
+//   against its own on every request (accountClosureCompletionRuntimeBinding.ts).
 // The database enforces the 15-minute minimum since each deployment. That wait is never evidence about an earlier effect: an
 // unresolved checkout, portal opening or deletion stays held by its own account. No secret value is read, returned or printed.
 import { createHash, randomBytes } from 'node:crypto';
@@ -13,7 +15,9 @@ const WORKER = 'account-closure';
 // Deployed outside the Edge release and reviewed as writing no billing or deletion state.
 const RETAINED = ['assemblyai-token'];
 const SHA40 = /^[a-f0-9]{40}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-const CONFIG_KEYS = ['paymentsEnabled', 'configuredStripeMode', 'capturedStripeMode', 'stripeModeMatches', 'siteOrigin', 'proPriceId', 'anonConfigured'];
+export const CONFIG_KEYS = ['paymentsEnabled', 'configuredStripeMode', 'capturedStripeMode', 'stripeModeMatches', 'siteOrigin', 'proPriceId', 'anonConfigured'];
+/** The one digest of a worker's settings, shared with the deletion worker's own check. */
+export const configurationDigest = config => createHash('sha256').update(JSON.stringify(CONFIG_KEYS.map(key => config[key]))).digest('hex');
 function stop(code) { throw new Error(`ACCOUNT_DELETION_WORKERS_${code}`); }
 
 /** The version each worker got from the release run. Anything but one complete, successful release of all four refuses. */
@@ -52,25 +56,30 @@ export function createWorkerEvidence({ receipt, fetcher, target, candidateSha, a
     }));
   }
 
-  /** The executing deletion worker's own report. It must be the version just read, configured for the live provider and the app. */
-  async function report(pin) {
+  /** One executing worker's own report. It must be the version just read, holding the settings LIVE billing and deletion need. */
+  async function report(name, pin) {
     const asked = nonce(), started = now(), deploymentId = `${target.projectId}_${pin.id}_${pin.version}`;
-    const response = await request(`${target.url}/functions/v1/${WORKER}?__operator_config=1`, serviceKey, { nonce: asked, expectedDeploymentId: deploymentId });
+    const response = await request(`${target.url}/functions/v1/${name}?__operator_config=1`, serviceKey, { nonce: asked, expectedDeploymentId: deploymentId });
     if (response.status !== 200) stop('REPORT_UNAVAILABLE');
     const value = await response.json(), config = value?.configuration;
-    if (value?.version !== 1 || value.function !== WORKER || value.nonce !== asked || value.projectId !== target.projectId || value.deploymentId !== deploymentId
+    if (value?.version !== 1 || value.function !== name || value.nonce !== asked || value.projectId !== target.projectId || value.deploymentId !== deploymentId
       || !Number.isFinite(value.observedAt) || value.observedAt < started - 5000 || value.observedAt > now() + 5000
       || !config || Object.keys(config).sort().join() !== [...CONFIG_KEYS].sort().join()) stop('REPORT_INVALID');
-    if (config.capturedStripeMode !== 'live' || config.stripeModeMatches !== true || config.anonConfigured !== true
+    if (config.paymentsEnabled !== true || config.configuredStripeMode !== 'live' || config.capturedStripeMode !== 'live'
+      || config.stripeModeMatches !== true || config.anonConfigured !== true || typeof config.proPriceId !== 'string' || !config.proPriceId
       || typeof config.siteOrigin !== 'string' || !config.siteOrigin.startsWith('https://')) stop('CONFIGURATION_NOT_READY');
-    return { deploymentId, configDigest: createHash('sha256').update(JSON.stringify(CONFIG_KEYS.map(key => config[key]))).digest('hex') };
+    return { deploymentId, configDigest: configurationDigest(config) };
   }
 
   async function read() {
     if (!SHA40.test(String(candidateSha)) || !accessToken || !serviceKey) stop('CONFIGURATION_MISSING');
     const rows = await live(releasedVersions(receipt));
     const workers = Object.fromEntries(DELETION_WORKERS.map(name => [name, { version: String(rows[name].version), release: candidateSha, deployedAt: rows[name].deployedAt }]));
-    return { workers, pin: { function: WORKER, id: rows[WORKER].id, version: rows[WORKER].version, candidateSha }, ...await report(rows[WORKER]) };
+    const reports = {};
+    for (const name of DELETION_WORKERS) reports[name] = await report(name, rows[name]);
+    // The secrets are shared, but a warm worker keeps the key it started with: what one worker says proves nothing about another.
+    if (DELETION_WORKERS.some(name => reports[name].configDigest !== reports[WORKER].configDigest)) stop('CONFIGURATION_DIFFERS');
+    return { workers, pin: { function: WORKER, id: rows[WORKER].id, version: rows[WORKER].version, candidateSha }, ...reports[WORKER] };
   }
 
   /**

@@ -22,10 +22,17 @@ BEGIN
 END;
 $guard$;
 
--- Billing-portal openings in flight: one row from just before the Stripe call until its result is known. No Stripe data.
+-- Billing-portal openings whose result is not known: one row from just before the Stripe call until Stripe has answered it. The
+-- row keeps exactly what was asked, so the same question can be put to Stripe again under the same idempotency key (the
+-- operation id). It names the account's own customer and subscription, as its profile does, and never holds a portal link.
 CREATE TABLE public.account_portal_operations (
   operation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
+  request jsonb NOT NULL CHECK (coalesce(jsonb_typeof(request)='object'
+    AND request-ARRAY['customer','flow','subscription','returnUrl']='{}'::jsonb
+    AND jsonb_typeof(request->'customer')='string' AND jsonb_typeof(request->'returnUrl')='string'
+    AND CASE request->>'flow' WHEN 'manage' THEN request->'subscription'='null'::jsonb
+      WHEN 'cancel' THEN jsonb_typeof(request->'subscription')='string' ELSE false END, false)),
   opened_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX account_portal_operations_user ON public.account_portal_operations(user_id);
@@ -52,8 +59,7 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
       WHERE o.user_id=p_user_id AND o.phase<>'settled'))
     AND NOT EXISTS(SELECT 1 FROM public.account_checkout_snapshot_permits sp WHERE sp.user_id=p_user_id)
     AND NOT EXISTS(SELECT 1 FROM public.account_closure_billing_permits bp WHERE bp.user_id=p_user_id)
-    AND NOT EXISTS(SELECT 1 FROM public.account_portal_operations po WHERE po.user_id=p_user_id
-      AND po.opened_at>clock_timestamp()-interval '15 minutes')
+    AND NOT EXISTS(SELECT 1 FROM public.account_portal_operations po WHERE po.user_id=p_user_id)
 $$;
 
 -- 2. The cutoff that rejects old admission paths: all four workers that can write billing or deletion state run ONE released
@@ -449,30 +455,36 @@ END;
 $$;
 
 -- 7. Opening the billing portal is recorded BEFORE Stripe is called, under the account's billing lock. A deletion that is being
---    requested or running refuses it; a deletion cannot start closing while an opening is unfinished (see eligibility). An
---    opening whose end was never recorded holds the deletion for 15 minutes, longer than any worker can live. After that no
---    call can still be on its way, and a session it may have made dies with the Stripe customer, whose deletion is read back.
-CREATE FUNCTION public.begin_account_portal_v1(p_user_id uuid)
+--    requested or running refuses it; a deletion cannot be admitted while an opening is unfinished (see eligibility). Time
+--    never finishes one: a lost answer holds the deletion until the deletion worker has asked Stripe the same question again
+--    under the same key and got a definite answer. It never holds the owner's next visit to their billing page.
+CREATE FUNCTION public.begin_account_portal_v1(p_user_id uuid, p_request jsonb)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE op uuid;
+DECLARE op uuid; v_customer text;
 BEGIN
-  PERFORM 1 FROM public.user_profiles WHERE id=p_user_id FOR SHARE;
+  SELECT stripe_customer_id INTO v_customer FROM public.user_profiles WHERE id=p_user_id FOR SHARE;
   IF NOT FOUND THEN RETURN NULL; END IF;
   PERFORM pg_advisory_xact_lock(hashtextextended('account-billing:'||p_user_id::text,0));
   IF EXISTS(SELECT 1 FROM public.account_billing_fences WHERE user_id=p_user_id AND phase IN ('pending','closing'))
     OR EXISTS(SELECT 1 FROM public.account_closure_attempts WHERE user_id=p_user_id AND phase<>'failed') THEN RETURN NULL; END IF;
-  DELETE FROM public.account_portal_operations WHERE user_id=p_user_id AND opened_at<=clock_timestamp()-interval '15 minutes';
-  INSERT INTO public.account_portal_operations(user_id) VALUES(p_user_id) RETURNING operation_id INTO op;
+  IF v_customer IS NULL OR p_request->>'customer' IS DISTINCT FROM v_customer THEN RAISE EXCEPTION 'portal customer mismatch'; END IF;
+  INSERT INTO public.account_portal_operations(user_id,request) VALUES(p_user_id,p_request) RETURNING operation_id INTO op;
   RETURN op;
 END $$;
+CREATE FUNCTION public.inspect_account_portal_v1(p_user_id uuid)
+RETURNS TABLE(operation_id uuid, request jsonb) LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT o.operation_id,o.request FROM public.account_portal_operations o WHERE o.user_id=p_user_id ORDER BY o.opened_at,o.operation_id
+$$;
 CREATE FUNCTION public.finish_account_portal_v1(p_user_id uuid, p_operation_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
   DELETE FROM public.account_portal_operations WHERE operation_id=p_operation_id AND user_id=p_user_id;
   RETURN FOUND;
 END $$;
-REVOKE ALL ON FUNCTION public.begin_account_portal_v1(uuid), public.finish_account_portal_v1(uuid,uuid) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid), public.finish_account_portal_v1(uuid,uuid) TO service_role;
+REVOKE ALL ON FUNCTION public.begin_account_portal_v1(uuid,jsonb), public.inspect_account_portal_v1(uuid),
+  public.finish_account_portal_v1(uuid,uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid,jsonb), public.inspect_account_portal_v1(uuid),
+  public.finish_account_portal_v1(uuid,uuid) TO service_role;
 
 DROP FUNCTION public._account_never_billed_v1(uuid,uuid);
 

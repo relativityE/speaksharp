@@ -75,7 +75,8 @@ const settle = (a: Account, id: string, exec: string, sub: string) => service('S
 const complete = (a: Account, id: string, exec: string) => service('SELECT complete_account_pending_completion_v1($1,$2,$3,$4)', [a.user, id, exec, scope]) as Promise<{ phase: string } | null>;
 const profile = async (a: Account) => (await rows<{ c: string; s: string }>('SELECT stripe_customer_id c,stripe_subscription_id s FROM user_profiles WHERE id=$1', [a.user]))[0];
 const checkout = (a: Account) => service('SELECT begin_account_checkout($1)', [a.user]);
-const openPortal = (a: Account) => service('SELECT begin_account_portal_v1($1)', [a.user]) as Promise<string | null>;
+const portalRequest = (over: Record<string, unknown> = {}) => (customer: string) => JSON.stringify({ customer, flow: 'manage', subscription: null, returnUrl: 'https://app.example/account', ...over });
+const openPortal = async (a: Account, make = portalRequest()) => await service('SELECT begin_account_portal_v1($1,$2::jsonb)', [a.user, make((await profile(a)).c)]) as string | null;
 const closePortal = (a: Account, op: string) => service('SELECT finish_account_portal_v1($1,$2)', [a.user, op]);
 
 const fileSha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
@@ -113,7 +114,10 @@ describe('applying it', () => {
                 await expect(rows(`SELECT ${fn}($1,$2)`, [crypto.randomUUID(), scope], role)).rejects.toThrow(/permission denied/);
             await expect(rows('SELECT * FROM account_portal_operations', [], role)).rejects.toThrow(/permission denied/);
         }
-        for (const role of ['anon', 'authenticated']) await expect(rows('SELECT begin_account_portal_v1($1)', [crypto.randomUUID()], role)).rejects.toThrow(/permission denied/);
+        for (const role of ['anon', 'authenticated']) {
+            await expect(rows("SELECT begin_account_portal_v1($1,'{}')", [crypto.randomUUID()], role)).rejects.toThrow(/permission denied/);
+            await expect(rows('SELECT inspect_account_portal_v1($1)', [crypto.randomUUID()], role)).rejects.toThrow(/permission denied/);
+        }
     });
 });
 
@@ -131,8 +135,8 @@ describe('the read-only check after applying, and before and after switching on'
             for (const [drift, message, restore] of [
                 ['GRANT EXECUTE ON FUNCTION public.propose_account_completion_activation_v2(text,text,text,jsonb) TO service_role',
                     'deletion routine grants differ: public.propose_account_completion_activation_v2', 'REVOKE EXECUTE ON FUNCTION public.propose_account_completion_activation_v2(text,text,text,jsonb) FROM service_role'],
-                ['GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid) TO authenticated',
-                    'deletion routine grants differ: public.begin_account_portal_v1', 'REVOKE EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid) FROM authenticated'],
+                ['GRANT EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid,jsonb) TO authenticated',
+                    'deletion routine grants differ: public.begin_account_portal_v1', 'REVOKE EXECUTE ON FUNCTION public.begin_account_portal_v1(uuid,jsonb) FROM authenticated'],
                 ['GRANT SELECT ON public.account_portal_operations TO service_role', 'portal openings are not closed to the API roles', 'REVOKE SELECT ON public.account_portal_operations FROM service_role'],
                 ['CREATE FUNCTION public._account_never_billed_v1(uuid,uuid) RETURNS boolean LANGUAGE sql AS $f$ SELECT true $f$',
                     'a replaced deletion routine is still present: public._account_never_billed_v1', 'DROP FUNCTION public._account_never_billed_v1(uuid,uuid)'],
@@ -147,7 +151,7 @@ describe('the read-only check after applying, and before and after switching on'
     }, 60_000);
     it('the pre-enable and active checks carry every routine check, and each reads the real switch', async () => {
         const install = readFileSync(POSTFLIGHT, 'utf8'); const pins = install.match(/\('public\.[^\n]+, '[0-9a-f]{64}', (?:true|false)\)/g) ?? [];
-        expect(pins).toHaveLength(27);
+        expect(pins).toHaveLength(28);
         const active = (id: unknown, s = scope) => buildActivePostflightSql({ activationId: String(id), scopeDigest: s });
         const pre = buildPreEnablePostflightSql(); const ANY = '11111111-1111-4111-8111-111111111111';
         for (const sql of [pre, active(ANY)]) for (const pin of pins) expect(sql).toContain(pin);
@@ -246,11 +250,26 @@ describe('payment and deletion exclude each other', () => {
         expect(await closePortal(a, op)).toBe(true);
         const id = (await request(a))!; expect((await claim(a, id))?.executionId).toBeTruthy();
     });
-    it('a lost answer holds for 15 minutes, never less', async () => {
-        const a = await paying(); await openPortal(a);
-        const eligibleAt = async (minutes: number) => { await rows(`UPDATE account_portal_operations SET opened_at=now()-interval '${minutes} minutes' WHERE user_id=$1`, [a.user]);
-            return one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user]); };
-        expect([await eligibleAt(14), await eligibleAt(16)]).toEqual([false, true]);
+    it('a lost answer holds for as long as it is unknown, and keeps exactly what was asked', async () => {
+        const a = await paying(); const c = (await profile(a)).c; const op = (await openPortal(a, portalRequest({ flow: 'cancel', subscription: 'sub_1' })))!;
+        for (const age of ['16 minutes', '25 hours', '400 days']) {
+            await rows(`UPDATE account_portal_operations SET opened_at=now()-interval '${age}' WHERE user_id=$1`, [a.user]);
+            expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(false);
+        }
+        // The owner still gets a new billing page, and that never forgets the one still unanswered.
+        const next = (await openPortal(a))!; expect(next).not.toBe(op); expect(await closePortal(a, next)).toBe(true);
+        expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(false);
+        expect(await rows('SELECT operation_id,request FROM inspect_account_portal_v1($1)', [a.user], 'service_role')).toEqual([
+            { operation_id: op, request: { customer: c, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account' } }]);
+        expect(await rows('SELECT * FROM inspect_account_portal_v1($1)', [(await paying()).user], 'service_role')).toEqual([]);
+        expect(await closePortal(a, op)).toBe(true); expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(true);
+    });
+    it('records only this account\'s own customer and a request that can be asked again', async () => {
+        const a = await paying(); const other = (await profile(await paying())).c;
+        await expect(openPortal(a, () => portalRequest()(other))).rejects.toThrow('portal customer mismatch');
+        for (const over of [{ flow: 'other' }, { flow: 'cancel' }, { subscription: 'sub_1' }, { returnUrl: null }, { url: 'https://billing.example' }])
+            await expect(openPortal(a, portalRequest(over))).rejects.toThrow(/check constraint/);
+        expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(true);
     });
 });
 

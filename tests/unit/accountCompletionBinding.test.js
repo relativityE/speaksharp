@@ -1,19 +1,23 @@
 // Binding prerequisite: the prepared manifest is exactly what the deployed worker verifies, and anything short of
 // independently agreeing identity evidence prepares nothing. Synthetic values only.
 import { describe, expect, it } from 'vitest';
+import { configurationDigest } from '../../scripts/lib/accountDeletionWorkerEvidence.mjs';
 import { prepareAccountCompletionBinding } from '../../scripts/lib/accountCompletionBinding.mjs';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding }
   from '../../backend/supabase/functions/_shared/accountClosureCompletionRuntimeBinding.ts';
 
 const projectId = 'abcdefghijklmnopqrst';
-const context = { candidateSha: 'a'.repeat(40), configDigest: 'b'.repeat(64), migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256,
+const context = { candidateSha: 'a'.repeat(40), configDigest: configurationDigest({ paymentsEnabled: true, configuredStripeMode: 'live',
+  capturedStripeMode: 'live', stripeModeMatches: true, siteOrigin: 'https://app.example.org', proPriceId: 'price_fixture1', anonConfigured: true }), migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256,
   projectId, targetUrl: `https://${projectId}.supabase.co` };
 const evidence = (over = {}) => ({
   pin: { function: 'account-closure', id: '0f8f6b1e-1111-4222-8333-444455556666', version: 41, candidateSha: context.candidateSha, ...over.pin },
   observed: { function: 'account-closure', projectId, deploymentId: `${projectId}_0f8f6b1e-1111-4222-8333-444455556666_41`, ...over.observed },
 });
 const workerEnv = (prepared, over = {}) => name => ({ ACCOUNT_COMPLETION_RUNTIME_BINDING: prepared.manifestJson,
-  SUPABASE_URL: context.targetUrl, DENO_DEPLOYMENT_ID: prepared.deploymentId, ...over })[name];
+  SUPABASE_URL: context.targetUrl, DENO_DEPLOYMENT_ID: prepared.deploymentId,
+  STRIPE_SECRET_KEY: 'sk_live_fixture', PAYMENTS_ENABLED: 'true', SITE_URL: 'https://app.example.org', STRIPE_PRO_PRICE_ID: 'price_fixture1',
+  SUPABASE_ANON_KEY: 'anon', ...over })[name];
 
 describe('account completion binding prerequisite', () => {
   it('prepares exactly the manifest the deployed worker accepts, and the same scope the worker computes', async () => {

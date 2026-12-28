@@ -5,6 +5,8 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
 import { refusesLiveBilling, stripeKeyMode } from "../_shared/billingAccount.ts"
 import { isApprovedLocalBillingSandbox } from "../stripe-checkout/localSandbox.ts"
+import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode, type StripeMode } from "../_shared/accountClosureConfigProbe.ts"
+import { portalDefinitelyRefused, portalSessionOptions, portalSessionParams, type PortalRequest } from "../_shared/billingPortalOperation.ts"
 
 const STRIPE_SECRET_KEY = Deno.env.get("STRIPE_SECRET_KEY");
 if (!STRIPE_SECRET_KEY && import.meta.main) {
@@ -14,13 +16,14 @@ if (!STRIPE_SECRET_KEY && import.meta.main) {
 const stripe = STRIPE_SECRET_KEY
   ? new Stripe(STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() })
   : null;
+const STRIPE_CAPTURED_MODE = configuredKeyMode(STRIPE_SECRET_KEY);
 
 type EnvGetter = (key: string) => string | undefined;
 type SupabaseFactory = (authHeader: string) => ReturnType<typeof createClient>;
 type StripeLike = {
   billingPortal: {
     sessions: {
-      create: (params: Record<string, unknown>) => Promise<{ url: string | null }>;
+      create: (params: Record<string, unknown>, options: { idempotencyKey: string }) => Promise<{ url: string | null }>;
     };
   };
 };
@@ -31,6 +34,8 @@ type HandlerDeps = {
   getEnv?: EnvGetter;
   createSupabase?: SupabaseFactory;
   stripeClient?: StripeLike | null;
+  /** The mode of an injected client's key; the deployed worker reports the key it was started with. */
+  stripeClientMode?: StripeMode;
   /** The service client that records this opening against the account's deletion fence. */
   createAdmin?: () => BillingFence;
 };
@@ -66,6 +71,12 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
   const responseHeaders = buildCorsHeaders(req);
   const getEnv: EnvGetter = deps.getEnv ?? ((key) => Deno.env.get(key) ?? undefined);
   const stripeClient = deps.stripeClient ?? stripe;
+  const capturedMode = deps.stripeClient === undefined ? STRIPE_CAPTURED_MODE : deps.stripeClientMode ?? "unknown";
+  const probe = await accountClosureConfigProbe(req, getEnv, "stripe-billing-portal", () => readAccountClosureEffectiveConfig(getEnv, capturedMode));
+  if (probe) {
+    for (const [key, value] of Object.entries(responseHeaders)) probe.headers.set(key, value);
+    return probe;
+  }
   const createSupabaseClient: SupabaseFactory = deps.createSupabase ?? ((authHeader) =>
     createClient(
       getEnv("SUPABASE_URL")!,
@@ -177,35 +188,25 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
     if (!deps.createAdmin && !serviceKey) throw new Error("billing coordination unavailable");
     const admin: BillingFence = deps.createAdmin?.() ?? createClient(getEnv("SUPABASE_URL")!, serviceKey!,
       { auth: { persistSession: false, autoRefreshToken: false } }) as unknown as BillingFence;
-    const begun = await admin.rpc("begin_account_portal_v1", { p_user_id: user.id });
+    const request: PortalRequest = { customer: customerId, flow, subscription: flow === "cancel" ? subscriptionId : null,
+      returnUrl: `${getEnv("SITE_URL")!}/account?billing=returned` };
+    const begun = await admin.rpc("begin_account_portal_v1", { p_user_id: user.id, p_request: request });
     if (begun.error || (begun.data !== null && typeof begun.data !== "string")) throw new Error("billing coordination unavailable");
     if (begun.data === null) {
       return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS,
         "This account is being deleted, so billing management is closed.", responseHeaders);
     }
-    // The opening is now recorded, so a deletion waits for it. It is cleared only once Stripe's answer is known.
+    // The opening is now recorded, so a deletion waits for it. It is cleared only once Stripe's answer is known; a lost answer is
+    // read back later under this opening's own idempotency key (deletionBillingReady).
     const finish = async () => {
       try { await admin.rpc("finish_account_portal_v1", { p_user_id: user.id, p_operation_id: begun.data }); } catch { /* stays held */ }
     };
 
-    const siteUrl = getEnv("SITE_URL")!;
-    const returnUrl = `${siteUrl}/account?billing=returned`;
-    const session = await stripeClient.billingPortal.sessions.create({
-      customer: customerId,
-      return_url: returnUrl,
-      ...(flow === "cancel" && subscriptionId ? {
-        flow_data: {
-          type: "subscription_cancel",
-          subscription_cancel: { subscription: subscriptionId },
-          after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
-        },
-      } : {}),
-    }).catch(async (error: unknown) => {
-      // Stripe refusing the request (4xx) means nothing was opened. A lost or 5xx answer leaves the outcome unknown: stay held.
-      const status = (error as { statusCode?: unknown } | null)?.statusCode;
-      if (typeof status === "number" && status >= 400 && status < 500) await finish();
-      throw error;
-    });
+    const session = await stripeClient.billingPortal.sessions.create(portalSessionParams(request), portalSessionOptions(begun.data))
+      .catch(async (error: unknown) => {
+        if (portalDefinitelyRefused(error)) await finish();
+        throw error;
+      });
     await finish();
 
     if (!session.url) {

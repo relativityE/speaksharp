@@ -1,5 +1,5 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { handler } from "./index.ts";
+import { handler, webhookServer } from "./index.ts";
 
 const price = { id: "price_pro", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
 const customer = { id: "user_1", email: "person@customer-mail.com", email_confirmed_at: "2026-12-27T00:00:00Z", app_metadata: { live_customer: true } };
@@ -122,4 +122,23 @@ Deno.test("a LIVE refund reaches Stripe only for an enrolled customer; anyone el
     const out = await refund(account, owners);
     assertEquals([out.status === 200, out.changed, out.signalled], [false, false, true]);
   }
+});
+
+Deno.test("the webhook reports the key it was started with to the release operator, never to anyone else, and without an event", async () => {
+  const ID = "33333333-3333-4333-8333-333333333333", deployment = `fixture-project_${ID}_2`;
+  const settings: Record<string, string> = { SUPABASE_URL: "https://fixture-project.supabase.co", SUPABASE_ANON_KEY: "anon", SUPABASE_SERVICE_ROLE_KEY: "service",
+    STRIPE_SECRET_KEY: "sk_live_synthetic", PAYMENTS_ENABLED: "true", SITE_URL: "https://app.example.org", STRIPE_PRO_PRICE_ID: "price_1",
+    DENO_DEPLOYMENT_ID: deployment, SB_REGION: "us-east-1", SB_EXECUTION_ID: ID };
+  let started = 0;
+  const server = (stripeMode: "live" | "test") => webhookServer(async () => { started++; return { webhookSecret: "whsec", stripeMode, stripe: null, supabase: null } as never; }, (key) => settings[key]);
+  const ask = (serve: ReturnType<typeof server>, bearer: string) => serve(new Request("https://fixture-project.supabase.co/functions/v1/stripe-webhook?__operator_config=1", {
+    method: "POST", headers: { Authorization: `Bearer ${bearer}` }, body: JSON.stringify({ nonce: "a".repeat(64), expectedDeploymentId: deployment }) }));
+  const live = server("live"), report = await ask(live, "service");
+  assertEquals(report.status, 200);
+  const value = await report.json();
+  assertEquals([value.function, value.configuration.capturedStripeMode, value.configuration.stripeModeMatches], ["stripe-webhook", "live", true]);
+  assertEquals((await ask(live, "somebody")).status, 403);
+  assertEquals(started, 1);
+  // Started with a TEST key, and the setting has changed since: no report, so the activation cannot count it as LIVE.
+  assertEquals((await ask(server("test"), "service")).status, 503);
 });

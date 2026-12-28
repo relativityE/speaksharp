@@ -25,7 +25,7 @@ const receipt = () => ({ schemaVersion: 1, deployOutcome: 'success', allAdvanced
   functions: RELEASED.map(slug => ({ slug, before: 40, after: 41, status: 'ACTIVE', advanced: true })) });
 const DEPLOYED = Date.now() - 3_600_000;
 const liveList = () => [...RELEASED, 'assemblyai-token'].map(slug => ({ slug, id: PIN, version: 41, status: 'ACTIVE', updated_at: DEPLOYED }));
-const configuration = { paymentsEnabled: false, configuredStripeMode: 'live', capturedStripeMode: 'live', stripeModeMatches: true,
+const configuration = { paymentsEnabled: true, configuredStripeMode: 'live', capturedStripeMode: 'live', stripeModeMatches: true,
   siteOrigin: 'https://speaksharp-public.vercel.app', proPriceId: 'price_synthetic', anonConfigured: true };
 const json = (status, value) => new Response(JSON.stringify(value), { status });
 
@@ -34,7 +34,8 @@ function world(over = {}) {
   const calls = { sql: [], fetch: [], authorize: 0, out: [] };
   let state = over.state ?? { enabled: false, scopeDigest: null, open: null }, manifest = null, proposed = null;
   const binding = () => readAccountClosureCompletionRuntimeBinding(name => ({ ACCOUNT_COMPLETION_RUNTIME_BINDING: manifest ?? undefined, SUPABASE_URL: url,
-    DENO_DEPLOYMENT_ID: `${projectId}_${PIN}_41` })[name]);
+    DENO_DEPLOYMENT_ID: `${projectId}_${PIN}_41`, STRIPE_SECRET_KEY: 'sk_live_synthetic', PAYMENTS_ENABLED: 'true', SUPABASE_ANON_KEY: 'anon',
+    SITE_URL: configuration.siteOrigin, STRIPE_PRO_PRICE_ID: configuration.proPriceId, ...over.served })[name]);
   const fetcher = async (endpoint, init) => {
     calls.fetch.push({ endpoint, init });
     const answer = over.fetch?.(endpoint, init, calls);
@@ -42,8 +43,9 @@ function world(over = {}) {
     const body = init.body === undefined ? undefined : JSON.parse(init.body);
     if (endpoint === `https://api.supabase.com/v1/projects/${projectId}/functions`) return json(200, (over.live ?? liveList)(calls));
     if (endpoint === `https://api.supabase.com/v1/projects/${projectId}/secrets`) { manifest = body[0].value; return json(201, {}); }
-    if (endpoint.endsWith('?__operator_config=1')) return json(200, { version: 1, function: 'account-closure', nonce: body.nonce, projectId,
-      deploymentId: body.expectedDeploymentId, region: 'us-east-1', executionId: PIN, observedAt: Date.now(), configuration, ...over.report });
+    const asked = /\/functions\/v1\/([a-z-]+)\?__operator_config=1$/.exec(endpoint)?.[1];
+    if (asked) return json(200, { version: 1, function: asked, nonce: body.nonce, projectId,
+      deploymentId: body.expectedDeploymentId, region: 'us-east-1', executionId: PIN, observedAt: Date.now(), configuration, ...over.report, ...over.reports?.[asked] });
     if (endpoint.endsWith('/completion-activation')) {
       let scope; try { scope = (await binding()).scopeDigest; } catch { return json(503, { outcome: 'unavailable' }); }
       if (!body.activationId) return json(400, { outcome: 'invalid' });
@@ -112,6 +114,12 @@ describe('account completion activation: real ports fail closed', () => {
     ['the worker answers an older question', { report: { nonce: 'e'.repeat(64) } }],
     ['another worker version answers', { report: { deploymentId: `${projectId}_${PIN}_40` } }],
     ['the worker holds a test payment key', { report: { configuration: { ...configuration, configuredStripeMode: 'test', capturedStripeMode: 'test' } } }],
+    ['payments are not switched on', { report: { configuration: { ...configuration, paymentsEnabled: false } } }],
+    ['no price is configured', { report: { configuration: { ...configuration, proPriceId: null } } }],
+    ['the webhook still holds a test payment key', { reports: { 'stripe-webhook': { configuration: { ...configuration, capturedStripeMode: 'test', stripeModeMatches: false } } } }],
+    ['checkout sells another price', { reports: { 'stripe-checkout': { configuration: { ...configuration, proPriceId: 'price_other' } } } }],
+    ['the billing portal has payments off', { reports: { 'stripe-billing-portal': { configuration: { ...configuration, paymentsEnabled: false } } } }],
+    ['the billing portal answers as another worker', { reports: { 'stripe-billing-portal': { function: 'stripe-checkout' } } }],
     ['the app address is not configured', { report: { configuration: { ...configuration, siteOrigin: null } } }],
     ['no management credential', { environment: { ...environment, SUPABASE_ACCESS_TOKEN: undefined } }],
   ])('enable refuses before publishing or proposing anything: %s', async (_name, over) => {
@@ -120,6 +128,19 @@ describe('account completion activation: real ports fail closed', () => {
     expect(lastLine(w.calls)).toEqual({ operation: 'enable', outcome: 'refused', reason: 'worker_evidence_unavailable' });
     expect(w.manifest()).toBeNull();
     expect(writes(w.calls)).toEqual([]);
+  });
+
+  it('asks every one of the four workers, and a setting that changes after they answered keeps deletion off', async () => {
+    const w = world({ served: { PAYMENTS_ENABLED: 'false' }, fetch: endpoint => (endpoint.endsWith('/completion-activation') ? json(503, {}) : undefined) });
+    const ports = createAccountCompletionActivationPorts({ sql: w.dependencies.sql, fetcher: w.dependencies.fetcher, authorize: () => {}, receipt: receipt(),
+      target: { url, projectId }, candidateSha: SHA, serviceKey: SERVICE, accessToken: TOKEN });
+    const seen = await ports.workerEvidence();
+    expect(w.calls.fetch.filter(call => call.endpoint.includes('__operator_config')).map(call => /v1\/([a-z-]+)\?/.exec(call.endpoint)[1])).toEqual([...DELETION_WORKERS]);
+    const read = served => readAccountClosureCompletionRuntimeBinding(name => ({ ACCOUNT_COMPLETION_RUNTIME_BINDING: seen.manifestJson, SUPABASE_URL: url,
+      DENO_DEPLOYMENT_ID: `${projectId}_${PIN}_41`, STRIPE_SECRET_KEY: 'sk_live_synthetic', PAYMENTS_ENABLED: 'true', SUPABASE_ANON_KEY: 'anon',
+      SITE_URL: configuration.siteOrigin, STRIPE_PRO_PRICE_ID: configuration.proPriceId, ...served })[name]);
+    expect((await read({})).scopeDigest).toBe(seen.scope);
+    await expect(read({ PAYMENTS_ENABLED: 'false' })).rejects.toThrow('account_completion_runtime_unavailable');
   });
 
   it('a worker replaced while the manifest is being published refuses before a proposal', async () => {

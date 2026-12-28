@@ -20,10 +20,14 @@ const PROJECT = 'billing-local-stack-45355779902-1';
 const COMMIT = 'f'.repeat(40);
 const NOW = Date.parse('2026-11-24T08:00:00Z');
 const REF = '45355779902-1';
+const PRICE = 'price_disposable1';
+/** What the workflow serves this stack's functions with. */
+const SERVED: Record<string, string> = { STRIPE_SECRET_KEY: 'sk_test_disposable', STRIPE_PRO_PRICE_ID: PRICE, PAYMENTS_ENABLED: 'false',
+    SITE_URL: 'http://localhost:5173', SUPABASE_ANON_KEY: 'stack-anon' };
 const CHALLENGE = '9'.repeat(64);
-const grant = () => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, now: NOW,
+const grant = () => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, now: NOW,
     ids: { worker: 'w1', challenge: CHALLENGE } });
-const envFor = (g: ReturnType<typeof grant>, target = LOCAL_TARGET) => (k: string) => (k === 'SUPABASE_URL' ? target : g.env[k as keyof typeof g.env]);
+const envFor = (g: ReturnType<typeof grant>, target = LOCAL_TARGET) => (k: string) => (k === 'SUPABASE_URL' ? target : g.env[k as keyof typeof g.env] ?? SERVED[k]);
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
@@ -45,6 +49,13 @@ describe('disposable deletion grant for the billing local stack', () => {
         }
         const other = (k: string) => (k === 'DENO_DEPLOYMENT_ID' ? `${PROJECT}_other` : envFor(g)(k));
         await expect(readAccountClosureCompletionRuntimeBinding(other)).rejects.toThrow();
+    });
+    it('a stack served with a LIVE key, another price, or payments on is not the one this grant is for', async () => {
+        const g = grant();
+        for (const over of [{ STRIPE_SECRET_KEY: 'sk_live_disposable' }, { STRIPE_PRO_PRICE_ID: 'price_other' }, { PAYMENTS_ENABLED: 'true' }] as Record<string, string>[]) {
+            await expect(readAccountClosureCompletionRuntimeBinding((k) => over[k] ?? envFor(g)(k))).rejects.toThrow();
+        }
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: undefined })).toThrow('TEST price');
     });
     it('the seed names exactly the four workers the activation RPC requires, on this commit, past its minimum age', () => {
         const g = grant();
@@ -74,10 +85,10 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(sql.match(/public\.[a-z_0-9]+\(/g)).toEqual(['public.propose_account_completion_activation_v2(']);
     });
     it('the grant is run-owned: its project must be this run\'s own stack, and its worker scope is fresh per run', () => {
-        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-45355779902-2', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
-        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-other', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
-        const a = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
-        const b = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-45355779902-2', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow('this run');
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-other', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow('this run');
+        const a = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
+        const b = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
         expect(a.deploymentId).not.toBe(b.deploymentId);
         expect(a.completionScopeDigest).not.toBe(b.completionScopeDigest);
         expect(a.deploymentId.startsWith(`${PROJECT}_account-closure_`)).toBe(true);
@@ -87,9 +98,9 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(g.challengeHash).toBe(createHash('sha256').update(CHALLENGE).digest('hex'));
         expect(g.seedSql).not.toContain(CHALLENGE);
         expect(envFileLines(g.env).join('\n')).not.toContain(CHALLENGE);
-        const fresh = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        const fresh = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
         expect(fresh.challenge).toMatch(/^[a-f0-9]{64}$/);
-        expect(fresh.challenge).not.toBe(buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF }).challenge);
+        expect(fresh.challenge).not.toBe(buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE }).challenge);
     });
     it('env-file lines carry the completion binding and the worker id, single-line, and nothing the CLI reserves', () => {
         const lines = envFileLines(grant().env);
@@ -97,12 +108,12 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(lines.some((l) => l.startsWith('SUPABASE_'))).toBe(false);
     });
     it('refuses a malformed project, commit, release reference or challenge', () => {
-        expect(() => buildDeletionGrant({ projectId: 'Prod_Project', candidateSha: COMMIT, releaseRef: REF })).toThrow();
-        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: 'abc', releaseRef: REF })).toThrow();
+        expect(() => buildDeletionGrant({ projectId: 'Prod_Project', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow();
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: 'abc', releaseRef: REF, priceId: PRICE })).toThrow();
         for (const releaseRef of [undefined, 'run-1', "1-1'; --", '1-1234']) {
-            expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef })).toThrow('release reference');
+            expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef, priceId: PRICE })).toThrow('release reference');
         }
-        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, ids: { challenge: 'A'.repeat(64) } })).toThrow('challenge');
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, ids: { challenge: 'A'.repeat(64) } })).toThrow('challenge');
     });
     it('reads exactly one proposed activation id from the seed output, and refuses none, two or a malformed one', () => {
         const id = '0f0f0f0f-1111-4222-8333-444444444444';

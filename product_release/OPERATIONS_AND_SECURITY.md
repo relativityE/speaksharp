@@ -210,21 +210,29 @@ the account goes. It is **off** until `enable-account-deletion` in `production-r
 Product Owner approval.
 
 **Order.** Migrations `20261222160000`, `20261223020000`, then `20261227190000` (each applied and read back exactly) → a
-complete `edge-functions` release of the exact `main` commit → at least 15 minutes → `enable-account-deletion`.
+LIVE payments on (`PAYMENTS_ENABLED=true`, the LIVE key, `STRIPE_PRO_PRICE_ID` and `SITE_URL` set) → a complete `edge-functions`
+release of the exact `main` commit → at least 15 minutes → `enable-account-deletion`.
 
 **What the enable step checks.** Any mismatch refuses and deletion stays off:
 
 - the Edge release receipt is for exactly this `main` commit, and the four workers that can touch billing or deletion
   (`account-closure`, `stripe-billing-portal`, `stripe-checkout`, `stripe-webhook`) are live at its versions;
 - no unreviewed function is deployed. Obsolete functions must be removed first;
-- the deletion worker reports the expected configuration, receives the manifest naming itself, and confirms the one-time
+- each of those four workers itself reports a LIVE key, payments on, and the same price and site address;
+- the deletion worker receives the manifest naming itself, and confirms the one-time
   proposal within 10 minutes.
 
 The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
-per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled.
+per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A
+billing page whose answer was lost blocks that account's deletion for as long as it is unanswered: no age clears it. The next
+deletion request asks Stripe for the same page again under its original key, and only a definite answer clears it.
+
+**Who can be deleted with a LIVE key.** An account never linked to Stripe (no Stripe call is made), or an enrolled customer. An
+older account that carries a Stripe id but is not enrolled is refused before any Stripe call; support handles it.
 
 **After every later Edge release** the deletion worker has a new identity, so deletion answers "unavailable" until it is
-disabled and enabled again. Include that in the release plan.
+disabled and enabled again. Include that in the release plan. The worker also checks its own settings on every request: turning
+payments off, or changing the Stripe key, price or site address, pauses deletion until it is disabled and enabled again.
 
 **Emergency off.** `disable-account-deletion` does not depend on `main` being green. A request already acknowledged keeps its
 place, and that outstanding coverage refuses the next enable until it is cleared.

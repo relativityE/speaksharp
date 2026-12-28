@@ -145,7 +145,7 @@ const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_b
 const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'92bcc97fcdf7f6b853de67d52947c4fefbec21d551d69be65f03bc4a9ed99b9d'});
 // The feedback reply address and paying-customer deletion are digest-pinned inventory only; their own tests prove them separately.
 const FEEDBACK_REPLY_EMAIL=Object.freeze({name:'20261227181000_feedback_reply_email.sql',version:'20261227181000',sha256:'194a1eccdad7bbb0ddd53d7ee9c925ea4e73635e3172aa89965df0b3956fa89d'});
-const PAID_ACCOUNT_DELETION=Object.freeze({name:'20261227190000_account_deletion_for_paying_customers.sql',version:'20261227190000',sha256:'d2d51c9464518d2131c61308a60e4f302e67cb35bf5f0ac387e6dc8adf1efbd4'});
+const PAID_ACCOUNT_DELETION=Object.freeze({name:'20261227190000_account_deletion_for_paying_customers.sql',version:'20261227190000',sha256:'d24499f9398b9a3c844a41b74865fdccd4cab9d783b76bf7a5f109e6c365fc1f'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
   && row.name!==FOCUS_DECIDED_BY.name && row.name!==TRANSCRIPT_POINTS.name
   && row.name!==FEEDBACK_REPLY_EMAIL.name && row.name!==PAID_ACCOUNT_DELETION.name);

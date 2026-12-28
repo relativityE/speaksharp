@@ -1,10 +1,13 @@
 import type Stripe from 'npm:stripe@16';
+import { portalDefinitelyRefused, portalSessionOptions, portalSessionParams, readPortalRequest } from './billingPortalOperation.ts';
 
 // Proves, from Stripe's own records, that a customer belongs to one SpeakSharp account in the mode of the configured key.
 // stripe-checkout stamps the account on the Checkout (client_reference_id and metadata.userId) and on its Subscription
 // (metadata.userId). Only that chain counts: a matching email, or a customer's own metadata, is never ownership. A missing,
-// deleted, wrong-mode, unstamped or foreign link answers false, and the caller changes nothing.
-type Provider = Pick<Stripe, 'customers' | 'subscriptions'> & { checkout: { sessions: Pick<Stripe['checkout']['sessions'], 'list' | 'retrieve'> } };
+// deleted, wrong-mode, unstamped or foreign link answers false, as does a payment page still open for the customer, and the
+// caller changes nothing.
+type Provider = Pick<Stripe, 'customers' | 'subscriptions'> & { billingPortal: { sessions: Pick<Stripe['billingPortal']['sessions'], 'create'> };
+  checkout: { sessions: Pick<Stripe['checkout']['sessions'], 'list' | 'retrieve'> } };
 const idOf = (value: unknown): string | null => typeof value === 'string' ? value
   : value !== null && typeof value === 'object' && typeof (value as { id?: unknown }).id === 'string' ? (value as { id: string }).id : null;
 
@@ -29,7 +32,7 @@ export async function ownsStripeCustomer(stripe: Provider, live: boolean, userId
   let completed = 0;
   const sessions = await every(cursor => stripe.checkout.sessions.list({ customer: customerId, limit: 100, starting_after: cursor }), session => {
     if (session.livemode !== live || idOf(session.customer) !== customerId
-      || session.client_reference_id !== userId || session.metadata?.userId !== userId) return false;
+      || session.client_reference_id !== userId || session.metadata?.userId !== userId || session.status === 'open') return false;
     if (session.status === 'complete') completed++;
     return true;
   });
@@ -47,24 +50,54 @@ interface AdmissionPorts {
   /** Unsettled checkouts, exactly as inspect_account_checkout returns them. */
   checkouts(userId: string): Promise<unknown>;
   settleExpired(userId: string, operationId: string, sessionId: string): Promise<boolean>;
+  /** Billing-page openings whose answer was never recorded, exactly as inspect_account_portal_v1 returns them. */
+  portals(userId: string): Promise<unknown>;
+  finishPortal(userId: string, operationId: string): Promise<boolean>;
+  /** Whether this account may cause a call to Stripe with the configured key (a LIVE key: enrolled customers only). */
+  mayAskStripe(userId: string): Promise<boolean>;
 }
+
+/** One request asks Stripe about at most this many; the rest are asked by the next one. */
+const PORTALS_PER_REQUEST = 5;
 
 /**
  * Asked before a deletion request is written or an account is fenced. A checkout Stripe says has expired is settled here, while
  * the account can still do so; one that is open, completed but not yet recorded, or whose creation is unknown is not deletable.
+ *
+ * A billing page whose answer was lost is asked for again under its own idempotency key. Stripe then returns what the first call
+ * produced (or, once it has forgotten the key after at least a day, a new page nobody receives; the first, if there was one,
+ * expired long before). Only a definite answer clears it. Clearing it does not claim an earlier link is dead: a link still open
+ * in a browser is harmless because deletion cancels every subscription at once, reads them all again directly before it deletes
+ * the customer, and a deleted customer has no billing page.
+ *
+ * An account with no customer and nothing unresolved never causes a Stripe call. One that has them, but may not use this key,
+ * is refused without a call.
  */
 export async function deletionBillingReady(userId: string, ports: AdmissionPorts): Promise<boolean> {
   const customer = await ports.customerId(userId);
   if (customer === undefined) return false;
   const open = await ports.checkouts(userId);
-  if (!Array.isArray(open)) return false;
+  const portals = await ports.portals(userId);
+  if (!Array.isArray(open) || !Array.isArray(portals)) return false;
+  if (customer === null && open.length === 0 && portals.length === 0) return true;
+  const stripe = ports.stripe;
+  if (!stripe || ports.live === null || await ports.mayAskStripe(userId) !== true) return false;
   for (const row of open as { operation_id?: unknown; session_id?: unknown; phase?: unknown }[]) {
-    if (!ports.stripe || row.phase !== 'open' || typeof row.operation_id !== 'string' || typeof row.session_id !== 'string') return false;
-    const session = await ports.stripe.checkout.sessions.retrieve(row.session_id);
+    if (row.phase !== 'open' || typeof row.operation_id !== 'string' || typeof row.session_id !== 'string') return false;
+    const session = await stripe.checkout.sessions.retrieve(row.session_id);
     if (session.id !== row.session_id || session.livemode !== ports.live || session.client_reference_id !== userId
       || session.metadata?.userId !== userId || session.status !== 'expired') return false;
     if (await ports.settleExpired(userId, row.operation_id, row.session_id) !== true) return false;
   }
-  if (customer === null) return true;
-  return ports.stripe !== null && ports.live !== null && await ownsStripeCustomer(ports.stripe, ports.live, userId, customer);
+  for (const row of portals.slice(0, PORTALS_PER_REQUEST) as { operation_id?: unknown; request?: unknown }[]) {
+    const request = readPortalRequest(row.request);
+    if (!request || request.customer !== customer || typeof row.operation_id !== 'string') return false;
+    try {
+      const session = await stripe.billingPortal.sessions.create(portalSessionParams(request), portalSessionOptions(row.operation_id));
+      if (session.customer !== customer || session.livemode !== ports.live) return false;
+    } catch (error) { if (!portalDefinitelyRefused(error)) return false; }
+    if (await ports.finishPortal(userId, row.operation_id) !== true) return false;
+  }
+  if (portals.length > PORTALS_PER_REQUEST) return false;
+  return customer === null || await ownsStripeCustomer(stripe, ports.live, userId, customer);
 }

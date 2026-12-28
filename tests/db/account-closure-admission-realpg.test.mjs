@@ -245,7 +245,8 @@ test('deletion admission: native two-session serialization with every availabili
 
     // Deletion against a payment or a portal opening of the SAME account, in both orders. Whichever commits second sees the first.
     const checkoutSql = a => service(`SELECT begin_account_checkout('${a.user}')`);
-    const portalSql = a => service(`SELECT coalesce(begin_account_portal_v1('${a.user}')::text,'refused')`);
+    const portalSql = a => service(`SELECT coalesce(begin_account_portal_v1('${a.user}',
+      '{"customer":"cus_${a.user}","flow":"manage","subscription":null,"returnUrl":"https://app.example/account"}')::text,'refused')`);
     const customer = () => { const a = person(); sql(`UPDATE user_profiles SET stripe_customer_id='cus_${a.user}' WHERE id='${a.user}'`); return a; };
     const fence = a => sql(`SELECT coalesce((SELECT phase FROM account_billing_fences WHERE user_id='${a.user}'),'none')`);
     const word = r => r.stdout.trim().split('\n').at(-1);
@@ -388,7 +389,7 @@ test('disposable stack seed: proposes only, confirmation enables, coverage comes
 
     // These controls prove the DATABASE contract the seed relies on (as the workflow invokes it), not the served-worker journey;
     // the worker confirmation route and the browser journeys are proven only by the disposable-stack run itself.
-    const grant = buildDeletionGrant({projectId: 'billing-local-stack-46100000000-1', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-1'});
+    const grant = buildDeletionGrant({projectId: 'billing-local-stack-46100000000-1', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-1', priceId: 'price_disposable1'});
     const scopeDigest = grant.completionScopeDigest;
     const EMPTY = 'false:null|0|0|0';
     assert.equal(state(), EMPTY);
@@ -468,7 +469,7 @@ test('disposable stack seed: proposes only, confirmation enables, coverage comes
     });
 
     await t.test('the stack login cannot enable completion by hand-waving the seed: a re-run is refused and rolls back', () => {
-      const r = runSeed(buildDeletionGrant({projectId: 'billing-local-stack-46100000000-2', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-2'}).seedSql);
+      const r = runSeed(buildDeletionGrant({projectId: 'billing-local-stack-46100000000-2', candidateSha: 'a'.repeat(40), releaseRef: '46100000000-2', priceId: 'price_disposable1'}).seedSql);
       assert.notEqual(r.status, 0);
       assert.match(proposalRefusal(r.stderr).message, new RegExp(`^${REFUSAL.proposal}:`));
       assert.equal(sql('SELECT count(*) FROM account_completion_activations'), '1');

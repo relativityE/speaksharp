@@ -1,7 +1,8 @@
 // Pre-grant operator readback only. Never constructs a grant or calls a provider.
 export type StripeMode = 'live' | 'test' | 'missing' | 'invalid' | 'unknown';
 type Env = (key: string) => string | undefined;
-type FunctionName = 'stripe-checkout' | 'account-closure';
+/** The four workers that can write billing or deletion state. */
+type FunctionName = 'stripe-checkout' | 'account-closure' | 'stripe-billing-portal' | 'stripe-webhook';
 export function stripeKeyMode(key: string | undefined): StripeMode {
   return !key ? 'missing' : key.startsWith('sk_live_') ? 'live' : key.startsWith('sk_test_') ? 'test' : 'invalid';
 }

@@ -4,6 +4,7 @@ import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
 import { billingAccount, stripeKeyMode } from "../_shared/billingAccount.ts"
+import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode } from "../_shared/accountClosureConfigProbe.ts"
 import { recordRefundFollowup, scheduleCancellationAfterRefund } from "./refund.ts"
 
 type SupabaseClient = any;
@@ -389,6 +390,8 @@ async function createRuntime() {
 
   return {
     webhookSecret,
+    // Reported by the operator probe: the mode of the key this worker was started with, which a warm worker keeps.
+    stripeMode: configuredKeyMode(stripeSecretKey),
     stripe: new Stripe(stripeSecretKey, {
       httpClient: Stripe.createFetchHttpClient(),
     }),
@@ -396,13 +399,17 @@ async function createRuntime() {
   }
 }
 
-if (import.meta.main) {
-  let runtimePromise: ReturnType<typeof createRuntime> | null = null
+type Runtime = Awaited<ReturnType<typeof createRuntime>>
+/** The deployed entry: one runtime per worker, the operator's settings question, then signed Stripe events. */
+export function webhookServer(start: () => Promise<Runtime> = createRuntime, env: (key: string) => string | undefined = (key) => Deno.env.get(key)) {
+  let runtimePromise: Promise<Runtime> | null = null
 
-  serve(async (req) => {
+  return async (req: Request): Promise<Response> => {
     try {
-      runtimePromise ??= createRuntime()
+      runtimePromise ??= start()
       const runtime = await runtimePromise
+      const probe = await accountClosureConfigProbe(req, env, 'stripe-webhook', () => readAccountClosureEffectiveConfig(env, runtime.stripeMode))
+      if (probe) return probe
       return handler(req, runtime.stripe, runtime.supabase, runtime.webhookSecret)
     } catch (err) {
       const error = err as Error
@@ -414,5 +421,7 @@ if (import.meta.main) {
         { reason: error.message }
       )
     }
-  })
+  }
 }
+
+if (import.meta.main) serve(webhookServer())

@@ -357,7 +357,7 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await apply(paid);
     await pg.exec(readFileSync('scripts/account-deletion-db-postflight.sql', 'utf8'));
     expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
-    const portal = 'public.begin_account_portal_v1(uuid)';
+    const portal = 'public.begin_account_portal_v1(uuid, jsonb)';
     await pg.exec(`GRANT EXECUTE ON FUNCTION ${portal} TO authenticated`);
     await expect(verify()).rejects.toThrow(`T2 catalog mismatch: function:${portal}`);
     await pg.exec(`REVOKE EXECUTE ON FUNCTION ${portal} FROM authenticated`);

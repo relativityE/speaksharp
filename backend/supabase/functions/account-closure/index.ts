@@ -13,6 +13,7 @@ import { createServerCompletionPolicyPorts, type CompletionPolicyPorts } from '.
 import { ACCOUNT_COMPLETION_EXECUTION_PATH, handleAccountCompletionExecutionRequest } from '../_shared/accountClosureCompletionExecutionRequest.ts';
 import type { CompletionBinding } from '../_shared/accountClosureCompletionAdapter.ts';
 import { deletionBillingReady } from '../_shared/accountClosureBillingOwnership.ts';
+import { refusesLiveBilling } from '../_shared/billingAccount.ts';
 import { ACCOUNT_COMPLETION_ACTIVATION_PATH, handleAccountCompletionActivation } from '../_shared/accountClosureCompletionActivation.ts';
 
 type Env = (key: string) => string | undefined;
@@ -69,6 +70,12 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
         settleExpired: async (id, operationId, sessionId) => {
           await rpc('reconcile_account_checkout_expiry', { p_user_id: id, p_operation_id: operationId, p_session_id: sessionId });
           return true;
+        },
+        portals: id => rpc('inspect_account_portal_v1', { p_user_id: id }),
+        finishPortal: async (id, operationId) => await rpc('finish_account_portal_v1', { p_user_id: id, p_operation_id: operationId }) === true,
+        mayAskStripe: async id => {
+          const { data, error } = await admin.auth.admin.getUserById(id);
+          return !error && data?.user?.id === id && !refusesLiveBilling(data.user, env('STRIPE_SECRET_KEY'));
         },
       })) return null;
       await currentBinding();

@@ -24,9 +24,10 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import process from 'node:process';
+import { configurationDigest } from '../../../scripts/lib/accountDeletionWorkerEvidence.mjs';
 
 /** _shared/accountClosureCompletionRuntimeBinding.ts ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 (a unit control keeps them equal). */
-export const COMPLETION_SCHEMA_SHA256 = '6187cdcd10bb9c711c60971d80fc4f6446cdc17d0b2e7bdd2b7e6ff4493f56ce';
+export const COMPLETION_SCHEMA_SHA256 = '79e5c0f09e0be5a049b9d0454a311c9a7b14294b0f7ab0938ce6c31a3bb2e4d9';
 /** The only target this grant is for: the CLI stack's gateway, as the served function sees it. */
 export const LOCAL_TARGET = 'http://kong:8000';
 /** The four workers activation requires on one released commit (20261227190000 _account_workers_settled_v1). */
@@ -55,17 +56,25 @@ export const REFUSAL = Object.freeze({
 const closed = (code, detail) => Object.assign(new Error(detail ? `${code}:${detail}` : code), { refusal: code });
 
 /**
+ * The settings the stack's functions are served with, as each worker reads them itself: TEST Stripe, payments off, and a plain-http
+ * local app address (never a hosted one). A stack served with anything else, a LIVE key above all, refuses this grant.
+ */
+export const stackConfiguration = (priceId) => ({ paymentsEnabled: false, configuredStripeMode: 'test', capturedStripeMode: 'test',
+    stripeModeMatches: true, siteOrigin: null, proPriceId: priceId, anonConfigured: true });
+
+/**
  * Pure: the whole grant for one disposable run. `ids` and `now` are injectable for the unit controls; a real run takes fresh ones.
  */
-export function buildDeletionGrant({ projectId, candidateSha, releaseRef, now = Date.now(), ids = {} }) {
+export function buildDeletionGrant({ projectId, candidateSha, releaseRef, priceId, now = Date.now(), ids = {} }) {
     if (!PROJECT.test(String(projectId))) throw new Error('deletion grant: the stack project must be a plain lowercase id');
     if (!COMMIT.test(String(candidateSha))) throw new Error('deletion grant: the commit must be a full 40-character SHA');
     if (!RELEASE_REF.test(String(releaseRef))) throw new Error('deletion grant: the release reference must be <run id>-<attempt>');
     if (projectId !== `billing-local-stack-${releaseRef}`) throw new Error('deletion grant: the stack project must be this run\'s own (billing-local-stack-<release ref>)');
+    if (!/^price_[a-zA-Z0-9]+$/.test(String(priceId))) throw new Error('deletion grant: the stack\'s TEST price is missing');
     const challenge = ids.challenge ?? randomBytes(32).toString('hex');
     if (!HEX64.test(challenge)) throw new Error('deletion grant: malformed challenge');
     const deploymentId = `${projectId}_account-closure_${ids.worker ?? randomUUID().replace(/-/g, '')}`;
-    const configDigest = sha256(`disposable-billing-local-stack:${projectId}:${candidateSha}`);
+    const configDigest = configurationDigest(stackConfiguration(priceId));
     const completionContext = { candidateSha, configDigest, migrationDigest: COMPLETION_SCHEMA_SHA256, projectId, environment: 'disposable' };
     // The completion binding's canonical tuple (accountClosureCompletionRuntimeBinding.ts), including the worker and target.
     const completionScopeDigest = sha256(JSON.stringify([1, deploymentId, candidateSha, configDigest, COMPLETION_SCHEMA_SHA256,
@@ -251,6 +260,7 @@ export function envFileLines(env) {
 
 // CLI:
 //   prepare --project P --commit SHA --release-ref RUN-ATTEMPT --env-out FILE(append) --sql-out FILE --challenge-out FILE --scope-out FILE
+//                                                                                       (the served TEST price: STRIPE_PRO_PRICE_ID)
 //   propose --sql-file FILE --activation-out FILE                                       (database: LOCAL_DB_URL, loopback only)
 //   confirm --api URL --activation-file FILE --challenge-file FILE --scope-file FILE   (credential: LOCAL_SERVICE_ROLE_KEY)
 //   live --scope-file FILE                                                             (database: LOCAL_DB_URL)
@@ -263,7 +273,8 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     (async () => {
         if (args[0] === 'prepare') {
             let grant;
-            try { grant = buildDeletionGrant({ projectId: flag('--project'), candidateSha: flag('--commit'), releaseRef: flag('--release-ref') }); }
+            try { grant = buildDeletionGrant({ projectId: flag('--project'), candidateSha: flag('--commit'), releaseRef: flag('--release-ref'),
+                priceId: process.env.STRIPE_PRO_PRICE_ID?.trim() }); }
             catch { throw closed(REFUSAL.grant); }
             const envOut = need('--env-out'); const sqlOut = need('--sql-out'); const challengeOut = need('--challenge-out'); const scopeOut = need('--scope-out');
             writeFileSync(envOut, `${envFileLines(grant.env).join('\n')}\n`, { flag: 'a', mode: 0o600 });

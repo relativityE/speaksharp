@@ -836,6 +836,8 @@ jobs:
         env:
           COMMIT_SHA: ${{ inputs.commit_sha }}
           RELEASE_REF: ${{ github.run_id }}-${{ github.run_attempt }}
+          # Part of the settings the served worker must match exactly.
+          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
         run: |
           set -euo pipefail
           ( umask 077; : > "$RUNNER_TEMP/deletion-grant.env" )

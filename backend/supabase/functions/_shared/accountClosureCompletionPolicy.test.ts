@@ -33,10 +33,21 @@ Deno.test('paid policy binds subscription cancellation/settlement and storage to
   await f.policy.removeOwnedStorage(USER); a.deepEqual(f.state.effects, ['cancel', 'settle', 'customer', 'storage']);
 });
 Deno.test('customer lookup expiring or invalidating authority cannot dispatch DELETE', async () => {
-  const expired = fixture(); expired.state.expireOnRead = true;
+  const expired = fixture(); expired.state.canceled = true; await expired.policy.listSubscriptions('cus_owned'); expired.state.expireOnRead = true;
   await a.rejects(() => expired.policy.deleteCustomer('cus_owned')); a.deepEqual(expired.state.effects, []);
-  const stale = fixture(); stale.state.current = false;
+  const stale = fixture(); stale.state.canceled = true; await stale.policy.listSubscriptions('cus_owned'); stale.state.current = false;
   await a.rejects(() => stale.policy.deleteCustomer('cus_owned')); a.deepEqual(stale.state.effects, []);
+});
+Deno.test('a subscription that appeared or came back after the cancellation stops the customer from being deleted', async () => {
+  for (const later of [[{ id: 'sub_owned', status: 'active', customerId: 'cus_owned' }], [{ id: 'sub_owned', status: 'canceled', customerId: 'cus_owned' }, { id: 'sub_new', status: 'active', customerId: 'cus_owned' }],
+    [{ id: 'sub_owned', status: 'canceled', customerId: 'cus_owned' }, { id: 'sub_new', status: 'canceled', customerId: 'cus_owned' }]]) {
+    const f = fixture(); f.state.canceled = true; await f.policy.listSubscriptions('cus_owned');
+    f.ports.subscriptions = async () => ({ data: later, hasMore: false });
+    await a.rejects(() => f.policy.deleteCustomer('cus_owned')); a.deepEqual(f.state.effects, []);
+  }
+  const unread = fixture(); unread.state.canceled = true; await unread.policy.listSubscriptions('cus_owned');
+  unread.ports.subscriptions = async () => { throw new Error('connection lost'); };
+  await a.rejects(() => unread.policy.deleteCustomer('cus_owned')); a.deepEqual(unread.state.effects, []);
 });
 Deno.test('foreign subscription ownership and nonprogressing pages refuse', async () => {
   const f = fixture(); f.state.wrongCustomer = true; await a.rejects(() => f.policy.listSubscriptions('cus_owned'));
@@ -67,56 +78,66 @@ Deno.test('real server settlement adapter calls only new-grant RPC and refuses m
   await a.rejects(() => ports.settleBilling(f.grant, []));
   a.deepEqual(calls, [{ name: 'settle_account_completion_billing_v1', args: { p_user_id: USER, p_request_id: REQUEST,
     p_execution_id: f.grant.executionId, p_scope_digest: f.grant.scopeDigest, p_subscriptions: [] } }]);
-  await a.rejects(() => ports.verifyCheckouts(f.grant));
+  await a.rejects(() => ports.customer('cus_owned'));
 });
 Deno.test('real server policy refuses missing provider before any grant or RPC', () => {
   a.throws(() => createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
     url: 'https://fixture-project.supabase.co', scopeDigest: 'e'.repeat(64) }, {} as SupabaseClient, null, false), /provider_unavailable/);
 });
 
-/** The real server adapters over a scripted Stripe and Supabase; `sessions`/`subs` are pages. */
-function server(customerId: string | null = 'cus_owned') {
+/** The real server adapters over a scripted Stripe and Supabase. `asked` is every Stripe call; only a customer's own lists exist. */
+const ENROLLED = { email: 'person@customer-mail.com', email_confirmed_at: '2026-10-13', app_metadata: { live_customer: true } };
+function server(customerId: string | null = 'cus_owned', live = false, account: Record<string, unknown> | null = ENROLLED) {
   const f = fixture(); f.grant.proof = { ...f.grant.proof, customerId };
-  const state = { sessions: [[]] as Record<string, unknown>[][], calls: [] as { name: string; args: unknown }[], deleteError: null as unknown,
+  const state = { calls: [] as { name: string; args: unknown }[], asked: [] as string[], sessions: [checkout('cs_1', 'complete', live)], deleted: false, deleteError: null as unknown,
     after: { data: { user: null }, error: { status: 404, code: 'user_not_found' } } as unknown };
-  const owned = { livemode: false, customer: 'cus_owned', metadata: { userId: USER } };
+  const owned = { livemode: live, customer: 'cus_owned', metadata: { userId: USER } };
   const stripe = {
-    checkout: { sessions: { list: async ({ customer, starting_after: cursor }: { customer?: string; starting_after?: string }) => {
-      if (customer) return { data: state.sessions.flat().filter(row => row.customer === customer), has_more: false };
-      const page = cursor ? state.sessions.findIndex(rows => rows.at(-1)?.id === cursor) + 1 : 0;
-      return { data: state.sessions[page], has_more: page < state.sessions.length - 1 };
+    checkout: { sessions: { list: async ({ customer }: { customer?: string }) => {
+      if (!customer) throw new Error('a list of everybody\'s checkouts was asked for');
+      state.asked.push(`sessions:${customer}`); return { data: state.sessions, has_more: false };
     } } },
-    customers: { retrieve: async (id: string) => ({ id, livemode: false }) },
+    customers: { retrieve: async (id: string) => { state.asked.push(`customer:${id}`); return { id, livemode: live, ...(state.deleted ? { deleted: true } : {}) }; } },
     subscriptions: {
-      list: async () => ({ data: [{ id: 'sub_owned', status: 'active', ...owned }], has_more: false }),
+      list: async ({ customer }: { customer?: string }) => { state.asked.push(`subscriptions:${customer}`); return { data: [{ id: 'sub_owned', status: 'active', ...owned }], has_more: false }; },
       cancel: async (...args: unknown[]) => { state.calls.push({ name: 'cancel', args }); return { id: 'sub_owned', status: 'canceled', customer: 'cus_owned' }; },
     },
   } as unknown as Stripe;
+  let removed = false;
   const admin = { auth: { admin: {
-    deleteUser: async (...args: unknown[]) => { state.calls.push({ name: 'deleteUser', args }); return { error: state.deleteError }; },
-    getUserById: async () => state.after,
+    deleteUser: async (...args: unknown[]) => { state.calls.push({ name: 'deleteUser', args }); removed = true; return { error: state.deleteError }; },
+    getUserById: async (id: string) => removed ? state.after : { data: { user: account && { id, ...account } }, error: null },
   } } } as unknown as SupabaseClient;
   const ports = createServerCompletionPolicyPorts({ projectId: 'fixture-project', environment: 'production',
-    url: 'https://fixture-project.supabase.co', scopeDigest: f.grant.scopeDigest }, admin, stripe, false);
+    url: 'https://fixture-project.supabase.co', scopeDigest: f.grant.scopeDigest }, admin, stripe, live);
   return { state, ports, grant: f.grant };
 }
-const checkout = (id: string, status: string, customer: string | null = 'cus_owned') =>
-  ({ id, status, livemode: false, client_reference_id: USER, metadata: { userId: USER }, customer });
-Deno.test('a checkout still open on a later page stops deletion; expired and own completed ones do not', async () => {
-  const f = server(); f.state.sessions = [[checkout('cs_1', 'complete')], [checkout('cs_2', 'expired', null)]];
+const checkout = (id: string, status: string, livemode = false) =>
+  ({ id, status, livemode, client_reference_id: USER, metadata: { userId: USER }, customer: 'cus_owned' });
+Deno.test('only this customer is ever asked about: their own ended checkouts pass, one still open stops the deletion', async () => {
+  const f = server(); f.state.sessions.push(checkout('cs_2', 'expired'));
   a.equal(await f.ports.verifyCheckouts(f.grant), true);
-  f.state.sessions = [[checkout('cs_1', 'complete')], [checkout('cs_2', 'open', null)]];
-  a.equal(await f.ports.verifyCheckouts(f.grant), false);
+  a.deepEqual(f.state.asked, ['customer:cus_owned', 'customer:cus_owned', 'sessions:cus_owned', 'subscriptions:cus_owned']);
+  f.state.sessions.push(checkout('cs_3', 'open')); a.equal(await f.ports.verifyCheckouts(f.grant), false);
+  const gone = server(); gone.state.deleted = true; a.equal(await gone.ports.verifyCheckouts(gone.grant), true); a.deepEqual(gone.state.asked, ['customer:cus_owned']);
 });
-Deno.test('an account with no recorded customer is not deleted while Stripe holds an open or completed checkout for it', async () => {
-  for (const status of ['open', 'complete']) {
-    const f = server(null); f.state.sessions = [[checkout('cs_1', status)]];
-    a.equal(await f.ports.verifyCheckouts(f.grant), false);
+Deno.test('an account that was never billed is decided by its own durable checkout record, with no Stripe call', async () => {
+  const f = server(null, true, null); a.equal(await f.ports.verifyCheckouts(f.grant), true); a.deepEqual(f.state.asked, []);
+  const unsettled = server(null); unsettled.grant.settled = { ...unsettled.grant.settled, checkout: false } as unknown as typeof unsettled.grant.settled;
+  a.equal(await unsettled.ports.verifyCheckouts(unsettled.grant), false);
+});
+Deno.test('with a LIVE key only an enrolled customer reaches Stripe; every other account is refused with no call and no effect', async () => {
+  const real = server('cus_owned', true); a.equal(await real.ports.verifyCheckouts(real.grant), true);
+  for (const account of [null, { ...ENROLLED, app_metadata: {} }, { ...ENROLLED, app_metadata: { live_customer: true, test_account: true } }, { ...ENROLLED, email_confirmed_at: null }]) {
+    const f = server('cus_owned', true, account); a.equal(await f.ports.verifyCheckouts(f.grant), false);
+    await a.rejects(() => f.ports.customer('cus_owned')); await a.rejects(() => f.ports.subscriptions('cus_owned', null));
+    await a.rejects(() => f.ports.cancelSubscription('sub_owned', { invoice_now: false, prorate: false, idempotencyKey: 'x' }));
+    await a.rejects(() => f.ports.deleteCustomer('cus_owned'));
+    a.deepEqual([f.state.asked, f.state.calls], [[], []]);
   }
-  const clean = server(null); a.equal(await clean.ports.verifyCheckouts(clean.grant), true);
 });
 Deno.test('cancelling for deletion sends no invoice, no proration and a stable idempotency key', async () => {
-  const f = server();
+  const f = server(); await f.ports.verifyCheckouts(f.grant);
   await f.ports.cancelSubscription('sub_owned', { invoice_now: false, prorate: false, idempotencyKey: 'account-closure:r:sub_owned' });
   a.deepEqual(f.state.calls, [{ name: 'cancel', args: ['sub_owned', { invoice_now: false, prorate: false }, { idempotencyKey: 'account-closure:r:sub_owned' }] }]);
 });
