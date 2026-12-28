@@ -264,7 +264,7 @@ describe('payment and deletion exclude each other', () => {
         // It can be answered by asking Stripe again only while Stripe surely remembers its key (24 hours; 20 leaves room).
         for (const [age, answerable] of [['0 minutes', true], ['19 hours 59 minutes', true], ['20 hours 1 minute', false], ['24 hours', false]] as const) {
             await rows(`UPDATE account_portal_operations SET opened_at=now()-interval '${age}' WHERE user_id=$1`, [a.user]);
-            expect(await one('SELECT answerable FROM inspect_account_portal_v1($1)', [a.user], 'service_role'), age).toBe(answerable);
+            expect([age, await one('SELECT answerable FROM inspect_account_portal_v1($1)', [a.user], 'service_role')]).toEqual([age, answerable]);
         }
         expect(await rows('SELECT * FROM inspect_account_portal_v1($1)', [(await paying()).user], 'service_role')).toEqual([]);
         expect(await closePortal(a, op)).toBe(true); expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(true);
