@@ -7,7 +7,7 @@
 set -euo pipefail
 : "${SUPABASE_WORKDIR:?}" "${LOCAL_STACK_PROJECT:?}"
 # Only this run's disposable stack: a run-unique project id, and the one the stack's config was given.
-[[ "$LOCAL_STACK_PROJECT" =~ ^billing-local-stack-[0-9]{1,20}-[0-9]{1,6}$ ]] || { echo '::error::Not a run-unique disposable stack project; refusing to start.'; exit 1; }
+[[ "$LOCAL_STACK_PROJECT" =~ ^(billing-local-stack-[0-9]{1,20}-[0-9]{1,6}|j1d-smoke-([0-9]{1,20}-[0-9]{1,6}|local-[0-9]{14}))$ ]] || { echo '::error::Not a run-unique disposable stack project; refusing to start.'; exit 1; }
 grep -qx "project_id = \"$LOCAL_STACK_PROJECT\"" "$SUPABASE_WORKDIR/supabase/config.toml" || { echo "::error::The stack config is not this run's project; refusing to start."; exit 1; }
 readonly HOLD_FROM=20261224025117
 readonly HELD_FIRST="${HOLD_FROM}_goal_sync_weekly_column_grant_29.sql"
