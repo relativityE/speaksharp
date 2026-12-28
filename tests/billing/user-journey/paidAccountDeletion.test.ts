@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'vitest';
 import { parse } from 'yaml';
 import ts from 'typescript';
-import { safeFailureReason } from './contract';
+import { progressLine, safeFailureReason } from './contract';
 import { assertStripeBillingPage, assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
   billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { LOCAL_STACK_JOURNEYS, RELEASE_PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } from './journeySteps.mjs';
@@ -130,7 +130,7 @@ test('SpeakSharp stays in one tab, the app\'s billing link is first opened in th
         control: (name: string, stripe: boolean) => {
           const here = stripe ? page.address === link : page.address.startsWith(app) && tabs.filter(t => t.address.startsWith(app)).length === 1;
           const act = async () => { if (!here || missing === name) throw new Error('Timeout 120000ms exceeded.'); };
-          const found = { click: async () => { await act(); if (name === 'Manage billing') { asked({ url: () => link, isNavigationRequest: () => true }); if (!page.stopped?.(new URL(link))) { page.address = landed; opened.push('app tab'); } } if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
+          const found = { click: async () => { await act(); if (name === 'Cancel membership') { asked({ url: () => link, isNavigationRequest: () => true }); if (!page.stopped?.(new URL(link))) { page.address = landed; opened.push('app tab'); } } if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
             waitFor: act, first: () => found, or: () => found };
           return found;
         },
@@ -156,8 +156,8 @@ test('SpeakSharp stays in one tab, the app\'s billing link is first opened in th
   // Any control that changes billing will do, not one exact label, and the app's tab never leaves SpeakSharp.
   assert.deepEqual(await drive(null), { reason: null, steps: ['take_saved', 'portal_opened'], opened: ['other tab'], noted: ['portal_offers_update', 'deletion_email_requested'], caught: false, inApp: 1 });
   // A billing-page failure is named and kept, and the deletion email is still asked for.
-  for (const [missing, reason] of [['new tab', 'portal_tab_not_opened'], ['Manage billing', 'manage_billing_unavailable'], [link, 'portal_not_opened'],
-    ['Stripe control', 'portal_not_actionable_before_deletion_status_none_page_session_words_signin_controls_1'],
+  for (const [missing, reason] of [['new tab', 'portal_tab_not_opened'], ['Cancel membership', 'cancel_membership_unavailable'], [link, 'portal_not_opened'],
+    ['Stripe control', 'portal_not_actionable_before_deletion_status_none_page_session_words_signin_controls_1_return'],
     ['Stripe page', 'portal_before_deletion_not_stripe_status_none_page_elsewhere_words_signin']]) {
     const got = await drive(missing);
     assert.deepEqual({ reason: got.reason, caught: got.caught, noted: got.noted, steps: got.steps }, { reason: null, caught: false, noted: [reason, 'deletion_email_requested'], steps: ['take_saved'] }, missing);
@@ -172,10 +172,10 @@ test('SpeakSharp stays in one tab, the app\'s billing link is first opened in th
 
 test('the page that was already open is judged on its own: over, or its own Cancel definitely refused; anything else proves nothing', async () => {
   type Shown = { url?: string; text?: string; controls?: string[] | null };
-  const drive = async (first: Shown, then: Shown & { asks?: ('none' | 'ready' | 'unresolved')[]; miss?: 'cancel' | 'confirm'; answers?: number[] } = {}) => {
+  const drive = async (first: Shown, then: Shown & { asks?: ('none' | 'ready' | 'unresolved')[]; direct?: boolean; miss?: 'cancel' | 'confirm'; answers?: number[] } = {}) => {
     const pressed: string[] = []; const asks = [...then.asks ?? []];
     const press = (name: 'cancel' | 'confirm') => async () => { if (then.miss === name) throw new Error('Timeout 15000ms exceeded.'); pressed.push(name); };
-    const outcome = await tryStillOpenPage({ pressCancel: press('cancel'), pressConfirm: press('confirm'), confirmation: async () => asks.shift() ?? 'none', answers: async () => then.answers ?? [],
+    const outcome = await tryStillOpenPage({ pressCancel: press('cancel'), pressConfirm: press('confirm'), confirmation: async () => asks.shift() ?? 'none', answers: async () => then.answers ?? [], onCancelPage: () => then.direct ?? false,
       seen: async () => { const at = pressed.length ? then : first; return { status: null, url: at.url ?? 'https://billing.stripe.com/p/session', controls: at.controls === undefined ? [] : at.controls, page: oldPortalFacts({ innerText: at.text ?? 'Your plan with SpeakSharp' }) }; } })
       .catch(error => safeFailureReason(error));
     return [outcome, ...pressed];
@@ -201,6 +201,11 @@ test('the page that was already open is judged on its own: over, or its own Canc
   const unsettled = (how: string, answers: string) => `old_page_cancel_unsettled_${how}_answers_${answers}_status_none_page_session_words_none`;
   assert.deepEqual(await drive(plan, plan), [unsettled('unconfirmed', 'none'), 'cancel']);
   assert.deepEqual(await drive(plan, { ...plan, answers: [404] }), [unsettled('unconfirmed', '404'), 'cancel']);
+  // On Stripe's own cancellation page the press is the confirmation, so its refusal counts though the button is still shown.
+  assert.deepEqual(await drive(plan, { ...plan, direct: true, answers: [404] }), ['cancel_refused', 'cancel']);
+  for (const answers of [[], [200], [404, 200], [500], [429], [0]]) {
+    assert.deepEqual(await drive(plan, { ...plan, direct: true, answers }), [unsettled('direct', answers.join('_') || 'none'), 'cancel']);
+  }
   for (const answers of [[200], [404, 200], [500], [429], [0]]) {
     assert.deepEqual(await drive(plan, { asks: ['ready'], answers }), [unsettled('confirmed', answers.join('_')), 'cancel', 'confirm']);
   }
@@ -209,7 +214,9 @@ test('the page that was already open is judged on its own: over, or its own Canc
   assert.deepEqual(await drive({ text: over, controls: ['Resume plan', 'Add payment method'] }), ['old_page_untried_controls_resume_add']);
   assert.deepEqual(await drive({}), ['old_page_not_over_status_none_page_session_words_none']);
   assert.equal(portalControlWords(['Cancel subscription', 'Update Pat Example']), 'cancel_update');
-  assert.equal(portalControlWords(null), 'unread'); assert.equal(portalControlWords(['Return']), 'none');
+  // The longest reason a billing-page stop can give still prints whole in the progress line (run 52389503652 printed `invalid`).
+  assert.doesNotMatch(progressLine('checkpoint', 'portal_not_actionable_before_deletion_status_200_page_session_words_none_controls_9_manage_view_details_invoice_return_terms', 0), /=invalid/);
+  assert.equal(portalControlWords(null), 'unread'); assert.equal(portalControlWords(['Return to Pat Example']), 'return'); assert.equal(portalControlWords(['Pat Example']), 'none');
 });
 
 test('after the deletion each fact is read on its own: one failure hides no other, never adds its own step, and always fails the run', async () => {

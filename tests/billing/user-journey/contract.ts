@@ -51,7 +51,7 @@ export function hostedFieldUnavailable(field: HostedField, cardChoiceShown: bool
  * Fixed names and whole seconds only; any other name prints as `invalid`. Never ids, emails, URLs or provider text.
  */
 export function progressLine(kind: 'step' | 'stage' | 'checkpoint', name: string, elapsedMs: number): string {
-  const safe = typeof name === 'string' && /^[a-z0-9_.-]{1,64}$/.test(name) ? name : 'invalid';
+  const safe = typeof name === 'string' && /^[a-z0-9_.-]{1,160}$/.test(name) ? name : 'invalid';
   const t = Number.isFinite(elapsedMs) && elapsedMs >= 0 ? Math.floor(elapsedMs / 1000) : -1;
   return `BILLING_JOURNEY_PROGRESS ${kind}=${safe} t=${t}s`;
 }
