@@ -50,7 +50,8 @@ enabled = true
 port = 54324
 TOML
   echo "$PROJECT" > "$STATE/project"
-  supabase start --workdir "$STATE/workdir" -x studio,imgproxy,vector,logflare
+  # #29 refuses a fresh stack's default grants, so the stack starts at production's reviewed baseline, as every other one does.
+  SUPABASE_WORKDIR="$STATE/workdir" LOCAL_STACK_PROJECT="$PROJECT" bash scripts/ci/local-stack-start.sh -x studio,imgproxy,vector,logflare
   status="$(supabase status --workdir "$STATE/workdir" -o json)"
   [ "$(jq -r '.API_URL' <<<"$status")" = "$API_URL" ] || { echo 'unexpected local API URL'; exit 1; }
   anon="$(jq -r '.ANON_KEY' <<<"$status")"; service="$(jq -r '.SERVICE_ROLE_KEY' <<<"$status")"
