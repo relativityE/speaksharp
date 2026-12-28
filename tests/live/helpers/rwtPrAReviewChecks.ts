@@ -57,7 +57,7 @@ export function savedPauseCount(pauseMetrics: unknown): { kind: 'measured'; coun
     if (pauseMetrics === null || typeof pauseMetrics !== 'object' || Array.isArray(pauseMetrics)) return { kind: 'unavailable' };
     const r = pauseMetrics as Record<string, unknown>;
     if (!PAUSE_FIELDS.every((f) => typeof r[f] === 'number' && Number.isFinite(r[f] as number))) return { kind: 'unavailable' };
-    if (PAUSE_FIELDS.every((f) => r[f] === 0)) return { kind: 'all_zero' };
+    if (r.pausesMeasured !== 1 && PAUSE_FIELDS.every((f) => r[f] === 0)) return { kind: 'all_zero' };
     return { kind: 'measured', count: (r.transitionPauses as number) + (r.extendedPauses as number) };
 }
 

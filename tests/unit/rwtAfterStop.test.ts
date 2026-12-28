@@ -13,6 +13,7 @@ function play(screens: Screen[]) {
     const byId: Record<string, () => unknown> = {
         'transcript-live-indicator': () => (screen.live ? el('Draft') : null), 'transcript-finalizing-banner': () => (screen.banner ? el('Finalizing') : null),
         'transcript-finalizing-timer': () => el(screen.clock), 'transcript-content': () => el(screen.content), 'transcript-draft-at-stop': () => el(screen.kept),
+        'local-review-transcript': () => null,
     };
     const env = {
         doc: { querySelector: (sel: string) => byId[/"(.+)"/.exec(sel)![1]](),
@@ -36,18 +37,26 @@ describe('PO human test 2026-12-27: from Stop to the final transcript', () => {
     it('PASS: a take that is final almost at once needs no counter', () => {
         expect(play([live, { banner: true, content: WORDS, clock: clock(0) }, done])).toMatchObject({ status: 'PASS', reason: 'finished_at_once' });
     });
-    it.each<[string, (i: number) => Screen]>([
+    it.each(([
         ['draft_gone', (i) => ({ banner: true, clock: clock(i), content: 'Loading your transcript…' })],
         ['clock_stood_still', () => ({ banner: true, clock: ' 00:15', content: WORDS })],
         ['no_clock', () => ({ banner: true, content: WORDS })],
         ['clock_went_back', (i) => ({ banner: true, clock: clock(20 - i), content: WORDS })],
         ['no_finalizing_status', () => ({ content: WORDS })],
-    ])('FAIL %s: what the PO would see wrong is named', (reason, of) => {
+        ['draft_gone', () => ({ content: 'Loading your transcript…' }), 'no banner'],
+        // The banner blinks between loading screens: the words are still gone the whole time.
+        ['draft_gone', (i) => (i % 3 === 0 ? { banner: true, clock: clock(i), content: '' } : { content: 'Loading your transcript…' }), 'the banner blinks'],
+        // The clock ran while the draft was up; then the banner went and the words went with it.
+        ['draft_gone', (i) => (i < 12 ? { banner: true, clock: clock(i), content: WORDS } : {}), 'after the banner'],
+    ] as Array<[string, (i: number) => Screen, string?]>).map(([reason, of, when]) => [when ? `${reason} (${when})` : reason, reason, of] as const))('FAIL %s: what the PO would see wrong is named', (_name, reason, of) => {
         expect(play([live, ...times(20, of), done])).toMatchObject({ status: 'FAIL', reason });
     });
     it('FAIL: a take with no live words, or one that never finished saving', () => {
         expect(play([{ live: true, content: '' }, ...times(20, (i) => ({ banner: true, clock: clock(i) })), done])).toMatchObject({ status: 'FAIL', reason: 'no_draft_at_stop' });
         expect(play([live, ...times(20, (i) => ({ banner: true, clock: clock(i), content: WORDS }))])).toMatchObject({ status: 'FAIL', reason: 'never_settled' });
+    });
+    it('FAIL: words gone for over a second are named even when the wait was too short for a counter', () => {
+        expect(play([live, ...times(7, () => ({})), done])).toMatchObject({ status: 'FAIL', reason: 'draft_gone' });
     });
     it('CONTROL: an earlier take\'s save is not this one\'s, and one repaint is not the draft going away', () => {
         const before = { saved: 'take-0' };

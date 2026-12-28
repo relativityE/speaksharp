@@ -64,6 +64,16 @@ describe('Session improvement, v1', () => {
         expect(result).toEqual({ status: 'baseline', score: 50, outOf: 100, firstSession: false, current: same(50) });
         expect(sessionImprovementChangeLabel(result)).toBe('This session sets your new baseline');
     });
+    it('a take with no countable pause is scored when that was measured, and never from a placeholder of zeros', () => {
+        const pause = (pause_metrics: Record<string, number>) => assessDelivery(evalFor(1, 0), { ...sessionFor(1), pause_metrics })?.pause ?? null;
+        const none = { transitionPauses: 0, extendedPauses: 0, longestPause: 0, silencePercentage: 0 };
+        expect(pause({ ...none, silencePercentage: 10 })).toBe(100);
+        // Measured zeros: no silence at all is 5 points under the ideal band, a quarter of the way to nothing.
+        expect(pause({ ...none, pausesMeasured: 1 })).toBe(75);
+        for (const refused of [none, { ...none, pausesMeasured: 2 }, { transitionPauses: 0, extendedPauses: 0, longestPause: 0, pausesMeasured: 1 },
+            { ...none, silencePercentage: 10, transitionPauses: 2 }, { ...none, silencePercentage: 101 }]) expect(pause(refused as Record<string, number>)).toBeNull();
+    });
+
     it('does not treat missing pause data as perfect', () => {
         expect(assessDelivery(evalFor(1, null), { ...sessionFor(1), pause_metrics: {} })).toBeNull();
     });

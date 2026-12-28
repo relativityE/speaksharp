@@ -11,6 +11,7 @@ import {
     COUNTED_FILLER_KEYS, PR_A_MARKERS, countedFillerTotal, fillerRateVerdict, markerValueVerdict, runShapeLegendVerdict, savedPauseCount,
     savedRatePerMinute, shownNumber, thisRunPausesVerdict, worstDraft, type MarkerRead,
 } from '../live/helpers/rwtPrAReviewChecks';
+import { savedDeliverySignals } from '../live/helpers/rwtDeliveryMarkers';
 import { COUNT_MAY_BE_ABSENT, COUNTED_FILLERS_COPY, FILLER_NUMBER_COPY, OWN_WORDS_COPY, TRACKED_COUNT_ROW, trackedCountInPage, trackedCountVerdict } from '../live/helpers/rwtTrackedFillerCount';
 import { COUNTED_FILLER_KEYS as APP_COUNTED_FILLER_KEYS } from '../../frontend/src/contracts/fillerCounts';
 import { TRUE_FILLER_WORDS } from '../../frontend/src/config';
@@ -102,6 +103,11 @@ describe('#2 savedPauseCount: transition + extended pauses from a complete snaps
     it('measured, all-zero and unavailable', () => {
         expect(savedPauseCount(full)).toEqual({ kind: 'measured', count: 4 });
         expect(savedPauseCount({ silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 })).toEqual({ kind: 'all_zero' });
+        // The same zeros with the take's own mark are a measured 0, on the review and on Progress.
+        const zeros = { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0, pausesMeasured: 1 };
+        expect(savedPauseCount(zeros)).toEqual({ kind: 'measured', count: 0 });
+        expect(savedDeliverySignals({ duration: 60, pause_metrics: zeros }).pauses).toMatchObject({ state: 'measured' });
+        expect(savedDeliverySignals({ duration: 60, pause_metrics: { ...zeros, pausesMeasured: 2 } }).pauses).toMatchObject({ state: 'unavailable' });
         for (const bad of [null, {}, [], { ...full, longestPause: null }, { ...full, transitionPauses: Number.NaN }, { transitionPauses: 3 }]) {
             expect(savedPauseCount(bad)).toEqual({ kind: 'unavailable' });
         }

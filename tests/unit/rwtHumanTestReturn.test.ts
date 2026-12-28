@@ -4,26 +4,30 @@ import { focusToOpenMicVerdict, openMicAfterFocus, readProductScreenInPage } fro
 
 describe('PO human test 2026-12-27: Progress after a take too short to score', () => {
     const doc = (score: string, detail: string) => ({ querySelector: (sel: string) =>
-        ({ textContent: sel.includes('interpretation') ? score : sel.includes('detail') ? detail : '' }) }) as unknown as Document;
+        ({ textContent: sel.includes('interpretation') ? score : sel.includes('detail') ? detail : '',
+            getAttribute: () => (sel.includes('scored-take') ? 'take-c' : null) }) }) as unknown as Document;
     const NOTE = 'Score from Dec 27, 5:10 PM. Your newest session has no score: 41 words, needs 75 and 20 seconds, needs 30.';
     const card = readLatestScoredInPage(undefined, doc('48/ 80', `+5 pts vs. your recent average (43). · ${NOTE}`));
     it('reads the score and the note', () => {
-        expect(card).toEqual({ score: '48 / 80', note: NOTE });
-        expect(readLatestScoredInPage(undefined, doc('—', 'No score for this session'))).toEqual({ score: null, note: null });
+        expect(card).toEqual({ score: '48 / 80', note: NOTE, takeId: 'take-c' });
+        expect(readLatestScoredInPage(undefined, doc('—', 'No score for this session'))).toEqual({ score: null, note: null, takeId: 'take-c' });
         expect(readLatestScoredInPage(undefined, { querySelector: () => null })).toBeNull();
     });
     it('PASS: the last full take\'s score stays, with the reason', () => {
-        expect(latestScoredVerdict({ saved: true, want: '48 / 80', card })).toMatchObject({ status: 'PASS', reason: 'latest_score_kept' });
+        expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: 'take-c', card })).toMatchObject({ status: 'PASS', reason: 'latest_score_kept' });
     });
     it.each([
-        ['FAIL', 'score_lost', { score: null, note: null }], ['FAIL', 'score_differs', { score: '48 / 100', note: NOTE }],
-        ['FAIL', 'no_reason_shown', { score: '48 / 80', note: null }], ['HOLD', 'card_unread', null],
+        ['FAIL', 'score_lost', { score: null, note: null, takeId: null }], ['FAIL', 'score_differs', { score: '48 / 100', note: NOTE, takeId: 'take-c' }],
+        // The same number and a well-formed note, from a different session or from none the page names.
+        ['FAIL', 'score_of_another_take', { score: '48 / 80', note: NOTE, takeId: 'take-b' }], ['FAIL', 'score_of_another_take', { score: '48 / 80', note: NOTE, takeId: null }],
+        ['FAIL', 'no_reason_shown', { score: '48 / 80', note: null, takeId: 'take-c' }], ['HOLD', 'card_unread', null],
     ])('%s %s', (status, reason, shown) => {
-        expect(latestScoredVerdict({ saved: true, want: '48 / 80', card: shown })).toMatchObject({ status, reason });
+        expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: 'take-c', card: shown })).toMatchObject({ status, reason });
     });
     it('HOLD: no short take, or no earlier score', () => {
         expect(latestScoredVerdict(null).reason).toBe('short_take_not_saved');
-        expect(latestScoredVerdict({ saved: true, want: null, card }).reason).toBe('no_earlier_score');
+        expect(latestScoredVerdict({ saved: true, want: null, wantTake: 'take-c', card }).reason).toBe('no_earlier_score');
+        expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: null, card }).reason).toBe('no_earlier_score');
     });
 });
 
@@ -43,6 +47,13 @@ describe('PO human test 2026-12-27: Open Mic from a finished Focus Points take',
     it('FAIL: the review stays, or comes straight back (the PO\'s bug)', async () => {
         expect(await run([review])).toMatchObject({ status: 'FAIL', reason: 'focus_review_stayed' });
         expect(await run([review, fresh, fresh, review])).toMatchObject({ status: 'FAIL', reason: 'focus_review_stayed' });
+    });
+    it('FAIL: a fresh start first seen as the wait ends has not been shown to stay', async () => {
+        const between = { state: 'before', focusRail: false, start: false };
+        const late = (fresh4: number) => run([review, review, ...Array.from({ length: 60 - fresh4 }, () => between), fresh]);
+        expect(await late(1)).toMatchObject({ status: 'FAIL', reason: 'open_mic_not_settled' });
+        expect(await late(3)).toMatchObject({ status: 'FAIL', reason: 'open_mic_not_settled' });
+        expect(await late(4)).toMatchObject({ status: 'PASS' });
     });
     it('FAIL: the menu cannot be used, or no start is shown; HOLD: no finished review to leave', async () => {
         expect((await run([review], false)).reason).toBe('menu_not_usable');

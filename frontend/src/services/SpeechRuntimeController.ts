@@ -58,7 +58,7 @@ import { transcriptSaveAllowed } from '@/services/practicePrivacy';
 import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextAction';
 import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore, type FinalTakeMetrics, type SavedTakeSnapshot } from '@/stores/useSessionStore';
-import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
+import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/contracts/pauseEvidence';
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -6814,6 +6814,9 @@ export class SpeechRuntimeController {
                                     return acc;
                                 }, {})
                                 : {};
+                            // Zeros this take's own detector measured are marked, so the saved row can be told from "nothing was heard".
+                            const pausesMeasured = store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake;
+                            if (!hasValidPauseEvidence(finalPauseMetrics) && hasValidPauseEvidence(finalPauseMetrics, pausesMeasured)) finalPauseMetrics[PAUSES_MEASURED_KEY] = PAUSES_MEASURED;
                             // #1818: `finalFillerCounts` was counted on `finalTranscript`; say which way that text was decoded.
                             if (savedFromFillerPass(finalTranscript, result.fillerPassTranscript)) finalPauseMetrics[FILLER_PASS_KEY] = FILLER_PASS_VERSION;
                             const finalMetrics = {
@@ -6881,8 +6884,7 @@ export class SpeechRuntimeController {
                                         clarityScore: finite(clarityScore),
                                         // Only the pause measures that were measured; {} = absent, never zero-filled.
                                         pauseMetrics: Object.freeze({ ...finalPauseMetrics }),
-                                        // The row can't say whether its zeros were measured; this take's detector can.
-                                        pauseEvidence: hasValidPauseEvidence(finalPauseMetrics, store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake)
+                                        pauseEvidence: hasValidPauseEvidence(finalPauseMetrics, pausesMeasured)
                                             ? 'measured' : 'unavailable',
                                     }),
                                 })

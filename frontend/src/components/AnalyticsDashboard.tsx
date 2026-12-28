@@ -1205,7 +1205,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                 unit={option.getUnit?.(cardWindow) ?? option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}
                                 detail={option.getDetail?.(overallStats, cardWindow)}
-                                wrapValue={option.id === 'session_improvement' ? (shown) => <ScoreBreakdown improvement={cardWindow.improvement}>{shown}</ScoreBreakdown> : undefined}
+                                wrapValue={option.id === 'session_improvement' ? (shown) => <span data-testid="session-improvement-scored-take" data-session-id={scoredSession?.id}><ScoreBreakdown improvement={cardWindow.improvement}>{shown}</ScoreBreakdown></span> : undefined}
                                 missingReason={allTimeMissingReason(option.id, allTime.status) ?? option.getMissingReason?.(overallStats, cardWindow)}
                                 metric={option.metric}
                                 testId={`stat-card-${option.id}`}

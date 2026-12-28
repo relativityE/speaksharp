@@ -492,6 +492,7 @@ describe('AnalyticsDashboard', () => {
         improvementRead.mockResolvedValueOnce({ status: 'baseline', score: 48, outOf: 80, firstSession: true, current: { filler: 60, pace: 60, pause: 60 } });
         render(<AnalyticsDashboard {...defaultProps} sessionHistory={history} />);
         await waitFor(() => expect(screen.getByTestId('stat-card-session_improvement-interpretation')).toHaveTextContent(/^48\s*\/ 80$/));
+        expect(screen.getByTestId('session-improvement-scored-take'), 'the card names the session it scores').toHaveAttribute('data-session-id', 'session-80');
     });
 
     // PO 2026-12-24 (#32): the menu itself says which cards each choice shows.

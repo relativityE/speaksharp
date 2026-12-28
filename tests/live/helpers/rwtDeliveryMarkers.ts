@@ -80,7 +80,8 @@ export function savedDeliverySignals(row: { wpm?: unknown; duration?: unknown; f
         if (!PAUSE_FIELDS.every((f) => typeof r[f] === 'number' && Number.isFinite(r[f] as number))) pauses = { state: 'unavailable', reason: 'incomplete_pause_metrics' };
         else if (!hasLength) pauses = { state: 'unavailable', reason: 'no_duration' };
         // PM/journey author pause-witness ruling: an untouched all-zero saved object is unavailable on a reopened row, never a measured 0.
-        else if (PAUSE_FIELDS.every((f) => r[f] === 0)) {
+        // Zeros the take's own detector measured carry its mark (contracts/pauseEvidence.ts) and are an exact 0 everywhere.
+        else if (r.pausesMeasured !== 1 && PAUSE_FIELDS.every((f) => r[f] === 0)) {
             pauses = opts.allZeroPauses === 'either' ? { state: 'either_zero', reason: 'all_zero_pause_metrics' } : { state: 'unavailable', reason: 'all_zero_pause_metrics' };
         } else pauses = { state: 'measured', value: shownRate((r.transitionPauses as number) + (r.extendedPauses as number), duration as number) };
     }

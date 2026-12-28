@@ -20,7 +20,7 @@ export interface AfterStopRecord {
     draftWords: number;
     /** From the live indicator going to the final transcript (or the read), and how much of it said "Finalizing". */
     waitMs: number; finalizingMs: number;
-    /** The longest unbroken time the finalizing screen showed fewer than half the draft's words. */
+    /** The longest unbroken time between Stop and the final transcript, on any screen, with fewer than half the draft's words shown. */
     longestWithoutDraftMs: number;
     /** The clock's first and last reading, in seconds, and whether it ever ran backwards; null when it was never shown. */
     firstClock: number | null; lastClock: number | null; wentBack: boolean;
@@ -49,17 +49,18 @@ export function armAfterStopInPage(a: { record: string; sampleMs: number; env?: 
         const step = at - last;
         last = at;
         if (rec.settled) return;
-        const draft = Math.max(words('[data-testid="transcript-content"]'), words('[data-testid="transcript-draft-at-stop"]'));
+        const draft = Math.max(words('[data-testid="transcript-content"]'), words('[data-testid="transcript-draft-at-stop"]'), words('[data-testid="local-review-transcript"]'));
         const finalizing = shown('transcript-finalizing-banner');
         if (!stopped && !finalizing && shown('transcript-live-indicator')) { rec.draftWords = draft; return; }
         stopped = true;
         const savedId = doc.documentElement.getAttribute('data-session-persisted-id');
         if (!finalizing && doc.documentElement.getAttribute('data-session-persisted') === 'true' && savedId && savedId !== savedAtArm) { rec.settled = true; return; }
         rec.waitMs += step;
-        if (!finalizing) { without = 0; return; }
-        rec.finalizingMs += step;
+        // Every screen until the take settles counts, with or without the banner: words gone behind a loading line are gone.
         without = draft * 2 < rec.draftWords ? without + step : 0;
         rec.longestWithoutDraftMs = Math.max(rec.longestWithoutDraftMs, without);
+        if (!finalizing) return;
+        rec.finalizingMs += step;
         const clock = /(\d+):(\d\d)/.exec(doc.querySelector('[data-testid="transcript-finalizing-timer"]')?.textContent ?? '');
         if (!clock) return;
         const seconds = Number(clock[1]) * 60 + Number(clock[2]);
@@ -101,9 +102,9 @@ export function afterStopVerdict(r: AfterStopRecord | null | undefined): AfterSt
     if (!r) return v('HOLD', 'after_stop_unread', 'the screen between Stop and the saved take was not watched');
     if (!r.settled) return v('FAIL', 'never_settled', `the take had not finished saving when the screen was read (${s(r.waitMs)} after Stop)`);
     if (r.draftWords === 0) return v('FAIL', 'no_draft_at_stop', 'no live words were on screen when the take was stopped');
+    if (r.longestWithoutDraftMs > GAP_MS) return v('FAIL', 'draft_gone', `the ${r.draftWords}-word draft was off the screen for ${s(r.longestWithoutDraftMs)} before the final transcript`);
     if (r.waitMs < TICK_MS) return v('PASS', 'finished_at_once', `the final transcript came ${s(r.waitMs)} after Stop, before a counter was needed`);
     if (r.finalizingMs === 0) return v('FAIL', 'no_finalizing_status', `nothing on screen said the transcript was being finalized for ${s(r.waitMs)}`);
-    if (r.longestWithoutDraftMs > GAP_MS) return v('FAIL', 'draft_gone', `the ${r.draftWords}-word draft was off the screen for ${s(r.longestWithoutDraftMs)} while finalizing`);
     if (r.finalizingMs >= TICK_MS && (r.lastClock === null || r.firstClock === null)) return v('FAIL', 'no_clock', `no running time was shown during ${s(r.finalizingMs)} of finalizing`);
     if (r.wentBack) return v('FAIL', 'clock_went_back', 'the finalizing time ran backwards');
     if (r.finalizingMs >= TICK_MS && r.lastClock === r.firstClock) return v('FAIL', 'clock_stood_still', `the finalizing time did not move in ${s(r.finalizingMs)}`);

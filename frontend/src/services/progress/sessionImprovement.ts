@@ -94,10 +94,10 @@ function assessAvailableDelivery(row: ImprovementEvaluation, session: Improvemen
     let pause: number | null = null;
     if (hasValidPauseEvidence(session.pause_metrics)) {
         const { silencePercentage, transitionPauses, extendedPauses, longestPause } = session.pause_metrics as Record<string, unknown>;
-        // Older rows may carry a zero-filled placeholder rather than a measured snapshot.
+        // The placeholder of zeros is already refused above. Zero counted pauses is a real measurement; a count without a length is not.
         if (finiteIn(silencePercentage, 0, 100) && integerIn(transitionPauses, 0, Number.MAX_SAFE_INTEGER) &&
-            integerIn(extendedPauses, 0, Number.MAX_SAFE_INTEGER) && transitionPauses + extendedPauses > 0 &&
-            finiteIn(longestPause, Number.MIN_VALUE, row.duration_seconds)) {
+            integerIn(extendedPauses, 0, Number.MAX_SAFE_INTEGER) &&
+            finiteIn(longestPause, transitionPauses + extendedPauses > 0 ? Number.MIN_VALUE : 0, row.duration_seconds)) {
             pause = inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE);
         }
     }

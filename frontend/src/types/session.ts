@@ -60,5 +60,7 @@ export interface PracticeSession {
     extendedPauses?: number;
     /** #1818: how this take's fillers were counted, not a pause measure (`contracts/fillerMethod.ts`). */
     fillerPass?: number;
+    /** Set only on a snapshot of zeros that this take's detector measured (`contracts/pauseEvidence.ts`). */
+    pausesMeasured?: number;
   };
 }

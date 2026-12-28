@@ -75,7 +75,7 @@ const DEFAULT_VIEW = { headerLine: null, latest: null, focusText: 'Focus: Speak 
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     knownTakeDigests: [TAKE_A, TAKE_B, TAKE_C, TAKE_D], knownTakesHold: null,
-    latestScored: { saved: true, want: '55 / 100', card: { score: '55 / 100', note: 'Score from Dec 27, 5:10 PM. Your newest session has no score: 41 words, needs 75.' } },
+    latestScored: { saved: true, want: '55 / 100', wantTake: TAKE_C, card: { takeId: TAKE_C, score: '55 / 100', note: 'Score from Dec 27, 5:10 PM. Your newest session has no score: 41 words, needs 75.' } },
     ownerBefore: OWNER, ownerAfterReturn: OWNER,
     // The product's history read, newest first; Recent sessions shows its first two rows.
     historyResponse: [TAKE_D, TAKE_C, TAKE_B, TAKE_A],

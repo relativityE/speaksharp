@@ -457,7 +457,7 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             const shortId = (await firstTake(page, gate, `${J1D_OWN_SUITE}-short`,
                 { open: async () => { await page.goto('/session'); }, recordMs: SHORT_TAKE_MS, earlier: [...j.takes] })).savedId;
             if (shortId) { j.takes.push(shortId); j.receipt.forbid(shortId); }
-            obs.latestScored = { saved: shortId !== null, want: improvement?.shown?.kind === 'score' ? improvement.shown.label : null,
+            obs.latestScored = { saved: shortId !== null, want: improvement?.shown?.kind === 'score' ? improvement.shown.label : null, wantTake: takeC,
                 card: shortId ? await latestScoredOnProgress(page) : null };
             const verdicts = j1dVerdicts(obs);
             for (const a of j1dCaseAssertions(verdicts)) {
