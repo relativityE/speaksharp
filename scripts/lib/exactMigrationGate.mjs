@@ -299,7 +299,7 @@ export const FEEDBACK_REPLY_EMAIL_MIGRATION = Object.freeze({
 // proposal those two migrations installed, so it requires both of them applied. Applying it switches nothing on.
 export const PAID_ACCOUNT_DELETION_MIGRATION = Object.freeze({
     version: '20261227190000', file: '20261227190000_account_deletion_for_paying_customers.sql',
-    sha256: 'd24499f9398b9a3c844a41b74865fdccd4cab9d783b76bf7a5f109e6c365fc1f',
+    sha256: 'dc9f49adaaa419d09baf03980b85f226a2a87efb79ba4e5cb76004ec54c3c368',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true, requiresPrivacyRollout: true,
 });
 

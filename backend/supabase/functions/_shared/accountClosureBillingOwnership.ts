@@ -64,9 +64,9 @@ const PORTALS_PER_REQUEST = 5;
  * Asked before a deletion request is written or an account is fenced. A checkout Stripe says has expired is settled here, while
  * the account can still do so; one that is open, completed but not yet recorded, or whose creation is unknown is not deletable.
  *
- * A billing page whose answer was lost is asked for again under its own idempotency key. Stripe then returns what the first call
- * produced (or, once it has forgotten the key after at least a day, a new page nobody receives; the first, if there was one,
- * expired long before). Only a definite answer clears it. Clearing it does not claim an earlier link is dead: a link still open
+ * A billing page whose answer was lost is asked for again under its own idempotency key, and Stripe returns what the first call
+ * produced. Stripe may forget a key after 24 hours, so the database marks an opening answerable for 20 hours only; past that
+ * nothing is asked and it stays held for an operator. Only a definite answer clears it. Clearing it does not claim an earlier link is dead: a link still open
  * in a browser is harmless because deletion cancels every subscription at once, reads them all again directly before it deletes
  * the customer, and a deleted customer has no billing page.
  *
@@ -89,6 +89,7 @@ export async function deletionBillingReady(userId: string, ports: AdmissionPorts
       || session.metadata?.userId !== userId || session.status !== 'expired') return false;
     if (await ports.settleExpired(userId, row.operation_id, row.session_id) !== true) return false;
   }
+  if ((portals as { answerable?: unknown }[]).some(row => row?.answerable !== true)) return false;
   for (const row of portals.slice(0, PORTALS_PER_REQUEST) as { operation_id?: unknown; request?: unknown }[]) {
     const request = readPortalRequest(row.request);
     if (!request || request.customer !== customer || typeof row.operation_id !== 'string') return false;

@@ -102,7 +102,7 @@ describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home
             'no_clarity_evidence', 'engine_not_comparable']) {
             verdictRow = { data: { eligible: false, exclusion_reasons: [reason] }, error: null };
             const rows = await withRow({ ai_suggestions: COACHING });
-            expect(rows[0].fix, `reason ${reason}`).toBeNull();
+            expect(rows[0], `reason ${reason}`).toMatchObject({ fix: null, noFix: 'no_step' });
         }
     });
 
@@ -115,7 +115,7 @@ describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home
     it('CASUALTY: an unreadable verdict fails closed', async () => {
         verdictRow = { data: null, error: { message: 'rls denied' } };
         const rows = await withRow({ ai_suggestions: COACHING });
-        expect(rows[0].fix).toBeNull();
+        expect(rows[0]).toMatchObject({ fix: null, noFix: 'unreadable' });
     });
 
     it('CONTROL: an eligible verdict qualifies the session, read for THAT session', async () => {
@@ -133,11 +133,11 @@ describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home
         for (const review of [{ loadedSessionId: 's1' }, {}]) {
             savedReview = review;
             const rows = await withRow({ ai_suggestions: COACHING });
-            expect(rows[0].fix).toBeNull();
+            expect(rows[0]).toMatchObject({ fix: null, noFix: 'no_step' });
         }
         loadSavedSessionReview.mockRejectedValueOnce(new Error('offline'));
         const rows = await withRow({ ai_suggestions: COACHING });
-        expect(rows[0]).toMatchObject({ id: 's1', fix: null });
+        expect(rows[0]).toMatchObject({ id: 's1', fix: null, noFix: 'unreadable' });
     });
 
     it('CONTROL (#40): an AI tip that IS the saved action keeps its own words, as the review shows it', async () => {
@@ -148,6 +148,7 @@ describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home
     it('CASUALTY: with no cached coaching, the verdict is never even queried', async () => {
         const rows = await sessionService.getRecentReviewable('user-1');
         expect(rows[0].fix).toBeNull();
+        expect(rows[0]).not.toHaveProperty('noFix'); // no saved coaching: "nothing yet" is true
         expect(calls.tables).not.toContain('session_progress_evaluations');
     });
 

@@ -69,12 +69,15 @@ export const sessionService = {
      */
     async getRecentReviewable(
         userId: string,
-    ): Promise<Array<Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & { fix: string | null }>> {
+    ): Promise<Array<Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & { fix: string | null; noFix?: 'no_step' | 'unreadable' }>> {
         const supabase = getClient();
         // Brief H-4: `ai_suggestions` is read for ONE purpose — whether this take has a review to take a lesson from. It
         // is the review `get-ai-suggestions` already cached on this row; nothing here writes it, and the
         // prose is reduced to a plain string (or null) before it leaves this method, so the typed session
         // model and the #1306 client-persistence rule are untouched.
+        //
+        // `noFix` says why a take WITH saved coaching has no `fix`: it names no one step, or a read failed. Without saved
+        // coaching it is absent.
         //
         // Eligibility is NOT re-derived here. That cached review is not self-qualifying — the Edge function
         // does not apply the PROGRESS_AND_NEXT_ACTION §4 gates before persisting — so the decision comes
@@ -118,22 +121,22 @@ export const sessionService = {
                 .maybeSingle();
             if (verdictError) {
                 logger.warn({ error: verdictError }, '[sessionService.getRecentReviewable] eligibility verdict unreadable');
-                return { ...session, fix: null };
+                return { ...session, fix: null, noFix: 'unreadable' as const };
             }
             const ineligible = coachingIneligibilityReason(verdict);
             // An ineligible session still opens — it is the user's run — but it lends no lesson. Home's
             // band falls back to the run's own earned facts.
-            if (ineligible) return { ...session, fix: null };
+            if (ineligible) return { ...session, fix: null, noFix: 'no_step' as const };
             // PO 2026-12-23 (#40): the band names the SAME one saved, measurable action the review names, from the same
             // resolver, never the AI's unverified tip. No action, or a read that cannot prove it is this take: no lesson.
             try {
                 const { nextAction } = await loadSavedSessionReview(session.id);
-                return { ...session, fix: nextAction
-                    ? verifiedAiActionTitle(fixCandidate, nextAction) ?? savedNextActionCopy(nextAction).title
-                    : null };
+                return nextAction
+                    ? { ...session, fix: verifiedAiActionTitle(fixCandidate, nextAction) ?? savedNextActionCopy(nextAction).title }
+                    : { ...session, fix: null, noFix: 'no_step' as const };
             } catch (reviewError) {
                 logger.warn({ error: reviewError }, '[sessionService.getRecentReviewable] saved action unreadable');
-                return { ...session, fix: null };
+                return { ...session, fix: null, noFix: 'unreadable' as const };
             }
         }));
     },

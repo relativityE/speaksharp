@@ -685,7 +685,7 @@ const PAID_ACCOUNT_DELETION_SUCCESSOR = [PAID_ACCOUNT_DELETION_MIGRATION, {
   'function:public.begin_account_portal_v1(uuid, jsonb)': '0672c6691a02e6f3500252d19512207d',
   'function:public.confirm_account_completion_activation_v1(uuid, text, text)': '809aec1ffe014b0a05cbfce5ab7eecd1',
   'function:public.finish_account_portal_v1(uuid, uuid)': '6585116f0994292cf67c64843bfcd3ba',
-  'function:public.inspect_account_portal_v1(uuid)': '9693bec517c596d1c0ec829407071e97',
+  'function:public.inspect_account_portal_v1(uuid)': '3bd1ee25fe57c26bedeaa063a6883b55',
   'function:public.propose_account_completion_activation_v2(text, text, text, jsonb)': 'c233359a5d5bd036105c878bf2df1ba6',
   'function:public.reconcile_interrupted_account_completion_v2(uuid, text)': '571f6fb067fdac848a652e9e2e208488',
   'function:public.release_unstarted_account_completion_v2(uuid, text)': '5a7cb72a60190ffd1f7408b0f02e1817',

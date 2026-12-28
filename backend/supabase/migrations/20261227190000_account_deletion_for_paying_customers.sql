@@ -457,7 +457,9 @@ $$;
 -- 7. Opening the billing portal is recorded BEFORE Stripe is called, under the account's billing lock. A deletion that is being
 --    requested or running refuses it; a deletion cannot be admitted while an opening is unfinished (see eligibility). Time
 --    never finishes one: a lost answer holds the deletion until the deletion worker has asked Stripe the same question again
---    under the same key and got a definite answer. It never holds the owner's next visit to their billing page.
+--    under the same key and got a definite answer. Stripe may forget a key after 24 hours, and the same question would then open
+--    a second page, so an opening stops being answerable that way after 20 hours and stays held for an operator to reconcile.
+--    It never holds the owner's next visit to their billing page.
 CREATE FUNCTION public.begin_account_portal_v1(p_user_id uuid, p_request jsonb)
 RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE op uuid; v_customer text;
@@ -472,8 +474,9 @@ BEGIN
   RETURN op;
 END $$;
 CREATE FUNCTION public.inspect_account_portal_v1(p_user_id uuid)
-RETURNS TABLE(operation_id uuid, request jsonb) LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
-  SELECT o.operation_id,o.request FROM public.account_portal_operations o WHERE o.user_id=p_user_id ORDER BY o.opened_at,o.operation_id
+RETURNS TABLE(operation_id uuid, request jsonb, answerable boolean) LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT o.operation_id,o.request,o.opened_at>now()-interval '20 hours' FROM public.account_portal_operations o
+    WHERE o.user_id=p_user_id ORDER BY o.opened_at,o.operation_id
 $$;
 CREATE FUNCTION public.finish_account_portal_v1(p_user_id uuid, p_operation_id uuid)
 RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$

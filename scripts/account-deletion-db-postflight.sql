@@ -28,7 +28,7 @@ BEGIN
       ('public.deactivate_account_completion_activation_v1(text,uuid)', 'fe024fd4ef2b355c3eb5ce264c9eff896cc9354d531919c9181732c9c870b504', false),
       ('public.deactivate_account_completion_v1(text)', '341bafab12044d058ab06d8dc8bf4991aca724bf43ccd66bd402870c1d8abcd5', false),
       ('public.finish_account_portal_v1(uuid,uuid)', '9159c36c7f0d4f76609629a31e658def70da3a5333ff7f8d46cf52bb3c3c3b82', true),
-      ('public.inspect_account_portal_v1(uuid)', 'e23aa6a8b037222e95c1690c893246a218a36ee6d8050c550e8a25ceda2f4637', true),
+      ('public.inspect_account_portal_v1(uuid)', '0c103300413469afa989ecd0059718fcc127b96f3010db0e8db98160e163e7b7', true),
       ('public.issue_account_closure_pending_token(uuid,text,text)', '65c149380b943dfccb0c37cccde74fb1bc3d7c7fb8e87c33dda2fb6a08776679', true),
       ('public.propose_account_completion_activation_v2(text,text,text,jsonb)', 'fb8539d1b2ff018dc109aa8aa6e57aeefb055f263c0412206ba9b6876039c7c8', false),
       ('public.read_account_completion_status_v1(uuid,text,text)', '10fce3a3b1aa6dc8110ababd73369e6cd89a4d02a7d0c563de04e443dab1d3b6', true),

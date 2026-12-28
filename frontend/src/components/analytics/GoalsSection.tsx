@@ -11,6 +11,7 @@ import { EditGoalsDialog } from './EditGoalsDialog';
 
 const NOT_MEASURED = 'Not measured yet.';
 const NO_FEEDBACK = 'Nothing yet. It appears here once a session gets AI feedback.';
+const NO_STEP = 'Your latest session has AI feedback, but no single step to work on. Open that session to read it.';
 
 /**
  * PO 2026-12-27: goals are what the person chose to improve, in their order, each with where it stands now against before. AI feedback is
@@ -21,7 +22,8 @@ export const GoalsSection: React.FC<{ ownerId: string; takes: readonly GoalTake[
     const [goals, setGoals] = useState(() => readProgressGoals(ownerId));
     const { data: recent, isError } = useRecentPracticeSummary();
     const advice = recent?.[0]?.fix ?? null;
-    const noAdvice = isError ? 'Your latest AI feedback can\u2019t load right now.' : NO_FEEDBACK;
+    const noFix = recent?.[0]?.noFix;
+    const noAdvice = isError || noFix === 'unreadable' ? 'Your latest AI feedback can\u2019t load right now.' : noFix ? NO_STEP : NO_FEEDBACK;
     const progress = (goal: ProgressGoal) => goal === 'ai_feedback' ? null : goalProgress(goal, takes);
     const current = Object.fromEntries(PROGRESS_GOALS.map(goal => [goal,
         goal === 'ai_feedback' ? advice ?? noAdvice : progress(goal)?.now ?? NOT_MEASURED])) as Record<ProgressGoal, string>;

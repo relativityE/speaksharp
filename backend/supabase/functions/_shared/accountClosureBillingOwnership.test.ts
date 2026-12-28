@@ -80,7 +80,7 @@ Deno.test('an unreadable profile, a missing Stripe client or an unknown key mode
   assertEquals(await ready({ noStripe: true }).run(), false);
   assertEquals(await ready({ live: null }).run(), false);
 });
-const opening = (id: string, over: Row = {}) => ({ operation_id: id, request: { customer: CUS, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account' , ...over } });
+const opening = (id: string, over: Row = {}, answerable: unknown = true) => ({ operation_id: id, answerable, request: { customer: CUS, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account' , ...over } });
 Deno.test('a billing page whose answer was lost is asked for again, word for word under its own key, and cleared only by a definite answer', async () => {
   const again = ready({ portals: [opening('op-a'), opening('op-b', { flow: 'manage', subscription: null })] });
   assertEquals(await again.run(), true); assertEquals(again.finished, ['op-a', 'op-b']);
@@ -100,7 +100,9 @@ Deno.test('no age, no lost reply and no ambiguous answer ever clears a billing p
   for (const answer of [{ customer: 'cus_other', livemode: false }, { customer: CUS, livemode: true }]) {
     const r = ready({ portals: [opening('op-a')], over: { portal: () => answer } }); assertEquals(await r.run(), false); assertEquals(r.finished, []);
   }
-  for (const portals of [null, [opening('op-a', { customer: 'cus_other' })], [opening('op-a', { flow: 'cancel', subscription: null })], [{ operation_id: 'op-a', request: null }]]) {
+  for (const portals of [null, [opening('op-a', { customer: 'cus_other' })], [opening('op-a', { flow: 'cancel', subscription: null })], [{ operation_id: 'op-a', answerable: true, request: null }],
+    // Past the time Stripe surely remembers the key: asking would open a second page under the old name, so nothing is asked at all.
+    [opening('op-a', {}, false)], [opening('op-a'), opening('op-b', {}, false)], [{ ...opening('op-a'), answerable: undefined }], [opening('op-a', {}, null)]]) {
     const r = ready({ portals }); assertEquals(await r.run(), false); assertEquals([r.finished, r.calls], [[], []]);
   }
 });

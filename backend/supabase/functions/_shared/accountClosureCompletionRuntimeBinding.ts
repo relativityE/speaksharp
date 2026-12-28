@@ -5,7 +5,7 @@ import { readAccountClosureEffectiveConfig, stripeKeyMode } from './accountClosu
 type Env = (name: string) => string | undefined;
 // Source identity of the ordered account, completion and deletion migrations this worker relies on.
 // It is not a receipt that those migrations are installed on any database.
-export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = '79e5c0f09e0be5a049b9d0454a311c9a7b14294b0f7ab0938ce6c31a3bb2e4d9';
+export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = 'e57063e4722307a5cc05471100907388e8adf6d2cb5dd7220ae7afb66b760a7e';
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const closed = (value: unknown, keys: string[]): value is Record<string, unknown> => object(value)
   && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));

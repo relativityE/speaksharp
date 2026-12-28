@@ -225,7 +225,10 @@ release of the exact `main` commit → at least 15 minutes → `enable-account-d
 The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
 per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A
 billing page whose answer was lost blocks that account's deletion for as long as it is unanswered: no age clears it. The next
-deletion request asks Stripe for the same page again under its original key, and only a definite answer clears it.
+deletion request within 20 hours asks Stripe for the same page again under its original key, and only a definite answer clears it.
+After that Stripe may have forgotten the key, so nothing is asked and the account waits for support: an operator reads the
+customer and all its subscriptions in Stripe, confirms nothing changed that the account does not show, then closes that one
+opening with `finish_account_portal_v1`.
 
 **Who can be deleted with a LIVE key.** An account never linked to Stripe (no Stripe call is made), or an enrolled customer. An
 older account that carries a Stripe id but is not enrolled is refused before any Stripe call; support handles it.

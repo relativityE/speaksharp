@@ -374,7 +374,7 @@ Deno.test('admission: an unavailable reply with extra fields is unverified (503)
   const response = await handleClosureRequest(post(confirmBody), deps);
   assertEquals(response.status, 503);
 });
-const OPENING = { operation_id: 'op-lost', request: { customer: 'cus', flow: 'manage', subscription: null, returnUrl: 'https://example.test/account?billing=returned' } };
+const OPENING = { operation_id: 'op-lost', answerable: true, request: { customer: 'cus', flow: 'manage', subscription: null, returnUrl: 'https://example.test/account?billing=returned' } };
 for (const [label, account] of [['a test account', { live_customer: true, test_account: true }], ['an account nobody enrolled', { provider: 'email' }]] as const) {
   Deno.test(`isolation: ${label} never reaches LIVE Stripe when it asks to be deleted`, async () => {
     // Nothing billed: it is deletable, and Stripe is not asked anything at all.

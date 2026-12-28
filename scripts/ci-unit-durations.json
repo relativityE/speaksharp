@@ -47,7 +47,6 @@
     "frontend/src/components/__tests__/StaleChunkBootClear.test.tsx": 1116,
     "frontend/src/components/__tests__/TrialServiceBoundary.test.tsx": 1602,
     "frontend/src/components/__tests__/routeTransitionSuspense.integration.test.tsx": 3017,
-    "frontend/src/components/analytics/__tests__/EditGoalsDialog.test.tsx": 2139,
     "frontend/src/components/analytics/__tests__/GoalsSection.test.tsx": 1836,
     "frontend/src/components/analytics/__tests__/SavedFocusPointsCoverage.component.test.tsx": 1359,
     "frontend/src/components/analytics/__tests__/SavedPracticeLoopReview.component.test.tsx": 1865,
