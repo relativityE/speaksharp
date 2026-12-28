@@ -65,7 +65,7 @@ const Navigation = () => {
   const isConfirmedPaidUser = hasPaidProEntitlement(profile);
   const membershipStatus = membershipPresentation(profile, trialPresentationState(usage)).status;
   const accountMembershipLabel = isConfirmedPaidUser ? 'Pro'
-    : membershipStatus === 'Trial' ? 'Trial' : membershipStatus === 'Free' ? 'Free'
+    : membershipStatus === 'Trial' ? 'Trial' : membershipStatus === 'Free' ? 'Inactive'
       : membershipStatus === 'Checking' ? 'Checking membership…' : 'Membership status unavailable';
 
   const handleSignOut = async () => {

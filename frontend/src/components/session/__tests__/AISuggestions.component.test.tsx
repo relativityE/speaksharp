@@ -1094,13 +1094,13 @@ describe('AISuggestions Integration', () => {
             expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${FOCUS_DISCLOSURE} What we share for coaching`);
         });
 
-        it('#1820 — the disclosure names no provider and links to the Privacy Policy section that does', () => {
+        it('#1820 — the disclosure names no provider and opens the Privacy Policy in the same tab', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-test" product="open_mic" />);
             const disclosure = screen.getByTestId('ai-suggestions-disclosure');
             expect(disclosure.textContent).not.toMatch(/Gemini|Google|OpenAI|Anthropic/i);
             const link = screen.getByTestId('coaching-provider-detail-link');
             expect(link).toHaveAttribute('href', '/privacy#service-providers');
-            expect(link).toHaveAttribute('target', '_blank');
+            expect(link).not.toHaveAttribute('target', '_blank'); // The one-tab app must not block the privacy disclosure.
             expect(link).toHaveAttribute('rel', 'noopener noreferrer');
         });
 

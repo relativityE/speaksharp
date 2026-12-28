@@ -128,18 +128,21 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(text).not.toMatch(/audio is not recorded/i);
     });
 
-    it('what is saved: the transcript is stored in the account and sent to an AI service, named in the Privacy Policy', () => {
+    it('what is saved: separate transcript saving and AI coaching choices, with generic disclosure', () => {
         expect(answerOf('what-is-saved')).toMatch(/stored in your account/i);
         expect(answerOf('what-is-saved')).toMatch(/sent to an AI service/i);
         expect(answerOf('what-is-saved')).toMatch(/when you choose AI coaching/i);
         expect(answerOf('what-is-saved')).toMatch(/detected fillers per minute, words per minute and measured pause rhythm/i);
         expect(answerOf('what-is-saved')).toMatch(/saved point evidence/i);
-        expect(answerOf('what-is-saved')).toMatch(/Privacy Policy names the current provider/i);
-        // Akin 2026-11-11: product copy says "AI service" so it survives a provider change; only the policy names it.
+        expect(answerOf('what-is-saved')).toMatch(/Privacy Policy explains what is shared with the AI service/i);
+        expect(answerOf('what-is-saved')).toMatch(/only if you opt in to saving it/i);
+        expect(answerOf('what-is-saved')).toMatch(/separate choice and requires a saved transcript/i);
+        expect(answerOf('what-is-saved')).toMatch(/most recent saved transcript/i);
+        // PO Dec 11, reaffirmed Dec 28: public copy and Privacy Policy say AI service without provider names.
         expect(answerOf('what-is-saved')).not.toMatch(/Gemini/i);
     });
 
-    it('CASUALTY: claims no retention schedule while newest-one retention is only installed, not activated', () => {
+    it('CASUALTY: claims no unverified time-based retention schedule', () => {
         expect(text).not.toMatch(/newest[- ](one|two)|deleted after|kept for \d+|automatically deleted/i);
     });
 

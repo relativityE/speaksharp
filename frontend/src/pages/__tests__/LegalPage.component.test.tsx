@@ -25,7 +25,7 @@ describe('TermsPage product-truth contract', () => {
 });
 
 describe('PrivacyPage provider detail (#1820)', () => {
-  it('the review card link /privacy#service-providers lands on the section that names the current AI provider', () => {
+  it('the review card link /privacy#service-providers lands on the section that describes the third-party AI service and what is shared', () => {
     render(<PrivacyPage />);
 
     const section = document.getElementById('service-providers');

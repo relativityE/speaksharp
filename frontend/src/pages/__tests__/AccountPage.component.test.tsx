@@ -112,7 +112,7 @@ describe('Membership on Account', () => {
     vi.mocked(useUserProfile).mockReturnValue({ data: { ...paid, subscription_status: 'free' }, isLoading: false } as unknown as ReturnType<typeof useUserProfile>);
     invoke.mockResolvedValue({ data: { portalUrl: 'https://billing.stripe.com/session/test' }, error: null });
     render(<AccountPage />, { route: '/account' });
-    expect(screen.getByText('Free · Free')).toBeVisible();
+    expect(screen.getByText('Inactive')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Manage billing' }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('stripe-billing-portal', { body: { flow: 'manage' } }));
@@ -135,7 +135,7 @@ describe('Membership on Account', () => {
     render(<AccountPage />, { route: '/account' });
     expect(screen.getByText('Trial')).toBeVisible();
     expect(screen.getByText(/Your trial is active/)).toBeVisible();
-    expect(screen.queryByText('Free · Free')).not.toBeInTheDocument();
+    expect(screen.queryByText('Inactive')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument();
   });
@@ -146,7 +146,7 @@ describe('Membership on Account', () => {
   });
 
   it.each([
-    { state: 'expired', data: { trial_active: false }, isError: false, isLoading: false, label: 'Free · Free' },
+    { state: 'expired', data: { trial_active: false }, isError: false, isLoading: false, label: 'Inactive' },
     { state: 'pending', data: undefined, isError: false, isLoading: true, label: 'Checking membership…' },
     { state: 'failed', data: { trial_active: true }, isError: true, isLoading: false, label: 'Membership status unavailable' },
     { state: 'absent flag', data: {}, isError: false, isLoading: false, label: 'Membership status unavailable' },

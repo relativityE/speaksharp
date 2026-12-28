@@ -601,7 +601,7 @@ describe('Navigation', () => {
             mockUseUsageLimit.mockReturnValue({ data: { trial_active: false } });
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
-            expect(screen.getByText(/· Free$/)).toBeVisible();
+            expect(screen.getByText(/· Inactive$/)).toBeVisible();
             expect(screen.queryByText(/· Trial$/)).not.toBeInTheDocument();
         });
 
@@ -615,7 +615,7 @@ describe('Navigation', () => {
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
             expect(screen.getByText(usage.label)).toBeVisible();
-            expect(screen.queryByText(/· (Free|Trial|Pro)$/)).not.toBeInTheDocument();
+            expect(screen.queryByText(/· (Inactive|Trial|Pro)$/)).not.toBeInTheDocument();
         });
 
         it.each(['/session', '/session/', '/Session', '/session/abc123', '/analytics', '/ANALYTICS', '/analytics/42', '/pricing'])(

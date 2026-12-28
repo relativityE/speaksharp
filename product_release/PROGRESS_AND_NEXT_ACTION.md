@@ -53,7 +53,7 @@ Progress is a **personal, session-over-session comparison**: this eligible sessi
 
 **Prohibited, without exception:**
 
-- **No universal or absolute score.** No 0–10, no 0–100, no single number presented as how good the user is.
+- **No universal speaking grade.** Session improvement is the personal delivery assessment defined in §5b (out of 100, or 80 for Open Mic without transcript points), not a grade of a person or cross-user ranking.
 - **No grade or rating** of the user or of a session.
 - **No cross-user comparison** — no percentile, ranking, leaderboard, cohort placement, or "better than N% of speakers".
 - **No "overall speaking quality/ability" claim.** Progress measures a defined, observable delivery metric — never the whole of speaking.
@@ -120,11 +120,11 @@ not change the requirement.
 
 ## 5. The measurement
 
-**Current source behavior:** compare the two stored clear-delivery values for the latest eligible take and its previous comparable take. The first eligible take remains baseline context, not the headline comparison once a previous comparable take exists. No baseline, a restarted cohort, or missing eligible evidence is not a zero change.
+**Supporting legacy comparison:** clear-delivery and linked-repeat values remain separately labelled. The headline Session improvement is the score and points against the earlier matching window described in §5b; no baseline, a restarted cohort, or missing evidence is not a zero change.
 
 - **Inputs:** the server's unrounded clear-delivery value uses persisted filler proportion, error markers and pace penalties. The values are stored, but their movement is not displayed: the saved review says only whether an earlier comparable session exists (§6). A zero reference has no defensible percentage.
 - **Separate facts:** individual filler, pace, clarity and pause measurements keep their own labels. A linked repeat can also show the selected target and separately named clarity or pause comparisons. Focus Points coverage never becomes an Open Mic delivery score.
-- **Designed but not exposed:** the #1206 aggregate in `aggregateProgress.ts` is not the current headline comparison. Its historical filler+clarity weighting and planned pace/pause signals are not a shipped composite. Preserve the quality-mapping definitions below for consistency; do not treat them as runtime evidence that all signals are combined.
+- **Historical aggregate:** the old filler+clarity weighting is not the headline. The current scorer uses the exact weights in §5b, without a standalone clarity component.
 
 ---
 
@@ -148,7 +148,7 @@ Every displayed and persisted delivery metric has **one** definition, shared acr
 
 ## 5b. Session improvement: a score out of 100, in points
 
-Product Owner decision, 24 December 2026: Session improvement is shown in **points, not as a percentage**. Each session with full evidence gets a score out of 100, and the headline is that score plus the points it sits above or below the average of the user's earlier matching sessions. This replaces the relative-change percentage and its two overlapping windows.
+Product Owner decisions, 24 and 27 December 2026: Session improvement uses **points, not a percentage**. The latest scored session shows its score out of 100 (or 80 for Open Mic without transcript points), plus points against the average of up to four earlier matching sessions with the same total. A newer unscored take is identified separately with its reason. This is a personal delivery assessment.
 
 | Session | Score | What the user sees |
 |---|---|---|
@@ -157,17 +157,17 @@ Product Owner decision, 24 December 2026: Session improvement is shown in **poin
 | 3rd | 50 | **50 / 100 · +2 pts vs. your recent average (48)** |
 | 4th | 62 | **62 / 100 · +14 pts vs. your recent average (48)** |
 
-- **Score:** three equally weighted 0–100 measures of this session only. Filler uses detected fillers per minute (zero quality at 10/min); pace uses the 130–150 WPM target with a 60 WPM falloff; pause rhythm uses measured silence (5–20% band with a 20-point falloff). Use the existing range constants. Transcript error markers support diagnostics only; no clarity grade, microphone diagnostic or AI-generated grade is weighted. It is a delivery assessment, not a content or language grade.
+- **Score:** filler words 30, pauses 25, pace 25, transcript 20. Detected fillers use the per-minute rate (zero points at 10/min); a valid recorded count of zero over actual words earns full points, best effort, not a claim of clean delivery. Missing or invalid evidence is not zero. Pace uses 130–150 WPM with a 60 WPM falloff; pauses use 5–20% measured silence with a 20-point falloff. Focus Points transcript points come from verified meaning coverage (half for partly made); all points must be decided. Open Mic transcript points are judged in the existing opted-in AI coaching request: main idea 8, support 8, ending 4. If AI has not scored the whole take, the otherwise measured Open Mic score is out of 80. An /80 is never rescaled or compared with /100. Error markers, clarity and microphone diagnostics are not weighted.
 - **Average:** the mean of the scores of up to four earlier matching sessions. This session is never part of its own average, and future sessions are never used.
 - **Points:** the score and the average are rounded to whole numbers first, and the points are exactly their difference, so the numbers on screen always add up. Show drops as well as gains.
 - **Matching sessions:** the same owner, practice product, engine, engine version, model and evaluation formula, following the stored predecessor chain. Keep the existing 30-second, 75-word and verified-attribution rules, and require a measured pause snapshot.
-- **Left out of the average:** an earlier session among those four that was not fully measured, or whose fillers were counted in a different way from this one. It is skipped, never estimated, and the breakdown says how many were left out. When none are left, this session is the new baseline (**This session sets your new baseline**), which is never called the first.
-- **No score:** when this session itself is missing a measure, show no score, average or points. Show only its own pace and/or pauses beside the earlier averages of the same measure. No partial composite, fabricated zero, or gap-filling.
+- **Left out of the average:** an earlier session among those four that was not fully measured, whose fillers were counted in a different way, or whose score has a different total. It is skipped, never estimated, and the breakdown says how many were left out. When none are left, this session is the new baseline (**This session sets your new baseline**), which is never called the first.
+- **No score:** when this session itself is missing a measure, show no score, average or points. Show only its own pace and/or pauses beside the earlier averages of the same measure. No fabricated zero or gap-filling; the explicitly defined Open Mic /80 assessment is not a guess.
 - **Broken evidence:** a missing, duplicate, misordered or mismatched link in the stored chain produces no result at all. A failed read says it couldn’t load; it is never described as too little evidence.
-- Read only aggregate evidence, never the transcript text. Nothing about how a session is stored changes.
+- The scoring read uses saved measures, meaning coverage or saved transcript-level ratings; it never fetches transcript text or calls the AI service again. Open Mic transcript-level ratings are persisted with session measurements.
 - The existing clear-delivery and linked-repeat comparisons are supporting evidence, not this headline.
 
-Show it on the after-recording screen, the saved review’s general Progress panel, the Progress stat card and the goals card, all from the one calculation and the one copy module. Do not require an explicit Practice Again link. Leave the linked-repeat detail and the single next action separate.
+Show it on the after-recording screen, the saved review’s general Progress panel, the Progress stat card and the goals card, all from the one calculation and the one copy module. Do not require an explicit Practice Again link. Leave linked-repeat detail and the single next action separate. Progress searches the latest 50 sessions for the latest scored take. Set goals ranks pauses, fillers, pace and AI feedback independently of the score; the weekly practice target is separate.
 
 Implementation checks:
 - Convert each take’s raw pace and pause values to their delivery measures before averaging. For example, 110 and 170 WPM must not average into an apparently ideal 140 WPM; both takes were outside the target range.

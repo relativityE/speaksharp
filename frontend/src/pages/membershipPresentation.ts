@@ -19,7 +19,7 @@ export function trialPresentationState(usage: {
 export function membershipPresentation(profile: UserProfile | null | undefined, trialState: TrialPresentationState = 'unavailable') {
   if (!hasPaidProEntitlement(profile)) {
     if (trialState === 'active') return { status: 'Trial' as const, detail: 'Your trial is active. Trial access is confirmed by the server.' };
-    if (trialState === 'inactive') return { status: 'Free' as const, detail: 'No active paid membership.' };
+    if (trialState === 'inactive') return { status: 'Free' as const, detail: 'No active practice access. Your saved work remains in your account.' };
     if (trialState === 'checking') return { status: 'Checking' as const, detail: 'Checking your membership status…' };
     return { status: 'Unavailable' as const, detail: 'Membership status is temporarily unavailable. Please try again.' };
   }

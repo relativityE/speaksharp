@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for the external, tester-facing beta copy)
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 — tester-facing copy checked against main `8deef902` and the served `8deef902` build: 30-day trial, $10/month and no card (trial migration `20260812042000`, `PricingPage.tsx`, `AuthPage.tsx`); the one-tab rule (#2055); the Practice privacy choices (#1835; pilot testers choose Save transcripts and No coaching); "Speak now" (`SessionPage.tsx`); automatic save; reopening from Progress; the on-by-default meaning check (flag on in the served bundle); and the clean-take rule for the next action. Distribution remains governed by RELEASE_STATUS.md.
+**Last Reviewed:** 2026-12-28 (source reconciliation; distribution still requires live acceptance)
+**Last Verified:** 2026-12-07 — tester-facing copy checked against main `8deef902` and the served `8deef902` build: 30-day trial, $10/month and no card (trial migration `20260812042000`, `PricingPage.tsx`, `AuthPage.tsx`); the one-tab rule (#2055); the Practice privacy choices (#1835; the earlier controlled-test instructions required Save transcripts and No coaching; the real-user pilot lets people choose); "Speak now" (`SessionPage.tsx`); automatic save; reopening from Progress; the on-by-default meaning check (flag on in the served bundle); and the clean-take rule for the next action. Distribution remains governed by RELEASE_STATUS.md.
 **Applies To:** The controlled invite-only SpeakSharp beta — the copy sent to human testers (intro, invitation, walkthrough, feedback prompts).
 **Class:** Product copy (external).
 **Authority:** The source for what testers are told and asked. This is the only place external tester copy is maintained; operators send from here verbatim.
@@ -59,7 +59,7 @@ Hi there,
 
 Thank you again for helping us test SpeakSharp.
 
-SpeakSharp is a private speaking-practice coach. Open Mic is the simplest way to begin an unstructured take. Focus Points is optional guidance when you want to check that specific ideas came through. Every recording uses Private transcription on your device.
+SpeakSharp is a private speaking-practice coach. Open Mic is the simplest way to practice any presentation or speech. Focus Points is optional guidance when you want to check that specific ideas came through. Every recording uses Private transcription on your device.
 
 Nothing records until you press the mic. If that press must prepare the Private model first, recording begins automatically as soon as preparation finishes; you do not press twice.
 
@@ -68,13 +68,12 @@ SpeakSharp runs in one browser tab at a time. If you open it in a second tab, th
 How to test the Practice Loop
 
 1. Sign in to SpeakSharp. You should land on the Practice page.
-2. On your first visit, the Practice page asks two privacy questions. Choose **Save transcripts**, so you can reopen
-   your session and its report later (step 8). Choose **No coaching** for this test.
+2. On your first visit, the Practice page asks two privacy questions. Choose whether to save transcripts and whether to get AI coaching. Saving allows the latest transcript to be reopened later. AI coaching is optional and requires saving; delivery measurements are saved either way.
 3. Start with Open Mic.
 4. Press the mic once. If this is your first session, allow the one-time Private transcription setup. Recording begins from that press when setup finishes; wait until the session says “Speak now”.
 5. When the session says “Speak now”, speak for approximately 1–2 minutes, then stop. Do not press the mic a second time to start after setup.
 6. Keep the page open while the transcript finishes on your device.
-7. The session saves automatically once the transcript finishes. Then review the transcript, delivery evidence, and suggested next action.
+7. The session saves automatically once the transcript finishes. Then review your transcript and delivery evidence, and the suggested next action if you opted in to AI coaching and a review is available.
 8. Open the saved session again from Progress (under Recent sessions). If a PDF report is available, open or export it.
 9. If you see a suggested next action, try it on another Open Mic take. Try Focus Points separately; its results aren’t compared with Open Mic.
 10. Use Share Feedback from any page — whenever something is confusing, broken, slow, inaccurate, or surprising, and equally when you have a suggestion, a question, or something that worked well.
@@ -87,18 +86,17 @@ What to evaluate
 - Did the saved review preserve the beginning and end of your take?
 - Did the saved recording visualization and session details look correct after the session?
 - Did the filler-word, pacing, and pause feedback appear reasonable?
-- Was the suggested next action specific enough to use in another take?
+- If you chose AI coaching and received a next action, was it specific enough to use in another take?
 - If you tried Focus Points, did “detected / partly detected / not detected” feel truthful?
 - In Focus Points, the meaning check sets itself up automatically. It runs only on your device, and downloads once if it
-  isn't already stored. The live checklist while you speak uses keywords; after you stop, the meaning check is used when
-  it's ready, otherwise the keyword result stands. Did it recognise points you made in your own words?
+  isn't already stored. The on-device meaning check can mark fully made points while you speak and distinguishes detected, partly detected, not detected or meaning unverified after you stop. Did it recognise points you made in your own words?
 - Did Open Mic and Focus Points remain clearly separate?
 - Was anything confusing or difficult to navigate?
 - What one change would make you want to return tomorrow?
 
-Share feedback asks what kind of feedback you have—Something broke, I have a question or need help, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your text is preserved if an accidental close interrupts the form.
+Share feedback asks what kind of feedback you have—Something broke, I have a question or need help, I have an idea, or This worked well—and gives you one message box. If something broke, you may optionally say whether it stopped you. The page and technical context are attached automatically; transcript and audio are not. Your feedback message is preserved if an accidental close interrupts the form. An optional email address lets us follow up if needed; a reply is not promised.
 
-The complete product is free for 30 days. You will not need a card for this test. If any page asks you to pay during this beta test, stop and report it.
+The complete product is free for 30 days. You will not need a card for this test. You decide whether to subscribe after your trial. If any page asks you to pay while your trial is active, stop and report it.
 
 Optional one-minute practice sample
 
@@ -130,7 +128,7 @@ Akin
 ```text
 I'm opening a small controlled beta for SpeakSharp, a private speaking-practice coach. Start with Open Mic, record a 1–2 minute take using Private transcription on your device, let it save and review it, then repeat once using the suggested next action. You can also try Focus Points when specific ideas must land.
 
-When Practice asks, choose Save transcripts and No coaching. Use one browser tab. Nothing records until you press the mic; that one press remains authoritative through any model preparation. The complete product is free for 30 days, and no card is needed for this test. Use Share Feedback for anything confusing, inaccurate, slow, or broken — and for suggestions, questions, or things that worked well.
+When Practice asks, choose whether to save transcripts and whether to enable AI coaching. AI coaching is optional and requires a saved transcript. Use one browser tab. Nothing records until you press the mic; that one press remains authoritative through any model preparation. The complete product is free for 30 days, and no card is needed for this test. Use Share Feedback for anything confusing, inaccurate, slow, or broken — and for suggestions, questions, or things that worked well.
 
 Beta link: https://speaksharp-public.vercel.app/
 ```
@@ -146,7 +144,7 @@ Beta link: https://speaksharp-public.vercel.app/
 5. Try **Focus Points** if you can identify two or three ideas that should be detected.
 6. Confirm Focus Points results remain separate from Open Mic Progress.
 7. Try Share Feedback from the page you are on — send one short item of feedback and confirm the acknowledgement.
-8. If anything asks for payment during this beta test, stop and report it.
+8. If anything asks for payment while the free trial is active, stop and report it.
 
 You do not need to be polished. Natural speech is more useful for testing.
 
@@ -162,7 +160,7 @@ After trying SpeakSharp, please tell us:
 4. Did the transcript preserve the beginning and end of your take?
 5. Did the recording visualization behave correctly both during and after the session?
 6. Did the delivery evidence feel plausible?
-7. Was the suggested next action specific enough to use in another take?
+7. If you chose AI coaching and received a next action, was it specific enough to use in another take?
 8. In Focus Points, did “detected / partly detected / not detected” feel truthful?
 9. What frustrated you or made you consider leaving?
 10. What one change would make you return tomorrow?
