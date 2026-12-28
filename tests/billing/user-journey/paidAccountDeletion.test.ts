@@ -4,8 +4,8 @@ import { test } from 'vitest';
 import { parse } from 'yaml';
 import ts from 'typescript';
 import { safeFailureReason } from './contract';
-import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
-  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling } from './paidAccountDeletion';
+import { assertStripeBillingPage, assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
+  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { LOCAL_STACK_JOURNEYS, RELEASE_PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } from './journeySteps.mjs';
 import { MODES, PHASES, planRun } from './runnerPlan.mjs';
 
@@ -109,7 +109,7 @@ test('off the disposable local stack the journey is refused before any account o
   assert.deepEqual(await drive(false, 'conversion'), { called: ['setup', 'checkout'], error: null });
 });
 
-test('SpeakSharp stays in one tab: the billing link is opened again in the other tab before deletion, and every stop has its own code (runs 52343691764 and 52349139551)', async () => {
+test('SpeakSharp stays in one tab, the app\'s billing link is first opened in the other one, and a billing-page failure is kept without stopping the deletion (runs 52343691764, 52349139551 and 52383567029)', async () => {
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const head = '  async deletedWhilePaying(): Promise<void> {'; const start = spec.indexOf(head);
   const stop = spec.indexOf('    const ownDeletionLink = await this.deletionLinkFromInbox();', start);
@@ -118,16 +118,19 @@ test('SpeakSharp stays in one tab: the billing link is opened again in the other
   // Stripe's current link, and the different address its page settles on: only the first is what the app was issued.
   const app = 'http://localhost:5173'; const link = 'https://billing.stripe.com/p/session?secret=test_abc'; const landed = 'https://billing.stripe.com/p/session';
   const drive = async (missing: string | null) => {
-    const tabs: { address: string }[] = []; const steps: string[] = []; const reopened: string[] = []; let asked: (request: unknown) => void = () => undefined;
+    const tabs: { address: string }[] = []; const steps: string[] = []; const opened: string[] = []; const noted: string[] = []; let asked: (request: unknown) => void = () => undefined;
     // As SingleBrowserInstance: a second SpeakSharp tab shows none of the app's controls while another one is open.
+    let appTab: unknown = null;
     const context = { newPage: async () => { if (missing === 'new tab') throw new Error('Target closed'); return tab(); } };
     const tab = () => {
-      const page = { address: 'about:blank', url: () => page.address, context: () => context,
-        goto: async (to: string) => { if (missing === to) throw new Error('navigation failed'); page.address = to; if (to === link) reopened.push(steps.at(-1)!); },
+      const page = { address: 'about:blank', url: () => missing === 'Stripe page' && page.address === link ? 'https://example.test/p/session' : page.address, context: () => context,
+        goto: async (to: string) => { if (missing === to) throw new Error('navigation failed'); page.address = to; if (to === link) opened.push(page === appTab ? 'app tab' : 'other tab'); },
+        stopped: null as null | ((url: URL) => boolean),
+        route: async (match: (url: URL) => boolean) => { page.stopped = match; }, unroute: async () => { page.stopped = null; },
         control: (name: string, stripe: boolean) => {
           const here = stripe ? page.address === link : page.address.startsWith(app) && tabs.filter(t => t.address.startsWith(app)).length === 1;
           const act = async () => { if (!here || missing === name) throw new Error('Timeout 120000ms exceeded.'); };
-          const found = { click: async () => { await act(); if (name === 'Manage billing') { asked({ url: () => link, isNavigationRequest: () => true }); page.address = landed; } if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
+          const found = { click: async () => { await act(); if (name === 'Manage billing') { asked({ url: () => link, isNavigationRequest: () => true }); if (!page.stopped?.(new URL(link))) { page.address = landed; opened.push('app tab'); } } if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
             waitFor: act, first: () => found, or: () => found };
           return found;
         },
@@ -135,28 +138,144 @@ test('SpeakSharp stays in one tab: the billing link is opened again in the other
         getByTestId: (id: string) => page.control(id, false), getByText: () => ({}),
         waitForRequest: (match: (request: unknown) => boolean) => new Promise<{ url(): string }>(done => { asked = request => { if (match(request)) done(request as { url(): string }); }; }),
         waitForURL: async (match: (url: URL) => boolean) => { if (!match(new URL(page.address))) throw new Error('Timeout'); },
-        locator: () => ({ allInnerTexts: async () => page.address === link ? ['Cancel subscription'] : [] }) };
+        locator: () => ({ allInnerTexts: async () => page.address === link ? missing === 'Stripe control' ? ['Return to SpeakSharp'] : ['Update subscription'] : [],
+          evaluate: async (read: typeof oldPortalFacts) => read({ innerText: 'Pat Example, sign in to manage billing' }) }) };
       tabs.push(page); return page;
     };
     const rows = { select: () => ({ eq: async () => ({ data: [{ id: 'take' }], error: null }) }) };
-    const run = new Function('requireFact', 'assertTakeReadable', 'issuedPortalLink', 'portalCanChangeBilling', 'expect', `return ${body}`)(
+    const run = new Function('requireFact', 'assertTakeReadable', 'issuedPortalLink', 'portalCanChangeBilling', 'oldPortalClass', 'oldPortalFacts', 'portalControlWords', 'assertStripeBillingPage', 'sideChecks', 'safeFailureReason', 'expect', `return ${body}`)(
       (value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); }, () => undefined, issuedPortalLink, portalCanChangeBilling,
+      oldPortalClass, oldPortalFacts, portalControlWords, assertStripeBillingPage, sideChecks, safeFailureReason,
       () => ({ toBeVisible: async () => undefined })) as (this: unknown) => Promise<void>;
-    const page = tab(); page.address = `${app}/session`;
+    const page = tab(); appTab = page; page.address = `${app}/session`;
     const error = await run.call({ page, targets: { app }, admin: { from: () => rows }, savedSession: 'take', record: async () => undefined, history: async () => [],
-      steps: { add: (step: string) => steps.push(step) }, checkpoint: () => undefined }).then(() => null, (e: Error) => e);
-    return { reason: error && safeFailureReason(error), steps, reopened, inApp: tabs.filter(t => t.address.startsWith(app)).length };
+      steps: { add: (step: string) => steps.push(step) }, checkpoint: (name: string) => noted.push(name),
+      poll: async (read: () => Promise<unknown>, accepts: (value: unknown) => boolean, name: string) => { if (!accepts(await read())) throw new Error(`BILLING_JOURNEY:${name}`); } }).then(() => null, (e: Error) => e);
+    return { reason: error && safeFailureReason(error), steps, opened, noted, caught: page.stopped !== null, inApp: tabs.filter(t => t.address.startsWith(app)).length };
   };
-  // The link is opened again while the account is still paying, so a refusal after the deletion means something.
-  assert.deepEqual(await drive(null), { reason: null, steps: ['take_saved', 'portal_opened'], reopened: ['take_saved'], inApp: 1 });
-  for (const [missing, reason] of [['Manage billing', 'manage_billing_unavailable'], ['new tab', 'portal_tab_not_opened'], [link, 'portal_link_not_reopened_before_deletion'],
-    ['account-delete-link', 'delete_account_link_unavailable'], ['Email me a verification link', 'deletion_email_button_unavailable']]) {
-    assert.equal((await drive(missing)).reason, reason, missing);
+  // Any control that changes billing will do, not one exact label, and the app's tab never leaves SpeakSharp.
+  assert.deepEqual(await drive(null), { reason: null, steps: ['take_saved', 'portal_opened'], opened: ['other tab'], noted: ['portal_offers_update', 'deletion_email_requested'], caught: false, inApp: 1 });
+  // A billing-page failure is named and kept, and the deletion email is still asked for.
+  for (const [missing, reason] of [['new tab', 'portal_tab_not_opened'], ['Manage billing', 'manage_billing_unavailable'], [link, 'portal_not_opened'],
+    ['Stripe control', 'portal_not_actionable_before_deletion_status_none_page_session_words_signin_controls_1'],
+    ['Stripe page', 'portal_before_deletion_not_stripe_status_none_page_elsewhere_words_signin']]) {
+    const got = await drive(missing);
+    assert.deepEqual({ reason: got.reason, caught: got.caught, noted: got.noted, steps: got.steps }, { reason: null, caught: false, noted: [reason, 'deletion_email_requested'], steps: ['take_saved'] }, missing);
   }
+  for (const [missing, reason] of [['account-delete-link', 'delete_account_link_unavailable'],
+    ['Email me a verification link', 'deletion_email_button_unavailable']]) assert.equal((await drive(missing)).reason, reason, missing);
   // No bare page action is left anywhere in the journey up to the server's answer: one would end as `unclassified_step_failure`.
   const all = spec.slice(start, spec.indexOf("requireFact(finished === 'deleted'", start));
   assert.deepEqual(all.match(/await (?:this\.page|portal|complete|check)\.[^\n]*/g) ?? [],
     all.match(/await (?:this\.page|portal|complete|check)\.[^\n]*\.catch\([^\n]*/g) ?? []);
+});
+
+test('the page that was already open is judged on its own: over, or its own Cancel definitely refused; anything else proves nothing', async () => {
+  type Shown = { url?: string; text?: string; controls?: string[] | null };
+  const drive = async (first: Shown, then: Shown & { asks?: ('none' | 'ready' | 'unresolved')[]; miss?: 'cancel' | 'confirm'; answers?: number[] } = {}) => {
+    const pressed: string[] = []; const asks = [...then.asks ?? []];
+    const press = (name: 'cancel' | 'confirm') => async () => { if (then.miss === name) throw new Error('Timeout 15000ms exceeded.'); pressed.push(name); };
+    const outcome = await tryStillOpenPage({ pressCancel: press('cancel'), pressConfirm: press('confirm'), confirmation: async () => asks.shift() ?? 'none', answers: async () => then.answers ?? [],
+      seen: async () => { const at = pressed.length ? then : first; return { status: null, url: at.url ?? 'https://billing.stripe.com/p/session', controls: at.controls === undefined ? [] : at.controls, page: oldPortalFacts({ innerText: at.text ?? 'Your plan with SpeakSharp' }) }; } })
+      .catch(error => safeFailureReason(error));
+    return [outcome, ...pressed];
+  };
+  const over = 'This billing session has expired. Return to the site.'; const plan = { controls: ['Cancel subscription', 'Update subscription'] };
+  assert.deepEqual(await drive({ text: over, controls: ['Return to site'] }), ['said_over']);
+  assert.deepEqual(await drive(plan, { text: over }), ['over_after_cancel', 'cancel']);
+  assert.deepEqual(await drive(plan, { text: over, asks: ['ready'] }), ['over_after_cancel', 'cancel', 'confirm']);
+  assert.deepEqual(await drive(plan, { ...plan, asks: ['ready'], answers: [404] }), ['cancel_refused', 'cancel', 'confirm']);
+  assert.deepEqual(await drive(plan, { text: 'Something went wrong', answers: [401] }), ['cancel_refused', 'cancel']);
+  // The same words and controls anywhere but Stripe's own readable page are never credited, before the press or after it.
+  const elsewhere = 'https://billing.stripe.com.example.test/p/session';
+  assert.deepEqual(await drive({ ...plan, url: elsewhere }, { text: over }), ['old_page_not_stripe_status_none_page_elsewhere_words_none']);
+  assert.deepEqual(await drive({ url: 'http://localhost:4173/account', text: over }), ['old_page_not_stripe_status_none_page_elsewhere_words_expired']);
+  assert.deepEqual(await drive(plan, { url: elsewhere, text: over, answers: [404] }), ['old_page_after_cancel_not_stripe_status_none_page_elsewhere_words_expired', 'cancel']);
+  assert.deepEqual(await drive({ text: '', controls: ['Cancel subscription'] }), ['old_page_unreadable_status_none_page_session_words_none']);
+  assert.deepEqual(await drive({ text: over, controls: null }), ['old_page_unreadable_status_none_page_session_words_expired']);
+  // A press that missed, a confirmation left open, or a landed press with no definite answer is not a refusal.
+  assert.deepEqual(await drive(plan, { miss: 'cancel' }), ['old_page_cancel_not_pressed']);
+  assert.deepEqual(await drive(plan, { asks: ['ready'], miss: 'confirm' }), ['old_page_confirm_not_pressed', 'cancel']);
+  assert.deepEqual(await drive(plan, { text: over, asks: ['unresolved'], answers: [404] }), ['old_page_confirmation_unresolved', 'cancel']);
+  assert.deepEqual(await drive(plan, { text: over, asks: ['ready', 'unresolved'], answers: [404] }), ['old_page_confirmation_unresolved', 'cancel', 'confirm']);
+  const unsettled = (how: string, answers: string) => `old_page_cancel_unsettled_${how}_answers_${answers}_status_none_page_session_words_none`;
+  assert.deepEqual(await drive(plan, plan), [unsettled('unconfirmed', 'none'), 'cancel']);
+  assert.deepEqual(await drive(plan, { ...plan, answers: [404] }), [unsettled('unconfirmed', '404'), 'cancel']);
+  for (const answers of [[200], [404, 200], [500], [429], [0]]) {
+    assert.deepEqual(await drive(plan, { asks: ['ready'], answers }), [unsettled('confirmed', answers.join('_')), 'cancel', 'confirm']);
+  }
+  // A page that only offers other changes was never tried.
+  assert.deepEqual(await drive({ controls: ['Update subscription'] }), ['old_page_untried_controls_update']);
+  assert.deepEqual(await drive({ text: over, controls: ['Resume plan', 'Add payment method'] }), ['old_page_untried_controls_resume_add']);
+  assert.deepEqual(await drive({}), ['old_page_not_over_status_none_page_session_words_none']);
+  assert.equal(portalControlWords(['Cancel subscription', 'Update Pat Example']), 'cancel_update');
+  assert.equal(portalControlWords(null), 'unread'); assert.equal(portalControlWords(['Return']), 'none');
+});
+
+test('after the deletion each fact is read on its own: one failure hides no other, never adds its own step, and always fails the run', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const from = spec.indexOf("    requireFact(finished === 'deleted'"); const to = spec.indexOf('\n  }\n', from);
+  assert.ok(from > 0 && to > from);
+  const names = ['requireFact', 'assertBillingSettled', 'assertBillingSettledBeforeCustomerDeletion', 'assertProviderEffectsAreTheApps', 'authPresence', 'signInOutcome', 'assertBillingRefused',
+    'billingState', 'tryStillOpenPage', 'assertOldPortalRefused', 'execFileSync', 'localDbUrl', 'closureJournalSql', 'createClient', 'sleep', 'env', 'finished', 'old', 'side', 'savedTakes', 'seen'];
+  const body = ts.transpile(`(async function (this: any) {${spec.slice(from, to)}})`, { target: ts.ScriptTarget.ES2022 });
+  const drive = async (fault: string | null, finished = 'deleted') => {
+    const steps: string[] = []; const noted: string[] = []; const fail = (name: string) => { if (fault === name) throw new Error(`BILLING_JOURNEY:${name}`); };
+    const side = sideChecks(error => noted.push(safeFailureReason(error)));
+    // The page as Stripe may show it: Cancel, then a confirmation on a page of its own whose request Stripe answers.
+    let at = '/p/session/one'; let clicks = 0; let hear: ((request: unknown) => void) | null = null;
+    const button = { first: () => button, or: () => button, isVisible: async () => true, click: async () => {
+      if (fault === 'missed press') throw new Error('Timeout');
+      clicks += 1; if (fault !== 'same page') at = '/p/session/one/cancel';
+      const status = fault === 'cancel accepted' ? 200 : 404;
+      if (clicks === 2) hear?.({ method: () => 'POST', url: () => 'https://billing.stripe.com/v1/cancel', response: async () => ({ status: () => status }) });
+    } };
+    const none = { first: () => none, isVisible: async () => false, getByRole: () => none };
+    const portal = { goto: async () => { if (fault && ['missed press', 'same page', 'cancel accepted'].includes(fault)) steps.push('(link still opened again)'); return { status: () => 200 }; },
+      url: () => `https://billing.stripe.com${at}`, getByRole: (role: string) => role === 'dialog' ? none : button,
+      on: (_: string, listen: (request: unknown) => void) => { hear = listen; }, off: () => { hear = null; } };
+    const shown = async () => ({ status: null, url: portal.url(), controls: ['Cancel subscription'], page: oldPortalFacts({ innerText: 'Your plan with SpeakSharp' }) });
+    const stubs = [(value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); }, () => fail('customer_not_deleted'), () => { fail('deletion_journal_out_of_order'); return 'closure'; },
+      () => fail('subscription_end_unnamed'), () => fault === 'account remains' ? 'present' : 'absent', () => fault === 'signs in' ? 'signed_in' : 'refused', () => fail('deleted_account_portal_not_refused'),
+      () => 'settled', tryStillOpenPage, () => { fail('old_portal_not_refused'); return 'refused'; }, () => { if (fault === 'no journal') throw new Error('psql'); return ''; }, () => '', () => '',
+      () => ({ auth: { signInWithPassword: async () => ({ data: null, error: null }) } }), async () => undefined, {}, finished, fault === 'page never opened' ? null : { portal, issued: 'https://billing.stripe.com/p/session' },
+      side, async () => fault === 'take remains' ? 1 : 0, shown];
+    const run = new Function(...names, `return ${body}`)(...stubs) as (this: unknown) => Promise<void>;
+    const error = await run.call({ stripe: async () => ({}), poll: async (read: () => Promise<unknown>) => read(), eventsOf: async () => [{}], checkpoint: () => undefined,
+      steps: { add: (step: string) => steps.push(step) }, admin: { auth: { admin: { getUserById: async () => ({}) } }, rpc: async () => ({ data: true, error: null }) },
+      member: { functions: { invoke: async () => ({ error: null, data: {} }) } }, targets: { api: '' } }).then(() => null, (e: Error) => safeFailureReason(e));
+    return { error, steps, noted };
+  };
+  const all = ['customer_deleted', 'subscription_ended_first', 'account_deleted', 'take_removed', 'sign_in_refused', 'no_new_billing', 'old_portal_powerless'];
+  assert.deepEqual(await drive(null), { error: null, steps: all, noted: [] });
+  const without = (...lost: string[]) => all.filter(step => !lost.includes(step));
+  for (const [fault, reason, steps] of [
+    ['no journal', 'deletion_journal_unreadable', without('subscription_ended_first')], ['deletion_journal_out_of_order', 'deletion_journal_out_of_order', without('subscription_ended_first')],
+    ['subscription_end_unnamed', 'subscription_end_unnamed', without('subscription_ended_first')], ['take remains', 'saved_take_remains', without('take_removed')],
+    ['signs in', 'deleted_account_signed_in', without('sign_in_refused')], ['deleted_account_portal_not_refused', 'deleted_account_portal_not_refused', without('no_new_billing')],
+    ['account remains', 'auth_user_not_deleted', without('account_deleted', 'no_new_billing', 'old_portal_powerless')],
+    ['old_portal_not_refused', 'old_portal_not_refused', without('old_portal_powerless')], ['page never opened', 'old_page_never_opened', without('old_portal_powerless')],
+    // The link opened again is refused, but the page that was already open was never really tried: no credit.
+    ['missed press', 'old_page_cancel_not_pressed', [...without('old_portal_powerless'), '(link still opened again)']],
+    // The button already pressed, still on its own page, is never taken for a confirmation, and an accepted cancellation is no refusal.
+    ['same page', 'old_page_cancel_unsettled_unconfirmed_answers_none_status_none_page_session_words_none', [...without('old_portal_powerless'), '(link still opened again)']],
+    ['cancel accepted', 'old_page_cancel_unsettled_confirmed_answers_200_status_none_page_session_words_none', [...without('old_portal_powerless'), '(link still opened again)']]] as const) {
+    const got = await drive(fault);
+    assert.deepEqual({ error: got.error, first: got.noted[0], steps: got.steps }, { error: reason, first: reason, steps }, fault);
+  }
+  // The server's own answer is still required before any of it.
+  assert.deepEqual(await drive(null, 'stopped'), { error: 'deletion_ended_stopped', steps: [], noted: [] });
+});
+
+test('a failed side check never stops what follows, and always fails the run at the end with its first reason', async () => {
+  const noted: unknown[] = []; const side = sideChecks(error => noted.push(error)); const ran: string[] = [];
+  await side.check(async () => { ran.push('ok'); });
+  assert.doesNotThrow(() => side.settle());
+  const [first, second] = [new Error('BILLING_JOURNEY:first'), new Error('BILLING_JOURNEY:second')];
+  await side.check(async () => { throw first; });
+  await side.check(async () => { ran.push('after'); throw second; });
+  assert.deepEqual({ ran, noted }, { ran: ['ok', 'after'], noted: [first, second] });
+  assert.throws(() => side.settle(), error => error === first);
 });
 
 test('billing is settled, and any change made afterwards is seen', () => {
