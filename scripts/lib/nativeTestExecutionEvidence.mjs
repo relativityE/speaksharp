@@ -408,6 +408,10 @@ export function nativeWarmupCommand(binding) {
 // supplies its value; permission only lets the module observe absence. Network,
 // files, child processes and all other environment names remain denied.
 const checkoutTest='backend/supabase/functions/stripe-checkout/index.test.ts';
+// These load the same checkout or portal handler, which looks up one key by name as it loads. The key stays absent in every one of them.
+const absentStripeKeyTests=Object.freeze([checkoutTest,'backend/supabase/functions/stripe-checkout/testAccountRefusal.test.ts',
+  'backend/supabase/functions/stripe-checkout/trialState.test.ts','backend/supabase/functions/stripe-billing-portal/cors.test.ts',
+  'backend/supabase/functions/stripe-billing-portal/index.test.ts']);
 export const COACHING_EDGE_TEST='backend/supabase/functions/get-ai-suggestions/index.test.ts';
 export const COACHING_EDGE_CONSENT_CASE='#1905 saved Open Mic and Focus coaching honor owner consent at send and persist';
 const COACHING_EFFICACY_PROFILE='coaching-consent-efficacy-1905';
@@ -819,7 +823,7 @@ const coachingAppInstanceProfiles=coachingPretimerAnswerPartsProfiles.map(item=>
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
-  return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
+  return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:absentStripeKeyTests.includes(file)?['STRIPE_SECRET_KEY']:[],
     initial:'absent',inherit:false,syntheticValue:file===coachingTest?'test-key':null,reinject:false},
     network:'denied',read:billing?{allow:[...BILLING_DENO_PROFILE.sqlReads,...BILLING_DENO_PROFILE.packageReads]}:'denied',
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',

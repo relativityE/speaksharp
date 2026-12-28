@@ -33,3 +33,11 @@ test('checkout exception cannot extend to another path and coaching keeps its or
   assert.ok(nativeCommand(binding(file)).includes('--allow-env=GEMINI_API_KEY'));
   assert.ok(nativeWarmupCommand(binding(file)).includes('--deny-env'));
 });
+
+test('the other tests that load the checkout or portal handler get the same absent key name and nothing else',()=>{
+  for(const file of ['stripe-checkout/testAccountRefusal','stripe-checkout/trialState','stripe-billing-portal/cors','stripe-billing-portal/index']) {
+    assert.deepEqual(nativeDenoPolicy(`backend/supabase/functions/${file}.test.ts`),{...nativeDenoPolicy(checkout),testFile:`backend/supabase/functions/${file}.test.ts`});
+  }
+  for(const file of ['stripe-webhook/index','account-closure/index'])
+    assert.deepEqual(nativeDenoPolicy(`backend/supabase/functions/${file}.test.ts`).environment.names,[]);
+});
