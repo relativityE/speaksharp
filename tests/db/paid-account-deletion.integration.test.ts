@@ -142,6 +142,7 @@ describe('the read-only check after applying, and before and after switching on'
             await d.exec(`SET ROLE closure_owner; CREATE OR REPLACE FUNCTION public._account_deletion_eligible_v1(p_user_id uuid,p_execution_id uuid) RETURNS boolean
                 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $f$ SELECT true $f$; RESET ROLE;`);
             await refuses(d, check, 'deletion routine differs: public._account_deletion_eligible_v1');
+            expect((await d.query('SELECT enabled FROM account_completion_configuration')).rows).toEqual([{ enabled: false }]);
         } finally { await d.close(); }
     }, 60_000);
     it('the pre-enable and active checks carry every routine check, and each reads the real switch', async () => {
