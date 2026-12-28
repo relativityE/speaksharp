@@ -61,11 +61,11 @@ export function oldPortalClass(answer: OldPortalAnswer): string {
   return `status_${Number.isInteger(answer.status) ? answer.status : 'none'}_page_${kind}_words_${words || 'none'}`;
 }
 
-/** Which kinds of change a page offers, in fixed words only, so a page without the expected Cancel can be told from an empty one. */
+/** What a page's controls are for, in fixed words only, so a page without the expected Cancel can be told from an empty one (run 52389503652 kept only a count). */
 export function portalControlWords(controls: readonly string[] | null): string {
   if (controls === null) return 'unread';
   const text = controls.join('\n').toLowerCase();
-  return ['cancel', 'renew', 'resume', 'restart', 'reactivate', 'update', 'change', 'add', 'pay'].filter(word => new RegExp(`\\b${word}\\b`).test(text)).join('_') || 'none';
+  return ['cancel', 'renew', 'resume', 'restart', 'reactivate', 'update', 'change', 'add', 'pay', 'manage', 'view', 'details', 'edit', 'invoice', 'return', 'continue', 'accept', 'terms'].filter(word => new RegExp(`\\b${word}\\b`).test(text)).join('_') || 'none';
 }
 
 /** A page counts only when it is Stripe's own billing page and can be read: a look-alike control anywhere else proves nothing. */
@@ -84,7 +84,9 @@ const REFUSED = [400, 401, 403, 404, 410];
  * `answers` is the status of every request to change something that the page sent to Stripe since the last press (0: never answered).
  */
 export type StillOpenPage = { seen(): Promise<OldPortalAnswer>; pressCancel(): Promise<unknown>; confirmation(): Promise<'none' | 'ready' | 'unresolved'>;
-  pressConfirm(): Promise<unknown>; answers(): Promise<readonly number[]> };
+  pressConfirm(): Promise<unknown>; answers(): Promise<readonly number[]>;
+  /** Whether Cancel is pressed on Stripe's own cancellation page, where that press is itself the confirmation. */
+  onCancelPage(): boolean };
 /**
  * The billing page that was open before the deletion, judged as it stands and before its link is opened again. It must be Stripe's own
  * readable page. It holds only if it says it is over and offers no change, or if its own Cancel was pressed (and Stripe's confirmation,
@@ -101,6 +103,7 @@ export async function tryStillOpenPage(page: StillOpenPage): Promise<'said_over'
     requireFact(before.page.ended, `old_page_not_over_${oldPortalClass(before)}`);
     return 'said_over';
   }
+  const direct = page.onCancelPage();
   await land(page.pressCancel, 'old_page_cancel_not_pressed');
   const asked = await page.confirmation();
   requireFact(asked !== 'unresolved', 'old_page_confirmation_unresolved');
@@ -113,9 +116,9 @@ export async function tryStillOpenPage(page: StillOpenPage): Promise<'said_over'
   assertStripeBillingPage(after, 'old_page_after_cancel');
   const offers = portalCanChangeBilling(after.controls);
   if (after.page.ended && !offers) return 'over_after_cancel';
-  // Without a completed confirmation, a refusal counts only if the page is left with nothing to change.
-  requireFact(answers.length > 0 && answers.every(status => REFUSED.includes(status)) && (asked === 'ready' || !offers),
-    `old_page_cancel_unsettled_${asked === 'ready' ? 'confirmed' : 'unconfirmed'}_answers_${answers.slice(0, 4).join('_') || 'none'}_${oldPortalClass(after)}`);
+  // Unless Cancel was confirmed, or pressed on the cancellation page itself, a refusal counts only if nothing is left to change.
+  requireFact(answers.length > 0 && answers.every(status => REFUSED.includes(status)) && (asked === 'ready' || direct || !offers),
+    `old_page_cancel_unsettled_${asked === 'ready' ? 'confirmed' : direct ? 'direct' : 'unconfirmed'}_answers_${answers.slice(0, 4).join('_') || 'none'}_${oldPortalClass(after)}`);
   return 'cancel_refused';
 }
 

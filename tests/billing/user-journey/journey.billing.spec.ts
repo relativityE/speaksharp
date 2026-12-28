@@ -1496,7 +1496,7 @@ class SandboxJourney {
   }
 
   /**
-   * Before LIVE payments: a paying account opens its billing page, keeps it open in another tab, and deletes itself from the
+   * Before LIVE payments: a paying account opens Stripe's cancellation page, keeps it open in another tab, and deletes itself from the
    * Account page. SpeakSharp itself stays in ONE tab, as the app requires: run 52343691764 opened it in a second one and stopped
    * there, and the app's refusal of a second tab is the inferred cause (not reproduced). The app's own link is opened for the FIRST
    * time in the other tab: run 52383567029 opened it twice, the second page showed no way to change billing, and Stripe's docs do
@@ -1533,14 +1533,16 @@ class SandboxJourney {
       try {
         const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
           { timeout: 180_000 }).then(request => request.url(), () => null);
-        await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
+        // The app asks Stripe for its cancellation page here, the route `portal_expiry` uses: on the billing overview, run 52389503652
+        // found nine controls and none of the expected words.
+        await must(this.page.getByRole('button', { name: 'Cancel membership', exact: true }).click(), 'cancel_membership_unavailable');
         issued = issuedPortalLink(await sent ?? '');
       } finally { await must(this.page.unroute(toStripe), 'portal_link_still_caught'); }
       // The control for everything below: this page can change billing now. What it shows is named in fixed words only.
       const opened = await must(portal.goto(issued), 'portal_not_opened');
       await this.poll(async () => portalCanChangeBilling(await labels(portal) ?? []), Boolean, 'portal_not_actionable_before_deletion').catch(async () => {
         const shown = await seen(portal, opened?.status() ?? null);
-        throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}`);
+        throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}_${portalControlWords(shown.controls)}`.slice(0, 176));
       });
       const live = await seen(portal, opened?.status() ?? null);
       assertStripeBillingPage(live, 'portal_before_deletion');
@@ -1658,7 +1660,7 @@ class SandboxJourney {
       const listen = (request: PageRequest) => { if (request.method() !== 'GET' && ['https://billing.stripe.com', 'https://api.stripe.com'].includes(new URL(request.url()).origin)) asked.push(request); };
       portal.on('request', listen);
       const press = async (button: Locator) => { asked = []; await button.click({ timeout: 15_000 }); await sleep(5_000); };
-      const outcome = await tryStillOpenPage({ seen: () => seen(portal, null),
+      const outcome = await tryStillOpenPage({ seen: () => seen(portal, null), onCancelPage: () => /\/cancel(\/|$)/.test(shownAt),
         pressCancel: () => press(portal.getByRole('button', named).or(portal.getByRole('link', named)).first()),
         confirmation: async () => { const button = await confirm(); return button === null ? 'none' : await button.isVisible() ? 'ready' : await dialog.first().isVisible() ? 'unresolved' : 'none'; },
         pressConfirm: async () => { const button = await confirm(); requireFact(button, 'old_page_confirm_not_pressed'); await press(button); },
