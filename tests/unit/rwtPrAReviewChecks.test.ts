@@ -11,6 +11,7 @@ import {
     COUNTED_FILLER_KEYS, PR_A_MARKERS, countedFillerTotal, fillerRateVerdict, markerValueVerdict, runShapeLegendVerdict, savedPauseCount,
     savedRatePerMinute, shownNumber, thisRunPausesVerdict, worstDraft, type MarkerRead,
 } from '../live/helpers/rwtPrAReviewChecks';
+import { savedDeliverySignals } from '../live/helpers/rwtDeliveryMarkers';
 import { COUNT_MAY_BE_ABSENT, COUNTED_FILLERS_COPY, FILLER_NUMBER_COPY, OWN_WORDS_COPY, TRACKED_COUNT_ROW, trackedCountInPage, trackedCountVerdict } from '../live/helpers/rwtTrackedFillerCount';
 import { COUNTED_FILLER_KEYS as APP_COUNTED_FILLER_KEYS } from '../../frontend/src/contracts/fillerCounts';
 import { TRUE_FILLER_WORDS } from '../../frontend/src/config';
@@ -102,6 +103,11 @@ describe('#2 savedPauseCount: transition + extended pauses from a complete snaps
     it('measured, all-zero and unavailable', () => {
         expect(savedPauseCount(full)).toEqual({ kind: 'measured', count: 4 });
         expect(savedPauseCount({ silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 })).toEqual({ kind: 'all_zero' });
+        // The same zeros with the take's own mark are a measured 0, on the review and on Progress.
+        const zeros = { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0, pausesMeasured: 1 };
+        expect(savedPauseCount(zeros)).toEqual({ kind: 'measured', count: 0 });
+        expect(savedDeliverySignals({ duration: 60, pause_metrics: zeros }).pauses).toMatchObject({ state: 'measured' });
+        expect(savedDeliverySignals({ duration: 60, pause_metrics: { ...zeros, pausesMeasured: 2 } }).pauses).toMatchObject({ state: 'unavailable' });
         for (const bad of [null, {}, [], { ...full, longestPause: null }, { ...full, transitionPauses: Number.NaN }, { transitionPauses: 3 }]) {
             expect(savedPauseCount(bad)).toEqual({ kind: 'unavailable' });
         }
@@ -210,7 +216,7 @@ describe('rwtTrackedFillerCount.ts (M13): the Open Mic start states the fillers 
         it('PASSes the ruled fix: the counted number plus own words, or the counted words named', () => {
             expect(trackedCountVerdict(start(['Counting 4 filler words']), 0)).toMatchObject({ status: 'PASS', reason: 'states_counted_fillers' });
             expect(trackedCountVerdict(start(['Counting 6 filler words']), 2).status).toBe('PASS');
-            expect(trackedCountVerdict(start(['Counting um, uh, ah and you know']), 0)).toMatchObject({ status: 'PASS', reason: 'names_counted_fillers' });
+            expect(trackedCountVerdict(start(['Filler words tracked: um, uh, ah and you know']), 0)).toMatchObject({ status: 'PASS', reason: 'names_counted_fillers' });
         });
         it.each([
             ['too few', ['Counting 3 filler words'], 0, 'understates_counted_fillers'],
@@ -229,19 +235,19 @@ describe('rwtTrackedFillerCount.ts (M13): the Open Mic start states the fillers 
 
     /**
      * v6b2 (Elon, SHA256 5a564bd6…): TrackedFillerWordsCard.tsx read at test time. :18 `COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) =>
-     * word.toLowerCase()).join(', ')`; :30-32 `<p … data-testid="tracked-filler-words-count">Counting {COUNTED_WORDS}</p>`; :33-37 the
+     * word.toLowerCase()).join(', ')`; :30-32 `<p … data-testid="tracked-filler-words-count">Filler words tracked: {COUNTED_WORDS}</p>`; :33-37 the
      * own-words line. config.ts TRUE_FILLER_WORDS is the counted set in display form.
      */
     describe('M13 on v6b2: the Open Mic start names exactly the counted fillers', () => {
         const CARD = readFileSync('frontend/src/components/session/TrackedFillerWordsCard.tsx', 'utf8');
-        const V6B2 = `Counting ${TRUE_FILLER_WORDS.map((w) => w.toLowerCase()).join(', ')}`;
+        const V6B2 = `Filler words tracked: ${TRUE_FILLER_WORDS.map((w) => w.toLowerCase()).join(', ')}`;
         it('PIN: the card\'s copy and ids; the counted set in display form is the exported counted keys', () => {
             expect(CARD).toContain("const COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) => word.toLowerCase()).join(', ');");
-            expect(CARD).toMatch(/data-testid="tracked-filler-words-count">\s*Counting \{COUNTED_WORDS\}\s*<\/p>/);
+            expect(CARD).toMatch(/data-testid="tracked-filler-words-count">\s*Filler words tracked: \{COUNTED_WORDS\}\s*<\/p>/);
             expect(CARD).toContain("{ownWords === 1 ? 'Your 1 own word is counted separately' : `Your ${ownWords} own words are counted separately`}");
             expect(CARD).toContain('data-testid="tracked-own-words"');
             expect(CARD).not.toMatch(/Tracking \{/);
-            expect(V6B2).toBe('Counting um, uh, ah, you know');
+            expect(V6B2).toBe('Filler words tracked: um, uh, ah, you know');
             expect(TRUE_FILLER_WORDS.map((w) => w.toLowerCase().replace(/ /g, '_'))).toEqual([...APP_COUNTED_FILLER_KEYS]);
             expect(OWN_WORDS_COPY.exec('Your 1 own word is counted separately')?.[1]).toBe('1');
             expect(OWN_WORDS_COPY.exec('Your 3 own words are counted separately')?.[1]).toBe('3');
@@ -252,8 +258,8 @@ describe('rwtTrackedFillerCount.ts (M13): the Open Mic start states the fillers 
             expect(trackedCountVerdict(start([v5(0)]), 0)).toMatchObject({ status: 'FAIL', reason: 'overstates_counted_fillers' });
         });
         it.each([
-            ['a listed set with a word missing', ['Counting um, uh, ah'], [], 0, 'FAIL', 'names_other_fillers'],
-            ['a listed set with an extra word', ['Counting um, uh, ah, you know, er'], [], 0, 'FAIL', 'names_other_fillers'],
+            ['a listed set with a word missing', ['Filler words tracked: um, uh, ah'], [], 0, 'FAIL', 'names_other_fillers'],
+            ['a listed set with an extra word', ['Filler words tracked: um, uh, ah, you know, er'], [], 0, 'FAIL', 'names_other_fillers'],
             ['an own-words line that is not the account\'s', [V6B2], ['Your 1 own word is counted separately'], 2, 'FAIL', 'own_words_miscounted'],
             ['own words the start does not state', [V6B2], [], 2, 'HOLD', 'own_words_unstated'],
         ] as const)('%s', (_n, lines, own, ownWords, status, reason) => {

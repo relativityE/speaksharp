@@ -18,7 +18,7 @@ export const FOCUS_POINTS_DISCLOSURE =
 
 /** The maintained privacy detail that names the current AI provider. */
 export const PROVIDER_DETAIL_HREF = '/privacy#service-providers';
-export const PROVIDER_DETAIL_LABEL = 'Who provides it';
+export const PROVIDER_DETAIL_LABEL = 'What we share for coaching';
 
 // #1258 punch list D3 (Rev 2 §2.1).
 export const UNAVAILABLE_MESSAGE = "The review didn't load. Your session is saved.";

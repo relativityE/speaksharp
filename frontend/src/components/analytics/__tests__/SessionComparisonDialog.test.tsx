@@ -19,7 +19,8 @@ vi.mock('@/components/ui/dialog', () => ({
 
 interface SessionMetrics {
     id: string;
-    created_at: string;
+    title: string;
+    when: string;
     wpm: number | null;
     pauses_per_min: number | null;
     fillers_per_min: number | null;
@@ -29,7 +30,7 @@ interface SessionMetrics {
 const mockSessions: [SessionMetrics, SessionMetrics] = [
     {
         id: '1',
-        created_at: '2025-01-01T10:00:00Z',
+        title: 'Open Mic', when: '1 Jan, 10:00 am',
         wpm: 120,
         pauses_per_min: 8.5,
         fillers_per_min: 10,
@@ -37,7 +38,7 @@ const mockSessions: [SessionMetrics, SessionMetrics] = [
     },
     {
         id: '2',
-        created_at: '2025-01-02T10:00:00Z',
+        title: 'Open Mic', when: '2 Jan, 10:00 am',
         wpm: 140,
         pauses_per_min: 9.5,
         fillers_per_min: 5,

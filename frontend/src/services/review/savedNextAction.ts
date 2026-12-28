@@ -6,7 +6,7 @@
  *  - Open Mic: the take's saved pace cue (`next_action_signal`), only when it asks for a pace change. A baseline or on-track
  *    cue names no measurable change, so there is no action.
  *  - Focus Points: the points a finished MEANING check did not find, named by their own text and measured against the
- *    whole set ("1 of 2 points detected"), with one short tip each. PO 2026-12-23 (item 7): keyword results, a fallback or
+ *    whole set ("1 of 2 points made"; a partly made point is counted apart and named), with one short tip each. PO 2026-12-23 (item 7): keyword results, a fallback or
  *    an unknown engine give no action at all. A saved read gives one only when the saved rows say the meaning check decided
  *    every point; right after Stop the take's own on-device check gives it (`focusMeaningReview.ts`). Never a pace cue (Focus advice is not replaced by pace).
  *  - Anything else (no valid saved value, no saved results, every point detected): no action, never an invented one.
@@ -18,7 +18,7 @@ import type { SavedFocusPoint } from '@/services/objective/savedFocusPointsCover
 
 export type SavedNextAction =
     | { kind: 'pace'; reasonCode: 'PACE_TOO_FAST' | 'PACE_TOO_SLOW'; measuredWpm: number; targetWpm: number; copy: string }
-    | { kind: 'focus_coverage'; missed: MissedPoint[]; detected: number; total: number };
+    | { kind: 'focus_coverage'; missed: MissedPoint[]; /** Points only partly made, in the person's words. Absent when none. */ partly?: string[]; detected: number; total: number };
 
 /** One point a meaning check did not find: its place in the set, the person's own words for it, and one concrete tip. */
 export interface MissedPoint { number: number; label: string; tip: string }
@@ -41,23 +41,30 @@ function placementTip(points: readonly { label: string }[], index: number): stri
     return `Say it right after “${points[index - 1].label}”.`;
 }
 
-export function focusNextAction(points: readonly Pick<SavedFocusPoint, 'label' | 'status' | 'meaningVerified'>[]): SavedNextAction | null {
+export function focusNextAction(points: readonly Pick<SavedFocusPoint, 'label' | 'status' | 'meaningVerified' | 'partial'>[]): SavedNextAction | null {
     const checked = points.every((p) => p.meaningVerified === true && (p.status === 'detected' || p.status === 'not_detected'));
     if (points.length === 0 || !checked) return null;
     const missed = points.flatMap((p, i) => (p.status === 'not_detected' ? [{ number: i + 1, label: p.label, tip: placementTip(points, i) }] : []));
-    return missed.length === 0 ? null : { kind: 'focus_coverage', missed, detected: points.length - missed.length, total: points.length };
+    const partly = points.filter((p) => p.status === 'detected' && p.partial === true).map((p) => p.label);
+    return missed.length === 0 ? null
+        : { kind: 'focus_coverage', missed, ...(partly.length > 0 ? { partly } : {}), detected: points.length - missed.length, total: points.length };
 }
+
+/** "2 of 4 points made, 1 partly": a partly made point is never counted as made. */
+export const pointsMadeCopy = (made: number, partly: number, total: number, separator: ' of ' | '/' = ' of '): string =>
+    `${made}${separator}${total} points made${partly > 0 ? `, ${partly} partly` : ''}`;
 
 /** Render-time copy for the one action. Copy lives in code, never in the database. */
 export function savedNextActionCopy(action: SavedNextAction): { title: string; measure: string; tips?: { label: string; tip: string }[] } {
     if (action.kind === 'pace') {
         return { title: `${action.copy}.`, measure: `This take: ${action.measuredWpm} words per minute.` };
     }
+    const partly = action.partly ?? [];
     const quoted = action.missed.map((p) => `“${p.label}”`);
     const named = quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`;
     return {
         title: `Make ${quoted.length === 1 ? 'this point' : 'these points'} next run: ${named}.`,
-        measure: `This take: ${action.detected} of ${action.total} points detected.`,
-        tips: action.missed.map(({ label, tip }) => ({ label, tip })),
+        measure: `This take: ${pointsMadeCopy(action.detected - partly.length, partly.length, action.total)}.`,
+        tips: [...action.missed.map(({ label, tip }) => ({ label, tip })), ...partly.map((label) => ({ label, tip: 'You made part of this point. Finish it.' }))],
     };
 }

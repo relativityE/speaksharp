@@ -81,8 +81,8 @@ Rotate per §3. Never commit real values.
 | Variable | Home | Consumed by |
 |---|---|---|
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | C (auto) | all edge fns / create-user & admin paths |
-| `ACCOUNT_CLOSURE_RUNTIME_BINDING` | C — privately prepared by the authorized release controller | `account-closure`: version1 manifest with `deploymentId` and `scope` (`attestationId`, canonical-string `generation`, `bindingDigest`, independently verified `context`). Context binds candidate SHA, configuration digest, the ordered schema117/persistence118/enforcement119 source digest, project and environment. Never derive current facts from a browser, token or attestation. Missing/mismatched binding refuses work; configuration does not enable deletion. |
-| `ACCOUNT_COMPLETION_RUNTIME_BINDING` | C — privately prepared by the authorized release controller; publication is a separate Product Owner settings decision | `account-closure` completion routes: version1 manifest with `deploymentId`, `context` (candidate SHA, configuration digest, completion schema digest, project, environment) and `scopeDigest`. Prepared only from independently agreeing identity evidence (Management API pin plus the worker's own nonce-bound report) by `scripts/lib/accountCompletionBinding.mjs`; never guessed. Missing, mismatched or stale (after any redeploy) refuses every completion route; presence does not enable deletion. |
+| `ACCOUNT_CLOSURE_RUNTIME_BINDING` | Private authorized operator environment only | Read only by the manual recovery command `scripts/account-closure-recover.ts`. The deployed `account-closure` worker no longer reads it. |
+| `ACCOUNT_COMPLETION_RUNTIME_BINDING` | C — written by `enable-account-deletion` in `production-release.yml`, never by hand | `account-closure`: version1 manifest with `deploymentId`, `context` (candidate SHA, configuration digest, completion schema digest, project, environment) and `scopeDigest`. Prepared only from independently agreeing identity evidence (Management API pin plus the worker's own nonce-bound report) by `scripts/lib/accountCompletionBinding.mjs`; never guessed. Missing, mismatched or stale (after any redeploy) makes deletion unavailable; presence does not enable deletion. |
 | `DENO_DEPLOYMENT_ID` | C — platform-provided, read-only | `account-closure` checks the actual executing worker against the manifest before constructing clients or forwarding bearer authentication. Never invent this value for a local operator command. |
 | `ACCOUNT_CLOSURE_RECOVERY_USER_ID` / `ACCOUNT_CLOSURE_RECOVERY_REQUEST_ID` | Private authorized operator environment only | Exact-request inputs for `scripts/account-closure-recover.ts`; never frontend variables, public artifacts or broad account enumeration. Its runtime manifest, `SUPABASE_URL`, service-role credential and read-only Management API access must identify the same verified target. |
 | `PAYMENTS_ENABLED` | C | `stripe-checkout` — backend payments kill-switch (P0.1), default OFF; returns `403 payments_disabled` before any Stripe call unless === `"true"` AND `STRIPE_SECRET_KEY` is live. Checkout is closed by the switch being OFF, NOT by the key being absent. |
@@ -97,10 +97,6 @@ Rotate per §3. Never commit real values.
 | `SENTRY_DSN` (backend) / `LOG_LEVEL` (backend) | C | edge-fn error ingest / log level |
 
 Deletion rollout order: land the schema-only persistence118/enforcement119 prerequisite and separately apply each exact allowlisted migration with its before/after checks. Keep deletion disabled. The full runtime release must follow verified119 application: its pre-deploy controller uses the existing service-role credential on the verified project only, reads the current drain generation, invalidates it once with compare-and-swap, and verifies the next generation before any supported backend mutation (functions, migrations or secrets). A single protected production-db guard job precedes both mutation jobs; manual non-Edge operations also require their confirmation before invalidation. Missing119 support, a lost acknowledgment or a failed readback stops deployment; no retry or activation is implied. This is an explicit Production state write, so the runtime merge/deploy packet must disclose drain invalidation and the reviewed ten-function Edge inventory. A new independently verified drain/runtime binding is required after deployment; prior authority cannot be reused.
-
-**Read-only closure fact acquisition.** Against a reviewed deployed candidate, an authorized operator may run `node scripts/account-closure-current-facts.mjs --manifest target.json --output new-private-receipt.json`. The strict nonsecret manifest contains `url`, `projectId`, `environment` (`production` or `disposable`), `candidateSha`, `stripeAccountId`, and exactly the reviewed `stripe-checkout` / `account-closure` artifact pins. Each pin has `function`, platform UUID `id`, positive integer `version`, `bundleDigest`, and matching `candidateSha`; use independently verified deployment artifacts, not invented identifiers. Existing operator-environment credentials are `SUPABASE_ACCESS_TOKEN`, `SUPABASE_SERVICE_ROLE_KEY`, and `STRIPE_SECRET_KEY`; production requires a live-mode Stripe key, disposable acquisition a test-mode key. This does not authorize copying Home-C secrets into GitHub or local files, or changing their storage homes. The command creates an exclusive 0600 receipt and refuses existing/symlink output before network reads. The receipt contains private opaque user/operation/session identifiers and must stay in protected operator storage, never a public PR/log artifact. Standard output contains only acquisition status, reason, whether facts were captured and observation time. Exit3 is an explicit HOLD even when partial acquisition succeeds: responding-instance config and paginated inventories do not prove global legacy-worker termination. The command does not register an attestation, invalidate authority, deploy, activate or perform a provider mutation. Interrupted/failed receipt writes are unverified; do not treat an empty/partial file as evidence.
-
-The collector does not query the management secret store or acquire its values/hashes. Configuration coverage is explicitly limited to authenticated responding-instance probes; it cannot independently detect every out-of-band secret change or prove secret identity from key mode. The existing release controller must invalidate drain generation before supported deployment/configuration changes. Generation/deployment/allowlisted-config rechecks and the global registration HOLD remain required; secret-store access is not a prerequisite for partial fact acquisition.
 
 **AI Suggestions provider pin and Claude spend grant (PO 2026-11-29; bound to authorized synthetic runs per review of #2018).** `get-ai-suggestions` serves the reviewed default (Gemini) for **all ordinary traffic**; it never reads the pin, never reaches Claude and never reserves spend. Only a run-owned synthetic account whose server-issued claim carries `canary`, `rwt_evidence_run` and `rwt_claude_grant` (set by the journey's UID/email-checked service-role call, only for a checksum-verified synthetic fixture, only when the `rc-gates` dispatch passes `rwt_claude_grant`, and only as the verified journey slot `rwt_claude_journey` — J3.b for the partial Focus fixture, J1.b for the Open Mic first session) consults the single-row `coaching_model_pin` (approved pairs: `anthropic_claude` with `claude-sonnet-5-5` or `claude-haiku-5-5`). For such a run the pin beats automatic selection; an unreadable or unusable pin refuses coaching rather than switching provider, and retries stay on Claude. Before **every** outbound attempt the function reserves that attempt's worst case against exactly the named row in `provider_spend_grants` — unexpired, the exact model, the run's journey one of the grant's slots (J3.b, J1.b) and that slot bound to exactly one run and owner on first use (a second run of the same journey, or one run claiming two slots, is refused), and room left; there is no search across grants. No grant, the wrong model, an unauthorized run or owner, a replayed attempt id, an exhausted grant or an unverifiable counter means nothing is sent. Each attempt is settled in `provider_spend_attempts` with Anthropic's request id, a closed cause and the reported token usage (counts only, never text); unknown usage stays `unsettled` at its reservation. `read_provider_spend_v1(grant_id)` is the service-role cost report. A spend-cap 429 from Anthropic stops retries immediately. The grant and the run-scoped pin are created only by `production-release.yml` operation `claude-test-grant` (`production-db`; read-only migration check, then exact green main, then the write; no drain invalidation since it changes two data rows, not functions, migrations or secrets), which calls the owner-only `setup_claude_test_grant_v1(experiment, model)` with reviewed constants: one stable experiment id and the approved model; $1, the two journey slots J3.b and J1.b, and 7 days are fixed in SQL. It is idempotent — a rerun or concurrent dispatch returns the same grant without extending expiry or resetting spend — and refuses to overwrite an unrelated pin. Applying the migration, running that operation and dispatching a run with the grant are each separately approved production actions; the Edge function can only read the pin and grants.
 
@@ -200,71 +196,66 @@ post-test action. Neither installation nor the preflight authorizes activation, 
 
 ---
 
-### 2.7 General account-deletion activation: blockers and evidence requirements
+### 2.7 Who LIVE Stripe serves
 
-General (never-billed) account deletion is built but **cannot be switched on yet**. The `enable-account-deletion` operation
-in `production-release.yml` is **not production-ready**: it refuses before any registration, proposal or confirmation, and
-deletion stays disabled. `disable-account-deletion` is the emergency path and does not depend on `main` being green.
+With a LIVE key, checkout and the billing portal serve only an account we enrolled (`live_customer`). Everyone else is refused
+before any Stripe call, and a test marker always wins over enrollment. To let one invited person pay, the Product Owner runs
+`scripts/enroll-live-customer.sql` after that person wrote back from their address to say they created the account. Test
+accounts are created with a marker; the older reusable ones get theirs from `sync_reviewers` in `setup-test-users.yml`.
 
-**Customer exit is not yet proven.** The prior
-[customer-exit acceptance register](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6429183690) already
-names this missing evidence. Two things must not be confused:
+### 2.8 Account deletion: switching it on, off, and recovery
 
-- **Sandbox evidence (J1.f, J7.d)** shows the deletion and re-signup journeys on a disposable stack. It is not a usable
-  account exit on the deployed product.
-- **Deployed account exit** is unverified. The current source can record a pending deletion request with no path that
-  completes it, and whether production can reach completion has not been checked.
+Any account can be deleted, including a paying one. Deletion cancels the subscription and removes the Stripe customer before
+the account goes. It is **off** until `enable-account-deletion` in `production-release.yml` succeeds, and that needs its own
+Product Owner approval.
 
-Before any tester or customer is invited, there must be proof of one of these: the customer has a genuinely available exit,
-or the customer is never admitted into an indefinite pending state. Nothing in this section authorizes a production check.
+**Order.** Migrations `20261222160000`, `20261223020000`, then `20261227190000` (each applied and read back exactly) → a
+LIVE payments on (`PAYMENTS_ENABLED=true`, the LIVE key, `STRIPE_PRO_PRICE_ID` and `SITE_URL` set) → a complete `edge-functions`
+release of the exact `main` commit → at least 15 minutes → `enable-account-deletion`.
 
-**Activation blockers.** The only reviewed evidence collector, `scripts/lib/accountClosureCurrentFacts.mjs`, always returns
-`HOLD` because two capabilities do not exist:
+**What the enable step checks.** Any mismatch refuses and deletion stays off:
 
-| Blocker | What is missing |
+- the Edge release receipt is for exactly this `main` commit, and the four workers that can touch billing or deletion
+  (`account-closure`, `stripe-billing-portal`, `stripe-checkout`, `stripe-webhook`) are live at its versions;
+- no unreviewed function is deployed. Obsolete functions must be removed first;
+- each of those four workers itself reports a LIVE key, payments on, and the same price and site address;
+- the deletion worker receives the manifest naming itself, and confirms the one-time
+  proposal within 10 minutes.
+
+The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
+per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A
+billing page whose answer was lost blocks that account's deletion for as long as it is unanswered: no age clears it. The next
+deletion request within 20 hours asks Stripe for the same page again under its original key, and only a definite answer clears it.
+After that Stripe may have forgotten the key, so nothing is asked and the account waits for support: an operator reads the
+customer and all its subscriptions in Stripe, confirms nothing changed that the account does not show, then closes that one
+opening with `finish_account_portal_v1`.
+
+**Who can be deleted with a LIVE key.** An account never linked to Stripe (no Stripe call is made), or an enrolled customer. An
+older account that carries a Stripe id but is not enrolled is refused before any Stripe call; support handles it.
+
+**After every later Edge release** the deletion worker has a new identity, so deletion answers "unavailable" until it is
+disabled and enabled again. Include that in the release plan. The worker also checks its own settings on every request: turning
+payments off, or changing the Stripe mode (LIVE or TEST), price or site address, pauses deletion until it is disabled and enabled
+again. It does **not** notice a new key of the same mode, or a key of another Stripe account: disable deletion before changing
+the key, and enable it again afterwards. A billing page whose answer was lost under the old key is then never asked for again; it
+stays held until an operator reconciles it as above.
+
+**Emergency off.** `disable-account-deletion` does not depend on `main` being green. A request already acknowledged keeps its
+place, and that outstanding coverage refuses the next enable until it is cleared.
+
+**Clearing outstanding coverage.** The functions are owner-only, act on one request, and have no workflow; no manual database
+repair is a reviewed substitute. An interrupted run must be at least 15 minutes past its expiry.
+
+| Case | Reviewed path |
 |---|---|
-| `AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE` | Proof that every earlier worker that could still write has stopped. The collector observes only the instances that answer its probe. |
-| `PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK` | A protected reading of the configuration every worker actually runs with. The collector reports `RESPONDING_INSTANCES_ONLY`, regional coverage `UNVERIFIED`, and reads no secret-store metadata. |
+| Deletion is off and nothing began for the request | `retire_disabled_account_completion_coverage_v2`; the customer must ask again after re-enable |
+| Claimed, but no stage recorded | `release_unstarted_account_completion_v2` |
+| Some stages recorded | `resume_interrupted_account_completion_v2` |
+| Every required stage is evidenced | `reconcile_interrupted_account_completion_v2` |
+| Evidence is missing or unreadable (`held` with the reason) | None. The account stays closed to new billing; investigate before acting |
 
-**Recovery after an emergency disable.** A request acknowledged before a disable keeps its coverage, and outstanding
-coverage refuses every later proposal. `retire_disabled_account_completion_coverage_v1` is the only reviewed way to clear it.
-It is owner-only, needs current drain authority (so it shares the first blocker above), runs only while deletion is disabled
-with nothing open, and retires one request only when the database proves no effect began for it: no execution, no recorded
-stage in live or superseded history, the request still pending and bound to its token, the confirmed identity still present,
-the billing fence still pending, and the account still never-billed. The account stays fenced and pending. The earlier
-acknowledgement is not carried forward: the customer must acknowledge again after re-enable. It has no operator workflow
-wiring; no manual database repair is a reviewed substitute.
-
-Cases it does not recover, each of which **keeps blocking activation**:
-
-| Case | State | Reviewed path |
-|---|---|---|
-| A claimed request with no stage | `held: execution_present` | `release_unstarted_account_completion_v1`, then retirement |
-| A request whose execution recorded any stage | `held: execution_present` | `reconcile_interrupted_account_completion_v1` if every required stage is evidenced; otherwise none |
-| History carrying a completed stage | `held: effect_recorded` | none while disabled; the request resumes only under a later activation, which the outstanding coverage refuses |
-| Any missing or unreadable evidence | `held` with the reason | none |
-
-**What a drain attestation must contain** (`validateAccountClosureDrainAttestation`), all bound to the exact release and
-valid for at most 15 minutes:
-
-1. The release identity: candidate and `main` SHA, migration and configuration digests, project and environment, and both
-   deployed functions at the candidate SHA.
-2. Payments evidenced **off** on both the frontend and the backend.
-3. A legacy-writer inventory covering every expected earlier scope, each with verified termination, its effective execution
-   and background limits, and observation through its last possible start plus the longer limit.
-4. A complete, paginated provider inventory in which every checkout operation is either provider-verified settled or
-   quarantined. An uncertain operation is never treated as settled.
-
-**Possible authorized sources (candidates to evaluate; none is verified or approved).**
-
-- Legacy-worker drain: a platform-authoritative record of which function versions can still receive requests, with the
-  platform's execution limits. No such source is used anywhere in this repository today.
-- Runtime configuration readback: a protected, per-region reading of the effective configuration, or platform secret-store
-  metadata read under the existing operator boundary.
-- Payments off: the worker's own nonce-bound configuration report together with the served frontend release.
-
-Choosing a source is a separate decision. It must not add a credential to GitHub, widen any permission or introduce an
-alternate authority; the collector reads a provider credential from the operator environment only.
+**Proof before inviting customers.** J1.f and J7.d show the journey on a disposable stack. They do not show that the deployed
+exit works, or that its confirmation email reaches a customer's inbox. Both still need proof on the deployed product.
 
 ## 3. Secrets & rotation
 

@@ -226,6 +226,8 @@ const NATIVE_LEG_ROWS = Object.freeze({
         'progress-header-counts-saved-takes', 'progress-default-focus', 'progress-controls-open',
         // Nightly audit Dec 24 (M6, Sam's ruling): the reopened repeat's saved target and evidence, with no clarity.
         'repeat-page-shows-saved-target-no-clarity',
+        // PO human test 2026-12-27: a take too short to score never takes the last score off Progress.
+        'progress-keeps-latest-score-after-short-take',
         'signout-no-unauthorized-read', 'signout-no-stale-request']),
 });
 /** Retired legacy cases: their catalog rows stay below as the archival migration record only, routed to no leg. */

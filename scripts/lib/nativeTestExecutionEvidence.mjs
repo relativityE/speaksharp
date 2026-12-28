@@ -17,7 +17,7 @@ export const SQL_INPUTS=Object.freeze([
   'tests/db/account-completion-billing-full-chain-invariants.sql',
 ]);
 export const SQL_CONTRACTS=Object.freeze([
-  // #2079, then one coaching generation per take, then the charged coaching day, then the deciding check of each Focus point: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
+  // #2079, then one coaching generation per take, then the charged coaching day, then the deciding check of each Focus point, then transcript points, then the feedback reply address: each exact catalog pre/postflight and candidate executed in the disposable T2 chain.
   Object.freeze({consumer:'tests/unit/t2MigrationPostflightNeverBilledRelease.test.js',
     files:Object.freeze(['scripts/trial-retry-save-db-preflight.sql',
       'backend/supabase/migrations/20261224154000_trial_retry_save_same_admission_2079.sql',
@@ -27,7 +27,12 @@ export const SQL_CONTRACTS=Object.freeze([
       'scripts/coaching-charged-day-db-preflight.sql','backend/supabase/migrations/20261225100000_coaching_quota_charged_day.sql',
       'scripts/coaching-charged-day-db-postflight.sql',
       'scripts/focus-point-decided-by-db-preflight.sql','backend/supabase/migrations/20261225140000_focus_point_decided_by.sql',
-      'scripts/focus-point-decided-by-db-postflight.sql'])}),
+      'scripts/focus-point-decided-by-db-postflight.sql',
+      'scripts/transcript-points-db-preflight.sql','backend/supabase/migrations/20261227180000_transcript_points.sql',
+      'scripts/transcript-points-db-postflight.sql',
+      'scripts/feedback-reply-email-db-preflight.sql','backend/supabase/migrations/20261227181000_feedback_reply_email.sql',
+      'scripts/feedback-reply-email-db-postflight.sql',
+      'scripts/stripe-refund-followups-db-preflight.sql','scripts/stripe-refund-followups-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
@@ -70,6 +75,14 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/account-closure-admission.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261223020000_account_closure_admission_requires_live_completion.sql',
       'scripts/deletion-admission-db-postflight.sql'])}),
+  // Deletion for paying customers: the exact migration and its read-only check (install, pre-enable and active forms, with negative
+  // controls) run in PGlite on the completion chain. Single session, WASM; no live database and no Stripe call.
+  Object.freeze({consumer:'tests/db/paid-account-deletion.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql',
+      'scripts/account-deletion-db-postflight.sql'])}),
+  // Enrolling one invited person for LIVE Stripe: the script itself runs in PGlite and the Edge function's own rule judges the row.
+  Object.freeze({consumer:'tests/db/enroll-live-customer.integration.test.ts',
+    files:Object.freeze(['scripts/enroll-live-customer.sql'])}),
   Object.freeze({consumer:SQL_CONSUMER,files:SQL_INPUTS}),
   Object.freeze({consumer:'tests/db/account-coaching-expiry-proposal.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261110173548_account_coaching_local_retirement.sql'])}),
@@ -396,6 +409,10 @@ export function nativeWarmupCommand(binding) {
 // supplies its value; permission only lets the module observe absence. Network,
 // files, child processes and all other environment names remain denied.
 const checkoutTest='backend/supabase/functions/stripe-checkout/index.test.ts';
+// These load the same checkout or portal handler, which looks up one key by name as it loads. The key stays absent in every one of them.
+const absentStripeKeyTests=Object.freeze([checkoutTest,'backend/supabase/functions/stripe-checkout/testAccountRefusal.test.ts',
+  'backend/supabase/functions/stripe-checkout/trialState.test.ts','backend/supabase/functions/stripe-billing-portal/cors.test.ts',
+  'backend/supabase/functions/stripe-billing-portal/index.test.ts']);
 export const COACHING_EDGE_TEST='backend/supabase/functions/get-ai-suggestions/index.test.ts';
 export const COACHING_EDGE_CONSENT_CASE='#1905 saved Open Mic and Focus coaching honor owner consent at send and persist';
 const COACHING_EFFICACY_PROFILE='coaching-consent-efficacy-1905';
@@ -807,7 +824,7 @@ const coachingAppInstanceProfiles=coachingPretimerAnswerPartsProfiles.map(item=>
 }}));
 export function nativeDenoPolicy(file) {
   const billing=isBillingDenoTest(file);
-  return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:file===checkoutTest?['STRIPE_SECRET_KEY']:[],
+  return {schemaVersion:1,testFile:file,environment:{names:file===coachingTest?['GEMINI_API_KEY']:absentStripeKeyTests.includes(file)?['STRIPE_SECRET_KEY']:[],
     initial:'absent',inherit:false,syntheticValue:file===coachingTest?'test-key':null,reinject:false},
     network:'denied',read:billing?{allow:[...BILLING_DENO_PROFILE.sqlReads,...BILLING_DENO_PROFILE.packageReads]}:'denied',
     write:'denied',run:'denied',prompt:'denied',warmupEnvironment:'denied',
@@ -930,7 +947,23 @@ const coachingUnusedPackagesProfiles=coachingConsentRereadProfiles.map(item=>({.
     'package.json':'2b31d047d7f83cb0feceb36ce7d7e017f91a9a7ab8b156ab514aaa9607aabba6',
     'pnpm-lock.yaml':'e16efdbcacd2c972e2377caffe62a546e9003847b1538c71950e5e8f0779e359',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles];
+// PO 2026-12-27: an Open Mic request also asks three closed transcript levels, and the coach is no longer given a point time. The handler,
+// its test, the new transcriptPoints.ts, the provider bodies, the evaluator, the golden and the package files change; retain every historical profile, the
+// selected model and synthetic-only permissions.
+const coachingTranscriptPointsProfiles=coachingUnusedPackagesProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'bff547d6f612679992b2178e57a0f0709501f8c5d580150438a8c857530b0d7f',
+    'pnpm-lock.yaml':'698fad11d2004deadbe38f7f292258b1d9b17e978ea0df87b90368007ead3248',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'93d797ecbd697449bd6b7531f2a00bf388a87752d858f6543f369e830e5740be',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'a22deedfd19ca5b755eff9a1c3b113a20b45e0682b5a1f70a81cd1cc9452ea1b',
+    'backend/supabase/functions/get-ai-suggestions/transcriptPoints.ts':'4eb698855c41a265ecdda4b4c0c52dc1b414341ebd131d4540948aa5d1749a6f',
+    'backend/supabase/functions/get-ai-suggestions/providers/gemini.ts':'0a72164337f18660564b8e49f858174c4835039a8bcf6cfb67cf157ddc14bd3b',
+    'backend/supabase/functions/get-ai-suggestions/providers/claude.ts':'ee928e5cf4531f8dd9901419190341884a6d54aa3fe0dedeadaf897cd12469a4',
+    'backend/supabase/functions/get-ai-suggestions/providers/types.ts':'3f2e80489ec4cc5ac357959cadbcbc2c28dcde1d82410ceafd6bff8f32ebc4d7',
+    'backend/supabase/functions/get-ai-suggestions/evaluation/evaluator.ts':'5a811b2f2a60f9ce4d41c352fe9078cb20ac4a8259fd8c849632e810ba0a7d81',
+    'backend/supabase/functions/get-ai-suggestions/evaluation/prompt.ts':'ce607803dd9ac0d61f9c8154198d4c8787b5a6ab08eccb16e62dfcecb8e97173',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'681150ff8d4130c4f8127e4f589ad329907a6066c7f1a076dd70324b80d6508a',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

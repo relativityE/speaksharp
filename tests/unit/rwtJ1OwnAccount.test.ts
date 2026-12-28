@@ -9,7 +9,6 @@ import {
     J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
     J1D_SAVE_TAKE_MS, j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
-import { GOAL_TARGET, goalRoundTripVerdict } from '../live/helpers/rwtProgressPageChecks';
 import { createRequire } from 'node:module';
 import { J1D_ROWS, J1D_SUITE } from '../live/helpers/rwtJ1dJourney';
 import { coachingMaximumForConsent } from '../live/helpers/rwtPracticeConsent';
@@ -59,8 +58,8 @@ describe('G10: J1.c and J1.d each own their account, receipt and cleanup', () =>
 
     it('the designed Start presses: J1.c two, J1.d four (A, the second normal take D, the save take B and the review repeat C)', () => {
         expect(J1C_START_PRESS_BUDGET.total).toBe(2);
-        expect(J1D_START_PRESS_BUDGET.total).toBe(4);
-        expect(J1D_START_PRESS_BUDGET.perControl).toEqual({ 'mic-download': 1, 'mic-start': 3, 'verdict-practice-again': 1 });
+        expect(J1D_START_PRESS_BUDGET.total).toBe(5);
+        expect(J1D_START_PRESS_BUDGET.perControl).toEqual({ 'mic-download': 1, 'mic-start': 4, 'verdict-practice-again': 1 });
         expect(J1D_OWN_DESIGNED_SAVES).toBe(4);
     });
 });
@@ -193,19 +192,7 @@ describe('Codex P1 on #2315: J1.d records comparison-eligible takes B and C', ()
     });
 });
 
-describe('Codex #2315: J1.d\'s own account holds enough saved takes for the leg\'s full weekly-goal bar', () => {
-    // The unchanged leg saves GOAL_TARGET as the weekly goal and requires the bar drawn full; its count is the inventory's size.
-    const trip = (n: number) => ({ before: 5 as const, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: GOAL_TARGET },
-        bar: { value: `${n} / ${GOAL_TARGET}`, width: `${Math.min(100, (100 * n) / GOAL_TARGET)}%`, tick: n >= GOAL_TARGET, tickExplained: n >= GOAL_TARGET, notice: false, fillColor: 'rgb(1, 2, 3)',
-            renderedFraction: Math.min(1, n / GOAL_TARGET) },
-        restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } });
-
-    it('the designed saves reach the goal, so a correct product can PASS the full-bar row (three could only HOLD)', () => {
-        expect(J1D_OWN_DESIGNED_SAVES).toBeGreaterThanOrEqual(GOAL_TARGET);
-        expect(goalRoundTripVerdict(trip(J1D_OWN_DESIGNED_SAVES) as never, J1D_OWN_DESIGNED_SAVES)).toMatchObject({ status: 'PASS', reason: 'goal_round_trip' });
-        expect(goalRoundTripVerdict(trip(3) as never, 3)).toMatchObject({ status: 'HOLD', reason: 'goal_not_reached' });
-    });
-
+describe('J1.d\'s own account', () => {
     it('take D is recorded right after A and before the Practice-again pass, so B and C stay the two newest takes', () => {
         const d = HELPER.indexOf('takeD = (await firstTake(page, gate, `${J1D_OWN_SUITE}-second`,');
         expect(d).toBeGreaterThan(HELPER.indexOf('const first = await firstTake(page, gate, `${J1D_OWN_SUITE}-first`);'));

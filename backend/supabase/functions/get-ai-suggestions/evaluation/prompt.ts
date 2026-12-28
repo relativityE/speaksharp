@@ -3,6 +3,7 @@
  * parity test (index.test.ts) pins only this file and the committed transcript set, while the metrics in evaluator.ts can change
  * without re-pinning the reviewed synthetic-key test profile (scripts/lib/nativeTestExecutionEvidence.mjs).
  */
+import { withTranscriptQuestions } from '../transcriptPoints.ts';
 import { buildCoachingPrompt, buildDeliverySignals, buildFocusCoachingText, type FocusContext } from '../index.ts';
 
 /** The handler truncates longer transcripts; the evaluation set stays under it so its prompts equal the handler's. */
@@ -19,6 +20,9 @@ export interface EvaluationItem {
   grounding: { anchors: string[]; unsupported: string[] };
 }
 
+/** As in the handler: an Open Mic take is also asked for its three transcript levels. */
+export const asksTranscriptLevels = (item: EvaluationItem): boolean => !item.focus;
+
 /** The exact prompt the handler would send for this take (the transcript is never truncated: the set stays under the limit). */
 export function evaluationPrompt(item: EvaluationItem): string {
   const focus: FocusContext = item.focus ? { kind: 'focus', topic: item.focus.topic, points: item.focus.points } : { kind: 'none' };
@@ -27,5 +31,6 @@ export function evaluationPrompt(item: EvaluationItem): string {
     filler_counts: item.filler_counts, clarity_score: null, wpm: item.wpm, pause_metrics: null,
     next_action_signal: item.next_action_metric ? { metric: item.next_action_metric } : null, ai_suggestions: null, product: item.product,
   } as Parameters<typeof buildDeliverySignals>[0];
-  return buildCoachingPrompt(item.transcript, buildDeliverySignals(session, focus) + buildFocusCoachingText(focus));
+  const prompt = buildCoachingPrompt(item.transcript, buildDeliverySignals(session, focus) + buildFocusCoachingText(focus));
+  return asksTranscriptLevels(item) ? withTranscriptQuestions(prompt) : prompt;
 }

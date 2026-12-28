@@ -23,6 +23,8 @@ const names = {
     "retention_identity": "transcript-retention-function-identity-proof"
 };
 const FRESH_STACK_29 = 'Replay the chain on a fresh-stack fixture; #29 refused unnormalized, applied unchanged on the test baseline';
+// PO 2026-12-27: the transcript score's race on native PostgreSQL, one step beside the other native races.
+const SCORE_RACE = 'Transcript score write races on native PostgreSQL';
 const FRESH_STACK_29_PROOF = ['Fresh-stack #29 proof: held start, preflight, up and postflight on the repository migrations',
     'Fresh-stack #29 proof: teardown, proven against the captured identity (always)'];
 const jobMap = {
@@ -101,7 +103,7 @@ describe('all seventeen disposable database suites in one workflow', () => {
                     job.steps = job.steps.filter(step => step.name !== 'Weekly-only goal sync through the same disposable PostgREST');
                 }
                 if (id === 'account_closure') {
-                    job.steps = job.steps.filter(step => step.name !== FRESH_STACK_29 && !FRESH_STACK_29_PROOF.includes(step.name));
+                    job.steps = job.steps.filter(step => step.name !== FRESH_STACK_29 && step.name !== SCORE_RACE && !FRESH_STACK_29_PROOF.includes(step.name));
                     // The run-owned-auth job's 35-minute bound is asserted in the fresh-stack #29 test below; compared here as it was.
                     if (jobId === 'run-owned-auth') job['timeout-minutes'] = source['timeout-minutes'];
                 }
@@ -143,7 +145,10 @@ describe('all seventeen disposable database suites in one workflow', () => {
 
     it('adds exactly one bounded fresh-stack #29 replay directly before the closure chain replay', () => {
         const original = read('product_release/evidence/retained/workflow-contracts/account-closure-full-chain-proof.yml').jobs[Object.keys(jobMap.account_closure)[0]];
-        const steps = consolidated.jobs[Object.values(jobMap.account_closure)[0]].steps;
+        const all = consolidated.jobs[Object.values(jobMap.account_closure)[0]].steps;
+        const steps = all.filter(step => step.name !== SCORE_RACE);
+        expect(all.filter(step => step.name === SCORE_RACE)).toEqual([{ name: SCORE_RACE, if: "matrix.profile == 'main-at-cap-first-completion-140'",
+            run: 'node --test tests/db/transcript-points-race-realpg.test.mjs' }]);
         const extension = steps.findIndex(step => step.name === FRESH_STACK_29);
         expect(steps.length).toBe(original.steps.length + 1);
         expect(extension).toBeGreaterThan(0);
@@ -206,7 +211,8 @@ describe('all seventeen disposable database suites in one workflow', () => {
             }
             if (id === 'account_closure') {
                 originalPaths.push('scripts/goal-sync-test-baseline.sql', 'tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs',
-                    'scripts/ci/local-stack-start.sh', 'tests/billing/user-journey/localStackResources.mjs');
+                    'scripts/ci/local-stack-start.sh', 'tests/billing/user-journey/localStackResources.mjs',
+                    'tests/db/transcript-points-race-realpg.test.mjs');
             }
             expect(SUITE_PATHS[id]).toEqual(originalPaths);
             if (Object.hasOwn(original.on, 'workflow_dispatch')) dispatch.push(id);

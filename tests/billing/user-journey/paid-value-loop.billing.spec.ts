@@ -3,7 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
-import { requireFact, assertSandboxConfiguration, assertTestPrice, assertInvoice, isCorrelatedDelivery,
+import { requireFact, assertTrialCheckoutRefused, assertSandboxConfiguration, assertTestPrice, assertInvoice, isCorrelatedDelivery,
   safeFailureReason, localStackStatus, testClockCreateFields, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, checkoutSessionFromUrl, assertCheckoutIdentity, type HostedField } from './contract';
 import { runnerPreflight } from './runnerPreflight.mjs';
 import { readShownNext, type ShownNext } from '../../live/helpers/rwtShownNext';
@@ -177,6 +177,9 @@ class PaidValueLoop {
     // The live trial must grant access before it is expired, or trial_expired would prove nothing.
     const trial = await this.usage();
     requireFact(trial.trial_active === true && trial.can_start === true, 'trial_access_missing');
+    // Checkout charges at once, so the running trial is refused it; the same account is admitted below once the trial has ended.
+    await assertTrialCheckoutRefused(await this.member.functions.invoke('stripe-checkout',
+      { body: { plan: 'pro', conversionSource: 'billing_user_journey' } }), { ...await this.profile() });
     // Controlled expiry of ONLY this disposable fixture, so every later step runs on PAID access, not trial access.
     const expired = await this.admin.from('user_profiles').update({ trial_expires_at: new Date(Date.now() - 60_000).toISOString() }).eq('id', this.uid);
     requireFact(!expired.error, 'fixture_expiry_failed');

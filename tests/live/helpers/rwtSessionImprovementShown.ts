@@ -6,7 +6,7 @@
  *   after recording  components/progress/AfterTakeImprovement.tsx:36-48, inside the after-state shell's rail
  *                    (SessionOverhaulView.tsx `rail={… <AfterTakeImprovement …/>}`, SessionShell.tsx:65-66):
  *                    root `after-take-improvement` with `data-state` 'measured' | 'checking' | 'unavailable',
- *                    `after-take-improvement-value` ("55 / 100", else "—"), `after-take-improvement-detail`
+ *                    `after-take-improvement-value` ("55 / 100", or "48 / 80" without transcript points, else "—"), `after-take-improvement-detail`
  *                    ("+15 pts vs. your first session (40)" or the baseline line, or the reason, or the load-error sentence).
  *   saved session    components/progress/SessionImprovement.tsx:23-46 inside ProgressPanel.tsx:134-137 (`progress-panel`):
  *                    root `session-improvement`; `session-improvement-value` and `session-improvement-change` for a
@@ -64,7 +64,7 @@ export type ShownImprovement =
 
 /** One page read: visible roots, and for exactly one root its state, value and sentence; plus the page's save marker. */
 export interface ImprovementBlocksRead {
-    roots: number; state: string | null; value: string | null; text: string | null; persistedId: string | null;
+    roots: number; state: string | null; busy?: boolean; value: string | null; text: string | null; persistedId: string | null;
 }
 const UNREAD: ImprovementBlocksRead | null = null;
 
@@ -83,7 +83,7 @@ export function readImprovementBlocksInPage(markers: { root: string; value: stri
         const valueEl = root.querySelector(markers.value);
         const textEl = root.querySelector(markers.text);
         return {
-            roots: 1, state: root.getAttribute('data-state'), persistedId,
+            roots: 1, state: root.getAttribute('data-state'), busy: root.getAttribute('aria-busy') === 'true', persistedId,
             value: valueEl ? (valueEl.textContent ?? '') : null, text: textEl ? (textEl.textContent ?? '') : null,
         };
     } catch {
@@ -97,8 +97,8 @@ export interface ImprovementCopy {
     checking: string;
 }
 
-/** A score as sessionImprovementScoreLabel writes it ("55 / 100"), or any other number shown in its place (the old "+4.2%"). */
-const SCORE_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?(?:\s*\/\s*100|%)?$/;
+/** A score as sessionImprovementScoreLabel writes it ("55 / 100", "48 / 80"), or any other number shown in its place (the old "+4.2%"). */
+const SCORE_LABEL = /^[+\u2212-]?\d+(?:\.\d+)?(?:\s*\/\s*(?:100|80)|%)?$/;
 const LOAD_ERROR = /couldn[’']t load/i;
 const CHECKING = /^Checking\b/i;
 const RESTARTED = /^Comparison restarted for this recording setup\.?$/;
@@ -112,7 +112,8 @@ export function shownImprovementOf(read: ImprovementBlocksRead | null | undefine
     const text = clean(read.text);
     // Still loading, however it is drawn: the root's data-state, the app's own "checking" sentence, or a "Checking…" line in either
     // the value or the sentence. A value of only "—" is the no-score placeholder, never the reason (AfterTakeImprovement.tsx:42).
-    if (read.state === 'checking' || (copy && text === clean(copy.checking)) || CHECKING.test(text) || CHECKING.test(value)) return { kind: 'checking' };
+    // A score out of 80 is read again once the take's coaching is shown (aria-busy), so a busy block is not its answer yet.
+    if (read.busy || read.state === 'checking' || (copy && text === clean(copy.checking)) || CHECKING.test(text) || CHECKING.test(value)) return { kind: 'checking' };
     if (LOAD_ERROR.test(text)) return { kind: 'load_error' };
     if (RESTARTED.test(text)) return { kind: 'restarted' };
     if (SCORE_LABEL.test(value)) return { kind: 'score', label: value, change: text };
@@ -139,6 +140,7 @@ export interface ImprovementAdmin {
 export interface CalcModule {
     readSessionImprovement: (sessionId: string, ownerId: string, ports: {
         evaluation: (id: string) => Promise<never | null>; sessions: (ids: string[]) => Promise<never[] | null>;
+        pointsMade: (id: string) => Promise<number | null>;
     }) => Promise<ExpectedImprovement>;
     PROGRESS_FORMULA_VERSION: string;
     sessionImprovementScoreLabel: (r: ExpectedImprovement | undefined) => string | null;
@@ -162,7 +164,7 @@ export async function loadCalc(): Promise<CalcModule> {
 
 /** loadSessionImprovement's two selects (sessionImprovement.ts loadSessionImprovement), column for column. */
 const EVALUATION_COLUMNS = 'session_id,user_id,eligible,cohort_key,duration_seconds,word_count,filler_count,wpm,previous_comparable_session_id,baseline_session_id';
-const SESSION_COLUMNS = 'id,user_id,created_at,status,product,pause_metrics,filler_counts';
+const SESSION_COLUMNS = 'id,user_id,created_at,status,product,pause_metrics,filler_counts,transcript_points';
 
 const bounded = async <T>(p: PromiseLike<T>, ms: number): Promise<T | null> => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -193,6 +195,8 @@ export async function expectedSessionImprovement(admin: ImprovementAdmin | null,
                 if (!a || a.error || !Array.isArray(a.data)) { failed = true; return null; }
                 return a.data as never[];
             },
+            // The witness take is Open Mic, which has no points: being asked for them means this is not that take.
+            pointsMade: async () => { failed = true; return null; },
         }), timeoutMs);
         // A failed read makes the calculation answer 'unavailable'; that is not the app's answer, so it is unread.
         if (!result || failed) return 'unread';
@@ -217,6 +221,47 @@ export async function evaluationWritten(admin: ImprovementAdmin | null, sessionI
     }
 }
 
+/** The points behind a score, as its popover lists them: "Pace 25 / 25" … and the sum line. Numbers only. */
+export interface BreakdownRead { opened: boolean; parts: Array<{ id: string; earned: number; max: number }>; sum: { earned: number; outOf: number } | null }
+
+/** IN the page: presses the score, as a person's tap does. false = there is no single score to press. */
+export function openBreakdownInPage(root: string, doc?: Pick<Document, 'querySelectorAll'>): boolean {
+    const triggers = Array.from((doc ?? document).querySelectorAll(`${root} [data-testid="score-breakdown-trigger"]`)) as HTMLElement[];
+    if (triggers.length !== 1) return false;
+    triggers[0].click();
+    return true;
+}
+/** IN the page: what the open popover lists. */
+export function readBreakdownInPage(_arg?: unknown, doc?: Pick<Document, 'querySelector'>): BreakdownRead {
+    const box = (doc ?? document).querySelector('[data-testid="score-breakdown"]');
+    const pair = (text: string | null | undefined) => { const m = /^\s*(\d+)\s*\/\s*(\d+)\s*$/.exec(text ?? ''); return m ? [Number(m[1]), Number(m[2])] : null; };
+    if (!box) return { opened: false, parts: [], sum: null };
+    const parts = Array.from(box.querySelectorAll('li[data-testid^="score-part-"]')).map((el) => {
+        const p = pair(el.querySelector('[data-testid="score-part-points"]')?.textContent);
+        return { id: (el.getAttribute('data-testid') ?? '').slice('score-part-'.length), earned: p ? p[0] : NaN, max: p ? p[1] : NaN };
+    });
+    const sum = /=\s*(\d+)\s*\/\s*(\d+)/.exec(box.querySelector('[data-testid="score-sum"]')?.textContent ?? '');
+    return { opened: true, parts, sum: sum ? { earned: Number(sum[1]), outOf: Number(sum[2]) } : null };
+}
+
+/** PO 2026-12-27, the points each part can earn. Written out here, not read from the app, so a changed weight is noticed. */
+const PART_MAX: Readonly<Record<string, number>> = { filler: 30, pause: 25, pace: 25, content: 20 };
+
+/** Do the points shown make the score shown? null = yes; otherwise what a person would see wrong. */
+export function breakdownProblem(label: string, b: BreakdownRead): { reason: string; detail: string } | null {
+    if (!b.opened) return { reason: 'breakdown_not_shown', detail: 'pressing the score showed no points behind it' };
+    const score = /^(\d+) \/ (\d+)$/.exec(label);
+    const want = score?.[2] === '100' ? ['filler', 'pause', 'pace', 'content'] : ['filler', 'pause', 'pace'];
+    if (b.parts.length !== want.length || !want.every((id) => b.parts.some((p) => p.id === id && p.max === PART_MAX[id] && p.earned >= 0 && p.earned <= p.max))) {
+        return { reason: 'breakdown_parts_wrong', detail: `the points listed are not ${want.map((id) => PART_MAX[id]).join(' + ')}` };
+    }
+    const earned = b.parts.reduce((n, p) => n + p.earned, 0);
+    if (!score || earned !== Number(score[1]) || b.sum?.earned !== earned || b.sum.outOf !== Number(score[2])) {
+        return { reason: 'breakdown_does_not_add_up', detail: 'the points listed do not add up to the score shown' };
+    }
+    return null;
+}
+
 /** The structural page the reads need (no Playwright import). */
 export interface ImprovementPage {
     evaluate<R, A>(fn: (arg: A) => R, arg: A): Promise<R>;
@@ -228,6 +273,8 @@ export interface ImprovementScreen { takeDigest: string | null; ownerDigest: str
 export interface AfterRecordingImprovement extends ImprovementScreen {
     /** Was the take's evaluation row written when the after-recording screen was read? null = unread. */
     evaluationWritten: boolean | null;
+    /** The points behind the score, when it had one. null = unread. */
+    breakdown?: BreakdownRead | null;
 }
 
 /** The loading sentence, from the app's copy (null when the module does not load: then only `data-state` says "checking"). */
@@ -249,10 +296,14 @@ export async function readImprovementScreen(page: ImprovementPage, markers: Impr
     const copy = await copyOf(o.load ?? loadCalc);
     const deadline = now() + timeoutMs;
     let read: ImprovementBlocksRead | null = UNREAD;
+    let settled: string | null = null;
     for (let i = 0; i < Math.ceil(timeoutMs / 250) + 1; i += 1) {
         read = await page.evaluate(readImprovementBlocksInPage, markers).catch(() => null);
         const shown = shownImprovementOf(read, copy);
-        if (shown && shown.kind !== 'checking' && shown.kind !== 'absent') break;
+        // The same answer twice in a row: a re-read that starts just after the coaching appears is never missed.
+        const answer = shown && shown.kind !== 'checking' && shown.kind !== 'absent' ? JSON.stringify(shown) : null;
+        if (answer !== null && answer === settled) break;
+        settled = answer;
         if (now() >= deadline) break;
         await page.waitForTimeout(250);
     }
@@ -277,7 +328,17 @@ export async function readAfterRecordingImprovement(page: ImprovementPage, o: { 
     const entries = await page.evaluate(authStorageEntriesInPage, undefined).catch(() => null);
     const pageOwnerUid = entries ? extractUidFromAuthStorage(entries) : null;
     const screen = await readImprovementScreen(page, AFTER_TAKE_IMPROVEMENT, pageOwnerUid, { timeoutMs, load });
-    return { ...screen, evaluationWritten: await evaluationWritten(o.admin, o.takeId, o.ownerUid, load) };
+    let breakdown: BreakdownRead | null = null;
+    const pressed = screen.shown?.kind === 'score' ? await page.evaluate(openBreakdownInPage, AFTER_TAKE_IMPROVEMENT.root).catch(() => null) : null;
+    if (pressed === false) breakdown = { opened: false, parts: [], sum: null }; // a score nobody can press
+    if (pressed) {
+        for (let i = 0; i < 12 && !breakdown?.opened; i += 1) {
+            if (i > 0) await page.waitForTimeout(250);
+            breakdown = await page.evaluate(readBreakdownInPage, undefined).catch(() => null);
+        }
+        await page.evaluate(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }, undefined).catch(() => undefined);
+    }
+    return { ...screen, evaluationWritten: await evaluationWritten(o.admin, o.takeId, o.ownerUid, load), breakdown };
 }
 
 export type ImprovementVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
@@ -328,7 +389,10 @@ export function improvementAfterRecordingVerdict(o: {
         if (saved.label !== want.scoreLabel) return v('FAIL', 'saved_score_differs', 'the saved session\'s score differs from the app\'s calculation for this take');
         if (after.change !== want.changeLabel) return v('FAIL', 'after_change_differs', 'the after-recording points or baseline line differs from the app\'s calculation for this take');
         if (saved.change !== want.changeLabel) return v('FAIL', 'saved_change_differs', 'the saved session\'s points or baseline line differs from the app\'s calculation for this take');
-        return v('PASS', `same_score_${want.status}`, 'after recording and on the reopened saved session the take shows the same Session improvement score and points, the app\'s own calculation');
+        if (!o.after.breakdown) return v('HOLD', 'breakdown_unread', 'the points behind the after-recording score were not read');
+        const wrong = breakdownProblem(after.label, o.after.breakdown);
+        if (wrong) return v('FAIL', wrong.reason, wrong.detail);
+        return v('PASS', `same_score_${want.status}`, 'after recording and on the reopened saved session the take shows the same Session improvement score and points, the app\'s own calculation, and the points listed behind it add up to it');
     }
     if (after.kind === 'score' || saved.kind === 'score') return v('FAIL', 'score_without_evidence', 'a Session improvement score is shown although the calculation has none for this take');
     if (after.kind !== 'text' || saved.kind !== 'text' || after.text === '' || saved.text === '') return v('FAIL', 'no_reason', 'a screen shows no score and does not say why');

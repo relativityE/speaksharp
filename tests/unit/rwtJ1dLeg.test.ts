@@ -7,11 +7,11 @@ import { describe, expect, it } from 'vitest';
 import { digestOf, historyPreservedVerdict, j1dVerdicts, J1D_ROWS } from '../live/helpers/rwtJ1dJourney';
 
 const v_history = (obs: Parameters<typeof historyPreservedVerdict>[0]) => historyPreservedVerdict(obs).status;
-import { compareRecentRows, goalRoundTrip, isLinkedRepeat, REPEAT_RESOLVE_WAIT_MS, runJ1dLeg, settledRepeatSaved } from '../live/helpers/rwtJ1dLeg';
+import { compareRecentRows, rankedGoals, isLinkedRepeat, REPEAT_RESOLVE_WAIT_MS, runJ1dLeg, settledRepeatSaved } from '../live/helpers/rwtJ1dLeg';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareMeasuresVerdict } from '../live/helpers/rwtProgressPageChecks';
+import { compareMeasuresVerdict, goalsVerdict } from '../live/helpers/rwtProgressPageChecks';
 
 function silentPage() {
     const listeners = new Map<string, unknown>();
@@ -110,138 +110,88 @@ describe('runJ1dLeg fails closed with no evidence', () => {
     });
 });
 
-const OWNER_UID = '11111111-1111-4111-8111-111111111111', OTHER_UID = '22222222-2222-4222-8222-222222222222';
-/** The Progress page's goal dialog over one account row: `uid` is who is signed in, `account` is the saved goal. */
-function goalPage(o: { uid?: () => string | null; refuse?: number; before?: number | 'none' | null; barThrows?: boolean; late?: number } = {}) {
-    let lag = o.late ?? 0;
-    const s = { open: false, typed: 5, account: (o.before === undefined ? 'none' : o.before) as number | 'none' | null, filled: 0, shown: 5, said: false, saves: [] as number[] };
+/** The Progress page's Goals card and dialog, as the app behaves; `dead` makes one test id unclickable. */
+function goalsPage(o: { dead?: string; keepsOrder?: 'listed' } = {}) {
+    const listed = ['pauses', 'fillers', 'pace', 'ai_feedback'];
+    const s = { open: false, picked: [] as string[], saved: [] as string[], saves: 0 };
     const need = (ok: boolean) => { if (!ok) throw new Error('not there'); };
     const at = (id: string) => ({
         click: async () => {
-            if (id === 'edit-goals-button') { need(!s.open); s.open = true; s.said = false; }
+            need(id !== o.dead);
+            if (id === 'edit-goals-button') { need(!s.open); s.open = true; s.picked = [...s.saved]; return; }
+            need(s.open);
             if (id === 'save-goals-button') {
-                need(s.open); s.saves.push(s.typed);
-                if (o.refuse !== s.typed) { s.account = s.typed; s.shown = s.typed; s.said = true; }
+                s.saves += 1; s.open = false;
+                s.saved = o.keepsOrder ? listed.filter((g) => s.picked.includes(g)) : [...s.picked];
+                return;
             }
+            const goal = id.replace('goal-option-', '');
+            s.picked = s.picked.includes(goal) ? s.picked.filter((g) => g !== goal) : [...s.picked, goal];
         },
-        fill: async (v: string) => { need(s.open); s.typed = Number(v); s.filled += 1; },
-        waitFor: async ({ state }: { state: string }) => {
-            if (id === 'goals-save-success') { await Promise.resolve(); await Promise.resolve(); need(s.said); return; }
-            if (state === 'hidden' && s.said) s.open = false;   // the dialog closes itself after a save
-            need(state === 'hidden' ? !s.open : s.open);
+        waitFor: async ({ state }: { state: string }) => need(state === 'hidden' ? !s.open : s.open),
+        getByRole: (role: string) => role === 'heading' ? { first: () => ({ textContent: async () => ' What do you want to improve? ' }) } : {
+            evaluateAll: async (fn: (all: unknown[]) => unknown) => fn(listed.map((g) => ({ getAttribute: (name: string) => name === 'data-testid' ? `goal-option-${g}`
+                : s.picked.includes(g) ? `${g}, priority ${s.picked.indexOf(g) + 1}` : g }))),
         },
     });
     const page = {
-        getByTestId: at, keyboard: { press: async () => { s.open = false; } }, waitForTimeout: async () => undefined,
-        evaluate: async (fn: { name?: string; toString(): string }) => {
-            const src = fn.toString();
-            if (src.includes('user_goals')) return s.saves.length > 0 && lag-- > 0 ? null : s.account;
-            if (src.includes('weekly-sessions-value') && o.barThrows) throw new Error('page gone');
-            if (src.includes('weekly-sessions-value')) return { value: `4 / ${s.shown}`, width: `${Math.min(100, 400 / s.shown)}%`, tick: false, tickExplained: false, fillColor: 'rgb(1, 2, 3)', renderedFraction: Math.min(1, 4 / s.shown) };
-            const uid = (o.uid ?? (() => OWNER_UID))();
-            return uid === null ? [] : [{ key: 'sb-proj-auth-token', value: JSON.stringify({ access_token: 'x', user: { id: uid } }) }];
-        },
+        getByTestId: at, keyboard: { press: async () => { s.open = false; } },
+        evaluate: async () => ({ ranked: s.saved, empty: s.saved.length === 0, pace: s.saved.includes('pace') ? '118 words a minute' : null, weekly: false,
+            kept: s.saved.length ? JSON.stringify(s.saved) : null }),
     };
     return { page: page as never, s };
 }
-const AT = { origin: 'https://proj.supabase.co', anonKey: 'anon', ownerUid: OWNER_UID };
 
-describe('#49: the run account\'s weekly goal is saved as 4 and put back to 5 (PO Dec 24)', () => {
-    const NOT_PRESSED = { ownerIsRun: false, pressed: false, saidSaved: false, stored: null };
-    it.each([['a fresh account with no goal row', 'none' as const], ['an account whose row says 5', 5]])('%s: saves exactly 4 then 5, reads both back, and sees the full bar in between', async (_n, before) => {
-        const { page, s } = goalPage({ before });
-        const t = await goalRoundTrip(page, AT);
-        expect(s.saves).toEqual([4, 5]);
-        expect(t).toMatchObject({ before, target: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 4 }, bar: { value: '4 / 4', renderedFraction: 1 }, restored: { ownerIsRun: true, pressed: true, saidSaved: true, stored: 5 } });
-        expect(s.account).toBe(5);
+describe('#49: two goals are picked, saved in the clicked order, shown again and cleared (PO Dec 27)', () => {
+    it('PASSes on a page that keeps the order, and leaves nothing chosen', async () => {
+        const { page, s } = goalsPage();
+        expect(goalsVerdict(await rankedGoals(page))).toMatchObject({ status: 'PASS', reason: 'goals_ranked' });
+        expect([s.saves, s.saved, s.open]).toEqual([2, [], false]);
     });
-    it.each([['could not be read', null], ['is another number', 3]])('nothing is opened, typed or saved when the account\'s goal %s', async (_n, before) => {
-        const { page, s } = goalPage({ before });
-        expect(await goalRoundTrip(page, AT)).toEqual({ before, target: null, bar: null, restored: null });
-        expect([s.saves, s.filled]).toEqual([[], 0]);
+    it('NC: a page that saves them in its own order FAILs', async () => {
+        expect(goalsVerdict(await rankedGoals(goalsPage({ keepsOrder: 'listed' }).page))).toMatchObject({ status: 'FAIL', reason: 'goal_rank_differs' });
     });
-    it('another account signed in: nothing is typed or saved', async () => {
-        const { page, s } = goalPage({ uid: () => OTHER_UID });
-        expect(await goalRoundTrip(page, AT)).toEqual({ before: 'none', target: NOT_PRESSED, bar: null, restored: null });
-        expect([s.saves, s.filled]).toEqual([[], 0]);
-    });
-    it.each([['is another account', OTHER_UID], ['can\'t be read', null]])('the owner %s once 4 is typed: Save is never pressed', async (_n, after) => {
-        const box: { s?: { filled: number } } = {};
-        const { page, s } = goalPage({ uid: () => (box.s!.filled === 0 ? OWNER_UID : after) });
-        box.s = s;
-        expect(await goalRoundTrip(page, AT)).toEqual({ before: 'none', target: NOT_PRESSED, bar: null, restored: null });
-        expect([s.saves, s.filled]).toEqual([[], 1]);
-    });
-    it.each([['is another account', OTHER_UID], ['can\'t be read', null]])('the owner %s once 5 is typed: the restore is never pressed on it', async (_n, after) => {
-        const box: { s?: { filled: number } } = {};
-        const { page, s } = goalPage({ uid: () => (box.s!.filled < 2 ? OWNER_UID : after) });
-        box.s = s;
-        expect((await goalRoundTrip(page, AT)).restored).toEqual(NOT_PRESSED);
-        expect([s.saves, s.filled]).toEqual([[4], 2]);
-    });
-    it('a refused first save still puts 5 back', async () => {
-        const { page, s } = goalPage({ refuse: 4 });
-        const t = await goalRoundTrip(page, AT);
-        expect(t.target).toEqual({ ownerIsRun: true, pressed: true, saidSaved: false, stored: 'none' });
-        expect(s.saves).toEqual([4, 5]);
-    }, 20_000);
-    it('an unreadable bar still puts 5 back', async () => {
-        const { page, s } = goalPage({ barThrows: true });
-        const t = await goalRoundTrip(page, AT);
-        expect(t.bar).toBeNull();
-        expect([s.saves, s.account]).toEqual([[4, 5], 5]);
-    }, 20_000);
-    it('the read-back is tried again for a moment, not for ever', async () => {
-        expect((await goalRoundTrip(goalPage({ late: 2 }).page, AT)).target?.stored).toBe(4);
-        expect((await goalRoundTrip(goalPage({ late: 1e9 }).page, AT)).target?.stored).toBeNull();
+    it.each([['edit-goals-button', 'goal_dialog_not_opened'], ['goal-option-pace', 'goal_not_savable'], ['save-goals-button', 'goal_not_savable']])('NC: %s that can\'t be pressed FAILs', async (dead, reason) => {
+        const { page, s } = goalsPage({ dead });
+        expect(goalsVerdict(await rankedGoals(page))).toMatchObject({ status: 'FAIL', reason });
+        expect(s.open).toBe(false);
     });
 });
 
-/**
- * Finding 45 (Compare): a page that shows two Recent rows and a dialog laid out as one build lays it out. `tick-order` is today's
- * app (Session 1 = the row ticked first); `older-first` is the corrected app (Session 1 = the older take, whatever was ticked).
- */
-function comparePage(build: 'tick-order' | 'older-first') {
-    const created: Record<string, number> = { 'take-new': 2, 'take-old': 1 };
+/** Finding 45 (Compare): two Recent rows, the one button, and the dialog older take first; `newer-first` is a build that swaps them. */
+function comparePage(build: 'older-first' | 'newer-first' | 'no-button') {
     const shown: Record<string, { pace: string; pauses: string; fillers: string }> = {
         'take-new': { pace: '150', pauses: '4', fillers: '2.5' }, 'take-old': { pace: '120', pauses: '6', fillers: '3.5' } };
-    const ticks: string[] = [];
-    const visible = { first: () => visible, waitFor: async () => undefined, click: async () => undefined };
+    const pressed: string[] = [];
+    const visible = { first: () => visible, waitFor: async () => undefined };
     const page = {
-        getByTestId: (id: string) => ({ getByRole: () => ({ count: async () => 1,
-            click: async () => { ticks.push(id.replace('session-history-item-', '')); } }) }),
-        getByRole: () => visible,
+        getByRole: (_role: string, { name }: { name: string }) => ({
+            waitFor: async () => { if (build === 'no-button') throw new Error('not there'); }, click: async () => { pressed.push(name); } }),
         locator: () => visible,
         keyboard: { press: async () => undefined },
         evaluate: async () => {
-            const order = build === 'tick-order' ? [...ticks] : [...ticks].sort((a, b) => created[a] - created[b]);
             const values: Record<string, string> = {};
-            order.forEach((id, i) => { for (const k of ['pace', 'pauses', 'fillers'] as const) values[`${k}-${i + 1}`] = shown[id][k]; });
+            (build === 'newer-first' ? ['take-new', 'take-old'] : ['take-old', 'take-new'])
+                .forEach((id, i) => { for (const k of ['pace', 'pauses', 'fillers'] as const) values[`${k}-${i + 1}`] = shown[id][k]; });
             return { dialogs: 1, clarity: false, pausesNamed: true, fillerRateNamed: true, values };
         },
     };
     const row = (id: string) => Object.fromEntries((['pace', 'pauses', 'fillers'] as const).map((k) =>
         [k, { state: 'measured', value: shown[id][k], reason: null, text: shown[id][k] }]));
-    return { page, ticks, rows: { [digestOf('take-new')]: row('take-new'), [digestOf('take-old')]: row('take-old') } };
+    return { page: page as never, pressed, rows: [row('take-old'), row('take-new')] as never as Parameters<typeof compareMeasuresVerdict>[1] };
 }
 
-describe('finding 45: Compare ticks the older Recent row first, so Session 1 is the older take on both builds', () => {
-    for (const build of ['tick-order', 'older-first'] as const) {
-        it(`${build}: each session's three measures equal its own Progress row`, async () => {
-            const { page, ticks, rows } = comparePage(build);
-            const obs = await compareRecentRows(page as never, ['take-new', 'take-old']);
-            expect(ticks).toEqual(['take-old', 'take-new']);
-            expect(obs).toMatchObject({ kind: 'read', takes: [digestOf('take-old'), digestOf('take-new')] });
-            const takes = obs.kind === 'read' ? obs.takes : null;
-            expect(compareMeasuresVerdict(obs, [rows[takes![0]] as never, rows[takes![1]] as never]).status).toBe('PASS');
-        });
-    }
-    it('negative control: a dialog that swaps the two sessions\' measures still fails against the rows', async () => {
-        const { page, rows } = comparePage('older-first');
-        const obs = await compareRecentRows(page as never, ['take-new', 'take-old']);
-        const takes = obs.kind === 'read' ? obs.takes : null;
-        const verdict = compareMeasuresVerdict(obs, [rows[takes![1]] as never, rows[takes![0]] as never]);
-        expect([verdict.status, verdict.reason]).toEqual(['FAIL', 'pace_differs_from_progress']);
+describe('finding 45: Compare is one press and reads from the older take to the newer one', () => {
+    it('each session\'s three measures equal its own Progress row', async () => {
+        const { page, pressed, rows } = comparePage('older-first');
+        const obs = await compareRecentRows(page, ['take-new', 'take-old']);
+        expect(pressed).toEqual(['Compare sessions']);
+        expect(obs).toMatchObject({ kind: 'read', takes: [digestOf('take-old'), digestOf('take-new')] });
+        expect(compareMeasuresVerdict(obs, rows).status).toBe('PASS');
+    });
+    it.each([['newer-first', 'pace_differs_from_progress'], ['no-button', 'compare_not_offered']] as const)('NC: %s FAILs', async (build, reason) => {
+        const { page, rows } = comparePage(build);
+        expect(compareMeasuresVerdict(await compareRecentRows(page, ['take-new', 'take-old']), rows)).toMatchObject({ status: 'FAIL', reason });
     });
 });
 

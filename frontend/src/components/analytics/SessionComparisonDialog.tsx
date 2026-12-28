@@ -12,13 +12,17 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 interface SessionMetrics {
     id: string;
-    created_at: string;
+    /** The product's name, and the session's date and time. */
+    title: string;
+    when: string;
     // #1047: transcript-derived metrics are `null` when transcript-state provenance says they are not
     // measured (not_captured / expired-without-persisted). Rendered as "Not measured", never as a sentinel 0.
     wpm: number | null;
     /** PO 2026-12-24 (#45): the same three measures as a Recent sessions row; Clear delivery is not compared. */
     pauses_per_min: number | null;
     fillers_per_min: number | null;
+    /** A count was saved and found none. */
+    fillers_none_detected?: boolean;
     /** The take's saved measurements, which say how its fillers were counted (#1818). */
     measurements?: unknown;
     duration_seconds: number;
@@ -36,14 +40,6 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
     sessions,
 }) => {
     const [session1, session2] = sessions;
-
-    const formatDate = (dateString: string) => {
-        return new Date(dateString).toLocaleDateString('en-US', {
-            month: 'short',
-            day: 'numeric',
-            year: 'numeric',
-        });
-    };
 
     const formatDuration = (seconds: number) => {
         const mins = Math.floor(seconds / 60);
@@ -85,62 +81,38 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                 <DialogHeader>
                     <DialogTitle>Session Comparison</DialogTitle>
                     <DialogDescription>
-                        Compare metrics between two practice sessions
+                        Your earlier session, then your latest one.
                     </DialogDescription>
                 </DialogHeader>
 
                 <div className="grid grid-cols-2 gap-4 mt-4">
-                    {/* Session 1 */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle className="text-base">Session 1</CardTitle>
-                            <p className="text-sm text-muted-foreground">{formatDate(session1.created_at)}</p>
-                        </CardHeader>
-                        <CardContent className="space-y-2">
-                            <div>
-                                <span className="text-sm text-muted-foreground">Duration:</span>
-                                <span className="ml-2 font-medium">{formatDuration(session1.duration_seconds)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Pace (wpm):</span>
-                                <span className="ml-2 font-medium">{metric(session1.wpm)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Pauses (/min):</span>
-                                <span className="ml-2 font-medium">{rate(session1.pauses_per_min)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Fillers (/min):</span>
-                                <span className="ml-2 font-medium">{rate(session1.fillers_per_min)}</span>
-                            </div>
-                        </CardContent>
-                    </Card>
-
-                    {/* Session 2 */}
-                    <Card>
-                        <CardHeader>
-                            <CardTitle className="text-base">Session 2</CardTitle>
-                            <p className="text-sm text-muted-foreground">{formatDate(session2.created_at)}</p>
-                        </CardHeader>
-                        <CardContent className="space-y-2">
-                            <div>
-                                <span className="text-sm text-muted-foreground">Duration:</span>
-                                <span className="ml-2 font-medium">{formatDuration(session2.duration_seconds)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Pace (wpm):</span>
-                                <span className="ml-2 font-medium">{metric(session2.wpm)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Pauses (/min):</span>
-                                <span className="ml-2 font-medium">{rate(session2.pauses_per_min)}</span>
-                            </div>
-                            <div>
-                                <span className="text-sm text-muted-foreground">Fillers (/min):</span>
-                                <span className="ml-2 font-medium">{rate(session2.fillers_per_min)}</span>
-                            </div>
-                        </CardContent>
-                    </Card>
+                    {sessions.map((session, i) => (
+                        <Card key={session.id} data-testid={`compare-column-${i + 1}`}>
+                            <CardHeader>
+                                <CardTitle className="text-base">Session {i + 1}</CardTitle>
+                                <p className="text-sm font-medium">{session.title}</p>
+                                <p className="text-sm text-muted-foreground">{session.when}</p>
+                            </CardHeader>
+                            <CardContent className="space-y-2">
+                                <div>
+                                    <span className="text-sm text-muted-foreground">Duration:</span>
+                                    <span className="ml-2 font-medium">{formatDuration(session.duration_seconds)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-sm text-muted-foreground">Pace (wpm):</span>
+                                    <span className="ml-2 font-medium">{metric(session.wpm)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-sm text-muted-foreground">Pauses (/min):</span>
+                                    <span className="ml-2 font-medium">{rate(session.pauses_per_min)}</span>
+                                </div>
+                                <div>
+                                    <span className="text-sm text-muted-foreground">Fillers (/min):</span>
+                                    <span className="ml-2 font-medium">{session.fillers_per_min === null && session.fillers_none_detected ? 'None detected' : rate(session.fillers_per_min)}</span>
+                                </div>
+                            </CardContent>
+                        </Card>
+                    ))}
                 </div>
 
                 {/* Progress Indicators */}

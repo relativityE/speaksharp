@@ -77,7 +77,7 @@ export const TermsPage = () => {
 export const PrivacyPage = () => (
   <LegalPage
     title="Privacy Policy"
-    updated="November 11, 2026"
+    updated="December 27, 2026"
     sections={[
       {
         heading: 'What We Process',
@@ -89,15 +89,15 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'How Data Is Used',
-        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When a session is saved, its transcript text, measurements, and coaching results are stored with the session in your account. Retention duration and deletion timing are still being finalized; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress.',
+        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When a session is saved, its transcript text, measurements, and coaching results are stored with the session in your account. Retention duration and deletion timing are still being finalized; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress after a transcript and its coaching are removed. For Open Mic sessions with AI coaching, these include whether your main idea, support, and ending were rated clear, partly clear, or missing. They are deleted with the session.',
       },
       {
         heading: 'Service Providers',
-        body: 'SpeakSharp uses providers such as Supabase, Stripe, PostHog, Sentry, and a third-party AI service for authentication and data storage, billing infrastructure, analytics, monitoring, and AI coaching. Speech audio is never sent to any of them. Saved transcripts are stored with Supabase. If you enable AI coaching, SpeakSharp sends up to 8,000 characters of your saved session’s transcript and your speaking measurements to the AI service to generate your review. For Focus Points sessions, this also includes your topic, points, and results. Your speech audio is never sent to the AI service.',
+        body: 'SpeakSharp uses providers such as Supabase, Stripe, PostHog, Sentry, and a third-party AI service for authentication and data storage, billing infrastructure, analytics, monitoring, and AI coaching. Speech audio is never sent to any of them. Saved transcripts are stored with Supabase. If you enable AI coaching, SpeakSharp sends up to 8,000 characters of your saved session’s transcript and your speaking measurements to the AI service to generate your review. For Open Mic sessions, the same request also rates how clearly your main idea, support, and ending come across, which counts toward your score. For Focus Points sessions, this also includes your topic, points, and results. Your speech audio is never sent to the AI service.',
       },
       {
         heading: 'Control',
-        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
+        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. If you add an email address for follow-up, it is stored with your message and removed if your account is deleted. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
       },
     ]}
   />

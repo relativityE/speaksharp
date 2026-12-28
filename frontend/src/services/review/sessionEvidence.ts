@@ -51,7 +51,8 @@ function withDuration(lines: string[], durationSeconds: number | null): string[]
 }
 
 /**
- * Focus Points: which points the matcher detected (and when), which it did not, and the recorded length.
+ * Focus Points: which points the matcher detected, which it did not, and the recorded length. No time beside a point: the saved
+ * offset is the take's end, not when the point was said.
  * "Not detected" states what the matcher found — never that the point was not said.
  */
 export function focusPointsEvidence(points: readonly SavedFocusPoint[], durationSeconds: number | null): string[] {
@@ -62,10 +63,7 @@ export function focusPointsEvidence(points: readonly SavedFocusPoint[], duration
         lines.push(FOCUS_MEANING_UNVERIFIED);
         return withDuration(lines, durationSeconds);
     }
-    const detected = points.flatMap((p, i) => (p.status === 'detected' && p.partial !== true
-        ? [p.detectedAtSeconds !== null ? `${pointName(p, i)} at ${clock(p.detectedAtSeconds)}` : pointName(p, i)]
-        : []));
-    // No time for a partly made point, as in the results panel: a saved row can't tell a reliable moment from a weak match.
+    const detected = points.flatMap((p, i) => (p.status === 'detected' && p.partial !== true ? [pointName(p, i)] : []));
     const partly = points.flatMap((p, i) => (p.status === 'detected' && p.partial === true ? [pointName(p, i)] : []));
     const notDetected = points.flatMap((p, i) => (p.status === 'not_detected' ? [pointName(p, i)] : []));
     if (detected.length > 0) lines.push(`Detected: ${detected.join(', ')}.`);

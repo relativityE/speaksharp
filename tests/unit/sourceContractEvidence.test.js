@@ -74,7 +74,7 @@ const ROUTES=[[SOURCE_CONTRACTS[3],products,1],[SOURCE_CONTRACTS[4],recording,2]
 test('billing registrations require the actual helper consumer and every registered callable body',()=>{
   const helper='tests/billing/user-journey/contract.ts';
   assert.deepEqual(registeredHelper(helper),{helperFile:helper,testFile:'tests/billing/user-journey/contract.test.ts',
-    callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
+    callables:['requireFact','assertTrialCheckoutRefused','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
       'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure','portalClickBlocker']});
   assert.equal(executionRoute(helper,root).runner,'vitest-helper');
   assert.equal(executionRoute(helper,root).applicable,true);
@@ -717,6 +717,30 @@ test('sign-in release wiring rejects disconnected release, landing and artifact 
     ['servedReleaseVerdict(expectRelease, observedRelease)','servedReleaseVerdict(expectRelease, expectRelease)'],
     ['if (bindRelease)','if (false)'],
   ]) assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+});
+
+// The two live Stripe specs are never run here: this holds the mode each states and the marker that keeps their accounts off LIVE Stripe.
+test('live Stripe wiring rejects a wrong event mode, an unmarked account and a weakened answer, with no live credit',()=>{
+  for(const [file,faults,mutants] of [
+    ['tests/live/stripe-webhook-readiness.live.spec.ts',9,[
+      ['livemode: true','livemode: false'],["type: 'customer.updated'","type: 'customer.subscription.updated'"],
+      ["createHmac('sha256', STRIPE_LIVE_WEBHOOK_SECRET)","createHmac('sha256', 'other')"],['.toBe(200)','.toBeLessThan(500)'],
+      ['expect(body?.received, JSON.stringify(evidence)).toBe(true)','expect(body?.received, JSON.stringify(evidence)).toBeDefined()'],
+      ['.toBeUndefined()','.not.toBeNull()'],['.toBe(400)','.toBe(200)']]],
+    ['tests/live/stripe-paid-soft-launch-runtime.live.spec.ts',4,[
+      ['app_metadata: { test_account: true }','app_metadata: {}'],['app_metadata: { test_account: true }','user_metadata: { test_account: true }'],
+      ['/^sk_live_/ : /^sk_test_/','/^sk_/ : /^sk_/'],['admin.auth.admin.deleteUser(user.id)))','Promise.resolve(user.id)))']]],
+  ]) {
+    const source=fs.readFileSync(path.join(root,file),'utf8');
+    const route=executionRoute(file,root);
+    assert.equal(route.runner,'vitest-source-contract');assert.equal(route.applicable,true);assert.equal(route.liveExecution,'NOT RUN');
+    const proof=inspectSourceContract(root,file,source);
+    assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.detectedFaults,faults);
+    for(const [from,to] of mutants) {
+      assert.notEqual(source.replace(from,to),source,from);
+      assert.throws(()=>inspectSourceContract(root,file,source.replace(from,to)),/Source wiring contract failed/,from);
+    }
+  }
 });
 
 test('#1811 browser drivers select source-only contracts, detect verdict and binding faults, and never claim live execution',()=>{

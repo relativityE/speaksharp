@@ -40,7 +40,7 @@ function fakeStripe(opts: { livemode?: boolean; failCleanup?: boolean; badCustom
     return null;
   };
   const subObj = () => ({
-    id: "sub_1", status, customer: opts.badCustomer ? null : "cus_1", cancel_at_period_end: cancelAPE,
+    id: "sub_1", livemode: false, status, customer: opts.badCustomer ? null : "cus_1", cancel_at_period_end: cancelAPE,
     current_period_end: 4_100_000_000, latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE }] },
   });
   return {
@@ -220,6 +220,13 @@ Deno.test("a live key aborts before ANY object is created (via the real Balance 
   const stripe = fakeStripe({ livemode: true });
   await assertRejects(() => runBillingQualification(baseDeps(stripe)), Error, "did not prove livemode=false");
   assert(!stripe.calls.some((c) => ["testClocks.create", "customers.create", "subscriptions.create"].includes(c.m)), "no object created on a live-mode mismatch");
+});
+
+Deno.test("the handler refuses a LIVE event, and any event when its key states no mode, before touching the database", async () => {
+  const untouched = { rpc: () => { throw new Error("the database was called"); } };
+  const event = { id: "evt_mode", type: "customer.subscription.updated", created: 1_700_000_000, data: { object: { id: "sub_1" } } };
+  await assertRejects(() => applyEvent(baseDeps(fakeStripe()), untouched, { ...event, livemode: true }, "live event"), Error, "handler returned HTTP 400");
+  await assertRejects(() => applyEvent({ ...baseDeps(fakeStripe()), secretKey: "" }, untouched, event, "no key"), Error, "handler returned HTTP 500");
 });
 
 Deno.test("a non-2xx handler response rejects the phase; cleanup still deletes the clock", async () => {

@@ -125,7 +125,7 @@ const retentionPinsFixture = Object.freeze({
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
   consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
   workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'546bd9af35a56e9498a48f098f3470b19ee7af5ce1a15db5cac4d805def8f8f2',
+  workflowSha256:'90a72829c04649cddfca5f2f80a4771f9eb6bb82c5c2bbf06c4bc5430dd0b9ca',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 // Only this exact additional reader maintains the historical fixture contract while recognizing the new prompt.
@@ -137,6 +137,7 @@ const deployedCoachingAlignedReaderSha256 = Object.freeze([
   'ccab36399d645027012a111e4175f07c01db9bd8765f48885f68f0e2237b866a', // #2173: Auto recovery reaches Claude or the other Gemini; only a Claude answer proves the paid hop
   '6529729d1c4fe319cc75157cfc46c044910eeaf6ae18a0ef036d2e77324d82c0', // reopened Focus take judged by what its saved rows say decided it; earlier reviewed readers stay listed
   'f27f7e9ccca90601dc00f07853ef36c02020d0c38149d701314d850a40158580', // the coach's inputs beside the transcript are readable on their own; the prompt digest is unchanged
+  '58bb21695b54dc3a8c82d139d2da81e4579436e6db7149c35b0d31c31181a436', // PO 2026-12-27: the Open Mic prompt also asks three transcript levels; earlier reviewed readers stay listed
 ]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',
@@ -150,8 +151,8 @@ const rwtRepeatAudioFixture = Object.freeze({
   fixtureFile:'tests/fixtures/rwt/focus_points_partial_repeat_tts.wav', testFile:'tests/unit/rwtRepeatAudioFixtureExecution2039.test.ts', protocol:'rwt-repeat-audio',
   key:'focus_points_partial_repeat_tts',
   assertion:'repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
-  sha256:'fe99dd260e5e36b8f936d6a1bf61777c259773d4a54d71563cdd102c32a14d2f', consumerSha256:'bd4700356b108f2c94bdfd4d02052ac93565144f7f1fe15971ce9392b40c03d8',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'e9175365d306e2074ac9d42343359150c1497af21969c60c0be2476da6e7d1f4'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'57a1c6b9ab2e364d6ea3ee5063997386d7d2000008742687143aca7f5f2401f9'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  sha256:'0b8accc235bd6b3728e972cb766413c53045caf87e56a27e840efefbe71e3df8', consumerSha256:'bd4700356b108f2c94bdfd4d02052ac93565144f7f1fe15971ce9392b40c03d8',
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/fixtureAudioStream.ts',sha256:'57a1c6b9ab2e364d6ea3ee5063997386d7d2000008742687143aca7f5f2401f9'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b D2 (PO 2026-12-20 condition 2): the Open Mic review-repeat recording, same protocol; its readers are the
 // checksum-verified loader and the repeat mic source that serves it beneath the acquisition counter.
@@ -160,7 +161,7 @@ const openMicRepeatAudioFixture = Object.freeze({
   key:'open_mic_repeat_tts',
   assertion:'open-mic repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'3e83b18e7c3d4b1d1fc3963fcb3580665cf9f3de60d5a9bb71033dff0825c396', consumerSha256:'1289f262bc63255adf0fb4eff24f7c257e37b697e8c4cb287530bf36f2f706e4',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'e9175365d306e2074ac9d42343359150c1497af21969c60c0be2476da6e7d1f4'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b pace proof (PO 2026-12-22): the save take B's fast baseline recording, same protocol and readers as the repeat.
 const openMicSaveFastAudioFixture = Object.freeze({
@@ -168,7 +169,7 @@ const openMicSaveFastAudioFixture = Object.freeze({
   key:'open_mic_save_fast_tts',
   assertion:'open-mic fast baseline recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'1ddce6f1dadd3023e1df2d895a0dd76018a02df1ee9f36b432d02b8efa562b06', consumerSha256:'56f286cbd3710f0ff5a02a5e92fc19ebfb04df0a1b7c96291bceb87f7b51ab4d',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'e9175365d306e2074ac9d42343359150c1497af21969c60c0be2476da6e7d1f4'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
 // J1.b pace proof (PO 2026-12-22): the repeat take C's slower in-band recording, same protocol and readers.
 const openMicRepeatSlowAudioFixture = Object.freeze({
@@ -176,15 +177,27 @@ const openMicRepeatSlowAudioFixture = Object.freeze({
   key:'open_mic_repeat_slow_tts',
   assertion:'open-mic slower repeat recording drives both actual readers, serves its pinned bytes and rejects changed audio',
   sha256:'8afe873b071e9e7077a837229224ccb65a757c4ec445b14e903f70f9972d1502', consumerSha256:'b4a4b0058db071f1872b18fae2fb01834dc1f107181f34ba99075e58df4f71fd',
-  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'e9175365d306e2074ac9d42343359150c1497af21969c60c0be2476da6e7d1f4'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'82b6eea4b0d76f216668884bb9364407055566caa4261266880416edcae49612'}],
+  readers:[{file:'tests/live/helpers/rwtJourney.ts',sha256:'f96135de8b2e6c573b7ad210ff73facef9847a3e6dc72f161b082f308d411715'},{file:'tests/live/helpers/rwtRepeatMicSource.ts',sha256:'52593ec6e43062e3bc65b98625056a87ecd4765dc0fd7c97d58281c2a1468c1a'},{file:'tests/fixtures/rwt/rwt-fixtures.manifest.json',sha256:'d9d3d8f035570db160a22b6dbc71cea0d297ed9d7487b6500ff11e20dd803a52'}],
 });
-export const registeredFixture = file => file === workflowFixture.fixtureFile ? workflowFixture
-  : file === retentionPinsFixture.fixtureFile ? retentionPinsFixture
-    : file === deployedCoachingFixture.fixtureFile ? deployedCoachingFixture
-      : file === rwtRepeatAudioFixture.fixtureFile ? rwtRepeatAudioFixture
-        : file === openMicRepeatAudioFixture.fixtureFile ? openMicRepeatAudioFixture
-          : file === openMicSaveFastAudioFixture.fixtureFile ? openMicSaveFastAudioFixture
-            : file === openMicRepeatSlowAudioFixture.fixtureFile ? openMicRepeatSlowAudioFixture : null;
+// PO 2026-12-27: the full Focus Points recording — every point made, reworded and out of order, no counting words. Same protocol and readers as the repeat.
+const focusPointsAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/focus_points_tts.wav', testFile:'tests/unit/rwtFocusPointsAudioFixtureExecution.test.ts', protocol:'rwt-repeat-audio',
+  key:'focus_points_tts',
+  assertion:'full Focus Points recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'4157ace0a6f71641fe2920cce0a29bc70d830ab1d269e30e5fd6a688012a99aa', consumerSha256:'d6a33cfc1cf704426ce8c03d9e6f6f42b6adaa56bfcc382007eeecc53a04aad0',
+  readers:rwtRepeatAudioFixture.readers,
+});
+// PO 2026-12-27: the partial Focus Points recording — points partly made, left out and contradicted, no counting words. Same protocol and readers as the repeat.
+const focusPointsPartialAudioFixture = Object.freeze({
+  fixtureFile:'tests/fixtures/rwt/focus_points_partial_tts.wav', testFile:'tests/unit/rwtFocusPointsPartialAudioFixtureExecution.test.ts', protocol:'rwt-repeat-audio',
+  key:'focus_points_partial_tts',
+  assertion:'partial Focus Points recording drives both actual readers, serves its pinned bytes and rejects changed audio',
+  sha256:'8f5740f16780120dc26f59b02b997b408e35c9dbb0a8d832637b5359bb848937', consumerSha256:'2532d893e43dff427ece038a0c4e98ee8d7badbb980e2d9d2c4e14405e356c78',
+  readers:rwtRepeatAudioFixture.readers,
+});
+const REGISTERED_FIXTURES = Object.freeze([workflowFixture, retentionPinsFixture, deployedCoachingFixture, rwtRepeatAudioFixture,
+  openMicRepeatAudioFixture, openMicSaveFastAudioFixture, openMicRepeatSlowAudioFixture, focusPointsAudioFixture, focusPointsPartialAudioFixture]);
+export const registeredFixture = file => REGISTERED_FIXTURES.find(fixture => fixture.fixtureFile === file) ?? null;
 
 export function fixturePackageManagerIdentity(root, env=process.env) {
   const pin=JSON.parse(fs.readFileSync(path.join(root,'package.json'),'utf8')).packageManager;
@@ -428,7 +441,7 @@ export const vitestExecutionTimeoutMs = testFile => VITEST_EXECUTION_TIMEOUT_OVE
 
 // Vitest only: an increment that changes many test files needs more than native's eight batches. Still finite, still eight
 // files a batch and still refused, never trimmed, beyond it. The native and Python ceilings are unchanged.
-export const VITEST_MAX_BATCHES=12;
+export const VITEST_MAX_BATCHES=15;
 
 export function selectExecutionContracts(root,evidenceFiles,{helpersOnly=false}={}) {
   const selected=(helpersOnly?[]:evidenceFiles

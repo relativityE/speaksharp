@@ -57,7 +57,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is saved after a session?',
                 answer: [
                     'The session’s text transcript and its measurements — detected fillers, pace and pause rhythm — plus your review, so you can come back to them. Audio is never saved.',
-                    'The transcript is stored in your account. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. The Privacy Policy names the current provider.',
+                    'The transcript is stored in your account. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. In Open Mic, the same request rates your main idea, support and ending as clear, partly or missing for your score; those ratings stay with the session’s measurements even after its transcript and review are removed. The Privacy Policy names the current provider.',
                 ],
             },
         ],
@@ -71,7 +71,9 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 question: 'What is Session improvement, and how is it calculated?',
                 answer: [
                     'Session improvement gives each session a score out of 100 and shows how many points it is above or below the average of your earlier matching sessions: the same practice mode and the same transcription setup.',
-                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. Each is scored out of 100, and your session’s score is the average of the three. Transcript error markers are diagnostics, not an improvement measure. It is not an AI grade or a comparison with other people.',
+                    'SpeakSharp uses measured evidence from your final transcript and delivery: detected fillers per minute, how close your pace is to the target range, and your pause rhythm. It also uses what you said: in Focus Points, the points you made; in Open Mic, what AI feedback finds in your transcript. Transcript error markers are diagnostics, not an improvement measure. It is not a comparison with other people.',
+                    'The 100 points: filler words 30, pauses 25, pace 25 and your transcript 20. In Focus Points the 20 are for your points. In Open Mic they are for your main idea 8, the support for it 8 and your ending 4, and AI feedback judges them. If AI feedback is off, unavailable or can’t read the whole take, the score is out of 80 instead, and is compared only with other sessions out of 80. Point at or tap your score to see what each part earned.',
+                    'Full points: no fillers detected (none left at 10 a minute); silence for between one twentieth and one fifth of the recording; a pace of 130 to 150 words a minute; and every point fully made, with half for a point partly made.',
                     'Your recent average uses your earlier matching sessions (up to four), not including the one you are looking at. With less history, it uses the ones you have.',
                     'For example, if your first two sessions score 40 and 55, the second shows “+15 pts vs. your first session (40)”. If your third scores 50, it shows “+2 pts vs. your recent average (48)”. The clear-delivery and linked-repeat details are separate comparisons.',
                 ],
@@ -87,8 +89,8 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'why-not-counted',
                 question: 'Why wasn’t my session counted toward progress?',
                 answer: [
-                    'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, observed filler evidence, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
-                    'Session improvement also needs measured pauses. If a session is missing a measure, it gets no score rather than a guess, and we show its pace or pauses beside your earlier ones where we can. Earlier sessions that weren’t fully measured, or whose fillers were counted in a different way, are left out of your average. If none are left, or your practice mode or transcription setup changed, the session sets a new baseline.',
+                    'A session counts only when there is enough to measure fairly: at least 30 seconds and 75 words, a saved transcript, a finished filler count, and a verified record of which transcription model produced it. Anything less is left out rather than given an invented number.',
+                    'Session improvement also needs measured pauses. If a session is missing a measure, it gets no score rather than a guess, and we say what was missing and your Progress page shows your latest scored session. If the count finds no fillers, that earns full filler points, on a best-effort basis: a filler can be missed. Earlier sessions that weren’t fully measured, or whose fillers were counted in a different way, are left out of your average. If none are left, or your practice mode or transcription setup changed, the session sets a new baseline.',
                 ],
             },
             {
@@ -111,8 +113,8 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'progress-goals',
                 question: 'How do goals work?',
                 answer: [
-                    'Your goal is a number of sessions per week. Set it with “Set goals” on your Progress page. The goals card shows this week’s sessions against it, with your Session improvement beside it.',
-                    'Session improvement shows your newest session’s score out of 100 and its points against the average of your earlier matching sessions (up to four).',
+                    'Press “Set goals” on your Progress page and pick what you want to improve: pauses, filler words, pace or the latest AI feedback. Pick any, all or none. The order you click is your priority. Each shows where you are now and where you were before, except AI feedback, which is something to practice, not a score. Goals never change your score, and your choice stays in this browser.',
+                    'Session improvement shows your newest session’s score out of 100 (or 80 without transcript points) and its points against the average of your earlier matching sessions (up to four).',
                 ],
             },
             {
@@ -132,7 +134,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'open-floor-vs-focus-points',
                 question: 'What is the difference between Open Mic and Focus Points?',
                 answer: [
-                    'Open Mic — speak freely on anything, up to 10 minutes per recording. Good for warming up or thinking out loud.',
+                    'Open Mic — practice any presentation or speech, up to 10 minutes per recording. Good for warming up or thinking out loud.',
                     'Focus Points — list the points you want to cover, then speak. Afterwards each point shows whether it was detected in your transcript.',
                 ],
             },

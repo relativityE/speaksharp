@@ -2,6 +2,8 @@ import type { CompletionGrant, CompletionPorts } from './accountClosureCompletio
 import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import type Stripe from 'npm:stripe@16';
+import { ownsStripeCustomer } from './accountClosureBillingOwnership.ts';
+import { billingAccount } from './billingAccount.ts';
 
 type Policy = ReturnType<CompletionPorts['policy']>;
 type Subscription = { id: string; status: string; customerId: string };
@@ -35,6 +37,28 @@ export function createAccountCompletionPolicy(input: Readonly<CompletionGrant>, 
   const grant = structuredClone(input);
   Object.freeze(grant.proof); Object.freeze(grant.settled); Object.freeze(grant);
   const known = new Set<string>();
+  const listSubscriptions = async (id: string) => {
+    customer(id);
+    const found = structuredClone(await ports.customer(id));
+    if (found.id !== id) return stop();
+    if (found.deleted === true) return { subscriptions: [], complete: true };
+    const subscriptions: { id: string; status: string }[] = [], seen = new Set<string>();
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page++) {
+      const result: { data: Subscription[]; hasMore: boolean } = structuredClone(await ports.subscriptions(id, cursor));
+      if (!Array.isArray(result.data) || result.data.length > 100 || typeof result.hasMore !== 'boolean') return stop();
+      for (const sub of result.data) {
+        if (!sub || typeof sub.id !== 'string' || !sub.id || typeof sub.status !== 'string' || !sub.status
+          || sub.customerId !== id || seen.has(sub.id)) return stop();
+        seen.add(sub.id); subscriptions.push({ id: sub.id, status: sub.status });
+      }
+      if (!result.hasMore) return { subscriptions, complete: true };
+      const next: string | undefined = result.data.at(-1)?.id;
+      if (!next || next === cursor) return stop();
+      cursor = next;
+    }
+    return { subscriptions, complete: false };
+  };
   const user = (id: string) => { if (id !== grant.userId || id !== grant.proof.userId) stop(); };
   const customer = (id: string | null) => { if (id !== grant.proof.customerId) stop(); };
   const consume = async <T>(operation: () => Promise<T>): Promise<T> => {
@@ -52,26 +76,9 @@ export function createAccountCompletionPolicy(input: Readonly<CompletionGrant>, 
       return await ports.verifyCheckouts(grant) === true;
     },
     listSubscriptions: async id => {
-      customer(id);
-      const found = structuredClone(await ports.customer(id));
-      if (found.id !== id) return stop();
-      if (found.deleted === true) return { subscriptions: [], complete: true };
-      const subscriptions: { id: string; status: string }[] = [], seen = new Set<string>();
-      let cursor: string | null = null;
-      for (let page = 0; page < 20; page++) {
-        const result: { data: Subscription[]; hasMore: boolean } = structuredClone(await ports.subscriptions(id, cursor));
-        if (!Array.isArray(result.data) || result.data.length > 100 || typeof result.hasMore !== 'boolean') return stop();
-        for (const sub of result.data) {
-          if (!sub || typeof sub.id !== 'string' || !sub.id || typeof sub.status !== 'string' || !sub.status
-            || sub.customerId !== id || seen.has(sub.id)) return stop();
-          seen.add(sub.id); known.add(sub.id); subscriptions.push({ id: sub.id, status: sub.status });
-        }
-        if (!result.hasMore) return { subscriptions, complete: true };
-        const next: string | undefined = result.data.at(-1)?.id;
-        if (!next || next === cursor) return stop();
-        cursor = next;
-      }
-      return { subscriptions, complete: false };
+      const listed = await listSubscriptions(id);
+      for (const sub of listed.subscriptions) known.add(sub.id);
+      return listed;
     },
     cancelSubscription: async (id, options) => {
       if (!known.has(id) || options.invoice_now !== false || options.prorate !== false
@@ -90,7 +97,11 @@ export function createAccountCompletionPolicy(input: Readonly<CompletionGrant>, 
       const before = structuredClone(await ports.customer(id));
       if (before.id !== id) return stop();
       if (before.deleted === true) return { deleted: true };
-      // Customer lookup is awaited: revalidate AFTER it, directly before DELETE.
+      // A billing page opened before the request can still be on somebody's screen. Whatever it did since the cancellation is
+      // read here: a subscription that is new, or no longer ended, stops the deletion instead of vanishing with its customer.
+      const last = await listSubscriptions(id);
+      if (last.complete !== true || last.subscriptions.some(sub => !known.has(sub.id) || !terminal(sub.status))) stop();
+      // These reads are awaited: revalidate AFTER them, directly before DELETE.
       const result = structuredClone(await consume(() => ports.deleteCustomer(id)));
       return { deleted: result.id === id && result.deleted === true };
     },
@@ -123,11 +134,13 @@ export function createAccountCompletionPolicy(input: Readonly<CompletionGrant>, 
 
 /** Real same-target SDK adapters. Missing configuration/schema/provider evidence fails, never defaults to success. */
 export function createServerCompletionPolicyPorts(binding: CompletionBinding, admin: SupabaseClient,
-  stripe: Stripe | null): CompletionPolicyPorts {
-  // All accounts require checkout reconciliation, even without a customer ID.
-  // Refuse before a controller can consume a grant when this adapter is absent.
+  stripe: Stripe | null, live: boolean | null): CompletionPolicyPorts {
+  // Refuse before a controller can consume a grant when the provider is not configured.
   if (!stripe) throw new Error('completion_provider_unavailable');
-  const provider = () => { if (!stripe) throw new Error('completion_provider_unavailable'); return stripe; };
+  // These ports serve one execution. Stripe stays unreachable until its first step has shown that this account may use the
+  // configured key: with a LIVE key that is an enrolled customer, never a test or unclassified account.
+  let admitted: string | null = null;
+  const provider = () => { if (admitted === null) throw new Error('completion_provider_unavailable'); return stripe; };
   const rpc = async (name: string, args: Record<string, unknown>) => {
     const { data, error } = await admin.rpc(name, args);
     if (error !== null) throw new Error('completion_storage_unavailable');
@@ -140,21 +153,23 @@ export function createServerCompletionPolicyPorts(binding: CompletionBinding, ad
   return {
     now: () => Date.now(),
     verifyCheckouts: async grant => {
-      let cursor: string | undefined;
-      for (let page = 0; page < 20; page++) {
-        const result = await provider().checkout.sessions.list({ limit: 100, starting_after: cursor });
-        for (const session of result.data) {
-          if (session.client_reference_id !== grant.userId && session.metadata?.userId !== grant.userId) continue;
-          if ([session.client_reference_id, session.metadata?.userId].some(id => id && id !== grant.userId)) return false;
-          const customer = typeof session.customer === 'string' ? session.customer : session.customer?.id;
-          if (session.status !== 'expired' && (session.status !== 'complete' || !customer || customer !== grant.proof.customerId)) return false;
-        }
-        if (!result.has_more) return true;
-        const next = result.data.at(-1)?.id;
-        if (!next || next === cursor) return false;
-        cursor = next;
-      }
-      return false;
+      // Inside the fence and before the first effect: the customer about to be cancelled and deleted is still provably this
+      // account's, in this key's mode. A customer Stripe already deleted was deleted by this request's earlier execution.
+      //
+      // Which checkouts exist is this account's own durable record: every one is written before Stripe is asked, and the claim
+      // behind this grant requires each to be settled for this customer. Stripe is asked about this customer only, never about
+      // other people's checkouts, so the merchant's size never decides whether somebody can leave.
+      admitted = null;
+      if (grant.settled.checkout !== true) return false;
+      const customerId = grant.proof.customerId;
+      if (customerId === null) return true;
+      if (live === null) return false;
+      const { data, error } = await admin.auth.admin.getUserById(grant.userId);
+      if (error || data?.user?.id !== grant.userId || (live && billingAccount(data.user) !== 'customer')) return false;
+      admitted = customerId;
+      const found = await provider().customers.retrieve(customerId);
+      if (found.id !== customerId) return false;
+      return found.deleted === true || await ownsStripeCustomer(provider(), live, grant.userId, customerId);
     },
     customer: async id => {
       const result = await provider().customers.retrieve(id);

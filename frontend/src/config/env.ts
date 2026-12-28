@@ -1,5 +1,4 @@
 // src/config/env.ts
-import type { UserGoals } from '../types/goal';
 
 /**
  * STATIC allowlist of the client env this module exposes. Each value is read with DIRECT property access
@@ -45,10 +44,3 @@ export const MIN_SESSION_DURATION_SECONDS = 5;
 
 // SCALABILITY: Limit fetch to 20 sessions for dashboard/trends.
 export const DASHBOARD_PAGINATION_LIMIT = 20;
-
-// USER GOALS: Default values and storage keys
-export const GOALS_STORAGE_KEY = 'speaksharp:user-goals';
-export const DEFAULT_GOALS: UserGoals = {
-  weeklyGoal: 5,
-  clarityGoal: 90,
-};

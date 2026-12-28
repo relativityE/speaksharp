@@ -2,14 +2,15 @@
 // operation's exact activation is ever deactivated. Synthetic ports only: no network, database or credential.
 import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
-import { createDrainPort, disableAccountDeletion, enableAccountDeletion, exitCodeFor } from '../../scripts/lib/accountCompletionActivation.mjs';
+import { disableAccountDeletion, enableAccountDeletion, exitCodeFor } from '../../scripts/lib/accountCompletionActivation.mjs';
 
 const SCOPE = 'a'.repeat(64);
 const CHALLENGE = 'c'.repeat(64);
 const REF = '46000000000-1';
 const ID = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
-const DRAIN = { attestationId: '33333333-3333-4333-8333-333333333333', generation: '7', bindingDigest: 'b'.repeat(64), context: { environment: 'production' } };
+const WORKERS = { 'account-closure': { version: '41', release: 'f'.repeat(40), deployedAt: '2026-12-27T20:00:00.000Z' } };
+const EVIDENCE = { scope: SCOPE, workers: WORKERS, manifestJson: '{}', configDigest: 'b'.repeat(64) };
 
 /** A small faithful model of the database functions, with one injectable fault per port. */
 function world(overrides = {}) {
@@ -19,16 +20,16 @@ function world(overrides = {}) {
   const ports = {
     authorize: async () => { calls.push('authorize'); if (fault.authorize) throw new Error('red'); },
     postflight: async () => { calls.push('postflight'); return fault.postflight ? false : true; },
-    workerScope: async () => { calls.push('workerScope'); if (fault.workerScope) throw new Error('unavailable'); return SCOPE; },
-    drain: async () => { calls.push('drain'); if (fault.drain) throw new Error('invalidated'); return DRAIN; },
+    workerEvidence: async () => { calls.push('workerEvidence'); if (fault.workerEvidence) throw new Error('unavailable'); return EVIDENCE; },
+    bindWorker: async seen => { calls.push('bindWorker'); expect(seen).toBe(EVIDENCE); if (fault.bindWorker) throw new Error('not read'); },
     challenge: () => CHALLENGE,
     readState: async () => {
       calls.push('readState');
       if (fault.readState && fault.readState()) throw new Error('unreadable');
       return { enabled: db.enabled, scopeDigest: db.scopeDigest, open: db.open && { ...db.open } };
     },
-    propose: async ({ scope, challengeHash }) => {
-      calls.push('propose');
+    propose: async ({ scope, challengeHash, workers }) => {
+      calls.push('propose'); expect(workers).toBe(WORKERS);
       if (fault.propose === 'refuse') return { outcome: 'refused', reason: 'coverage_active' };
       if (db.enabled || db.open) return { outcome: 'refused', reason: 'activation_open' };
       db.open = { activationId: ID, confirmed: false, scopeDigest: scope }; db.proposedHash = challengeHash; db.known.add(ID);
@@ -80,7 +81,7 @@ describe('enable', () => {
     const w = world();
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'activated', reason: 'confirmed', activationId: ID, scopeDigest: SCOPE });
-    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerScope', 'drain', 'propose', 'confirm', 'readState', 'postflightActive']);
+    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker', 'propose', 'confirm', 'readState', 'postflightActive']);
     expect(view(w)).toEqual({ enabled: true, scopeDigest: SCOPE, open: { activationId: ID, confirmed: true, scopeDigest: SCOPE } });
     expect(exitCodeFor(result)).toBe(0);
   });
@@ -88,8 +89,8 @@ describe('enable', () => {
   it.each([
     ['authorize', 'not_authorized', ['authorize']],
     ['postflight', 'postflight_failed', ['authorize', 'readState', 'postflight']],
-    ['workerScope', 'worker_scope_unavailable', ['authorize', 'readState', 'postflight', 'workerScope']],
-    ['drain', 'drain_authority_unavailable', ['authorize', 'readState', 'postflight', 'workerScope', 'drain']],
+    ['workerEvidence', 'worker_evidence_unavailable', ['authorize', 'readState', 'postflight', 'workerEvidence']],
+    ['bindWorker', 'worker_binding_unavailable', ['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker']],
   ])('refuses at the %s gate before any proposal exists', async (gate, reason, calls) => {
     const w = world(); w.fault[gate] = true;
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
@@ -99,12 +100,12 @@ describe('enable', () => {
     expect(exitCodeFor(result)).toBe(1);
   });
 
-  it('refuses a malformed release reference, worker scope, drain authority or challenge without proposing', async () => {
+  it('refuses a malformed release reference, worker evidence or challenge without proposing', async () => {
     expect(await enableAccountDeletion(world().ports, { releaseRef: 'main' })).toEqual({ outcome: 'refused', reason: 'release_ref_invalid' });
     for (const [overrides, reason] of [
-      [{ workerScope: async () => 'not-a-digest' }, 'worker_scope_unavailable'],
-      [{ drain: async () => ({ ...DRAIN, generation: '-1' }) }, 'drain_authority_unavailable'],
-      [{ drain: async () => ({ ...DRAIN, context: null }) }, 'drain_authority_unavailable'],
+      [{ workerEvidence: async () => ({ ...EVIDENCE, scope: 'not-a-digest' }) }, 'worker_evidence_unavailable'],
+      [{ workerEvidence: async () => ({ ...EVIDENCE, workers: null }) }, 'worker_evidence_unavailable'],
+      [{ workerEvidence: async () => undefined }, 'worker_evidence_unavailable'],
       [{ challenge: () => 'short' }, 'challenge_unavailable'],
     ]) {
       const w = world(overrides);
@@ -310,65 +311,5 @@ describe('disable (emergency path)', () => {
     const d = live(); d.fault.readState = unreadableFrom(2);
     expect(await disableAccountDeletion(d.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'readback_failed', activationId: ID });
     expect(await disableAccountDeletion(world().ports, { releaseRef: 'x' })).toEqual({ outcome: 'refused', reason: 'release_ref_invalid' });
-  });
-});
-
-describe('drain authority through the reviewed attestation service', () => {
-  const attestation = { candidateSha: 'f'.repeat(40), configDigest: '1'.repeat(64), migrationDigest: '2'.repeat(64),
-    bindingDigest: 'b'.repeat(64), target: { projectId: 'abcdefghijklmnopqrst', environment: 'production' } };
-  const request = { attestationId: DRAIN.attestationId, expectedGeneration: '7', schemaEvidence: {}, attestation };
-  const registered = { status: 'REGISTERED', attestationId: DRAIN.attestationId, generation: '7', validation: {}, activationAuthorized: false };
-
-  it('registers through the service and hands the proposal exactly the registered authority', async () => {
-    const seen = [];
-    const port = createDrainPort({ acquireRequest: async () => request, service: { register: async r => { seen.push(r); return registered; } } });
-    expect(await port()).toEqual({ attestationId: DRAIN.attestationId, generation: '7', bindingDigest: 'b'.repeat(64),
-      context: { candidateSha: 'f'.repeat(40), configDigest: '1'.repeat(64), migrationDigest: '2'.repeat(64),
-        projectId: 'abcdefghijklmnopqrst', environment: 'production' } });
-    expect(seen).toEqual([request]);
-    const w = world({ drain: port });
-    expect((await enableAccountDeletion(w.ports, { releaseRef: REF })).outcome).toBe('activated');
-  });
-
-  it('no live fresh evidence: nothing is registered, proposed or activated', async () => {
-    let registrations = 0;
-    const port = createDrainPort({ acquireRequest: async () => { throw new Error('MISSING_AUTHORITATIVE_DRAIN_EVIDENCE'); },
-      service: { register: async () => { registrations += 1; return registered; } } });
-    const w = world({ drain: port });
-    expect(await enableAccountDeletion(w.ports, { releaseRef: REF })).toEqual({ outcome: 'refused', reason: 'drain_authority_unavailable' });
-    expect(registrations).toBe(0);
-    expect(w.calls).not.toContain('propose');
-    expect(view(w)).toEqual(DORMANT);
-  });
-
-  it.each([['EVIDENCE_INVALID', 'not_attempted'], ['CONTEXT_DRIFT', 'not_attempted'], ['RPC_REJECTED', 'rejected']])(
-    'a definite service hold (%s) refuses before any proposal', async (reason, mutationOutcome) => {
-      const port = createDrainPort({ acquireRequest: async () => request,
-        service: { register: async () => ({ status: 'HOLD', reason, mutationOutcome, activationAuthorized: false }) } });
-      const w = world({ drain: port });
-      expect(await enableAccountDeletion(w.ports, { releaseRef: REF })).toEqual({ outcome: 'refused', reason: 'drain_authority_unavailable' });
-      expect(w.calls).not.toContain('propose');
-    });
-
-  it('a registration with an unknown outcome is held: not retried, not proposed, not called a refusal', async () => {
-    let registrations = 0;
-    const port = createDrainPort({ acquireRequest: async () => request, service: { register: async () => {
-      registrations += 1; return { status: 'HOLD', reason: 'RPC_OUTCOME_UNKNOWN', mutationOutcome: 'unknown', activationAuthorized: false };
-    } } });
-    const w = world({ drain: port });
-    const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
-    expect(result).toEqual({ outcome: 'held', reason: 'registration_unreadable' });
-    expect(registrations).toBe(1);
-    expect(w.calls).not.toContain('propose');
-    expect(exitCodeFor(result)).toBe(3);
-  });
-
-  it('a receipt for another attestation, another generation, or one claiming activation is not authority', async () => {
-    for (const receipt of [{ ...registered, attestationId: OTHER }, { ...registered, generation: '8' }, { ...registered, activationAuthorized: true }, null]) {
-      const port = createDrainPort({ acquireRequest: async () => request, service: { register: async () => receipt } });
-      const w = world({ drain: port });
-      expect(await enableAccountDeletion(w.ports, { releaseRef: REF })).toEqual({ outcome: 'refused', reason: 'drain_authority_unavailable' });
-      expect(w.calls).not.toContain('propose');
-    }
   });
 });

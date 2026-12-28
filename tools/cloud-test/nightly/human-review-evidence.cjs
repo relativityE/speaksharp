@@ -14,7 +14,7 @@ const REVIEW_SUITES=Object.freeze({J1:'open-mic-first-session','J3.a':'focus-poi
 /** The one synthetic recording each suite plays (tests/live/rwt/fixtures manifest), by key and audio checksum. */
 const FIXTURES=Object.freeze({
     'open-mic-first-session':{key:'open_mic_tts',sha256:'7f4d6bb6073b580acca4630fef04b74e04279098458782b87598099ae8b19867'},
-    'focus-points-session':{key:'focus_points_tts',sha256:'528cac3c11ca5cd18df119636212e654d4fcc6643f0e4b0bf943d581c1b42ccc'},
+    'focus-points-session':{key:'focus_points_tts',sha256:'4157ace0a6f71641fe2920cce0a29bc70d830ab1d269e30e5fd6a688012a99aa'},
 });
 
 // ── Positive allowlist (Sam, 12-20): every field is named here with its type. Anything else means nothing is kept. ──

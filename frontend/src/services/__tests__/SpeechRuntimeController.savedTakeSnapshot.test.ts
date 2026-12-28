@@ -17,6 +17,7 @@ import { ITranscriptionService } from '../../hooks/useSpeechRecognition/useTrans
 import { completeSession } from '../../lib/storage';
 import { countFillerWords, ownWordCounts } from '../../utils/fillerWordUtils';
 import { authEpoch, setCurrentLogin } from '../loginSessionLog';
+import { clearSessionRecoveryDraft, getSessionRecoveryDraft, saveSessionRecoveryDraft } from '../sessionRecoveryDraft';
 
 vi.mock('../transcription/engines/transformersV2WasmAssets', () => {
     const prefix = '/test-private-v2/';
@@ -221,8 +222,19 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         const store = useSessionStore.getState();
         const measured = await savedWith(() => store.setPauseMetrics(ZERO_PAUSES, store.pauseTake));
         expect(measured.snap?.metrics).toMatchObject({ pauseEvidence: 'measured', pauseMetrics: ZERO_PAUSES });
-        expect(measured.row.metrics?.pauseMetrics, 'the row is sent exactly as before').toEqual(ZERO_PAUSES);
+        expect(measured.row.metrics?.pauseMetrics, 'the row says its zeros were measured').toEqual({ ...ZERO_PAUSES, pausesMeasured: 1 });
         expect(Object.keys(measured.row.metrics ?? {}), 'nothing new is saved').not.toContain('pauseEvidence');
+    });
+
+    it('a take waiting for its save to be retried keeps the measured mark, and no other new key', () => {
+        const kept = (pauseMetrics: object) => {
+            saveSessionRecoveryDraft({ sessionId: 's-zero', userId: 'user-1', recoveryState: 'finalized_pending_save', durationSeconds: 60, mode: 'private',
+                metrics: { totalWords: 120, pauseMetrics: pauseMetrics as Record<string, number> } });
+            return getSessionRecoveryDraft()?.metrics?.pauseMetrics;
+        };
+        expect(kept({ ...ZERO_PAUSES, pausesMeasured: 1 })).toEqual({ ...ZERO_PAUSES, pausesMeasured: 1 });
+        expect(kept({ ...ZERO_PAUSES, pausesMeasured: 2 })).toBeUndefined();
+        clearSessionRecoveryDraft();
     });
 
     it('A6 witness: default zeros, never measured, are saved as before but shown as unavailable', async () => {

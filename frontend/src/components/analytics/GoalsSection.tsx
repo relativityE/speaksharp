@@ -1,114 +1,69 @@
-import React from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Target, TrendingUp, Calendar } from 'lucide-react';
+import React, { useState } from 'react';
+import { Card, CardTitle } from '@/components/ui/card';
+import { Target, TrendingUp } from 'lucide-react';
 
-import { useAnalytics } from '@/hooks/useAnalytics';
-import { useGoals } from '@/hooks/useGoals';
-import { Skeleton } from '@/components/ui/skeleton';
-import { EditGoalsDialog } from './EditGoalsDialog';
+import { useRecentPracticeSummary } from '@/hooks/useRecentPracticeSummary';
+import { GOAL_LABEL, PROGRESS_GOALS, readProgressGoals, writeProgressGoals, type ProgressGoal } from '@/lib/progressGoals';
+import { goalProgress, type GoalTake } from '@/services/progress/goalProgress';
 import type { SessionImprovement } from '@/services/progress/sessionImprovement';
 import { sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
+import { EditGoalsDialog } from './EditGoalsDialog';
+
+const NOT_MEASURED = 'Not measured yet.';
+const NO_FEEDBACK = 'Nothing yet. It appears here once a session gets AI feedback.';
+const NO_STEP = 'Your latest session has AI feedback, but no single step to work on. Open that session to read it.';
 
 /**
- * PO 2026-12-24 (#49): the bar IS the goal, so it is full exactly when the goal is reached and turns green then. It used a
- * 1.5x scale with an unlabelled marker, so a met goal looked two-thirds done.
+ * PO 2026-12-27: goals are what the person chose to improve, in their order, each with where it stands now against before. AI feedback is
+ * the latest session's own "what to improve": something to practise, never a score. The weekly session count is gone.
+ * `improvement` undefined = still loading. `takes`: newest first.
  */
-const GoalBar: React.FC<{ actual: number; goal: number }> = ({ actual, goal }) => {
-    const fillPct = goal > 0 ? Math.min(100, Math.max(0, (actual / goal) * 100)) : 0;
-    return (
-        <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted/50" data-testid="goal-actual-fill-track">
-            <div
-                className={`h-full rounded-full transition-all ${actual >= goal ? 'bg-state-success' : 'bg-primary'}`}
-                style={{ width: `${fillPct}%` }}
-                data-testid="goal-actual-fill"
-            />
-        </div>
-    );
-};
-
-/**
- * PO 2026-12-23 (Progress): the goals card shows the weekly session goal and a Session improvement read-out (the newest
- * session's score and its points against earlier matching sessions, the same result as the stat card). There is no Clear delivery goal: it
- * is a limited legacy score, so it is not a target, and no copy praises it. A stored clarity_goal is left untouched.
- * `improvement` undefined = still loading.
- */
-export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ improvement }) => {
-    const { weekly, loading, error } = useAnalytics();
-    const { goals, setGoals, syncError, ownerId } = useGoals();
-
-    if (loading) {
-        return (
-            <Card data-testid="goals-section">
-                <CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5 text-signature-text" />Current Goals</CardTitle></CardHeader>
-                <CardContent className="space-y-6">
-                    <div className="space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-2 w-full" /></div>
-                    <div className="space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-2 w-full" /></div>
-                </CardContent>
-            </Card>
-        );
-    }
-
-    // #1472: a failed recent-history read must not hide a weekly goal the (complete) weekly aggregate can still answer.
-    if (error && weekly.status !== 'complete') {
-        return (
-            <Card>
-                <CardHeader><CardTitle className="flex items-center gap-2"><Target className="h-5 w-5 text-signature-text" />Current Goals</CardTitle></CardHeader>
-                <CardContent>
-                    <p className="text-destructive">Could not load goals.</p>
-                </CardContent>
-            </Card>
-        );
-    }
-
-    // #1472: this week's count only when it is actually known (never a partial page presented as the real number).
-    const weeklySessions = weekly.status === 'complete' ? weekly.count : null;
-    const { weeklyGoal } = goals;
+export const GoalsSection: React.FC<{ ownerId: string; takes: readonly GoalTake[]; improvement?: SessionImprovement }> = ({ ownerId, takes, improvement }) => {
+    const [goals, setGoals] = useState(() => readProgressGoals(ownerId));
+    const { data: recent, isError } = useRecentPracticeSummary();
+    const advice = recent?.[0]?.fix ?? null;
+    const noFix = recent?.[0]?.noFix;
+    const noAdvice = isError || noFix === 'unreadable' ? 'Your latest AI feedback can\u2019t load right now.' : noFix ? NO_STEP : NO_FEEDBACK;
+    const progress = (goal: ProgressGoal) => goal === 'ai_feedback' ? null : goalProgress(goal, takes);
+    const current = Object.fromEntries(PROGRESS_GOALS.map(goal => [goal,
+        goal === 'ai_feedback' ? advice ?? noAdvice : progress(goal)?.now ?? NOT_MEASURED])) as Record<ProgressGoal, string>;
     const improvementChange = sessionImprovementChangeLabel(improvement);
 
-    const getEncouragementMessage = () => {
-        if (weeklySessions === null) return "Your weekly progress can't load right now.";
-        if (weeklySessions >= weeklyGoal) return "You've reached your weekly goal. Nice work.";
-        if (weeklySessions > 0) {
-            const left = weeklyGoal - weeklySessions;
-            return `${left} more ${left === 1 ? 'session' : 'sessions'} to reach your weekly goal.`;
-        }
-        return 'Start a session this week to work toward your goal.';
-    };
-
     return (
-        <Card
-            data-testid="goals-section"
-            className="rounded-xl p-6"
-        >
+        <Card data-testid="goals-section" className="rounded-xl p-6">
             <div className="flex items-center justify-between mb-6">
                 <div className="flex items-center gap-2">
-                    <div className="p-2 bg-primary/10 rounded-lg">
-                        <Target className="h-5 w-5 text-signature-text" />
-                    </div>
+                    <div className="p-2 bg-primary/10 rounded-lg"><Target className="h-5 w-5 text-signature-text" /></div>
                     <CardTitle className="text-lg font-semibold text-foreground">Current Goals</CardTitle>
                 </div>
-                <EditGoalsDialog key={ownerId ?? 'anonymous'} goals={goals} onSave={setGoals} />
+                <EditGoalsDialog goals={goals} current={current} onSave={(next) => {
+                    const kept = writeProgressGoals(ownerId, next);
+                    if (kept) setGoals(next);
+                    return kept;
+                }} />
             </div>
 
-            {Boolean(syncError) && (
-                <p role="status" className="mb-4 text-sm text-muted-foreground">
-                    Account goal sync is unavailable. Showing local goals or defaults.
-                </p>
-            )}
-
             <div className="space-y-6">
-                <div className="space-y-3">
-                    <div className="flex justify-between text-sm">
-                        <span className="font-medium flex items-center gap-2 text-foreground">
-                            <Calendar className="h-4 w-4 text-muted-foreground" />
-                            Weekly Sessions
-                        </span>
-                        <span className="font-bold text-foreground" data-testid="weekly-sessions-value">{weeklySessions ?? '—'} <span className="text-muted-foreground font-normal">/ {weeklyGoal}</span></span>
-                    </div>
-                    {weeklySessions !== null && <GoalBar actual={weeklySessions} goal={weeklyGoal} />}
-                </div>
+                {goals.length === 0
+                    ? <p className="text-sm text-muted-foreground" data-testid="goals-empty">Pick what you want to improve and see it change from session to session.</p>
+                    : <ol className="space-y-4">{goals.map((goal, i) => {
+                        const p = progress(goal);
+                        return (
+                            <li key={goal} className="flex gap-3 text-sm" data-testid={`goal-${i + 1}`} data-goal={goal}>
+                                <span aria-hidden="true" className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-signature text-xs font-bold text-ink">{i + 1}</span>
+                                <div className="space-y-0.5">
+                                    <p className="font-medium text-foreground">{GOAL_LABEL[goal]}</p>
+                                    <p className="font-bold text-foreground" data-testid={`goal-now-${goal}`}>{current[goal]}</p>
+                                    {p && <p className="text-xs text-muted-foreground" data-testid={`goal-before-${goal}`}>
+                                        {p.before === null ? 'Your next session will show the change.' : `Before: ${p.before} (${p.earlier === 1 ? 'your session' : `average of ${p.earlier} sessions`} before that).`} {p.aim}
+                                    </p>}
+                                    {goal === 'ai_feedback' && advice && <p className="text-xs text-muted-foreground">Work on this in your next session.</p>}
+                                </div>
+                            </li>
+                        );
+                    })}</ol>}
 
-                <div className="space-y-1.5" data-testid="goals-improvement">
+                <div className="space-y-1.5 border-t border-border/50 pt-4" data-testid="goals-improvement">
                     <div className="flex justify-between text-sm">
                         <span className="font-medium flex items-center gap-2 text-foreground">
                             <TrendingUp className="h-4 w-4 text-muted-foreground" />
@@ -120,12 +75,6 @@ export const GoalsSection: React.FC<{ improvement?: SessionImprovement }> = ({ i
                         {improvementChange !== null
                             ? [improvementChange, sessionImprovementWindowDetail(improvement)].filter(Boolean).join('. ')
                             : sessionImprovementReason(improvement)}
-                    </p>
-                </div>
-
-                <div className="pt-4 mt-2 border-t border-border/50">
-                    <p className={`text-sm text-center font-medium ${weeklySessions !== null && weeklySessions >= weeklyGoal ? 'text-success' : 'text-muted-foreground'}`}>
-                        {getEncouragementMessage()}
                     </p>
                 </div>
             </div>

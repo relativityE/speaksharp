@@ -177,6 +177,9 @@ jobs:
           FREE_TEST_EMAIL: ${{ vars.FREE_TEST_EMAIL }}
           FREE_TEST_PASSWORD: ${{ secrets.FREE_TEST_PASSWORD }}
           PRO_TEST_EMAIL: ${{ vars.PRO_TEST_EMAIL }}
+          # sync_reviewers marks every reusable test account, so LIVE Stripe never serves one.
+          CHECKOUT_TEST_EMAIL: ${{ vars.CHECKOUT_TEST_EMAIL }}
+          THROWAWAY_TEST_EMAIL: ${{ vars.THROWAWAY_TEST_EMAIL }}
         run: |
           if [ "$ACTION" = "setup" ] && [ -z "$SOAK_TEST_PASSWORD" ]; then
             echo "❌ Error: SOAK_TEST_PASSWORD is not set."

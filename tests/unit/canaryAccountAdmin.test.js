@@ -49,7 +49,7 @@ describe('throwaway_free: fixed credentials, absent identity, one creation only'
     const result = await runThrowaway({ admin });
     expect(result.result).toBe('CREATED');
     expect(result.facts).toMatchObject({ created_once: true, authenticated_uid_verified: true, free_profile_verified: true, unbilled_verified: true });
-    expect(admin.calls.createUser).toEqual([{ email: THROWAWAY_SECRETS.THROWAWAY_TEST_EMAIL, password: THROWAWAY_SECRETS.THROWAWAY_TEST_PASSWORD, email_confirm: true }]);
+    expect(admin.calls.createUser).toEqual([{ email: THROWAWAY_SECRETS.THROWAWAY_TEST_EMAIL, password: THROWAWAY_SECRETS.THROWAWAY_TEST_PASSWORD, email_confirm: true, app_metadata: { test_account: true } }]);
     expect(admin.calls.updateUserById).toHaveLength(0);
     expect(admin.calls.from).toEqual(['user_profiles']);
     const output = JSON.stringify(result);
@@ -325,7 +325,7 @@ describe('#1294 Admin - Test Users canary credential seam', () => {
     expect(r.result).toBe('CREATED');
     expect(r.facts.trial_active_server_time).toBe(true);
     expect(r.facts.trial_window_days).toBe(30);
-    expect(admin.calls.createUser).toEqual([{ email: 'operator+trial@example.test', password: 'trial-secret-pw', email_confirm: true }]);
+    expect(admin.calls.createUser).toEqual([{ email: 'operator+trial@example.test', password: 'trial-secret-pw', email_confirm: true, app_metadata: { test_account: true } }]);
     expect(admin.calls.updateUserById).toHaveLength(0);   // never mutates an account row
     expect(admin.calls.from).toEqual(['user_profiles']);   // read-back only
   });
@@ -433,7 +433,7 @@ describe('#1294 Admin - Test Users canary credential seam', () => {
     expect(r.result).toBe('CREATED');
     expect(r.facts.trial_active_server_time).toBe(true);
     expect(r.facts.trial_window_days).toBe(30);
-    expect(admin.calls.createUser).toEqual([{ email: 'free-user@example.test', password: 'free-secret-pw', email_confirm: true }]);
+    expect(admin.calls.createUser).toEqual([{ email: 'free-user@example.test', password: 'free-secret-pw', email_confirm: true, app_metadata: { test_account: true } }]);
     expect(admin.calls.updateUserById).toHaveLength(0);
   });
 

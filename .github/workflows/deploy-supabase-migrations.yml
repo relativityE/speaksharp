@@ -302,7 +302,8 @@ jobs:
           name: edge-version-reconciliation-${{ github.run_id }}-${{ github.run_attempt }}
           path: edge-version-reconciliation.json
           if-no-files-found: warn
-          retention-days: 1
+          # Versions only. Account deletion is switched on against this record (production-release.yml), so it outlives the day.
+          retention-days: 14
 
   # account-closure-only (deletion rollout step 5, plan #1952): publish EXACTLY the account-closure bundle at the exact
   # SHA, on the post-129 ledger with completion OFF and unbound, and prove that only account-closure advanced. No other

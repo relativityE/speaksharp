@@ -107,6 +107,7 @@ import { ABSENT_ROW, MarkerTimeline, nextPointMarkedVerdict, sampleFocusRail } f
 import { JourneyFeedbackFence } from './feedbackFence';
 import { currentRunBinding } from './runBinding';
 import { FOCUS_TAKES_DIFFER_ROW, focusTakesDifferRow } from './rwtFocusTakesDiffer';
+import { FOCUS_TO_OPEN_MIC_ROW, focusToOpenMicVerdict, openMicAfterFocus } from './rwtFocusToOpenMic';
 import { FOCUS_EDIT_CANCEL_ROW, editCancelVerdict, type BriefSnapshot, type EditCancelObservation } from './rwtFocusEditCancel';
 import { OPEN_MIC_ISOLATION_ROW, openMicIsolationVerdict, type FocusEvidenceSnapshot } from './rwtFocusOpenMicIsolation';
 import { FOCUS_PRESENTATION_ROW, FOCUS_SIGN_IN_ROW, focusPresentationRow, focusSignInRow } from './rwtFocusPresentation';
@@ -220,8 +221,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     if (preconditions.length > 0) throw new Error(`HOLD preconditions: ${preconditions.join('; ')}`);
     const run: RunTarget = await resolveRunTarget(JOURNEY);
     const fixture = loadRwtFixture(fixtureKey);
-    // Comparable repeat candidate, not eligibility proof: full fixture 129 words/61.21 s loop;
-    // partial fixture only 60 words/37.01 s loop, so it needs a second loop (42 s is insufficient).
+    // Comparable repeat candidate, not eligibility proof: full fixture 129 words/56.3 s loop;
+    // partial fixture only 58 words/34.2 s loop, so it needs a second loop (42 s is insufficient).
     // Adds 35/53 s within unchanged 2100/1500 s case budgets; live completion/cleanup reserve remains unproven.
     // Stored eligibility and the numeric adapter still decide PASS/FAIL/HOLD, never the timer.
     const saveTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : 42_000;
@@ -971,7 +972,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             const perPoint = final.map((s, i) => meetsExpectation(expectedFinal[i] ?? '', s));
             const quotes = await Promise.all(final.map((_s, i) => page.getByTestId(`focus-point-${i}-covered-at`).locator('span').first()
                 .textContent({ timeout: 1_000 }).catch(() => null)));
-            const contradicted = quoteContradictions(quotes, recordedPoints);
+            const contradicted = quoteContradictions(quotes, fixture.entry.pointSentences ?? recordedPoints);
             const endedRight = perPoint.every(Boolean);
             receipt.row('final point verdicts', endedRight && contradicted.length === 0 ? 'PASS' : 'FAIL',
                 !endedRight ? 'a point ended differently from the fixture'
@@ -1012,10 +1013,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
 
             const covered = Number(await page.getByTestId('coverage-pace-covered').innerText().catch(() => 'NaN'));
             const total = Number((await page.getByTestId('coverage-pace-total').innerText().catch(() => '')).replace('/', ''));
-            // The product persists covered OR partial evidence as detected (#1532 Codex P1 r4105978619).
+            // PO 2026-12-27: the card counts fully made points and names the partly made ones apart. Together they are the points the
+            // product persists as detected (covered OR partial, #1532 Codex P1 r4105978619).
+            const partlyShown = page.getByTestId('coverage-pace-partly');
+            const partly = await partlyShown.count() === 0 ? 0 : Number.parseInt(await partlyShown.innerText().catch(() => 'NaN'), 10);
             const detectedExpected = detectedCountExpected(expectedFinal);
-            receipt.row('coverage count', covered === detectedExpected && total === points.length ? 'PASS' : 'FAIL',
-                `${covered}/${total} detected`, { covered, total, expected: detectedExpected });
+            const madeExpected = expectedFinal.filter((status) => status === 'covered').length;
+            receipt.row('coverage count', covered === madeExpected && covered + partly === detectedExpected && total === points.length ? 'PASS' : 'FAIL',
+                `${covered}/${total} made, ${partly} partly`, { covered, partly, total, expected: madeExpected, expectedPartly: detectedExpected - madeExpected });
 
             // M4 main half (nightly audit Dec 23): read tri-state, so a missing average on the saved take FAILs the saved-timing row
             // and only a failed read HOLDs it. More than one element is read as shown-but-not-one-average (FAIL).
@@ -1821,7 +1826,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // Pre-Start boundary: no Focus review can exist yet, so any coaching pair here is the Open Mic take's.
                 const staleCoachingBeforeStart = (await page.getByTestId('ai-suggestions-pair').count()) > 0;
                 const windows = fixture.entry.pointAudioWindows ?? [];
-                // Past point 1's window, short of point 2's start (focus_points_tts: [2.91,6.21] then [11.98,…]).
+                // Past the first point spoken, which is point 3 (focus_points_tts: [2.87,7.27]), short of point 2's start at 17.89.
                 const shortTakeSeconds = windows[1] ? Math.max(8, Math.min(9, windows[1][0] - 2)) : 9;
                 // #1882 diagnostic: was the rail on screen before Start, and what did the controller decide for this take?
                 const railBeforeStart = await readRailRows(page, points);
@@ -2091,6 +2096,11 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 receipt.row('Focus Edit', v.edit.verdict, v.edit.detail, evidence);
                 const cancelRow = editCancelVerdict(cancel);
                 receipt.row(FOCUS_EDIT_CANCEL_ROW, cancelRow.verdict, cancelRow.detail, cancelRow.evidence);
+            });
+            await test.step('Products → Open Mic from the finished Focus Points review', async () => {
+                await generations.settle(); // leaving the review aborts a coaching request still on its way
+                const back = focusToOpenMicVerdict(await openMicAfterFocus(page, () => openProductsItem(page, 'open-mic')));
+                receipt.row(FOCUS_TO_OPEN_MIC_ROW, back.status, back.detail, { reason: back.reason });
             });
         }
     } finally {

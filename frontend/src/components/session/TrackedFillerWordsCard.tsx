@@ -13,7 +13,8 @@ import { TRUE_FILLER_WORDS } from '@/config';
  *
  * PO/Sam 2026-12-24: the card names the words that ARE counted as fillers (um, uh, ah, you know), the same set as the
  * review, Progress and coaching. A total of every listened-for word promised counts no page shows. The person's own
- * words are counted separately, never in the filler number.
+ * words are counted separately, never in the filler number. PO human test 2026-12-27: "Counting…" here, before a take, read as
+ * if counting had begun.
  */
 const COUNTED_WORDS = TRUE_FILLER_WORDS.map((word) => word.toLowerCase()).join(', ');
 
@@ -28,7 +29,7 @@ export const TrackedFillerWordsCard: React.FC = () => {
         >
             <div className="min-w-0">
                 <p className="text-[14px] font-bold text-neutral-body" data-testid="tracked-filler-words-count">
-                    Counting {COUNTED_WORDS}
+                    Filler words tracked: {COUNTED_WORDS}
                 </p>
                 {ownWords > 0 && (
                     <p className="mt-0.5 text-[13px] text-neutral-secondary" data-testid="tracked-own-words">

@@ -98,8 +98,8 @@ export interface SessionOverhaulViewProps {
     /** Focus Points: the last review's on-device suggestion, for the one recording Practice again started. */
     practiceCue?: string | null;
     authUserId: string | null;
-    /** #51: the finished take once its save is confirmed, and its owner. Null until then: no improvement is shown. */
-    improvementTake?: { sessionId: string; ownerId: string } | null;
+    /** #51: the finished take once its save is confirmed, and its owner; `reviewed` once its coaching is on screen. Null until then: no improvement is shown. */
+    improvementTake?: { sessionId: string; ownerId: string; reviewed?: boolean } | null;
     /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
      *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
      *  (default) = a genuinely unsaved take, the only case that may compute pace from the timer. */
@@ -185,8 +185,10 @@ export interface SessionOverhaulViewProps {
     focusStartHeld?: boolean;
     /** Why, for the control itself. Null while the speech model has its own status to show there. */
     focusStartNotice?: { label: string; reason: string } | null;
-    /** #891 — finalize-time estimate (s) for the "Finalizing… ~Ns" countdown in the transcript banner. */
+    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the transcript banner. */
     finalizeEstimateSeconds?: number | null;
+    /** PO 2026-12-27: the words on screen when Stop was pressed. Shown, dimmed, until the finished transcript replaces them. */
+    draftAtStop?: string | null;
     /**
      * #1046 Focus Points — when a Focus Points brief is active this is the declared point labels; slot D then
      * becomes the points plan (before/during) instead of the coaching card, and the resolved coverage rail
@@ -290,6 +292,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     focusStartHeld = false,
     focusStartNotice = null,
     finalizeEstimateSeconds,
+    draftAtStop,
     objectivePoints,
     objectiveTopic,
     objectivePaceGuideSecPerPoint,
@@ -1346,6 +1349,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                             <p className="text-sm text-neutral-secondary">This transcript isn’t saved. You can read it until you leave.</p>
                             <p className="whitespace-pre-wrap break-words">{localReviewText}</p>
                         </div>
+                        : effectiveReview.kind === 'unavailable' && isFinalizing && draftAtStop
+                        ? <p data-testid="transcript-draft-at-stop" data-sentry-block className="whitespace-pre-wrap break-words text-neutral-secondary">{draftAtStop}</p>
                         : <ReviewTranscriptNotice view={effectiveReview} isFinalizing={reviewStillSettling} onRetry={onRetryReviewTranscript} />
                     : undefined}
                 fillerFooter={confidencePostPending || (countPending && !isObjective) ? null : isObjective

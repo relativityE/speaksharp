@@ -206,6 +206,8 @@ export async function scheduleCancellationAfterRefund(
   proPriceId: string | undefined,
   /** When the refund happened: the charge.refunded event's `created`, in Stripe seconds. */
   refundedAt?: unknown,
+  /** Asked directly before the one Stripe change: may this customer's subscription be changed? A caller that does not say is refused. */
+  mayChange: (customerId: string, subscriptionId: string) => Promise<boolean> = () => Promise.resolve(false),
 ): Promise<RefundOutcome> {
   const priceId = proPriceId?.trim();
   if (!priceId) return unverified("configuration_missing", "pro price is not configured");
@@ -279,6 +281,10 @@ export async function scheduleCancellationAfterRefund(
     return { outcome: "already_scheduled", subscriptionId, ...collected(boundary) };
   }
   if (subscription.cancel_at_period_end !== false) return unverified("subscription_state_unverified", "cancel_at_period_end unreadable");
+
+  let allowed = false;
+  try { allowed = await mayChange(customer, subscriptionId) === true; } catch { /* unread is not allowed */ }
+  if (!allowed) return unverified("ownership_mismatch", "refunded customer is not bound to an enrolled account");
 
   let updated: any;
   try {

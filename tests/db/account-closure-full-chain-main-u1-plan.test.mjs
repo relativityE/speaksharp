@@ -142,8 +142,13 @@ const TRIAL_RETRY_SAVE=Object.freeze({name:'20261224154000_trial_retry_save_same
 const ONE_COACHING_GENERATION=Object.freeze({name:'20261224230000_one_coaching_generation_per_take.sql',version:'20261224230000',sha256:'a1aced43e977b83ca4bc0643b11b65cfc47bc0b2c8de2ea62227bd1253f9f406'});
 const COACHING_CHARGED_DAY=Object.freeze({name:'20261225100000_coaching_quota_charged_day.sql',version:'20261225100000',sha256:'0feb78e884c99bf49f822e474d6d37d0bde15659409e84584b517b203d4eaf96'});
 const FOCUS_DECIDED_BY=Object.freeze({name:'20261225140000_focus_point_decided_by.sql',version:'20261225140000',sha256:'c5d4e537d144fc98f863b2fd8ac246855f029f70c464a615af716b1a3bd56ac5'});
+const TRANSCRIPT_POINTS=Object.freeze({name:'20261227180000_transcript_points.sql',version:'20261227180000',sha256:'92bcc97fcdf7f6b853de67d52947c4fefbec21d551d69be65f03bc4a9ed99b9d'});
+// The feedback reply address and paying-customer deletion are digest-pinned inventory only; their own tests prove them separately.
+const FEEDBACK_REPLY_EMAIL=Object.freeze({name:'20261227181000_feedback_reply_email.sql',version:'20261227181000',sha256:'194a1eccdad7bbb0ddd53d7ee9c925ea4e73635e3172aa89965df0b3956fa89d'});
+const PAID_ACCOUNT_DELETION=Object.freeze({name:'20261227190000_account_deletion_for_paying_customers.sql',version:'20261227190000',sha256:'b60febd88c5d0444f9022db1e81e6d9ab32c5e3f935e4729bcfe92f29292fc6a'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
-  && row.name!==FOCUS_DECIDED_BY.name);
+  && row.name!==FOCUS_DECIDED_BY.name && row.name!==TRANSCRIPT_POINTS.name
+  && row.name!==FEEDBACK_REPLY_EMAIL.name && row.name!==PAID_ACCOUNT_DELETION.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});
 // #1829's refund follow-up table: outside the account-closure chain, pinned here independently of the planner.
@@ -1068,7 +1073,7 @@ test('weekly-only goal grant is pinned inventory, not historical closure replay 
 });
 
 // Retry Save, one coaching generation per take, the charged coaching day and the deciding check of each Focus point have their own tests; none is authority for a historical replay.
-for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION,COACHING_CHARGED_DAY,FOCUS_DECIDED_BY])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
+for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION,COACHING_CHARGED_DAY,FOCUS_DECIDED_BY,TRANSCRIPT_POINTS,FEEDBACK_REPLY_EMAIL,PAID_ACCOUNT_DELETION])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
   assert.deepEqual(currentRepositoryPhysical.find(row=>row.name===LATER.name),LATER);
   const early=new Map([['main-120',main],['main-u1-121',receiving],['main-analytics-u1-122',analyticsReceiving],
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);

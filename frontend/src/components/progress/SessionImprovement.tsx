@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query';
+import { ScoreBreakdown } from './ScoreBreakdown';
 import { loadSessionImprovement } from '@/services/progress/sessionImprovement';
 import {
-    SESSION_IMPROVEMENT_FAILED_COPY, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel, sessionImprovementWindowDetail,
+    partialTotalNote, SESSION_IMPROVEMENT_FAILED_COPY, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel, sessionImprovementWindowDetail,
 } from '@/services/progress/sessionImprovementCopy';
 
-const labels = { filler: 'Detected fillers', pace: 'Pace', pause: 'Pauses' } as const;
+const labels = { filler: 'Detected fillers', pace: 'Pace', pause: 'Pauses', content: 'Transcript' } as const;
 const format = (n: number) => n.toFixed(1);
 
 export function SessionImprovement({ sessionId, ownerId, history, historyPending }: {
@@ -24,14 +25,15 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
             <h3 className="text-sm font-semibold text-foreground">Session improvement</h3>
             {result?.status === 'comparison' || result?.status === 'baseline' ? <>
                 <p className="text-lg font-semibold text-foreground">
-                    <span data-testid="session-improvement-value">{sessionImprovementScoreLabel(result)}</span>{' · '}<span className="text-sm font-normal" data-testid="session-improvement-change">{sessionImprovementChangeLabel(result)}</span>
+                    <ScoreBreakdown improvement={result}><span data-testid="session-improvement-value">{sessionImprovementScoreLabel(result)}</span></ScoreBreakdown>{' · '}<span className="text-sm font-normal" data-testid="session-improvement-change">{sessionImprovementChangeLabel(result)}</span>
                 </p>
+                {partialTotalNote(result) && <p className="text-xs text-foreground/80" data-testid="score-partial-total">{partialTotalNote(result)}</p>}
                 {result.status === 'comparison' && <details className="text-xs text-foreground/80">
                     <summary>How this was measured</summary>
-                    <p>Your score averages these three measures, each out of 100. {sessionImprovementWindowDetail(result)}</p>
+                    <p>Each measure is out of 100 here; hover or tap the score for the points each one earned. {sessionImprovementWindowDetail(result)}</p>
                     <p>Earlier average → this session:</p>
-                    <dl>{(Object.keys(labels) as (keyof typeof labels)[]).map(key => (
-                        <div key={key}><dt className="inline">{labels[key]}: </dt><dd className="inline">{format(result.reference[key])} → {format(result.current[key])}</dd></div>
+                    <dl>{(Object.keys(labels) as (keyof typeof labels)[]).filter(key => result.current[key] !== undefined).map(key => (
+                        <div key={key}><dt className="inline">{labels[key]}: </dt><dd className="inline">{format(result.reference[key] ?? 0)} → {format(result.current[key] ?? 0)}</dd></div>
                     ))}</dl>
                 </details>}
             </> : result?.status === 'partial' ? <>
@@ -45,6 +47,7 @@ export function SessionImprovement({ sessionId, ownerId, history, historyPending
                     : query.isError ? SESSION_IMPROVEMENT_FAILED_COPY
                     : sessionImprovementReason(result)
             }</p>}
+            {(result?.status === 'partial' || result?.status === 'unavailable') && <p className="text-xs text-foreground/80"><ScoreBreakdown improvement={result}>How the score works</ScoreBreakdown></p>}
         </div>
     );
 }

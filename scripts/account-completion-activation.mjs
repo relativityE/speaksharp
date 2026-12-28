@@ -1,25 +1,28 @@
 #!/usr/bin/env node
 /**
- * Operator step for general (never-billed) account deletion.
+ * Operator step for account deletion.
  *
  *   node scripts/account-completion-activation.mjs enable|disable
  *
- * NOT PRODUCTION-READY: `enable` refuses today because the drain evidence it requires cannot be produced yet (see
- * ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS). `disable` is the emergency path and does not depend on the candidate being green.
+ * `enable` needs a complete Edge release of the current main commit, at least 15 minutes old. It gives the deletion worker the
+ * manifest naming itself and lets that worker confirm. `disable` is the emergency path and needs none of that.
  *
  * Environment (the protected job supplies these; nothing is read from arguments or printed):
  *   RELEASE_REF                 <run id>-<attempt>
  *   EXPECTED_HEAD_SHA           exact main SHA (enable)
  *   SUPABASE_URL, SUPABASE_PROJECT_ID
  *   PG* connection variables    for psql
- *   SUPABASE_SERVICE_ROLE_KEY   enable only, used for the single confirm request
+ *   SUPABASE_SERVICE_ROLE_KEY   enable only, sent to the deletion worker alone
+ *   SUPABASE_ACCESS_TOKEN       enable only, sent to the provider's management API alone
+ *   EDGE_RECONCILIATION_FILE    enable only, the version record kept by that commit's Edge release
  * Output: one JSON line { operation, outcome, reason } plus non-secret ids. Exit 0 success, 3 held, 1 otherwise.
  */
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { disableAccountDeletion, enableAccountDeletion, exitCodeFor } from './lib/accountCompletionActivation.mjs';
-import { ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS, createAccountCompletionActivationPorts } from './lib/accountCompletionActivationPorts.mjs';
+import { createAccountCompletionActivationPorts } from './lib/accountCompletionActivationPorts.mjs';
 
 /** psql with values passed only as variables. Read-only statements run in a read-only transaction mode. */
 export function createPsql(environment, spawn = spawnSync) {
@@ -44,7 +47,6 @@ export async function runAccountCompletionActivationCommand(args, dependencies =
   const report = (operation, result) => {
     const line = { operation, outcome: result.outcome, reason: result.reason };
     for (const key of ['activationId', 'scopeDigest', 'refusal']) if (typeof result[key] === 'string') line[key] = result[key];
-    if (operation === 'enable' && result.outcome !== 'activated') line.activationBlockers = ACCOUNT_COMPLETION_ACTIVATION_BLOCKERS;
     stdout(`${JSON.stringify(line)}\n`);
     return exitCodeFor(result);
   };
@@ -55,9 +57,7 @@ export async function runAccountCompletionActivationCommand(args, dependencies =
     ports = createAccountCompletionActivationPorts({
       sql: dependencies.sql ?? createPsql(env),
       fetcher: dependencies.fetcher ?? fetch,
-      // No collector is configured here: it needs protected artifact pins and a provider credential that this job must not
-      // hold. Enable therefore refuses at the worker-scope step, before any registration, proposal or confirmation.
-      readFacts: dependencies.readFacts,
+      receipt: operation === 'enable' ? dependencies.receipt ?? JSON.parse(readFileSync(String(env.EDGE_RECONCILIATION_FILE), 'utf8')) : undefined,
       authorize: dependencies.authorize ?? (() => {
         const result = spawnSync(process.execPath, ['scripts/production-release-policy.mjs', 'authorize'], { env, stdio: 'ignore', timeout: 60_000 });
         if (result.error || result.status !== 0) throw new Error('ACCOUNT_COMPLETION_NOT_AUTHORIZED');
@@ -65,6 +65,7 @@ export async function runAccountCompletionActivationCommand(args, dependencies =
       target: { url: env.SUPABASE_URL, projectId: env.SUPABASE_PROJECT_ID },
       candidateSha: env.EXPECTED_HEAD_SHA,
       serviceKey: operation === 'enable' ? env.SUPABASE_SERVICE_ROLE_KEY : undefined,
+      accessToken: operation === 'enable' ? env.SUPABASE_ACCESS_TOKEN : undefined,
     });
   } catch { return report(operation, { outcome: 'refused', reason: 'configuration_invalid' }); }
   const run = operation === 'enable' ? enableAccountDeletion : disableAccountDeletion;

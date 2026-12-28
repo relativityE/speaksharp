@@ -1,4 +1,4 @@
-import { assert, assertEquals, assertStringIncludes } from 'https://deno.land/std@0.224.0/assert/mod.ts';
+import { assert, assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { DETAIL_SAFE_TEMPLATES, figures, guardUnsaidDetails, unsaidDetails, type UnsaidDetail } from './transcriptDetailGuard.ts';
 import { buildFocusCoachingText } from './index.ts';
 import set from './evaluation/transcripts.json' with { type: 'json' };
@@ -184,11 +184,11 @@ Deno.test('a long talk: a point the app verified after the part coaching reads m
   const given = (verdict: 'detected' | 'not_detected') => buildFocusCoachingText({ kind: 'focus', topic: 'Clearing the backlog',
     points: [{ label, verdict, detectedAtSeconds: verdict === 'detected' ? 860 : null }] });
   const judge = (phrase: string) => unsaidDetails(phrase, 'what_worked', { transcript, given: given('detected') });
-  assertStringIncludes(given('detected'), 'detected at 14:20');
-  for (const right of [`You reached "${label}" at 14:20.`, 'Your pilot point came through at 14:20.', 'You closed on your point about piloting with one team.']) assertEquals(judge(right), [], right);
+  // The saved time is where the matching text began, not when the point was made, so the coach is not told it (2026-12-27).
+  assertEquals(given('detected').includes('14:20'), false);
+  for (const right of [`You reached "${label}".`, 'Your pilot point came through.', 'You closed on your point about piloting with one team.']) assertEquals(judge(right), [], right);
   assertEquals(judge('You closed on "let us try it for a month".'), ['quote']);
   assertEquals(judge('Your pilot point came through at 13:45.'), ['number']);
   assertEquals(judge('You closed by asking Zebulon for one team.'), ['name']);
-  // The time is a fact only because the app saved it.
-  assertEquals(unsaidDetails('Your pilot point came through at 14:20.', 'what_worked', { transcript, given: given('not_detected') }), ['number']);
+  assertEquals(judge('Your pilot point came through at 14:20.'), ['number'], 'nor can it state one');
 });

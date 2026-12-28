@@ -56,6 +56,9 @@ const TRIAL_RETRY_SAVE = '20261224154000';
 const ONE_GENERATION = '20261224230000';
 const CHARGED_DAY = '20261225100000';
 const DECIDED_BY = '20261225140000';
+const TRANSCRIPT_POINTS = '20261227180000';
+const FEEDBACK_REPLY = '20261227181000';
+const PAID_DELETION = '20261227190000';
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 
 const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: FALLBACK });
@@ -63,7 +66,7 @@ const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: FALLBACK }
 // both privacy migrations and the refund follow-up pending.
 const productionInstalled = () => new Set([...config.requiredAppliedVersions, ACTIVATION, BILLING]);
 const ledger = (installed, { refundApplied = false } = {}) => [matched, '20260812002000 | 20260812002000 |',
-    ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+    ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REFUND).map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
     refundApplied ? `${REFUND} | ${REFUND} |` : `${REFUND} | |`,
 ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
 const applied = (text, version) => text.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -95,7 +98,11 @@ describe('coaching fallback migration in the exact allowlist', () => {
         expect(order.indexOf(ONE_GENERATION)).toBe(order.indexOf(TRIAL_RETRY_SAVE) + 1);
         expect(order.indexOf(CHARGED_DAY)).toBe(order.indexOf(ONE_GENERATION) + 1);
         expect(order.indexOf(DECIDED_BY)).toBe(order.indexOf(CHARGED_DAY) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(DECIDED_BY) + 1);
+        expect(order.indexOf(TRANSCRIPT_POINTS)).toBe(order.indexOf(DECIDED_BY) + 1);
+        expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
+        expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
+        expect(order.indexOf(REFUND)).toBe(order.indexOf(PAID_DELETION) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUND) + 1);
         expect(COACHING_CHAIN.at(-1)).toBe(COACHING_FALLBACK_MIGRATION);
         expect(config).toMatchObject({ targetVersion: FALLBACK, targetFile: FALLBACK_FILE, requiresIncludeAll: false });
         expect(expectedAuthorizationPhrase('a'.repeat(40), config))
@@ -108,16 +115,16 @@ describe('coaching fallback migration in the exact allowlist', () => {
         for (const version of [BILLING, QUALIFICATION, RETENTION, ACTIVATION, REFUND]) expect(config.requiredAppliedVersions).not.toContain(version);
         // Billing, activation and both privacy migrations are left as they are; only the refund follow-up must stay pending.
         expect(config.excludedMigrations.map(({ version, mustRemainPending }) => [version, Boolean(mustRemainPending)])).toEqual([
-            [TAKE_CROSSES_EXPIRY, false], [AT_CAP_LEASE, false], [AT_CAP_FIRST_COMPLETION, false], [APP_INSTANCE, false], [CLOSED_TAB, false], [CANARY_OBSERVER, false], [J6_HANDOFF, false], [FENCE_OPEN_LOCK, false], [RECOVERY, false], [REPIN, false], [TYPED, false], [CANARY_REFRESH, false], [J1E_RECOVERY, false], [REFUSED_SAVE, false], [NEVER_BILLED, false], [DELETION_ADMISSION, false], [GOAL_SYNC, false], [TRIAL_RETRY_SAVE, false], [ONE_GENERATION, false], [CHARGED_DAY, false], [DECIDED_BY, false], [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false], [REFUND, true],
+            [TAKE_CROSSES_EXPIRY, false], [AT_CAP_LEASE, false], [AT_CAP_FIRST_COMPLETION, false], [APP_INSTANCE, false], [CLOSED_TAB, false], [CANARY_OBSERVER, false], [J6_HANDOFF, false], [FENCE_OPEN_LOCK, false], [RECOVERY, false], [REPIN, false], [TYPED, false], [CANARY_REFRESH, false], [J1E_RECOVERY, false], [REFUSED_SAVE, false], [NEVER_BILLED, false], [DELETION_ADMISSION, false], [GOAL_SYNC, false], [TRIAL_RETRY_SAVE, false], [ONE_GENERATION, false], [CHARGED_DAY, false], [DECIDED_BY, false], [TRANSCRIPT_POINTS, false], [FEEDBACK_REPLY, false], [PAID_DELETION, false], [REFUND, true], [ACTIVATION, false], [BILLING, false], [QUALIFICATION, false], [RETENTION, false],
         ]);
     });
 
     it('accepts the real Production pending set and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([QUALIFICATION, RETENTION, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+        expect(assertBeforeApply(before, config).pending).toEqual([QUALIFICATION, RETENTION, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
         expect(assertExactDryRun(`Would push these migrations:\n • ${FALLBACK_FILE}`, config)).toEqual({ files: [FALLBACK_FILE] });
         const after = applied(before, FALLBACK);
-        expect(assertAfterApply(before, after, config)).toEqual({ pending: [QUALIFICATION, RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND], appliedDelta: `${FALLBACK}:pending->applied` });
+        expect(assertAfterApply(before, after, config)).toEqual({ pending: [QUALIFICATION, RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${FALLBACK}:pending->applied` });
         // Any other row moving with it is refused.
         expect(() => assertAfterApply(before, applied(after, QUALIFICATION), config)).toThrow();
     });
@@ -126,12 +133,12 @@ describe('coaching fallback migration in the exact allowlist', () => {
         for (const privacy of [[QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...privacy]));
             const left = [QUALIFICATION, RETENTION].filter(version => !privacy.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
             expect(assertAfterApply(before, applied(before, FALLBACK), config).appliedDelta).toBe(`${FALLBACK}:pending->applied`);
         }
         // With the 129 settlement still pending too, it is left pending.
         const noBilling = productionInstalled(); noBilling.delete(BILLING);
-        expect(assertBeforeApply(ledger(noBilling), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+        expect(assertBeforeApply(ledger(noBilling), config).pending).toEqual([BILLING, QUALIFICATION, RETENTION, FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
     });
 
     it('refuses to run before the Claude provider, after the refund follow-up, or with any other file in the push set', () => {
@@ -158,11 +165,11 @@ describe('coaching fallback migration in the exact allowlist', () => {
         // Production's pending set, the fallback applied first, then qualification, then retention: each moves only its own row.
         const afterFallback = applied(ledger(productionInstalled()), FALLBACK);
         const q = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: QUALIFICATION });
-        expect(assertBeforeApply(afterFallback, q).pending).toEqual([QUALIFICATION, RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+        expect(assertBeforeApply(afterFallback, q).pending).toEqual([QUALIFICATION, RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
         const afterQualification = applied(afterFallback, QUALIFICATION);
         expect(assertAfterApply(afterFallback, afterQualification, q).appliedDelta).toBe(`${QUALIFICATION}:pending->applied`);
         const r = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: RETENTION });
-        expect(assertBeforeApply(afterQualification, r).pending).toEqual([RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+        expect(assertBeforeApply(afterQualification, r).pending).toEqual([RETENTION, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION, APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
         expect(assertAfterApply(afterQualification, applied(afterQualification, RETENTION), r).appliedDelta).toBe(`${RETENTION}:pending->applied`);
     });
 
@@ -183,7 +190,7 @@ describe('coaching fallback migration in the exact allowlist', () => {
         expect(first.excludedMigrations.map(row => row.version)).not.toContain(FALLBACK);
         for (const target of SELECTABLE_MIGRATION_TARGETS.filter(row => ![FALLBACK, TAKE_CROSSES_EXPIRY, AT_CAP_LEASE, AT_CAP_FIRST_COMPLETION].includes(row.version))) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions.includes(FALLBACK)).toBe([APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE].includes(target.version));
+            expect(other.requiredAppliedVersions.includes(FALLBACK)).toBe([APP_INSTANCE, CLOSED_TAB, CANARY_OBSERVER, J6_HANDOFF, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE, PAID_DELETION, REFUND].includes(target.version));
             // Targets from the coaching chain and later exclude it explicitly; none may force it to stay pending.
             const heldPending = other.excludedMigrations.filter(row => row.version === FALLBACK).map(row => row.mustRemainPending === true);
             expect(heldPending).not.toContain(true);

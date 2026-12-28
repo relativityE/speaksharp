@@ -3,14 +3,14 @@
  * result. Keywords remain only as a fallback, and the page labels them as one.
  *
  * One pass runs at a time over the words on screen; words that arrive meanwhile are picked up by the next pass. Answers are
- * remembered for the take, so a pass only asks about text it has not judged yet, and a point once fully covered is not asked
- * about again. Nothing here loads a model, and it all stops the moment the take does, so the saved check never queues behind
+ * remembered for the take, so a pass only asks about text it has not judged yet, and a point once fully covered is asked about
+ * again only when the latest words may take something back ("Actually, ...", "but ..."); if they do, its mark goes away (Sam, 2026-12-27). Nothing here loads a model, and it all stops the moment the take does, so the saved check never queues behind
  * live work. The text stays in memory, on this device, and is dropped when the take ends.
  */
 import { useEffect, useRef, useState } from 'react';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 import type { MeaningMatcher } from '@/services/objective/meaning/MeaningMatcher';
-import { judgedClauses, type NliScores } from '@/services/objective/meaning/meaningCoverage';
+import { judgedClauses, mayTakeBack, type NliScores } from '@/services/objective/meaning/meaningCoverage';
 import type { CoverageStatus } from '@/services/rehearsal/outcomeScorecard';
 import { measureFocusTake, recordFocusMark, resetFocusMarks, type FocusTakeEnd } from '@/services/telemetry/focusMarkTiming';
 import { segmentTranscript, type FocusCoverageRow } from '@/utils/focusCoverage';
@@ -95,6 +95,8 @@ export function useLiveFocusMeaning(input: {
         const points = JSON.parse(pointsKey) as string[];
         const best = new Map<number, FocusCoverageRow>();
         const known = new Map<string, NliScores>();
+        /** Points the speaker took back. An older second reading must not bring the mark back; saying the point again does. */
+        const takenBack = new Set<number>();
         let over = false;
         let busy = false;
         let again = false;
@@ -107,9 +109,10 @@ export function useLiveFocusMeaning(input: {
 
         /** One pass. False when the model could not judge every open point. */
         const pass = async (): Promise<boolean> => {
-            const open = points.map((_, i) => i).filter((i) => best.get(i)?.status !== 'covered');
-            if (open.length === 0) return true;
             const { transcript, elapsedSeconds, detectionTexts } = latest.current;
+            const green = new Set(points.map((_, i) => i).filter((i) => best.get(i)?.status === 'covered'));
+            const open = points.map((_, i) => i).filter((i) => !green.has(i) || mayTakeBack(transcript));
+            if (open.length === 0) return true;
             const times = { textAtMs: textAt.current, askedAtMs: Date.now() };
             const ask = (segments: { text: string; startSec: number }[]) => matcher!.matchLive(
                 open.map((i) => points[i]), segments, { known, cancelled: () => over },
@@ -120,6 +123,10 @@ export function useLiveFocusMeaning(input: {
             if (judgedClauses(segments).length > 0) {
                 const spoken = await ask(segments);
                 if (!spoken) return false;
+                spoken.forEach((row, k) => {
+                    if (row.status === 'covered') takenBack.delete(open[k]);
+                    else if (row.takenBack) { takenBack.add(open[k]); best.delete(open[k]); }
+                });
                 heard.push(open.map((i, k) => ({
                     label: points[i], status: spoken[k].status, meaningVerified: true, covered: spoken[k].status !== 'missing',
                     coveredAtSec: spoken[k].evidence?.timestampSec ?? null, quote: spoken[k].evidence?.quote ?? null,
@@ -130,8 +137,8 @@ export function useLiveFocusMeaning(input: {
                 const read = await ask([{ text, startSec: 0 }]);
                 if (!read) return false;
                 heard.push(open.map((i, k) => ({
-                    label: points[i], status: read[k].status, meaningVerified: true, covered: read[k].status !== 'missing',
-                    coveredAtSec: null, quote: null,
+                    label: points[i], status: takenBack.has(i) ? 'missing' : read[k].status, meaningVerified: true,
+                    covered: !takenBack.has(i) && read[k].status !== 'missing', coveredAtSec: null, quote: null,
                 })));
             }
             if (over || heard.length === 0) return false;
@@ -140,7 +147,7 @@ export function useLiveFocusMeaning(input: {
                 if (!prior || RANK[row.status] > RANK[prior.status]) best.set(open[k], row);
             });
             const answeredAtMs = Date.now();
-            for (const point of open) if (best.get(point)!.status === 'covered') toDraw.current.push({ point, ...times, answeredAtMs });
+            for (const point of open) if (!green.has(point) && best.get(point)!.status === 'covered') toDraw.current.push({ point, ...times, answeredAtMs });
             return true;
         };
 

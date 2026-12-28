@@ -119,7 +119,9 @@ async function pollSubscriptionStatus(stripe: StripeLike, subId: string, want: s
 export async function applyEvent(
   deps: RunnerDeps, supabase: SupabaseLike, event: Record<string, unknown>, phase: string,
 ): Promise<void> {
-  const body = JSON.stringify(event);
+  // Every Stripe event states its mode, and the handler refuses one that doesn't match its own key. Both are TEST here: the
+  // preflight proved it before anything was created.
+  const body = JSON.stringify({ livemode: false, ...event });
   // Sign with a FRESH real-wall-clock timestamp at POST time — Stripe's verifier rejects anything outside its
   // ~5-min tolerance, and the test clock's frozen_time (spanning +32/64/96 days) would always be rejected.
   const ts = (deps.signingNowSeconds ?? (() => Math.floor(Date.now() / 1000)))();
@@ -129,6 +131,7 @@ export async function applyEvent(
     body,
   });
   const res = await deps.handler(req, deps.stripe, supabase, deps.webhookSecret, (k) => {
+    if (k === "STRIPE_SECRET_KEY") return deps.secretKey;
     if (k === "STRIPE_PRO_PRICE_ID") return deps.priceId;
     if (k === "STRIPE_PRICE_CURRENCY") return "usd";
     return undefined;

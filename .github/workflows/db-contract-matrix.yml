@@ -126,6 +126,7 @@ on:
       - 'tests/db/goal-sync-fresh-stack-replay-realpg.test.mjs'
       - 'scripts/ci/local-stack-start.sh'
       - 'tests/billing/user-journey/localStackResources.mjs'
+      - 'tests/db/transcript-points-race-realpg.test.mjs'
       - 'scripts/run-db-push-partial-apply-proof.sh'
       - 'scripts/postflight-gate-1314.sh'
       - 'scripts/mutation-test-postflight-gate.sh'
@@ -1041,6 +1042,11 @@ jobs:
           # #1900 / J1.e: a coaching persist that waits on the profile lock across the trial expiry instant is refused; the
           # control (lock released before expiry) stores it; the transaction-start mutant stores it too.
           node --test tests/db/coaching-persist-product-access-1900-realpg.test.mjs
+      # The score write races a consent withdrawal, the transcript's expiry and a second score write, in both orders; the control
+      # without its row locks no longer waits. One named profile only: it replays the whole chain itself.
+      - name: Transcript score write races on native PostgreSQL
+        if: matrix.profile == 'main-at-cap-first-completion-140'
+        run: node --test tests/db/transcript-points-race-realpg.test.mjs
       # #29 on a fresh disposable stack (nightly 51690450753): the unnormalized fixture refuses with the guard's own code; the
       # reviewed test baseline lets the UNCHANGED #29 and every later migration apply; four extra-right controls still refuse.
       - name: 'Replay the chain on a fresh-stack fixture; #29 refused unnormalized, applied unchanged on the test baseline'

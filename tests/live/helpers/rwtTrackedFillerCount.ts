@@ -8,7 +8,7 @@
  * COUNTED_FILLER_KEYS; config.ts TRUE_FILLER_WORDS) and the other nine are discourse markers (config.ts DISCOURSE_MARKER_WORDS).
  * The expected number is the app's own counted set plus the person's own words (`user_filler_words`, useUserFillerWords.ts:108).
  *
- * v6b2 (this tree, TrackedFillerWordsCard.tsx:18, :30-37): `tracked-filler-words-count` "Counting um, uh, ah, you know" (TRUE_FILLER_WORDS,
+ * v6b2 (this tree, TrackedFillerWordsCard.tsx:18, :30-37): `tracked-filler-words-count` "Filler words tracked: um, uh, ah, you know" (TRUE_FILLER_WORDS,
  * lower-cased, joined by ", "), and only when the person has own words a separate `tracked-own-words` "Your N own word(s) are counted
  * separately"; no total of every listened-for word.
  *
@@ -23,8 +23,8 @@ export const TRACKED_COUNT_ROW = 'J4.a: the Open Mic start states the counted fi
 
 /** v5's form: a number of filler words ("Tracking 13 filler words", TrackedFillerWordsCard.tsx:26-28 at v5). */
 export const FILLER_NUMBER_COPY = /(\d+)\s+filler words?\b/i;
-/** v6b2's form (TrackedFillerWordsCard.tsx:31): "Counting " and the counted words, comma-separated; group 1 is the list. */
-export const COUNTED_FILLERS_COPY = /^Counting (.+)$/;
+/** v6b2's form (TrackedFillerWordsCard.tsx:31): "Filler words tracked: " and the counted words, comma-separated; group 1 is the list. */
+export const COUNTED_FILLERS_COPY = /^Filler words tracked: (.+)$/;
 /** v6b2's separate own-words line (TrackedFillerWordsCard.tsx:33-37); group 1 is the number. */
 export const OWN_WORDS_COPY = /^Your (\d+) own words? (?:is|are) counted separately$/;
 /** v6b2 keeps the count line, so an absent line is not a pass. */

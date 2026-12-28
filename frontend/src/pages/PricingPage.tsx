@@ -9,7 +9,7 @@ import {
   trackConversionCtaViewed,
   type ConversionSource,
 } from '@/services/conversionFunnel';
-import { startProCheckout } from '@/services/proCheckout';
+import { checkoutFailureMessage, startProCheckout } from '@/services/proCheckout';
 import { offerDisclosureChips, PAID_CONTINUATION_UNAVAILABLE } from '@/components/pricing/offerDisclosure';
 import { PRICING_HEADING, PRICING_TIERS, pricingIntro, type PricingTier } from '@/components/pricing/pricingTiers';
 import { toast } from '@/lib/toast';
@@ -59,7 +59,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
       await startProCheckout(source);
     } catch (err: unknown) {
       logger.error({ err, tier: tier.name }, 'Error creating Stripe checkout session:');
-      toast.error('Unable to start checkout. Please try again or contact support if it continues.');
+      toast.error(await checkoutFailureMessage(err));
       setIsSubmitting(false);
     }
   };
@@ -139,7 +139,7 @@ const BillingManagementPanel: React.FC<{ paymentsEnabled: boolean }> = ({ paymen
       throw new Error('No billing portal URL returned');
     } catch (err) {
       logger.error({ err }, 'Error opening Stripe billing portal:');
-      toast.error('Unable to open billing management. Please contact support if it continues.');
+      toast.error('Unable to open billing management. Please use Share Feedback if it continues.');
       setIsOpeningPortal(false);
     }
   };

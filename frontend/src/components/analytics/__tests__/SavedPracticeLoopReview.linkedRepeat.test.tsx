@@ -315,7 +315,7 @@ describe('#1548 — the saved review names the target actually measured by its l
         expect(measuredTarget).not.toHaveTextContent(/price|3 percent/);
         expect(screen.getByTestId('saved-review')).toHaveTextContent(SAVED_ACTION);
         expect(screen.getByTestId('saved-review')).not.toHaveTextContent('Name the price first.');
-        expect(screen.getAllByRole('button')).toHaveLength(1); // review still owns the only practice action
+        expect(screen.getAllByRole('button').filter(b => b.dataset.testid !== 'score-breakdown-trigger')).toHaveLength(1); // review still owns the only practice action
         expect(screen.queryByTestId('progress-accept')).not.toBeInTheDocument();
         expect(recordAttempt).toHaveBeenCalledTimes(1); // reloading the outcome never accepts another attempt
         // Moved vs non-moved stays discriminated, now by the stored metric result itself, never by "practiced direction".
@@ -338,7 +338,7 @@ describe('#1548 — the saved review names the target actually measured by its l
         expect(values).not.toHaveTextContent(/reached|met the|improv|price/i);
         expect(screen.getByTestId('progress-attempt-scope'))
             .toHaveTextContent('This comparison measures delivery, not whether the coaching tip was followed.');
-        expect(screen.getAllByRole('button')).toHaveLength(1); // still no second next action
+        expect(screen.getAllByRole('button').filter(b => b.dataset.testid !== 'score-breakdown-trigger')).toHaveLength(1); // still no second next action
         expect(loadProgress).toHaveBeenCalledWith('s1');
         expect(new Set(loadProgress.mock.calls.map(([id]) => id))).toEqual(new Set(['s1']));
     });

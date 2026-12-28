@@ -105,7 +105,7 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     let firstWait = '';
     await expect.poll(async () => {
         if (await saved.isVisible()) return true;
-        for (const text of await page.getByTestId('transcript-finalizing-banner').allTextContents()) { firstWait ||= text; saidWhileSaving.add(text.replace(/ ~\d+s$/, ' ~Ns')); }
+        for (const text of await page.getByTestId('transcript-finalizing-banner').allTextContents()) { firstWait ||= text; saidWhileSaving.add(text.replace(/ \d\d:\d\d( \(about \d\d:\d\d\))?$/, ' mm:ss')); }
         return false;
     }, { message: 'the take is saved', timeout: 900_000, intervals: [1000] }).toBe(true);
     const savedAfterStop = Math.round((Date.now() - from) / 1000) - stoppedAfter;

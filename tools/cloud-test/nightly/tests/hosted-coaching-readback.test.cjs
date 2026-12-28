@@ -76,7 +76,7 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
     const sentRecord=(t,o='answered',status=200)=>[o,status,1,2,3,sha(t.requestId),sha(t.attemptId),1].join('|');
     const expectation=(t,product)=>({requestSha256:sha(t.requestId),attemptSha256:sha(t.attemptId),product,configuredModel:'model-a',outcome:'success'});
     const fixtures={'open-mic-first-session':['open_mic_tts','7f4d6bb6073b580acca4630fef04b74e04279098458782b87598099ae8b19867'],
-        'focus-points-session':['focus_points_tts','528cac3c11ca5cd18df119636212e654d4fcc6643f0e4b0bf943d581c1b42ccc']};
+        'focus-points-session':['focus_points_tts','4157ace0a6f71641fe2920cce0a29bc70d830ab1d269e30e5fd6a688012a99aa']};
     const sheet=suite=>!HUMAN[suite]?'x':[`# RWT human-check worksheet — ${suite}`,'',`Suite: \`${suite}\``,`Deployed SHA: \`${servedSha}\``,
         'Journey ids: `7d6c4787`',`Receipt: \`${suite}.receipt.json\``,'',
         'An automated PASS is not a human check. Fill in Result (PASS or FAIL) and Observer for every row, then run',

@@ -1,7 +1,7 @@
 import type { Locator } from '@playwright/test';
 import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction } from '../../../frontend/src/services/review/savedNextAction';
 import {
-    ALL_POINTS_FOUND_NOTE, KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE, focusMeaningReview, strengthFor,
+    KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE, focusMeaningReview, isPointsFoundNote, strengthFor,
 } from '../../../frontend/src/services/review/focusMeaningReview';
 import { verifiedAiActionTitle } from '../../../frontend/src/services/review/verifiedAiAction';
 import type { CoachingPair, RenderedCoaching, RenderedNextStep, RenderedView } from './rwtCoachingEvidence';
@@ -57,7 +57,7 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
         if (raw.noStep.length === 0) return { kind: 'none' };
         const sentence = raw.noStep.length === 1 ? raw.noStep[0].trim() : '';
         if (sentence === NO_MEASURED_STEP_TEXT) return { kind: 'no_measured_step' };
-        if (sentence === ALL_POINTS_FOUND_NOTE) return { kind: 'all_points_found' };
+        if (isPointsFoundNote(sentence)) return { kind: 'all_points_found' };
         if (sentence === KEYWORDS_ONLY_NOTE || sentence === `${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}`) return { kind: 'keywords_only' };
         return { kind: 'conflict' };
     }

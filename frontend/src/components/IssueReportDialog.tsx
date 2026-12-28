@@ -4,7 +4,7 @@ import { useLocation } from 'react-router-dom';
 import { isUuid } from '@/lib/sessionRoute';
 import { currentLogin, readLoginSessions } from '@/services/loginSessionLog';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { toast } from '@/lib/toast';
 import {
   buildIssueReportMetadata,
@@ -45,14 +45,14 @@ interface IssueReportDialogProps {
 const SELECTED_CHOICE = 'border-signature bg-signature-ground';
 const TYPE_OPTIONS: Array<{ value: FeedbackType; label: string; selectedClass: string }> = [
   { value: 'broke', label: 'Something broke', selectedClass: SELECTED_CHOICE },
-  { value: 'confused', label: 'Unclear or confusing', selectedClass: SELECTED_CHOICE },
+  { value: 'confused', label: 'I have a question or need help', selectedClass: SELECTED_CHOICE },
   { value: 'idea', label: 'I have an idea', selectedClass: 'border-focus-points bg-focus-points-ground' },
   { value: 'praise', label: 'This worked well', selectedClass: SELECTED_CHOICE },
 ];
 
 const BODY_COPY: Record<FeedbackType, { label: string; placeholder: string; helper: string }> = {
   broke: { label: 'What happened?', placeholder: 'What you did, and what happened instead.', helper: 'Steps, or what you expected instead — whatever you have.' },
-  confused: { label: 'What was confusing?', placeholder: 'The part that didn’t read clearly.', helper: 'Where you got stuck is enough.' },
+  confused: { label: 'What do you need help with?', placeholder: 'Your question, or the part that was unclear.', helper: 'Anything unclear or confusing counts. Where you got stuck is enough.' },
   idea: { label: 'What would you add?', placeholder: 'The thing you wish it did.', helper: 'Rough is fine.' },
   praise: { label: 'What worked?', placeholder: 'The part that landed for you.', helper: 'A sentence is plenty.' },
 };
@@ -62,6 +62,9 @@ const SEVERITY_OPTIONS: Array<{ value: FeedbackSeverity; label: string }> = [
   { value: 'slowed', label: 'Slowed me down' },
   { value: 'blocked', label: 'Couldn’t finish' },
 ];
+
+/** The same shape the database accepts, so a typo is caught here and never costs the sender their message. */
+const REPLY_EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const makeIdempotencyKey = (): string => {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
@@ -217,12 +220,16 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
   const [type, setType] = React.useState<FeedbackType | null>(null);
   const [body, setBody] = React.useState('');
   const [severity, setSeverity] = React.useState<FeedbackSeverity | null>(null);
+  // Where the sender wants our reply, if anywhere. Kept out of the stored draft.
+  const [replyEmail, setReplyEmail] = React.useState('');
+  const [replyEmailError, setReplyEmailError] = React.useState(false);
   const [idempotencyKey, setIdempotencyKey] = React.useState(makeIdempotencyKey);
   const [attempted, setAttempted] = React.useState<{ key: string; signature: string } | null>(null);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [showDisclosure, setShowDisclosure] = React.useState(false);
   const typeRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
+  const replyEmailRef = React.useRef<HTMLInputElement | null>(null);
   const severityRefs = React.useRef<Array<HTMLButtonElement | null>>([]);
   const draftOwnerRef = React.useRef<string | null>(userId ?? null);
   // #1258: which Send this is in the current opening (links `attempted` to its outcome), reset on open.
@@ -286,7 +293,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
   const selectedSessionId = sessionKey !== NO_SESSION && isUuid(sessionKey) && sessionOptions.some((o) => o.key === sessionKey)
     ? sessionKey : null;
   const selectedSessionLabel = sessionOptions.find((o) => o.key === selectedSessionId)?.label ?? null;
-  const draftSignature = JSON.stringify([type, body, severity, selectedSessionId]);
+  const draftSignature = JSON.stringify([type, body, severity, selectedSessionId, replyEmail.trim()]);
   const bodyCopy = type ? BODY_COPY[type] : null;
   const canSubmit = type !== null && body.trim().length > 0 && !isSubmitting;
 
@@ -343,6 +350,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
     setType(null);
     setBody('');
     setSeverity(null);
+    setReplyEmail('');
+    setReplyEmailError(false);
     setSessionKey(NO_SESSION);
     setSessionTouched(false);
     setIdempotencyKey(makeIdempotencyKey());
@@ -372,6 +381,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
       setType(draft?.type ?? null);
       setBody(draft?.body ?? '');
       setSeverity(draft?.severity ?? null);
+      setReplyEmail('');
+      setReplyEmailError(false);
       // A stale association changes the payload; do not replay a previous insert under its key.
       setIdempotencyKey(!draft?.sessionTouched || restored !== null
         ? (draft?.idempotencyKey || makeIdempotencyKey()) : makeIdempotencyKey());
@@ -409,6 +420,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
     setType(null);
     setBody('');
     setSeverity(null);
+    setReplyEmail('');
+    setReplyEmailError(false);
     setSessionKey(NO_SESSION);
     setSessionTouched(false);
     setIdempotencyKey(makeIdempotencyKey());
@@ -448,6 +461,11 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
       });
       return;
     }
+    if (replyEmail.trim() !== '' && !REPLY_EMAIL.test(replyEmail.trim())) {
+      setReplyEmailError(true);
+      replyEmailRef.current?.focus();
+      return;
+    }
     setIsSubmitting(true);
     setError(null);
     const submitSeq = Math.min(100, ++submitSeqRef.current);
@@ -481,12 +499,14 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
         metadata: buildIssueReportMetadata({ context: pageContext, issueArea, feedbackKind, feedbackType: type, feedbackSeverity: severity, plan, sttMode, runtimeState, coachingDiagnosticRef: coachingDiagnosticId, feedbackTrace, startFailure }),
         includeAudio: false,
         audioAttachmentNote: null,
+        replyEmail: replyEmail.trim() || null,
         idempotencyKey,
       });
       clearFeedbackDraft();
       setType(null);
       setBody('');
       setSeverity(null);
+      setReplyEmail('');
       setSessionKey(NO_SESSION);
       setSessionTouched(false);
       setIdempotencyKey(makeIdempotencyKey());
@@ -558,7 +578,8 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
           }
         }}
       >
-        <DialogHeader><DialogTitle className="text-[24px] font-extrabold tracking-[-0.03em] text-neutral-heading">Share feedback</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-[24px] font-extrabold tracking-[-0.03em] text-neutral-heading">Share feedback</DialogTitle>
+          <DialogDescription className="text-sm text-neutral-body">This is how to contact us. Report a problem, ask a question, or share an idea.</DialogDescription></DialogHeader>
 
         <div className="space-y-5">
           <div>
@@ -689,6 +710,32 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
             )}
           </div>
 
+          <div>
+            <label htmlFor="feedback-reply-email" className="mb-2 flex items-baseline gap-2 text-sm font-extrabold">
+              Email for follow-up{' '}
+              <span className="text-xs font-semibold text-neutral-muted">Optional</span>
+            </label>
+            <input
+              id="feedback-reply-email"
+              ref={replyEmailRef}
+              type="email"
+              autoComplete="email"
+              maxLength={254}
+              data-testid="feedback-reply-email"
+              value={replyEmail}
+              disabled={isSubmitting}
+              onChange={(event) => { setReplyEmail(event.target.value); setReplyEmailError(false); }}
+              placeholder="Email address"
+              aria-invalid={replyEmailError}
+              aria-describedby="feedback-reply-email-help"
+              className="h-12 w-full rounded-[11px] border border-neutral-border-strong bg-white px-[14px] text-[15px] font-semibold text-neutral-body placeholder:font-normal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            />
+            <p id="feedback-reply-email-help" role={replyEmailError ? 'alert' : undefined}
+              className={`mt-2 text-xs font-semibold ${replyEmailError ? 'text-destructive' : 'text-neutral-muted'}`}>
+              {replyEmailError ? 'Check this email address, or leave it blank.' : 'We may follow up, but can’t promise a reply.'}
+            </p>
+          </div>
+
           {error && <p role="alert" className="text-sm font-semibold text-destructive">{error}</p>}
 
           {/* G8: one footer row — the page-context line on the left, Cancel + Send on the right. */}
@@ -710,7 +757,7 @@ export const IssueReportDialog: React.FC<IssueReportDialogProps> = ({ userId, pl
             <button type="button" onClick={() => setShowDisclosure((value) => !value)} className="font-extrabold text-neutral-heading underline-offset-2 hover:underline">What&apos;s included</button>
             {showDisclosure && (
               <p className="mt-2 leading-relaxed" data-testid="issue-report-disclosure">
-                We attach an internal account reference, this screen, the app version, and basic browser and operating-system details. We don&rsquo;t automatically attach your email, name, credentials, transcript, or audio. Anything you type in the feedback box is included in your report. If you pick a session, we include a link to it so support can find it. The recording and transcript are not sent.
+                We attach an internal account reference, this screen, the app version, and basic browser and operating-system details. We don&rsquo;t automatically attach your email, name, credentials, transcript, or audio. Anything you type in the feedback box is included in your report. If you add an email address for follow-up, we store it with your message and remove it if your account is deleted. If you pick a session, we include a link to it so support can find it. The recording and transcript are not sent.
               </p>
             )}
           </div>

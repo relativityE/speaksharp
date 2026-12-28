@@ -161,7 +161,7 @@ describe('PracticePage — one canonical auth-aware page (#1061)', () => {
       // The retired teal trial strip is replaced by the complete offer at every signup decision point.
       expect(screen.queryByTestId('freeform-trial-strip')).not.toBeInTheDocument();
       // G17 L1: one terms line in the hero pairs the trial with its post-trial price.
-      expect(screen.getByRole('region', { name: /^hero$/i })).toHaveTextContent('Free for 30 days, $10/month after.');
+      expect(screen.getByRole('region', { name: /^hero$/i })).toHaveTextContent('1st 30 days free, $10/month after.');
       expect(screen.queryByTestId('support-freeform-explain')).not.toBeInTheDocument();
       // Focus Points is activated — no SOON badge on the anonymous card either.
       expect(screen.queryByTestId('objective-soon-badge')).not.toBeInTheDocument();

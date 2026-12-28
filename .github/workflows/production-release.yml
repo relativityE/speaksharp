@@ -437,10 +437,10 @@ jobs:
             echo "$result" | jq -r '"grant_id: \(.grant_id)\nmodel: \(.model)\nexpires_at: \(.expires_at)\ngrant_created: \(.grant_created)\npin_created: \(.pin_created)"'
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # General (never-billed) account deletion: the operator step. NOT PRODUCTION-READY. `enable-account-deletion` refuses
-  # today, by design: the drain evidence it requires cannot be produced yet (AUTHORITATIVE_LEGACY_WORKER_DRAIN_EVIDENCE and
-  # PROTECTED_EFFECTIVE_RUNTIME_CONFIG_READBACK do not exist), and this job holds no provider credential. It refuses before
-  # any registration, proposal or confirmation, and deletion stays disabled.
+  # Account deletion: the operator step. `enable-account-deletion` needs a complete Edge release of exactly this main commit,
+  # at least 15 minutes old. It checks the live versions of the four billing and deletion workers against that release, gives
+  # the deletion worker the manifest naming itself, and lets that worker confirm. Any mismatch refuses and deletion stays off.
+  # A later Edge release changes the worker's identity: deletion then answers "unavailable" until it is disabled and enabled again.
   # `disable-account-deletion` is the emergency path: it deliberately does NOT depend on production-policy, so it runs when
   # main is not green. Both still require the exact typed confirmation, the current main head and the reviewed
   # main-only `production-db` environment. No workflow input reaches SQL or a request.
@@ -504,9 +504,30 @@ jobs:
           export PGPASSWORD="$SUPABASE_DB_PASSWORD"
           unset DB_URL
           bash scripts/assert-db-connectivity-tls.sh
-      # The runner rechecks exact green main itself before anything else. The service credential is present in this step
-      # only, for the single confirm request to the deployed worker; it is never printed and never reaches SQL.
-      - name: Enable account deletion (refuses until the drain evidence exists)
+      # The version record kept by the newest successful Edge release of exactly this commit. None means nothing to enable.
+      - name: Read this commit's Edge release record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          EXPECTED_HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs="$(gh api "repos/$REPOSITORY/actions/workflows/production-release.yml/runs?head_sha=$EXPECTED_HEAD_SHA&event=workflow_dispatch&status=success&per_page=50" \
+            --jq '.workflow_runs[] | select(.head_branch == "main") | .id')"
+          for run in $runs; do
+            name="$(gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.expired == false and (.name | startswith("edge-version-reconciliation-")))][0].name // empty')"
+            if [ -n "$name" ]; then
+              gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/edge-release"
+              exit 0
+            fi
+          done
+          echo '::error::no successful Edge release of this commit has kept its version record'
+          exit 1
+      # The runner rechecks exact green main itself before anything else. Both credentials are present in this step only: the
+      # service credential goes to the deployed deletion worker, the access token to the provider's management API (live
+      # function versions, and the one manifest secret). Neither is printed or reaches SQL.
+      - name: Enable account deletion
         env:
           DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
           EXPECTED_HEAD_SHA: ${{ github.sha }}
@@ -514,6 +535,7 @@ jobs:
           SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
         run: |
           set -euo pipefail
           set -a; . "$RUNNER_TEMP/account-deletion-pooler.env"; set +a
@@ -521,6 +543,7 @@ jobs:
           unset DB_URL
           export SUPABASE_URL="https://$SUPABASE_PROJECT_ID.supabase.co"
           export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export EDGE_RECONCILIATION_FILE="$RUNNER_TEMP/edge-release/edge-version-reconciliation.json"
           node scripts/account-completion-activation.mjs enable | tee -a "$GITHUB_STEP_SUMMARY"
 
   disable-account-deletion:

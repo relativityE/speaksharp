@@ -12,6 +12,10 @@ import { trackConversionCtaViewed } from '@/services/conversionFunnel';
 
 vi.unmock('@/components/ui/sonner');
 vi.mock('@/lib/supabaseClient');
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 // Control the payments-enabled gate; default true preserves the existing enabled-state tests.
 vi.mock('@/config/appRuntimeConfig', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/config/appRuntimeConfig')>()),
@@ -285,6 +289,19 @@ describe('PricingPage', () => {
             expect(mockInvoke.mock.calls.map(([functionName]) => functionName)).toEqual([
                 'stripe-checkout', 'stripe-checkout',
             ]);
+        });
+
+        it.each([
+            { code: 'trial_active', status: 409, shown: /Your free trial is still active, so there is nothing to pay yet/ },
+            { code: 'payments_disabled', status: 403, shown: /Unable to start checkout\. Please try again/ },
+        ])('says why checkout did not open when the server answers $code', async ({ code, status, shown }) => {
+            const context = new Response(JSON.stringify({ error: { code, message: 'server prose' } }), { status });
+            mockInvoke.mockResolvedValueOnce({ data: null, error: Object.assign(new Error('non-2xx'), { context }) });
+            renderPricingPage();
+            await userEvent.setup().click(screen.getByRole('button', { name: 'Continue for $10/month' }));
+            expect(await screen.findByText(shown)).toBeVisible();
+            expect(screen.queryByText(/server prose/)).toBeNull();
+            expect(screen.getByRole('button', { name: 'Continue for $10/month' })).toBeEnabled();
         });
 
         it('should open Stripe billing portal for paid Pro accounts', async () => {

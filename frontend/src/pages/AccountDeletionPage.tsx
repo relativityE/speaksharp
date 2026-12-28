@@ -18,7 +18,7 @@ type CompletionReadiness = (ownerId: string, requestId: string) => boolean;
 const CONFIRMATION_MESSAGES: Readonly<Record<DeletionConfirmation, string>> = Object.freeze({
   deleted: 'Your account has been deleted.',
   deleted_notice: 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.',
-  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified. Please contact support.',
+  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified.',
 });
 
 const UNAVAILABLE_MESSAGE = "Account deletion isn't available yet. Your account has not been changed.";
@@ -387,7 +387,7 @@ export default function AccountDeletionPage({ completionReadiness }:
       }
       if (result.accountDeleted === null) {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'reconciliation',
-          message: 'Account deletion could not be verified. It may already have happened. Do not request another link or retry deletion; contact support for reconciliation.' });
+          message: 'Account deletion could not be verified. It may already have happened. Do not request another link or retry deletion; use Share Feedback for reconciliation.' });
       } else if (result.accountDeleted) {
         const confirmation: DeletionConfirmation = result.outcome === 'deleted' ? 'deleted_notice' : 'deleted_cleanup_unverified';
         const completionMessage = CONFIRMATION_MESSAGES[confirmation];
@@ -400,16 +400,16 @@ export default function AccountDeletionPage({ completionReadiness }:
           message: 'Verification was refused or expired. Request a new emailed link while signed in to the correct account.' });
       } else {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'ready', message: result.billingClosed
-          ? 'Billing is closed, but your account has not been deleted. Request a new verification link after one minute or contact support.'
-          : 'Your account has not been deleted. Billing cancellation could not be confirmed. Request a new verification link after one minute or contact support.' });
+          ? 'Billing is closed, but your account has not been deleted. Request a new verification link after one minute or use Share Feedback.'
+          : 'Your account has not been deleted. Billing cancellation could not be confirmed. Request a new verification link after one minute or use Share Feedback.' });
       }
     } catch {
       if (action === 'request' && operationEpoch.current !== submittingEpoch) return;
       if (action === 'confirm' && confirmationId) {
         accountDeletionAttempts.finish(ownerId, confirmationId, { phase: 'reconciliation',
-          message: 'We could not verify the deletion result. Do not assume your account or billing was changed. Please contact support before retrying.' });
+          message: 'We could not verify the deletion result. Do not assume your account or billing was changed. Please use Share Feedback before retrying.' });
       } else {
-        setEmail({ ownerId, busy: false, message: 'We could not send a verification link. Please try again later or contact support.' });
+        setEmail({ ownerId, busy: false, message: 'We could not send a verification link. Please try again later or use Share Feedback.' });
       }
     } finally {
       inFlight.current = false;
@@ -434,7 +434,7 @@ export default function AccountDeletionPage({ completionReadiness }:
     : matchingExecution?.phase === 'pending'
       ? 'Your deletion request is still pending. Check its status; do not submit deletion again.'
       : matchingExecution || submitted
-        ? 'We could not verify the deletion result. Do not assume your account was or was not deleted. Check status or contact support; do not submit deletion again.' : null;
+        ? 'We could not verify the deletion result. Do not assume your account was or was not deleted. Check status or use Share Feedback; do not submit deletion again.' : null;
   const canComplete = !!user && !!retained && retained.ownerId === user.id && signedInMatch && recoverable
     && readiness(user.id, retained.requestId) && !submitted && !matchingExecution
     && (!shownCompletion || shownCompletion.outcome === 'pending');
@@ -507,7 +507,7 @@ export default function AccountDeletionPage({ completionReadiness }:
     </>}
     {user && !completed && <>
       {(!currentStatus || currentStatus.busy) && <p role="status" className="mt-6">Checking your account deletion status…</p>}
-      {currentStatus && !currentStatus.busy && !currentStatus.value && <p role="status" className="mt-6">We could not verify your account deletion status. Confirmation is blocked. Check status again or contact support.</p>}
+      {currentStatus && !currentStatus.busy && !currentStatus.value && <p role="status" className="mt-6">We could not verify your account deletion status. Confirmation is blocked. Check status again or use Share Feedback.</p>}
       {currentStatus?.value?.outcome === 'pending' && (executionNotice
         ? <p role="status" className="mt-6">{executionNotice}</p>
         : shownCompletion

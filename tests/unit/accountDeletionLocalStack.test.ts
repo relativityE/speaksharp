@@ -1,20 +1,18 @@
 // @vitest-environment node
 /**
  * J1.f / J7.d disposable deletion grant (tests/billing/user-journey/accountDeletionLocalStack.mjs): the grant the billing local stack
- * seeds is accepted by the REAL runtime bindings on the CLI stack target, refused anywhere else, and its seed matches the
- * attestation RPC's closed shape and the bindings' scope. The seed only PROPOSES (never writes the completion configuration or
+ * seeds is accepted by the REAL runtime binding on the CLI stack target, refused anywhere else, and its seed matches the
+ * activation RPC's worker evidence and the binding's scope. The seed only PROPOSES (never writes the completion configuration or
  * coverage); the served worker's own activation route confirms. The SQL itself runs on the real chain in
  * tests/unit/accountDeletionCoverage.test.ts (PGlite) and tests/db/account-closure-admission-realpg.test.mjs (native PG17).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { CLOSURE_SCHEMA_SHA256, COMPLETION_SCHEMA_SHA256, DRAIN_OPERATOR, GRANT_WINDOW_MS, LOCAL_TARGET, REFUSAL, activationUrl, buildDeletionGrant,
+import { COMPLETION_SCHEMA_SHA256, GRANT_WINDOW_MS, LOCAL_TARGET, REFUSAL, STACK_WORKERS, WORKER_AGE_MS, activationUrl, buildDeletionGrant,
     closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
     from '../billing/user-journey/accountDeletionLocalStack.mjs';
 import { createHash } from 'node:crypto';
-import { ACCOUNT_CLOSURE_RUNTIME_SCHEMA_SHA256, verifyAccountClosureRuntimeBinding }
-    from '../../backend/supabase/functions/_shared/accountClosureRuntimeBinding';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding }
     from '../../backend/supabase/functions/_shared/accountClosureCompletionRuntimeBinding';
 
@@ -22,83 +20,75 @@ const PROJECT = 'billing-local-stack-45355779902-1';
 const COMMIT = 'f'.repeat(40);
 const NOW = Date.parse('2026-11-24T08:00:00Z');
 const REF = '45355779902-1';
+const PRICE = 'price_disposable1';
+/** What the workflow serves this stack's functions with. */
+const SERVED: Record<string, string> = { STRIPE_SECRET_KEY: 'sk_test_disposable', STRIPE_PRO_PRICE_ID: PRICE, PAYMENTS_ENABLED: 'false',
+    SITE_URL: 'http://localhost:5173', SUPABASE_ANON_KEY: 'stack-anon' };
 const CHALLENGE = '9'.repeat(64);
-const grant = () => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, now: NOW,
-    ids: { attestationId: '11111111-2222-4333-8444-555555555555', worker: 'w1', challenge: CHALLENGE } });
-const envFor = (g: ReturnType<typeof grant>, target = LOCAL_TARGET) => (k: string) => (k === 'SUPABASE_URL' ? target : g.env[k as keyof typeof g.env]);
+const grant = () => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, now: NOW,
+    ids: { worker: 'w1', challenge: CHALLENGE } });
+const envFor = (g: ReturnType<typeof grant>, target = LOCAL_TARGET) => (k: string) => (k === 'SUPABASE_URL' ? target : g.env[k as keyof typeof g.env] ?? SERVED[k]);
 beforeEach(() => { vi.stubGlobal('crypto', webcrypto); });
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe('disposable deletion grant for the billing local stack', () => {
-    it('pins the same schema digests as the two runtime bindings', () => {
-        expect(CLOSURE_SCHEMA_SHA256).toBe(ACCOUNT_CLOSURE_RUNTIME_SCHEMA_SHA256);
+    it('pins the same schema digest as the runtime binding', () => {
         expect(COMPLETION_SCHEMA_SHA256).toBe(ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256);
-    });
-    it('the closure binding accepts it on http://kong:8000, as disposable, for exactly this attestation', () => {
-        const g = grant();
-        const bound = verifyAccountClosureRuntimeBinding(g.env.ACCOUNT_CLOSURE_RUNTIME_BINDING, LOCAL_TARGET, g.env.DENO_DEPLOYMENT_ID);
-        expect(bound.target).toEqual({ projectId: PROJECT, environment: 'disposable', url: LOCAL_TARGET });
-        expect(bound.scope).toMatchObject({ attestationId: g.attestationId, generation: '0', bindingDigest: g.record.bindingDigest,
-            context: { candidateSha: COMMIT, configDigest: g.record.configDigest, migrationDigest: g.record.migrationDigest, projectId: PROJECT, environment: 'disposable' } });
     });
     it('the completion binding accepts it on http://kong:8000 with the scope digest the seed proposes', async () => {
         const g = grant();
         expect(await readAccountClosureCompletionRuntimeBinding(envFor(g))).toEqual({ projectId: PROJECT, environment: 'disposable',
             url: LOCAL_TARGET, scopeDigest: g.completionScopeDigest });
-        expect(g.seedSql).toContain(`propose_account_completion_activation_v1('${REF}', '${g.completionScopeDigest}', '${g.challengeHash}'`);
+        expect(g.seedSql).toContain(`propose_account_completion_activation_v2('${REF}', '${g.completionScopeDigest}', '${g.challengeHash}'`);
     });
-    it('neither binding accepts it on the real hosted project, another local port, or under another worker', async () => {
+    it('the binding refuses it on the real hosted project, another local port, or under another worker', async () => {
         const g = grant();
         // The real project's hosted URL (its ref is never the disposable stack's name), another port, and loopback it was not built for.
-        for (const target of ['https://abcdefghijklmnopqrst.supabase.co', 'http://kong:8001']) {
-            expect(() => verifyAccountClosureRuntimeBinding(g.env.ACCOUNT_CLOSURE_RUNTIME_BINDING, target, g.env.DENO_DEPLOYMENT_ID)).toThrow();
-        }
         for (const target of ['https://abcdefghijklmnopqrst.supabase.co', `https://${PROJECT}.supabase.co`, 'http://kong:8001', 'http://127.0.0.1:54321']) {
             await expect(readAccountClosureCompletionRuntimeBinding(envFor(g, target))).rejects.toThrow();
         }
-        expect(() => verifyAccountClosureRuntimeBinding(g.env.ACCOUNT_CLOSURE_RUNTIME_BINDING, LOCAL_TARGET, `${PROJECT}_other`)).toThrow();
+        const other = (k: string) => (k === 'DENO_DEPLOYMENT_ID' ? `${PROJECT}_other` : envFor(g)(k));
+        await expect(readAccountClosureCompletionRuntimeBinding(other)).rejects.toThrow();
     });
-    it('the seed matches the attestation RPC: 15-key record, 6-key OFFLINE_VALID validation, payments off, within its 15-minute window', () => {
+    it('a stack served with a LIVE key, another price, or payments on is not the one this grant is for', async () => {
         const g = grant();
-        const rpc = readFileSync('backend/supabase/migrations/20261016090000_account_closure_drain_persistence.sql', 'utf8');
-        const recordKeys = /p_record \?& ARRAY\[([^\]]+)\]/.exec(rpc)![1].replace(/\s+/g, '').split(',').map((k) => k.replace(/'/g, '')).sort();
-        expect(Object.keys(g.record).sort()).toEqual(recordKeys);
-        const validationKeys = /p_validation \?& ARRAY\[([^\]]+)\]/.exec(rpc)![1].replace(/\s+/g, '').split(',').map((k) => k.replace(/'/g, '')).sort();
-        expect(Object.keys(g.validation).sort()).toEqual(validationKeys);
-        expect(g.validation).toMatchObject({ validation: 'OFFLINE_VALID', activationAuthorized: false, bindingDigest: g.record.bindingDigest,
-            evidenceDigest: g.record.evidenceDigest });
-        expect(g.record.payments).toEqual({ frontendEnabled: false, backendEnabled: false });
-        expect(Date.parse(g.record.expiresAt) - Date.parse(g.record.createdAt)).toBeLessThan(15 * 60_000);
-        expect(Date.parse(g.record.expiresAt)).toBe(NOW + GRANT_WINDOW_MS);
+        for (const over of [{ STRIPE_SECRET_KEY: 'sk_live_disposable' }, { STRIPE_PRO_PRICE_ID: 'price_other' }, { PAYMENTS_ENABLED: 'true' }] as Record<string, string>[]) {
+            await expect(readAccountClosureCompletionRuntimeBinding((k) => over[k] ?? envFor(g)(k))).rejects.toThrow();
+        }
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: undefined })).toThrow('TEST price');
     });
-    it('the seed records this run\'s attestation, then PROPOSES exactly this grant, in one transaction', () => {
+    it('the seed names exactly the four workers the activation RPC requires, on this commit, past its minimum age', () => {
+        const g = grant();
+        const rpc = readFileSync('backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql', 'utf8');
+        const required = /names text\[\]:=ARRAY\[([^\]]+)\]/.exec(rpc)![1].split(',').map((k) => k.replace(/'/g, ''));
+        expect(STACK_WORKERS).toEqual(required);
+        expect(Object.keys(g.workers)).toEqual(required);
+        for (const worker of Object.values(g.workers)) {
+            expect(worker).toEqual({ version: '1', release: COMMIT, deployedAt: new Date(NOW - WORKER_AGE_MS).toISOString() });
+        }
+        expect(WORKER_AGE_MS).toBeGreaterThan(15 * 60_000);
+        expect(Date.parse(g.expiresAt)).toBe(NOW + GRANT_WINDOW_MS);
+    });
+    it('the seed only PROPOSES exactly this grant, in one transaction', () => {
         const g = grant(); const sql = g.seedSql;
-        const order = ['BEGIN;', `record_account_closure_drain_attestation('${g.attestationId}'::uuid, 0,`,
-            `propose_account_completion_activation_v1('${REF}'`, "IS DISTINCT FROM 'proposed' THEN RAISE EXCEPTION", 'COMMIT;'].map((s) => sql.indexOf(s));
+        const order = ['BEGIN;', `propose_account_completion_activation_v2('${REF}'`, "IS DISTINCT FROM 'proposed' THEN RAISE EXCEPTION", 'COMMIT;'].map((s) => sql.indexOf(s));
         expect(order.every((i) => i >= 0)).toBe(true);
         expect([...order].sort((a, b) => a - b)).toEqual(order);
         expect(sql.startsWith('\\set ON_ERROR_STOP on')).toBe(true);
-        // The proposal binds the attestation's own generation, binding digest and closure context.
-        expect(sql).toContain(`'${g.attestationId}'::uuid, 0, '${g.record.bindingDigest}', $grant$${JSON.stringify(g.closureManifest.scope.context)}$grant$::jsonb);`);
+        expect(sql).toContain(`$grant$${JSON.stringify(g.workers)}$grant$::jsonb);`);
     });
-    it('the seed makes NO direct data write: two reviewed RPC calls only, no configuration, coverage, coordination or confirm', () => {
+    it('the seed makes NO direct data write: one reviewed RPC call only, no configuration, coverage, coordination or confirm', () => {
         const sql = grant().seedSql;
-        expect(sql).not.toMatch(/account_completion_configuration|account_completion_coverage|account_billing_coordination|checkout_workers_drained/i);
+        expect(sql).not.toMatch(/account_completion_configuration|account_completion_coverage|account_billing_coordination|checkout_workers_drained|attestation/i);
         expect(sql).not.toMatch(/confirm_account_completion_activation_v1/i);
         expect(sql).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|DROP|ALTER|GRANT|CREATE)\b/);
-        expect(sql.match(/public\.[a-z_0-9]+\(/g)).toEqual(['public.record_account_closure_drain_attestation(', 'public.propose_account_completion_activation_v1(']);
-    });
-    it('the fixture attestation is labelled as such in its own record, for this run\'s disposable target', () => {
-        const g = grant();
-        expect(g.record.operatorId).toBe(DRAIN_OPERATOR);
-        expect(DRAIN_OPERATOR).toMatch(/^disposable-billing-local-stack-fixture/);
-        expect(g.record.target).toEqual({ projectId: PROJECT, environment: 'disposable' });
+        expect(sql.match(/public\.[a-z_0-9]+\(/g)).toEqual(['public.propose_account_completion_activation_v2(']);
     });
     it('the grant is run-owned: its project must be this run\'s own stack, and its worker scope is fresh per run', () => {
-        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-45355779902-2', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
-        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-other', candidateSha: COMMIT, releaseRef: REF })).toThrow('this run');
-        const a = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
-        const b = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-45355779902-2', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow('this run');
+        expect(() => buildDeletionGrant({ projectId: 'billing-local-stack-other', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow('this run');
+        const a = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
+        const b = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
         expect(a.deploymentId).not.toBe(b.deploymentId);
         expect(a.completionScopeDigest).not.toBe(b.completionScopeDigest);
         expect(a.deploymentId.startsWith(`${PROJECT}_account-closure_`)).toBe(true);
@@ -108,22 +98,22 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(g.challengeHash).toBe(createHash('sha256').update(CHALLENGE).digest('hex'));
         expect(g.seedSql).not.toContain(CHALLENGE);
         expect(envFileLines(g.env).join('\n')).not.toContain(CHALLENGE);
-        const fresh = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF });
+        const fresh = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE });
         expect(fresh.challenge).toMatch(/^[a-f0-9]{64}$/);
-        expect(fresh.challenge).not.toBe(buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF }).challenge);
+        expect(fresh.challenge).not.toBe(buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE }).challenge);
     });
-    it('env-file lines carry the two bindings and the worker id, single-line, and nothing the CLI reserves', () => {
+    it('env-file lines carry the completion binding and the worker id, single-line, and nothing the CLI reserves', () => {
         const lines = envFileLines(grant().env);
-        expect(lines.map((l) => l.split('=')[0])).toEqual(['ACCOUNT_CLOSURE_RUNTIME_BINDING', 'ACCOUNT_COMPLETION_RUNTIME_BINDING', 'DENO_DEPLOYMENT_ID']);
+        expect(lines.map((l) => l.split('=')[0])).toEqual(['ACCOUNT_COMPLETION_RUNTIME_BINDING', 'DENO_DEPLOYMENT_ID']);
         expect(lines.some((l) => l.startsWith('SUPABASE_'))).toBe(false);
     });
     it('refuses a malformed project, commit, release reference or challenge', () => {
-        expect(() => buildDeletionGrant({ projectId: 'Prod_Project', candidateSha: COMMIT, releaseRef: REF })).toThrow();
-        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: 'abc', releaseRef: REF })).toThrow();
+        expect(() => buildDeletionGrant({ projectId: 'Prod_Project', candidateSha: COMMIT, releaseRef: REF, priceId: PRICE })).toThrow();
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: 'abc', releaseRef: REF, priceId: PRICE })).toThrow();
         for (const releaseRef of [undefined, 'run-1', "1-1'; --", '1-1234']) {
-            expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef })).toThrow('release reference');
+            expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef, priceId: PRICE })).toThrow('release reference');
         }
-        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, ids: { challenge: 'A'.repeat(64) } })).toThrow('challenge');
+        expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, ids: { challenge: 'A'.repeat(64) } })).toThrow('challenge');
     });
     it('reads exactly one proposed activation id from the seed output, and refuses none, two or a malformed one', () => {
         const id = '0f0f0f0f-1111-4222-8333-444444444444';
@@ -134,9 +124,9 @@ describe('disposable deletion grant for the billing local stack', () => {
     });
     it('a refused seed is reported by a known reason from its own RAISE line, never by its stderr', () => {
         const stderr = (reason: string) => `psql:/tmp/seed.sql:9: ERROR:  disposable activation proposal refused: ${reason}\nCONTEXT: PL/pgSQL function inline_code_block line 3 at RAISE postgresql://postgres:postgres@127.0.0.1:54322`;
-        expect(proposalRefusal(stderr('drain_authority_unavailable')).message).toBe('proposal_refused:drain_authority_unavailable');
+        expect(proposalRefusal(stderr('workers_not_settled')).message).toBe('proposal_refused:workers_not_settled');
         expect(proposalRefusal(stderr('activation_open')).message).toBe('proposal_refused:activation_open');
-        for (const other of [stderr('secret_value_here'), 'ERROR: permission denied for function propose_account_completion_activation_v1', '']) {
+        for (const other of [stderr('secret_value_here'), 'ERROR: permission denied for function propose_account_completion_activation_v2', '']) {
             expect(proposalRefusal(other).message).toBe('proposal_refused:unexpected');
         }
     });

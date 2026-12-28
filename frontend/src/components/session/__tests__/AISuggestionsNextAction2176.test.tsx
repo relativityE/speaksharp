@@ -121,7 +121,7 @@ describe('PO 2026-12-23 (item 7): the Focus action, its evidence and "What went 
     ])('right after Stop, %s, the page never takes findings, credit or an action from the saved results', async (_label, takeMeaning, evidence) => {
         reads[F] = { ...reads[F],
             evidence: ['Detected: “Hiring plan” at 0:09.', 'Recorded for 1:00.'], neutralEvidence: ['Meaning unverified for this take’s points.', 'Recorded for 1:00.'],
-            focusReview: { action: null, evidence: [], strength: 'You made all 2 of your points.', allMade: true } };
+            focusReview: { action: null, evidence: [], strength: 'You made all 2 of your points.', allMade: true, partly: [] } };
         render(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={CREDITS_MISSED} takeMeaning={takeMeaning} />);
         await waitFor(() => expect(screen.getByTestId('review-evidence').textContent).toMatch(evidence));
         expect(screen.queryByText('You made all 2 of your points.')).toBeNull();

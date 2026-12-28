@@ -20,6 +20,7 @@
  * A fixture step that does not complete is named on the receipt; the leg's own rows are then HOLD with that reason, never a
  * silent pass and never another leg's verdict.
  */
+import { type LatestScoredCard, readLatestScoredInPage, SHORT_TAKE_MS } from './rwtLatestScored';
 import { readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
@@ -61,8 +62,8 @@ export const J1C_FIXTURE_ROW = 'J1.c fixture: a normal take saved before the sho
 export const J1D_FIXTURE_ROW = 'J1.d fixture: its own three takes saved';
 /**
  * J1.d's designed saves on its own account: A, a second normal take D, the Practice-again save take B and the review's repeat
- * C, in that order, each comparison-eligible. The unchanged leg sets the weekly goal to GOAL_TARGET (4) and requires the bar
- * drawn full, so the account must hold four saved takes this week (Codex, #2315). D is recorded right after A, so B and C stay
+ * C, in that order, each comparison-eligible. Four takes give the
+ * Progress averages and the improvement score earlier sessions to read. D is recorded right after A, so B and C stay
  * the two newest: Recent sessions, Compare, the repeat rows and C's Session improvement read the same takes as with three.
  */
 export const J1D_OWN_DESIGNED_SAVES = 4;
@@ -70,9 +71,9 @@ export const J1D_OWN_DESIGNED_SAVES = 4;
 export const J1C_START_PRESS_BUDGET: StartPressBudget = { total: 2, perControl: { 'mic-download': 1, 'mic-start': 2 } };
 /**
  * J1.d: the first take A (`mic-download` cold, else `mic-start`), the second normal take D (`mic-start`), the Practice-again save
- * take B (`mic-start`) and the review's repeat C (`verdict-practice-again`).
+ * take B (`mic-start`), the review's repeat C (`verdict-practice-again`) and last the short take (`mic-start`).
  */
-export const J1D_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-download': 1, 'mic-start': 3, 'verdict-practice-again': 1 } };
+export const J1D_START_PRESS_BUDGET: StartPressBudget = { total: 5, perControl: { 'mic-download': 1, 'mic-start': 4, 'verdict-practice-again': 1 } };
 /**
  * G10 (Dec 25; no test is watered down and no assertion weakened): the rows J1.c and J1.d were required to show while
  * they ran in J1 (catalog AHT-01 `owner-bound`, `start-press-budget`, `no-cloud-stt`, `owned-pages-closed` and the four
@@ -378,6 +379,16 @@ export function j1dOwnInventoryHold(known: { takeIds: readonly string[]; hold: s
     return null;
 }
 
+/** Progress's Session improvement card once it says whose score it shows, or as it is when the wait ends. */
+async function latestScoredOnProgress(page: Page): Promise<LatestScoredCard | null> {
+    await page.goto('/progress').catch(() => undefined);
+    let card: LatestScoredCard | null = null;
+    for (const until = Date.now() + 45_000; Date.now() < until && !card?.note; await page.waitForTimeout(500)) {
+        card = await page.evaluate(readLatestScoredInPage, undefined).catch(() => null);
+    }
+    return card;
+}
+
 /** J1.d on its own run-owned account and its own four saved takes, then the unchanged J1.d leg on them. */
 export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<void> {
     const j = newJourney(J1D_OWN_SUITE, page);
@@ -442,6 +453,12 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold,
                 signInOnShownForm: j.owner.signInOnShownForm, savedTakes, linkedRepeatTakeId: takeB, linkedRepeatOriginalId: takeA, improvementTakeId: takeC, afterRecordingImprovement: improvement,
                 improvementAdmin: admin as never });
+            // Last, on the same signed-in account: one take too short to score, then what Progress shows.
+            const shortId = (await firstTake(page, gate, `${J1D_OWN_SUITE}-short`,
+                { open: async () => { await page.goto('/session'); }, recordMs: SHORT_TAKE_MS, earlier: [...j.takes] })).savedId;
+            if (shortId) { j.takes.push(shortId); j.receipt.forbid(shortId); }
+            obs.latestScored = { saved: shortId !== null, want: improvement?.shown?.kind === 'score' ? improvement.shown.label : null, wantTake: takeC,
+                card: shortId ? await latestScoredOnProgress(page) : null };
             const verdicts = j1dVerdicts(obs);
             for (const a of j1dCaseAssertions(verdicts)) {
                 const v = verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts];

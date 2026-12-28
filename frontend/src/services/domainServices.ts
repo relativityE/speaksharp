@@ -32,7 +32,6 @@ import { savedNextActionCopy } from '@/services/review/savedNextAction';
 import { verifiedAiActionTitle } from '@/services/review/verifiedAiAction';
 import type { PracticeSession } from '@/types/session';
 import type { UserProfile } from '@/types/user';
-import { UserGoals } from '@/types/goals';
 
 // Lazy getter to avoid module-load-time errors in tests
 const getClient = () => getSupabaseClient();
@@ -70,12 +69,15 @@ export const sessionService = {
      */
     async getRecentReviewable(
         userId: string,
-    ): Promise<Array<Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & { fix: string | null }>> {
+    ): Promise<Array<Pick<PracticeSession, 'id' | 'created_at' | 'duration' | 'status'> & { fix: string | null; noFix?: 'no_step' | 'unreadable' }>> {
         const supabase = getClient();
         // Brief H-4: `ai_suggestions` is read for ONE purpose — whether this take has a review to take a lesson from. It
         // is the review `get-ai-suggestions` already cached on this row; nothing here writes it, and the
         // prose is reduced to a plain string (or null) before it leaves this method, so the typed session
         // model and the #1306 client-persistence rule are untouched.
+        //
+        // `noFix` says why a take WITH saved coaching has no `fix`: it names no one step, or a read failed. Without saved
+        // coaching it is absent.
         //
         // Eligibility is NOT re-derived here. That cached review is not self-qualifying — the Edge function
         // does not apply the PROGRESS_AND_NEXT_ACTION §4 gates before persisting — so the decision comes
@@ -119,22 +121,22 @@ export const sessionService = {
                 .maybeSingle();
             if (verdictError) {
                 logger.warn({ error: verdictError }, '[sessionService.getRecentReviewable] eligibility verdict unreadable');
-                return { ...session, fix: null };
+                return { ...session, fix: null, noFix: 'unreadable' as const };
             }
             const ineligible = coachingIneligibilityReason(verdict);
             // An ineligible session still opens — it is the user's run — but it lends no lesson. Home's
             // band falls back to the run's own earned facts.
-            if (ineligible) return { ...session, fix: null };
+            if (ineligible) return { ...session, fix: null, noFix: 'no_step' as const };
             // PO 2026-12-23 (#40): the band names the SAME one saved, measurable action the review names, from the same
             // resolver, never the AI's unverified tip. No action, or a read that cannot prove it is this take: no lesson.
             try {
                 const { nextAction } = await loadSavedSessionReview(session.id);
-                return { ...session, fix: nextAction
-                    ? verifiedAiActionTitle(fixCandidate, nextAction) ?? savedNextActionCopy(nextAction).title
-                    : null };
+                return nextAction
+                    ? { ...session, fix: verifiedAiActionTitle(fixCandidate, nextAction) ?? savedNextActionCopy(nextAction).title }
+                    : { ...session, fix: null, noFix: 'no_step' as const };
             } catch (reviewError) {
                 logger.warn({ error: reviewError }, '[sessionService.getRecentReviewable] saved action unreadable');
-                return { ...session, fix: null };
+                return { ...session, fix: null, noFix: 'unreadable' as const };
             }
         }));
     },
@@ -335,95 +337,5 @@ export const vocabularyService = {
             logger.error({ error }, '[vocabularyService.removeWord]');
             throw error;
         }
-    },
-};
-
-// ============================================================================
-// Goals Service
-// ============================================================================
-
-export interface UserGoal {
-    id: string;
-    user_id: string;
-    weekly_goal: number;  // DB column is weekly_goal, not weekly_session_goal
-    clarity_goal: number;
-    created_at: string;
-    updated_at: string;
-}
-
-const toUserGoals = (row: UserGoal): UserGoals => ({ weeklyGoal: row.weekly_goal, clarityGoal: row.clarity_goal, version: row.updated_at });
-
-export const goalsService = {
-    /**
-     * Get user goals
-     */
-    async get(userId: string): Promise<UserGoals | null> {
-        const supabase = getClient();
-        const { data, error } = await supabase
-            .from('user_goals')
-            .select('*')
-            .eq('user_id', userId)
-            .single();
-
-        if (error) {
-            if (error.code === 'PGRST116') {
-                logger.debug({ userId }, '[goalsService.get] Goals not found');
-                return null;
-            }
-            logger.info({ error, userId }, '[goalsService.get] Goals unavailable; falling back to local defaults');
-            throw error;
-        }
-
-        if (!data) return null;
-
-        return toUserGoals(data as UserGoal);
-    },
-
-    /**
-     * Automatic retry of a weekly goal whose own save never reached the account (never used for an explicit Save).
-     * One conditional write, so another device can't be overwritten even if it saves at the same moment: with `version`
-     * the account row must still be exactly the one the user chose from; without it the goal is only created, never
-     * replaced. `written` says whether this write landed; when it didn't, the account's own goal is returned, even if another device
-     * saved the same number.
-     */
-    async saveUnsaved(userId: string, weeklyGoal: number, version?: string): Promise<{ goals: UserGoals; written: boolean }> {
-        const table = getClient().from('user_goals');
-        const { data, error } = version === undefined
-            ? await table.upsert({ user_id: userId, weekly_goal: weeklyGoal }, { onConflict: 'user_id', ignoreDuplicates: true }).select()
-            : await table.update({ weekly_goal: weeklyGoal }).eq('user_id', userId).eq('updated_at', version).select();
-        if (error) {
-            logger.info({ error }, '[goalsService.saveUnsaved] Retry not accepted');
-            throw error;
-        }
-        const saved = (data as UserGoal[] | null)?.[0];
-        if (saved) return { goals: toUserGoals(saved), written: true };
-        const current = await goalsService.get(userId);
-        if (!current) throw new Error('goal_retry_unresolved');
-        return { goals: current, written: false };
-    },
-
-    /**
-     * Upsert user goals
-     */
-    async upsert(userId: string, goals: Partial<UserGoals>): Promise<UserGoals> {
-        const supabase = getClient();
-
-        // Map domain model to DB model
-        const dbGoals: Partial<UserGoal> = {};
-        if (goals.weeklyGoal !== undefined) dbGoals.weekly_goal = goals.weeklyGoal;
-        if (goals.clarityGoal !== undefined) dbGoals.clarity_goal = goals.clarityGoal;
-
-        const { data, error } = await supabase
-            .from('user_goals')
-            .upsert({ user_id: userId, ...dbGoals }, { onConflict: 'user_id' })
-            .select()
-            .single();
-
-        if (error) {
-            logger.error({ error }, '[goalsService.upsert]');
-            throw error;
-        }
-
-        return toUserGoals(data as UserGoal);
     },
 };

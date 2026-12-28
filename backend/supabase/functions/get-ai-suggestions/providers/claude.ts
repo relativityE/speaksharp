@@ -2,6 +2,7 @@ import { readBoundedBody } from '../providerDecode.ts';
 import { decodeClaudeAnswer, decodeClaudeError } from './claudeDecode.ts';
 import { claudeCostNano, claudeModel, CLAUDE_MAX_TOKENS, claudeReservationNano } from './claudeModels.ts';
 import { descriptorUrl, type ProviderDescriptor } from './catalog.ts';
+import { TRANSCRIPT_PARTS, transcriptProperties } from '../transcriptPoints.ts';
 import { type CoachingProvider, type MeteredUsage, type ProviderAttemptInput, type ProviderAttemptResult, SAFE_MODEL_ID } from './types.ts';
 
 /**
@@ -17,7 +18,7 @@ import { type CoachingProvider, type MeteredUsage, type ProviderAttemptInput, ty
  */
 export const ANTHROPIC_VERSION = '2026-10-21';
 
-export function claudeRequestBody(model: string, prompt: string): string {
+export function claudeRequestBody(model: string, prompt: string, transcriptPoints = false): string {
   return JSON.stringify({
     model,
     max_tokens: CLAUDE_MAX_TOKENS,
@@ -31,8 +32,9 @@ export function claudeRequestBody(model: string, prompt: string): string {
           properties: {
             what_worked: { type: 'string' },
             what_to_try_next: { type: 'string' },
+            ...(transcriptPoints ? transcriptProperties('string') : {}),
           },
-          required: ['what_worked', 'what_to_try_next'],
+          required: ['what_worked', 'what_to_try_next', ...(transcriptPoints ? TRANSCRIPT_PARTS : [])],
           additionalProperties: false,
         },
       },
@@ -51,7 +53,7 @@ export function createClaudeAdapter(descriptor: ProviderDescriptor): CoachingPro
     id: descriptor.id,
     keyVariable: descriptor.keyVariable,
     metered: Object.freeze({
-      bodyBytes: (prompt: string) => new TextEncoder().encode(claudeRequestBody(model.id, prompt)).byteLength,
+      bodyBytes: (prompt: string, transcriptPoints?: boolean) => new TextEncoder().encode(claudeRequestBody(model.id, prompt, transcriptPoints)).byteLength,
       reservationNano: (bodyBytes: number) => claudeReservationNano(model, bodyBytes),
       costNano: (usage: MeteredUsage) => claudeCostNano(model, { input_tokens: usage.inputTokens, output_tokens: usage.outputTokens,
         cache_creation_input_tokens: usage.cacheWriteTokens, cache_read_input_tokens: usage.cacheReadTokens }),
@@ -60,13 +62,13 @@ export function createClaudeAdapter(descriptor: ProviderDescriptor): CoachingPro
   });
 }
 
-async function claudeAttempt(url: string, model: string, { prompt, apiKey, signal, onResponse }: ProviderAttemptInput): Promise<ProviderAttemptResult> {
+async function claudeAttempt(url: string, model: string, { prompt, apiKey, signal, onResponse, transcriptPoints }: ProviderAttemptInput): Promise<ProviderAttemptResult> {
   // `fetch` is resolved at call time so the handler's tests (and only they) can replace it. The key travels in a header only.
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION },
     signal,
-    body: claudeRequestBody(model, prompt),
+    body: claudeRequestBody(model, prompt, transcriptPoints),
   });
   // Sam: Anthropic's request id is kept with the attempt the moment headers arrive, even if the body later stalls or fails.
   const requestId = response.headers.get('request-id');

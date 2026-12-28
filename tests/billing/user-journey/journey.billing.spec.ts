@@ -8,7 +8,7 @@ import { resolve } from 'node:path';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
 import { runnerPreflight } from './runnerPreflight.mjs';
-import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, requireFact, assertSandboxConfiguration, PENDING_POLICY,
+import { assertTrialCheckoutRefused, BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, requireFact, assertSandboxConfiguration, PENDING_POLICY,
   assertTestPrice, assertInvoice, isCorrelatedDelivery, safeFailureReason, testClockCreateFields, localStackStatus,
   assertFullRefund, isRefundCancellation, assertCheckoutGrantedNothing, assertDeclinedCheckoutGrantedNothing, assertNoAppAccess, assertSubscriptionsAllowed, declinedSubscriptionStatuses, assertOnePaidRetrySubscription,
   checkoutSessionFromUrl, assertCheckoutIdentity, newlyAddedCard, assertNoSecondCharge,
@@ -381,6 +381,9 @@ class SandboxJourney {
     requireFact(!auth.error && auth.data.user?.id === this.uid, 'fixture_auth_failed');
     const trial = await this.usage();
     requireFact(trial.trial_active === true && trial.can_start === true, 'trial_access_missing');
+    // Checkout charges at once, so the running trial is refused it; the same account is admitted below once the trial has ended.
+    await assertTrialCheckoutRefused(await this.member.functions.invoke('stripe-checkout',
+      { body: { plan: 'pro', conversionSource: 'billing_user_journey' } }), { ...await this.profile() });
     if (this.journey === 'conversion' || this.journey === 'restore_access') this.steps.add('trial_granted');
     if (this.journey === 'restore_access') await this.trialTakeSaved();
     // J9.a: the earlier practice belongs to the trial, before the account ever paid.

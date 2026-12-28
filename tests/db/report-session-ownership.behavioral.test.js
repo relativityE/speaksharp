@@ -12,6 +12,7 @@ import { dirname, resolve } from 'node:path';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIGRATION = resolve(HERE, '../../backend/supabase/migrations/20260721130000_report_session_ownership_guard.sql');
+const REPLY_EMAIL = resolve(HERE, '../../backend/supabase/migrations/20261227181000_feedback_reply_email.sql');
 
 // Minimal, faithful bootstrap: mirrors the columns + FK semantics the guard depends on. user_issue_reports
 // keeps the real `session_id ... REFERENCES sessions(id) ON DELETE SET NULL` FK so we prove the BEFORE
@@ -57,6 +58,7 @@ beforeAll(async () => {
   db = new PGlite();
   await db.exec(BOOTSTRAP);
   await db.exec(readFileSync(MIGRATION, 'utf8')); // the ACTUAL shipped migration
+  await db.exec(readFileSync(REPLY_EMAIL, 'utf8')); // its later replacement, which also clears a reply address
   await db.query('INSERT INTO auth.users (id) VALUES ($1), ($2)', [USER_A, USER_B]);
   sessionA = (await db.query('INSERT INTO public.sessions (user_id) VALUES ($1) RETURNING id', [USER_A])).rows[0].id;
   sessionB = (await db.query('INSERT INTO public.sessions (user_id) VALUES ($1) RETURNING id', [USER_B])).rows[0].id;
@@ -114,6 +116,22 @@ describe('report→session ownership guard (real PostgreSQL via PGlite)', () => 
     );
     expect(updated.rows[0].user_id).toBe(USER_B);
     expect(updated.rows[0].session_id).toBeNull();
+  });
+
+  it('keeps a reply address with its account, and drops it when the account is deleted but the report stays', async () => {
+    const leaver = '33333333-3333-4333-8333-333333333333';
+    await db.query('INSERT INTO auth.users (id) VALUES ($1)', [leaver]);
+    const add = (userId, email) => db.query('INSERT INTO public.user_issue_reports (user_id, reply_email) VALUES ($1, $2) RETURNING id, reply_email', [userId, email]);
+    const mine = (await add(leaver, 'person@customer-mail.test')).rows[0];
+    const other = (await add(USER_A, 'other@customer-mail.test')).rows[0];
+    expect(mine.reply_email).toBe('person@customer-mail.test');
+    await db.query('DELETE FROM auth.users WHERE id = $1', [leaver]);
+    const read = async (id) => (await db.query('SELECT user_id, reply_email FROM public.user_issue_reports WHERE id = $1', [id])).rows[0];
+    expect(await read(mine.id)).toEqual({ user_id: null, reply_email: null });
+    expect((await read(other.id)).reply_email).toBe('other@customer-mail.test');
+    // No account, no address; and a malformed address is refused.
+    expect((await add(null, 'person@customer-mail.test')).rows[0].reply_email).toBeNull();
+    for (const bad of ['', 'nobody', 'a b@c.test', `${'a'.repeat(250)}@c.test`]) await expect(add(USER_A, bad)).rejects.toThrow(/reply_email_safe/);
   });
 
   it('a deleted session (ON DELETE SET NULL) leaves no dangling foreign link', async () => {

@@ -72,6 +72,31 @@ describe('useLiveFocusMeaning', () => {
         expect(later.filter((h) => /pricing/i.test(h))).toEqual([]);
     });
 
+    it('a point taken back loses its mark; an older second reading cannot bring it back, saying it again does (Sam, 2026-12-27)', async () => {
+        await matcher();
+        const at = (transcript: string, detectionTexts: string[] = []) => ({ recording: true, points: POINTS, transcript, elapsedSeconds: 20, detectionTexts });
+        const { result, rerender } = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+        rerender(at(`${SAME_PRICE} Scratch that.`, [SAME_PRICE]));
+        await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+        expect(result.current![0]).toMatchObject({ covered: false, quote: null, coveredAtSec: null });
+        await rested();
+        expect(statuses(result)).toEqual(['missing', 'missing']);
+        rerender(at(`${SAME_PRICE} Scratch that. To be clear, it is settled. ${SAME_PRICE}`, [SAME_PRICE]));
+        await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+    });
+
+    it('CONTROL: "but" and "Actually" that take nothing back leave the mark, also when the words on screen were rewritten', async () => {
+        await matcher();
+        const { result, rerender } = start({ transcript: SAME_PRICE });
+        await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+        for (const transcript of [`${SAME_PRICE} Actually, everyone is happy.`, 'Other words, but nothing about money. Actually, hello.']) {
+            rerender({ recording: true, points: POINTS, transcript, elapsedSeconds: 20, detectionTexts: [] });
+            await rested();
+            expect(statuses(result)).toEqual(['covered', 'missing']);
+        }
+    });
+
     it('text already judged is not asked about twice', async () => {
         await matcher();
         const { result, rerender } = start({ transcript: 'Hello everyone.' });

@@ -69,7 +69,7 @@ export const PrivacySettingsCard: React.FC = () => {
             <label htmlFor="privacy-ai-switch" className="text-[16px] font-bold text-neutral-heading">AI coaching</label>
             <p className="mt-0.5 text-[14px] text-neutral-secondary" data-testid="privacy-ai-description">
               {saveOn ? <>{PRIVACY_SETTINGS_COPY.ai}{' '}
-                <a href="/privacy#service-providers" className="font-semibold underline underline-offset-2">Who provides it</a></>
+                <a href="/privacy#service-providers" className="font-semibold underline underline-offset-2">What we share for coaching</a></>
                 : PRIVACY_SETTINGS_COPY.aiNeedsSave}
             </p>
           </div>

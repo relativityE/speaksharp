@@ -745,10 +745,18 @@ describe('PO 2026-12-25: green only when fully made; a correct late green passes
         expect(classifyMarkerTiming({ windows: w4, invokedAtMs: INVOKED, audioStartLatestMs: INVOKED + 300, expectsLive: live, completeAtSec: complete,
             observations: [seen(0, 31), { point: 1, status: 'covered', afterMs: at(12.1), observedAtMs: at(12.4), seq: 1, railGeneration: 1 }] })[1]).toMatch(/^uncertain-early@/);
     });
-    it('point 2 is complete at "deadline"; every other point at the end of its sentence, in both recordings', () => {
+    it('points spoken out of order are judged in the order they are spoken: only the app reversing the speaker is "reordered"', () => {
+        const windows: [number, number][] = [[7.54, 11.92], [2.87, 7.27]];
+        const seen = (first: number, second: number) => [{ point: 0, status: 'covered', afterMs: first - 50, observedAtMs: first }, { point: 1, status: 'covered', afterMs: second - 50, observedAtMs: second }]
+            .sort((x, y) => x.observedAtMs - y.observedAtMs) as Parameters<typeof classifyMarkerTiming>[0]['observations'];
+        const judge = (first: number, second: number) => classifyMarkerTiming({ windows, observations: seen(first, second), invokedAtMs: 0, expectsLive: [true, true] }).map((v) => v.split('@')[0]);
+        expect(judge(13_000, 9_000)).toEqual(['ok', 'ok']);
+        expect(judge(13_000, 15_000)).toEqual(['ok-reordered', 'ok']);
+    });
+    it('a point is complete at the word where its meaning is, else at the end of its sentence, in both recordings', () => {
         const fixtures = JSON.parse(readFileSync('tests/fixtures/rwt/rwt-fixtures.manifest.json', 'utf8')).fixtures;
-        expect(pointCompleteAt('focus_points_tts', fixtures.focus_points_tts.pointAudioWindows)).toEqual([6.21, 15.12, 25.16, 36.91]);
-        expect(pointCompleteAt('focus_points_partial_tts', fixtures.focus_points_partial_tts.pointAudioWindows)).toEqual([6.21, 12.16, 20.57, null]);
+        expect(pointCompleteAt('focus_points_tts', fixtures.focus_points_tts.pointAudioWindows)).toEqual([11.92, 21.07, 5.32, 32.67]);
+        expect(pointCompleteAt('focus_points_partial_tts', fixtures.focus_points_partial_tts.pointAudioWindows)).toEqual([14.14, 6.85, 17.58, null]);
         expect(readFileSync('tests/live/helpers/rwtFocusPointsJourney.ts', 'utf8')).toContain('completeAtSec: pointCompleteAt(fixtureKey, windows),');
     });
     it.each([

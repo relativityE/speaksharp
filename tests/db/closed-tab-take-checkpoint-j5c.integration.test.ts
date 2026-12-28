@@ -67,7 +67,7 @@ const SCHEMA_SNAPSHOT = `SELECT jsonb_build_object(
                    md5(coalesce(qual, '') || '|' || coalesce(with_check, '') || '|' || cmd || '|' || roles::text)), '{}') FROM pg_policies),
   'sessionGrants', (SELECT coalesce(jsonb_agg(grantee || ':' || privilege_type || ':' || column_name ORDER BY grantee, privilege_type, column_name), '[]')
                FROM information_schema.column_privileges WHERE table_schema = 'public' AND table_name = 'sessions'
-               AND column_name NOT IN ('take_checkpoint', 'interrupted_metrics', 'take_checkpoint_instance'))) AS r`;
+               AND column_name NOT IN ('take_checkpoint', 'interrupted_metrics', 'take_checkpoint_instance', 'transcript_points'))) AS r`;
 type Snapshot = { functions: Record<string, string>; triggers: Record<string, string>; policies: Record<string, string>; sessionGrants: string[] };
 const CONTRACT = readFileSync(resolve(process.cwd(), 'tests/db/trial-read-access-current-chain.integration.test.ts'), 'utf8');
 const BOOTSTRAP = CONTRACT.split('const BOOTSTRAP = `')[1].split('`;')[0];
@@ -1570,6 +1570,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
             // writable except confirmation), and touches no recording or save function. Deletion admission (20261223020000) replaces the
             // two closure-request entry points with scope-carrying signatures and adds their private admission check; it drops exactly
             // the two old request signatures and touches no recording or save function.
+            // Deletion for paying customers (20261227190000) replaces the never-billed rule, the activation and the recovery functions, and adds
+            // the per-account portal reservation: none is a recording or save function.
             expect(laterRemovedFunctions).toEqual(['begin_account_closure_pending(p_user_id uuid, p_token_hash text, p_confirm_irreversible boolean)',
                 'issue_account_closure_pending_token(p_user_id uuid, p_token_hash text)']);
             expect(laterFunctions).toEqual(['_account_closure_admission_v1(p_user_id uuid, p_scope_digest text)',
@@ -1579,31 +1581,40 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 '_account_completion_stage_evidence_v1(p_user_id uuid, p_claimed_email text, p_key text)',
                 '_account_completion_superseded_immutable_v1()',
                 '_account_completion_unbegun_v1(p_user_id uuid, p_request_id uuid)',
-                '_account_never_billed_v1(p_user_id uuid, p_execution_id uuid)',
+                '_account_deletion_eligible_v1(p_user_id uuid, p_execution_id uuid)',
+                '_account_workers_settled_v1(p_workers jsonb)',
                 'begin_account_closure_pending(p_user_id uuid, p_token_hash text, p_confirm_irreversible boolean, p_scope_digest text)',
+                'begin_account_portal_v1(p_user_id uuid, p_request jsonb)',
                 'confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)',
                 'deactivate_account_completion_activation_v1(p_release_ref text, p_activation_id uuid)',
                 'deactivate_account_completion_v1(p_release_ref text)',
+                'finish_account_portal_v1(p_user_id uuid, p_operation_id uuid)',
+                // Transcript points: the save of an AI-scored transcript and the guard on its own column.
+                'guard_transcript_points_write_v1()',
                 'handoff_app_instance(p_from_instance_id uuid, p_to_instance_id uuid)',
+                'inspect_account_portal_v1(p_user_id uuid)',
                 'issue_account_closure_pending_token(p_user_id uuid, p_token_hash text, p_scope_digest text)',
-                'propose_account_completion_activation_v1(p_release_ref text, p_scope_digest text, p_challenge_hash text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
+                'propose_account_completion_activation_v2(p_release_ref text, p_scope_digest text, p_challenge_hash text, p_workers jsonb)',
                 'read_run_owned_j1e_recovery_install_v1()',
                 'read_run_owned_start_recovery_account_v1(p_target text, p_owner_digest text)',
                 'read_run_owned_start_recovery_v1(p_target text)',
-                'reconcile_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
+                'reconcile_interrupted_account_completion_v2(p_execution_id uuid, p_scope_digest text)',
                 'recover_run_owned_interrupted_start_v1(p_target text, p_owner_digest text)',
                 'recover_run_owned_j1e_completed_take_v1(p_owner_digest text)',
                 'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)',
-                'release_unstarted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
+                'release_unstarted_account_completion_v2(p_execution_id uuid, p_scope_digest text)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
                 'repin_run_owned_start_recovery_j7c_v1(p_from text)',
-                'resume_interrupted_account_completion_v1(p_execution_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)',
-                'retire_disabled_account_completion_coverage_v1(p_request_id uuid, p_scope_digest text, p_attestation_id uuid, p_generation bigint, p_binding_digest text, p_context jsonb)']);
-            // The only later triggers are never-billed deletion's three no-update guards, on its own history tables: none is on sessions.
+                'resume_interrupted_account_completion_v2(p_execution_id uuid, p_scope_digest text)',
+                'retire_disabled_account_completion_coverage_v2(p_request_id uuid, p_scope_digest text)',
+                'save_transcript_points_v1(p_session_id uuid, p_user_id uuid, p_choice_revision integer, p_suggestions jsonb, p_points jsonb)']);
+            // The later triggers are never-billed deletion's three no-update guards, on its own history tables, and on sessions only the
+            // two that guard the transcript-points column.
             expect(laterTriggers).toEqual(['account_completion_retired_coverage.account_completion_retired_coverage_immutable',
                 'account_completion_superseded_executions.account_completion_superseded_executions_immutable',
-                'account_completion_superseded_stages.account_completion_superseded_stages_immutable']);
+                'account_completion_superseded_stages.account_completion_superseded_stages_immutable',
+                'sessions.a_guard_transcript_points_insert', 'sessions.a_guard_transcript_points_update']);
             // #2079 replaces the shared expiry-admission helper after J5.c; the immediate post-J5.c snapshot
             // still proves the original checkpoint migration did not change it.
             // Never-billed deletion replaces exactly six account-completion functions; none is a recording or save function.
@@ -1620,6 +1631,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'claim_account_pending_completion_v1(p_user_id uuid, p_request_id uuid, p_scope_digest text)',
                 'consume_ai_suggestion_quota__unguarded(p_limit integer)',
                 'create_session_and_update_usage(p_session_data jsonb, p_engine_type text, p_idempotency_key uuid, p_engine_version text, p_model_name text, p_device_type text)',
+                // The feedback reply address: cleared by the report's own ownership trigger.
+                'enforce_report_session_ownership()',
                 'objective_finalize_evidence_v1__unguarded(p_session_id uuid, p_signals jsonb)',
                 'open_rwt_feedback_fence_v1(p_owner uuid, p_binding jsonb, p_case text, p_key_cap integer)',
                 'read_account_completion_status_v1(p_request_id uuid, p_token_hash text, p_scope_digest text)',

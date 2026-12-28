@@ -13,7 +13,7 @@ SELECT
   r.id,
   CASE r.metadata ->> 'feedback_type'
     WHEN 'broke' THEN 'Something broke'
-    WHEN 'confused' THEN 'Unclear or confusing'
+    WHEN 'confused' THEN 'I have a question or need help'
     WHEN 'idea' THEN 'I have an idea'
     WHEN 'praise' THEN 'This worked well'
     ELSE 'Unclassified'

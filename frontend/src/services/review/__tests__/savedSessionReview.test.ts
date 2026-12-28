@@ -94,7 +94,7 @@ describe('loadSavedSessionReview', () => {
         const points = [{ label: 'One', status: 'detected' as const, detectedAtSeconds: 21, meaningVerified: true }, { label: 'Two', status: 'not_detected' as const, detectedAtSeconds: null, meaningVerified: true }];
         focus = { kind: 'coverage', detected: 1, total: 2, brief: null, points };
         const r = await loadSavedSessionReview('s1');
-        expect(r.evidence).toEqual(['Detected: “One” at 0:21.', 'Not detected: “Two”.', 'Recorded for 3:24.']);
+        expect(r.evidence).toEqual(['Detected: “One”.', 'Not detected: “Two”.', 'Recorded for 3:24.']);
         expect(r.neutralEvidence).toEqual(['Meaning unverified for this take’s points.', 'Recorded for 3:24.']);
         expect(r.focusReview?.strength).toBe('You made “One”.');
         expect(r.nextAction).toEqual(r.focusReview?.action);

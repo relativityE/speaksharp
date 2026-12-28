@@ -1091,7 +1091,7 @@ describe('AISuggestions Integration', () => {
         it('#1538 — a Focus Points take discloses saved topic, points/results and relevant measurements, exactly', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-test" product="focus_points" />);
 
-            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${FOCUS_DISCLOSURE} Who provides it`);
+            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${FOCUS_DISCLOSURE} What we share for coaching`);
         });
 
         it('#1820 — the disclosure names no provider and links to the Privacy Policy section that does', () => {
@@ -1107,7 +1107,7 @@ describe('AISuggestions Integration', () => {
         it('#1538 — an Open Mic take discloses transcript, filler counts and pace, exactly', () => {
             render(<AISuggestions transcript="Hello world" sessionId="session-test" product="open_mic" />);
 
-            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${OPEN_MIC_DISCLOSURE} Who provides it`);
+            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${OPEN_MIC_DISCLOSURE} What we share for coaching`);
         });
 
         it('#1538 — the Focus disclosure is shown before the review is requested', async () => {
@@ -1115,7 +1115,7 @@ describe('AISuggestions Integration', () => {
             mockSupabaseClient.functions.invoke.mockImplementation(() => new Promise((resolve) => { resolveInvoke = resolve; }));
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-focus-disclosure" product="focus_points" />);
 
-            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${FOCUS_DISCLOSURE} Who provides it`);
+            expect(screen.getByTestId('ai-suggestions-disclosure').textContent).toBe(`${FOCUS_DISCLOSURE} What we share for coaching`);
             await waitFor(() => expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1));
             resolveInvoke({ data: { suggestions: null }, error: null });
         });

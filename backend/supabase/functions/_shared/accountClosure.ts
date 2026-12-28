@@ -1,6 +1,6 @@
 /**
  * Account closure policy, separate from membership cancellation.
- * Adapters must atomically consume the emailed action token, paginate Stripe reads,
+ * Adapters must paginate Stripe reads,
  * persist terminal billing snapshots, and verify deletion residue. No adapter here
  * defaults to success; this module alone is not a deployed deletion endpoint.
  */
@@ -19,8 +19,6 @@ export interface SubscriptionPage {
 
 export interface ClosureDependencies {
   now(): number;
-  /** Atomic single-use claim; identity/billing fields come from authoritative storage. */
-  consumeProof(userId: string, token: string): Promise<ClosureProof | null>;
   /** Under the claimed billing fence, exhaust legacy checkout pages; open/uncertain sessions block deletion. */
   verifyCheckouts(userId: string, customerId: string | null): Promise<boolean>;
   listSubscriptions(customerId: string): Promise<SubscriptionPage>;
@@ -50,33 +48,16 @@ export interface ClosureResult {
 
 const terminal = (status: string) => status === 'canceled' || status === 'incomplete_expired';
 
-export async function closeAccount(
-  authenticatedUserId: string,
-  emailedToken: string,
-  deps: ClosureDependencies,
-): Promise<ClosureResult> {
-  if (!authenticatedUserId || !emailedToken) return refusedClosure();
-  try {
-    return await executeClaimedAccountClosure(authenticatedUserId,
-      await deps.consumeProof(authenticatedUserId, emailedToken), deps);
-  } catch { return refusedClosure(); }
-}
-
-function refusedClosure(): ClosureResult {
-  return { outcome: 'refused', stage: 'verification', billingClosed: false,
-    customerDeleted: false, accountDeleted: false };
-}
-
 /**
  * The one deletion policy, after a server-side claim. Pending completion supplies
  * a durable request-bound proof, never replays its already-consumed email token.
  * This entry is not an authorization check: its caller must supply fenced,
- * journaled adapters. No production caller selects this entry by default.
+ * journaled adapters.
  */
 export async function executeClaimedAccountClosure(
   authenticatedUserId: string,
   claimedProof: ClosureProof | null,
-  deps: Omit<ClosureDependencies, 'consumeProof'>,
+  deps: ClosureDependencies,
 ): Promise<ClosureResult> {
   const result: ClosureResult = {
     outcome: 'refused', stage: 'verification', billingClosed: false,

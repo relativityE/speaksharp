@@ -1,6 +1,6 @@
+import { pointsMadeCopy } from '@/services/review/savedNextAction';
 import React, { useEffect, useState } from 'react';
 import { loadSavedFocusPointsCoverage, readSavedSessionProduct, summarizeSavedMeaning, type SavedFocusPointsCoverage as Coverage } from '@/services/objective/savedFocusPointsCoverage';
-import { fmtDuration } from '@/utils/focusPace';
 import { PRODUCT_NAMES } from '@/constants/productNames';
 
 /**
@@ -41,13 +41,14 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
         );
     }
 
-    const { verifiedDetected } = summarizeSavedMeaning(coverage.points);
+    const { verifiedDetected, verifiedCovered } = summarizeSavedMeaning(coverage.points);
+    const made = verifiedCovered ?? 0;
     return (
         <section className="mt-4 rounded-lg border border-[hsl(var(--border))] p-4" data-testid="saved-focus-points" aria-label={`${PRODUCT_NAMES.objective} results`}>
             <div className="flex items-baseline justify-between gap-3">
                 <h4 className="text-sm font-extrabold text-neutral-body">{PRODUCT_NAMES.objective}</h4>
                 <p className="text-sm font-bold text-neutral-secondary" data-testid="saved-coverage-total">
-                    {verifiedDetected === null ? 'Meaning unverified' : `${verifiedDetected}/${coverage.total} points detected`}
+                    {verifiedDetected === null ? 'Meaning unverified' : pointsMadeCopy(made, verifiedDetected - made, coverage.total, '/')}
                 </p>
             </div>
             <ol className="mt-3 space-y-2.5">
@@ -66,9 +67,8 @@ export const SavedFocusPointsCoverage: React.FC<{ sessionId: string }> = ({ sess
                             <p className="text-neutral-body">{point.label}</p>
                             <p className={`mt-0.5 text-[12px] font-semibold ${covered ? 'text-status' : partial ? 'text-signature-text' : missing ? 'text-state-error' : 'text-neutral-muted'}`} data-testid={`focus-point-${i}-verdict`}>
                                 {covered
-                                    ? `Detected${point.detectedAtSeconds !== null ? ` at ${fmtDuration(point.detectedAtSeconds)}` : ''}`
+                                    ? 'Detected'
                                     : partial
-                                        // No time for partial: saved rows cannot tell a reliable anchor from a weak match.
                                         ? 'Partly detected'
                                         : missing ? 'Not detected' : 'Meaning unverified'}
                             </p>

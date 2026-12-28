@@ -3,6 +3,8 @@ import Stripe from "npm:stripe@16"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
+import { billingAccount, stripeKeyMode } from "../_shared/billingAccount.ts"
+import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode } from "../_shared/accountClosureConfigProbe.ts"
 import { recordRefundFollowup, scheduleCancellationAfterRefund } from "./refund.ts"
 
 type SupabaseClient = any;
@@ -57,6 +59,27 @@ async function validateSubscriptionPrice(
   return problems.length ? { ok: false, retryable: false, reason: problems.join(",") } : { ok: true, retryable: false };
 }
 
+/**
+ * Is this LIVE Stripe customer (and subscription) bound to one enrolled customer's profile? The account comes from our own
+ * canonical billing identity, never from the event. No binding, two different ones, or any failed read answers false.
+ */
+async function enrolledOwner(supabase: SupabaseClient, customerId: string, subscriptionId: string | null): Promise<boolean> {
+  const owners = new Set<string>();
+  for (const [column, id] of [["stripe_customer_id", customerId], ["stripe_subscription_id", subscriptionId]] as const) {
+    if (!id) continue;
+    const found = await supabase.from("user_profiles").select("id").eq(column, id).limit(2);
+    if (found?.error || !Array.isArray(found?.data)) return false;
+    for (const row of found.data) owners.add(String(row?.id));
+  }
+  if (owners.size !== 1) return false;
+  return await enrolledCustomer(supabase, [...owners][0]);
+}
+
+async function enrolledCustomer(supabase: SupabaseClient, userId: string): Promise<boolean> {
+  const account = await supabase.auth.admin.getUserById(userId);
+  return !account?.error && account?.data?.user?.id === userId && billingAccount(account.data.user) === "customer";
+}
+
 export async function handler(
   req: Request,
   stripe: StripeClient,
@@ -86,6 +109,19 @@ export async function handler(
     verifiedEventId = safeLogToken(event?.id)
 
     console.log(`[Stripe Webhook] Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) request=${requestId}`)
+
+    // LIVE and TEST never mix: the event, and below the subscription it leads to, must belong to the configured key's mode.
+    // Refused before any database call. An unreadable mode, on either side, is a refusal and not a guess.
+    const keyMode = stripeKeyMode(getEnv("STRIPE_SECRET_KEY"));
+    if (!keyMode) {
+      console.error(`[Stripe Webhook] the configured key does not say its mode; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.CONFIG_MISSING_ENV, "Stripe webhook is not configured", responseHeaders);
+    }
+    const sameMode = (object: any) => object?.livemode === (keyMode === "live");
+    if (!sameMode(event)) {
+      console.error(`[Stripe Webhook] event mode does not match the configured key; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.STRIPE_WEBHOOK_INVALID, "Event mode does not match", responseHeaders);
+    }
 
     // #1282 blocker 5 (design lock): entitlement is decided by the CURRENT Stripe subscription state, never
     // by event action or arrival order (Stripe does not guarantee delivery order and recommends retrieving
@@ -141,7 +177,10 @@ export async function handler(
         // one row per refunded charge) that only an operator's reconciliation closes. It records only; it never
         // retries the refund, voids an invoice or cancels again.
         const refund = await scheduleCancellationAfterRefund(stripe, event.data.object, event.id,
-          getEnv("STRIPE_PRO_PRICE_ID"), event.created);
+          getEnv("STRIPE_PRO_PRICE_ID"), event.created,
+          // A LIVE subscription is changed only for the enrolled customer it is bound to. Anyone else's refund changes nothing
+          // in Stripe and leaves the operator signal below.
+          async (customer, subscription) => keyMode !== "live" || await enrolledOwner(supabase, customer, subscription));
         if (refund.outcome === "unverified") {
           const recorded = await recordRefundFollowup(supabase, event, refund.code);
           console.error(`[Stripe Webhook] refund follow-up uncertain for ${verifiedEventId}: ${refund.reason}; `
@@ -202,6 +241,18 @@ export async function handler(
       console.error(`[Stripe Webhook] checkout/subscription customer mismatch for ${safeLogToken(subscriptionId)}`);
       return createErrorResponse(ErrorCodes.VALIDATION_MISSING_METADATA, "Checkout customer validation failed", responseHeaders);
     }
+    if (!sameMode(subscription)) {
+      console.error(`[Stripe Webhook] subscription mode does not match the configured key; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.STRIPE_WEBHOOK_INVALID, "Subscription mode does not match", responseHeaders);
+    }
+    // A LIVE payment is first bound to an account only when that account is an enrolled customer. Checkout already refused
+    // anyone else, so this is the second lock: a failed or negative read is non-2xx, stays visible and is redelivered.
+    if (bindUserId && keyMode === "live") {
+      if (!await enrolledCustomer(supabase, bindUserId)) {
+        console.error(`[Stripe Webhook] live payment is not for an enrolled customer; refused ${verifiedEventId}`);
+        return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
+      }
+    }
     const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true;
     const currentPeriodEnd = typeof subscription?.current_period_end === "number" ? subscription.current_period_end : null;
     // Only active/trialing grant paid access; past_due/unpaid/incomplete/incomplete_expired/paused/canceled
@@ -222,6 +273,15 @@ export async function handler(
       } else {
         hasApprovedPrice = true;
       }
+    }
+
+    // A LIVE renewal carries no account, so access is granted or extended only when the subscription's own bound profile is an
+    // enrolled customer. A state that grants nothing (past due, cancelled, ended, wrong price) is always applied: refusing it
+    // would leave access behind.
+    if (!bindUserId && keyMode === "live" && grantingStatus && hasApprovedPrice
+      && !await enrolledOwner(supabase, customerId, subscriptionId)) {
+      console.error(`[Stripe Webhook] live subscription is not bound to an enrolled customer; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
     }
 
     // Apply the CANONICAL snapshot (the DB maps the current status to entitlement). DB uncertainty is
@@ -330,6 +390,8 @@ async function createRuntime() {
 
   return {
     webhookSecret,
+    // Reported by the operator probe: the mode of the key this worker was started with, which a warm worker keeps.
+    stripeMode: configuredKeyMode(stripeSecretKey),
     stripe: new Stripe(stripeSecretKey, {
       httpClient: Stripe.createFetchHttpClient(),
     }),
@@ -337,13 +399,20 @@ async function createRuntime() {
   }
 }
 
-if (import.meta.main) {
-  let runtimePromise: ReturnType<typeof createRuntime> | null = null
+type Runtime = Awaited<ReturnType<typeof createRuntime>>
+/** The deployed entry: one runtime per worker, the operator's settings question, then signed Stripe events. */
+export function webhookServer(start: () => Promise<Runtime> = createRuntime, env: (key: string) => string | undefined = (key) => Deno.env.get(key)) {
+  let runtimePromise: Promise<Runtime> | null = null
 
-  serve(async (req) => {
+  return async (req: Request): Promise<Response> => {
     try {
-      runtimePromise ??= createRuntime()
+      runtimePromise ??= start()
       const runtime = await runtimePromise
+      const probe = await accountClosureConfigProbe(req, env, 'stripe-webhook', () => readAccountClosureEffectiveConfig(env, runtime.stripeMode))
+      if (probe) return probe
+      // A warm worker keeps the key it was started with. If the setting has since moved to the other mode, no event is read: the
+      // mode checks would judge one key while Stripe is asked with the other. The error makes Stripe send the event again.
+      if (runtime.stripeMode !== configuredKeyMode(env("STRIPE_SECRET_KEY"))) throw new Error("stripe mode changed")
       return handler(req, runtime.stripe, runtime.supabase, runtime.webhookSecret)
     } catch (err) {
       const error = err as Error
@@ -355,5 +424,7 @@ if (import.meta.main) {
         { reason: error.message }
       )
     }
-  })
+  }
 }
+
+if (import.meta.main) serve(webhookServer())

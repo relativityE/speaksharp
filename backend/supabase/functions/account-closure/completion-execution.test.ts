@@ -10,14 +10,21 @@ const body = { action: 'completion_execute', requestId: REQUEST, confirmIrrevers
 const request = (value: unknown = body, path = PATH, bearer = true) => new Request(`https://fixture-project.supabase.co${path}`, {
   method: 'POST', headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer synthetic-user-jwt' } : {}) }, body: JSON.stringify(value),
 });
+/** What the deployed worker runs with, and the digest of it written out in the order the release evidence uses. */
+const LIVE_SETTINGS = { STRIPE_SECRET_KEY: 'sk_live_synthetic', PAYMENTS_ENABLED: 'true', SITE_URL: 'https://example.test',
+  STRIPE_PRO_PRICE_ID: 'price_synthetic1', SUPABASE_ANON_KEY: 'synthetic-anon' };
+const hex = async (value: unknown) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(value)))),
+  byte => byte.toString(16).padStart(2, '0')).join('');
+const liveDigest = () => hex([true, 'live', 'live', true, 'https://example.test', 'price_synthetic1', true]);
+
 async function fixture() {
-  const context = { candidateSha: 'b'.repeat(40), configDigest: 'c'.repeat(64), migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256,
+  const context = { candidateSha: 'b'.repeat(40), configDigest: await liveDigest(), migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256,
     projectId: 'fixture-project', environment: 'production' };
   const deploymentId = 'fixture-project_function_2', url = 'https://fixture-project.supabase.co';
   const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(
     [1, deploymentId, context.candidateSha, context.configDigest, context.migrationDigest, context.projectId, context.environment, url]))));
   const scopeDigest = Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('');
-  const settings: Record<string, string> = { SUPABASE_URL: url, DENO_DEPLOYMENT_ID: deploymentId, PAYMENTS_ENABLED: 'false',
+  const settings: Record<string, string> = { ...LIVE_SETTINGS, SUPABASE_URL: url, DENO_DEPLOYMENT_ID: deploymentId,
     SUPABASE_SERVICE_ROLE_KEY: 'synthetic-unused-key', ACCOUNT_COMPLETION_RUNTIME_BINDING: JSON.stringify({ version: 1, deploymentId, context, scopeDigest }) };
   const state = { clients: 0, auth: 0, calls: [] as string[], complete: false, claimed: false, authenticated: true,
     stages: new Map<string, string>(), effects: [] as string[] };
@@ -68,18 +75,15 @@ Deno.test('actual handler with missing/wrong binding refuses before SDK or reque
   f.settings.ACCOUNT_COMPLETION_RUNTIME_BINDING = '{}';
   a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503); a.equal(f.state.clients, 0);
 });
-Deno.test('actual handler refuses every deletion RPC unless PAYMENTS_ENABLED is exactly "false" (live, per call)', async () => {
-  for (const value of [undefined, 'true', 'False', ' false', '']) {
+Deno.test('execution runs only with the settings deletion was switched on with: LIVE Stripe, payments on, this price', async () => {
+  const on = await fixture(); on.state.complete = true;
+  a.equal((await handler(request(), on.env, on.factory, () => on.policy)).status, 200); a.deepEqual(on.state.effects, ['retain', 'auth']);
+  for (const [key, value] of [['PAYMENTS_ENABLED', undefined], ['PAYMENTS_ENABLED', 'false'], ['STRIPE_SECRET_KEY', 'sk_test_synthetic'], ['STRIPE_PRO_PRICE_ID', 'price_other1']] as const) {
     const f = await fixture(); f.state.complete = true;
-    if (value === undefined) delete f.settings.PAYMENTS_ENABLED; else f.settings.PAYMENTS_ENABLED = value;
+    if (value === undefined) delete f.settings[key]; else f.settings[key] = value;
     a.equal((await handler(request(), f.env, f.factory, () => f.policy)).status, 503);
-    a.deepEqual(f.state.calls, []); a.deepEqual(f.state.effects, []);
+    a.equal(f.state.clients, 0); a.deepEqual(f.state.effects, []);
   }
-  // Payments switched on after the claim: the next irreversible step refuses and nothing further runs.
-  const f = await fixture(); f.state.complete = true; let reads = 0;
-  const env = (name: string) => name === 'PAYMENTS_ENABLED' ? (++reads <= 2 ? 'false' : 'true') : f.settings[name];
-  a.equal((await handler(request(), env, f.factory, () => f.policy)).status, 503);
-  a.deepEqual(f.state.calls, ['claim_account_pending_completion_v1']); a.deepEqual(f.state.effects, []);
 });
 Deno.test('actual handler rejects nonowner and never invokes legacy closure/token RPC', async () => {
   const f = await fixture(); f.state.authenticated = false;

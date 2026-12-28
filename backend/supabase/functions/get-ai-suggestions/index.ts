@@ -21,12 +21,13 @@ import {
 } from './providerSpend.ts';
 import { runMicStartReadiness, type ProbeResult } from './modelReadiness.ts';
 import { createReadinessStore, READINESS_RECHECK_MS, readReadyCoachingModel, requestReadinessRecheck } from './modelReadinessStore.ts';
-import { evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
+import { asksTranscriptLevels, evaluationPrompt, type EvaluationItem } from './evaluation/prompt.ts';
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
 import { guardFocusOmission } from './focusOmissionGuard.ts';
 import { guardUnsaidDetails } from './transcriptDetailGuard.ts';
+import { readTranscriptPoints, saveTranscriptPoints, TRANSCRIPT_PARTS, type TranscriptPoints, withTranscriptQuestions } from './transcriptPoints.ts';
 import {
   evidencePair, evidenceRunFor, guardDecisionFor, pairSha256, recordReviewEvidence, REVIEW_EVIDENCE_WRITE_MS, type GuardDecision, type SuggestionPair,
 } from './reviewEvidence.ts';
@@ -75,6 +76,8 @@ export const AUTO_CONSENT_READ_MS = 1_000;
 export const AUTO_ENTITLEMENT_READ_MS = 1_000;
 export const AUTO_SAVE_RPC_MS = 1_500;
 export const AUTO_ADMISSION_SETTLE_MS = 1_000;
+/** The transcript levels are saved after the coaching, only with time to spare: they never delay or refuse it. */
+export const TRANSCRIPT_POINTS_SAVE_MS = 1_000;
 /** What must still fit after an Auto provider answer: consent, entitlement, evidence, save and the admission's settlement. */
 export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ_MS + REVIEW_EVIDENCE_WRITE_MS + AUTO_SAVE_RPC_MS
   + AUTO_ADMISSION_SETTLE_MS;
@@ -379,12 +382,15 @@ function closedDiagnosticReason(body: Record<string, unknown>, status: number, p
 /** Fresh model output is a separate wire contract from the legacy stored/read client contract. */
 type GeneratedCoaching = Omit<AISuggestions, 'version'>;
 
-export function classifyGeneratedSuggestions(rawText: unknown): { suggestions: GeneratedCoaching } | { reason: CoachingFailureReason } {
+export function classifyGeneratedSuggestions(rawText: unknown, transcriptAsked = false): { suggestions: GeneratedCoaching; transcriptPoints: TranscriptPoints | null } | { reason: CoachingFailureReason } {
   if (typeof rawText !== 'string' || !rawText.trim()) return { reason: 'missing_text' };
   let parsed: unknown;
   try { parsed = JSON.parse(rawText); } catch { return { reason: 'invalid_shape' }; }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { reason: 'invalid_shape' };
-  const row = parsed as Record<string, unknown>;
+  const row = { ...parsed as Record<string, unknown> };
+  // The transcript levels are extra: whatever they hold, they never refuse the coaching beside them.
+  const transcriptPoints = transcriptAsked ? readTranscriptPoints(row) : null;
+  if (transcriptAsked) for (const part of TRANSCRIPT_PARTS) delete row[part];
   if (Object.keys(row).sort().join(',') !== 'what_to_try_next,what_worked'
     || typeof row.what_worked !== 'string' || !row.what_worked.trim()
     || typeof row.what_to_try_next !== 'string' || !row.what_to_try_next.trim()) return { reason: 'invalid_shape' };
@@ -392,7 +398,7 @@ export function classifyGeneratedSuggestions(rawText: unknown): { suggestions: G
   const what_to_try_next = row.what_to_try_next.trim();
   if (what_worked.length > COACHING_CHARACTER_CEILING.what_worked
     || what_to_try_next.length > COACHING_CHARACTER_CEILING.what_to_try_next) return { reason: 'over_character_ceiling' };
-  return { suggestions: { what_worked, what_to_try_next } };
+  return { suggestions: { what_worked, what_to_try_next }, transcriptPoints };
 }
 
 /** The server assigns the neutral format using verified take context. Stored RPC and browser compatibility
@@ -518,10 +524,6 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
   };
 }
 
-const clockText = (seconds: number): string => {
-  const s = Math.max(0, Math.round(seconds));
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-};
 // The person's own point text, bounded and flattened so it cannot restructure the prompt around it.
 const quoteLabel = (text: string): string => `"${text.replace(/[\r\n"]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_FOCUS_LABEL_CHARS)}"`;
 
@@ -642,11 +644,11 @@ export function buildDeliverySignals(session: SessionEvidence, focusContext: Foc
 export function buildFocusCoachingText(context: FocusContext): string {
   if (context.kind !== 'focus') return '';
   const lines = context.points.map((point, index) => {
-    const at = point.detectedAtSeconds !== null ? ` at ${clockText(point.detectedAtSeconds)}` : '';
+    // No time is given: the saved one is where the matching text began, often the start of the take, not when the point was made (12-27).
     const result = point.verdict === 'detected'
-      ? `detected${at}`
+      ? 'detected'
       : point.verdict === 'partial'
-        ? `partly made${at} (some of the point came through, but not all of it)`
+        ? 'partly made (some of the point came through, but not all of it)'
       : point.verdict === 'not_detected'
         ? 'not yet clearly detected by the app\'s point checker (the speaker may have said it in other words)'
         : 'not checked';
@@ -773,11 +775,12 @@ export async function handler(
         let retryAfter: string | null = null;
         const result = await adapter.attempt({
           prompt: evaluationPrompt(fixture as EvaluationItem),
+          transcriptPoints: asksTranscriptLevels(fixture as EvaluationItem),
           apiKey, signal: AbortSignal.any([signal, req.signal]), readinessProbe: true,
           onResponse: (_status, hint) => { retryAfter = hint ?? null; },
         });
         if (result.status === 200) {
-          const parsed = classifyGeneratedSuggestions(result.answer?.text);
+          const parsed = classifyGeneratedSuggestions(result.answer?.text, asksTranscriptLevels(fixture as EvaluationItem));
           const grounding = 'suggestions' in parsed
             ? measureGrounding([parsed.suggestions.what_worked, parsed.suggestions.what_to_try_next], fixture as EvaluationItem)
             : null;
@@ -1445,7 +1448,10 @@ export async function handler(
 
     const metricsText = buildDeliverySignals(session, focusContext) + buildFocusCoachingText(focusContext);
 
-    const prompt = buildCoachingPrompt(transcriptForPrompt, metricsText);
+    // Only an Open Mic take whose whole transcript is sent: an ending that was cut off was not read, so it is never graded.
+    const asksTranscriptPoints = focusContext.kind === 'none' && session.transcript.length <= MAX_TRANSCRIPT_CHARS;
+    const coachingPrompt = buildCoachingPrompt(transcriptForPrompt, metricsText);
+    const prompt = asksTranscriptPoints ? withTranscriptQuestions(coachingPrompt) : coachingPrompt;
 
     promptSha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(prompt)))]
       .map((byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -1453,6 +1459,7 @@ export async function handler(
     diagnosticSource = 'fresh';
 
     let suggestions: AISuggestions | null = null;
+    let transcriptPoints: TranscriptPoints | null = null;
     let failureReason: CoachingFailureReason | null = null;
 
     const retryRuntime = providerRetryHooks.runtime;
@@ -1583,7 +1590,7 @@ export async function handler(
         const spendAttemptId = crypto.randomUUID();
         const reservation = await reserveFallbackSpend(createServiceRoleSupabase() as never, {
           attemptId: spendAttemptId, requestId: diagnosticRequestId, provider: claude.providerId, model: claude.model,
-          capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt)),
+          capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt, asksTranscriptPoints)),
         }, callerSignal, bookkeepingMs(SPEND_RPC_MS));
         console.info('AI_COACHING_FALLBACK_SPEND_RESERVE', JSON.stringify({ outcome: reservation.reserved ? 'reserved' : reservation.why }));
         if (!reservation.reserved) {
@@ -1668,7 +1675,7 @@ export async function handler(
         const reservation = !syntheticGrant ? { reserved: false as const, why: 'no_grant' as const } : await reserveSpend(createServiceRoleSupabase() as never, {
           attemptId: spendAttemptId, grantId: syntheticGrant.grantId, runId: syntheticGrant.runId, journey: syntheticGrant.journey, userId,
           provider: current.providerId, model: current.model, requestId: diagnosticRequestId,
-          reserveNano: current.metered.reservationNano(current.metered.bodyBytes(prompt)),
+          reserveNano: current.metered.reservationNano(current.metered.bodyBytes(prompt, asksTranscriptPoints)),
         }, callerSignal);
         console.info('AI_COACHING_SPEND_RESERVE', JSON.stringify({ attempt: providerAttempt, outcome: reservation.reserved ? 'reserved' : reservation.why }));
         if (!reservation.reserved) {
@@ -1682,6 +1689,7 @@ export async function handler(
       try {
         const result = await current.attempt({
           prompt,
+          transcriptPoints: asksTranscriptPoints,
           apiKey: currentKey,
           // The caller's own abort and this attempt's timeout, composed — and told apart below by which one fired.
           signal: AbortSignal.any([callerSignal, attemptTimeout]),
@@ -1734,10 +1742,11 @@ export async function handler(
             // The adapter keeps only a safe model id (providers/types.ts SAFE_MODEL_ID, the rule that was inline here).
             observedProviderModel = result.answer.modelVersion;
             // The model's FRESH answer — the one place the budget is enforced.
-            const classified = classifyGeneratedSuggestions(result.answer.text);
+            const classified = classifyGeneratedSuggestions(result.answer.text, asksTranscriptPoints);
             if ('suggestions' in classified) {
               const format: CoachingFormat = focusContext.kind === 'focus' ? 'coaching_focus_v1' : 'coaching_v1';
               suggestions = storedCoachingPair(classified.suggestions, format);
+              transcriptPoints = classified.transcriptPoints;
             }
             else failureReason = classified.reason;
             // Auto: each hop names its own accepted versions (Claude and the other Gemini always do), so a moved answer that reports
@@ -2025,6 +2034,14 @@ export async function handler(
     coachingPersisted = true;
     // The durable save is verified, but an earlier remote timeout can still be unknown.
     coachingOutcomeUnknown = !providerSettled;
+
+    if (asksTranscriptPoints) {
+      const spareMs = Math.max(0, Math.floor(Math.min(TRANSCRIPT_POINTS_SAVE_MS, budgetLeft() - AUTO_ADMISSION_SETTLE_MS)));
+      const outcome = !transcriptPoints ? 'not_judged' : spareMs === 0 ? 'no_time'
+        : await saveTranscriptPoints(createServiceRoleSupabase(), { sessionId, userId, points: transcriptPoints, revision: consent.revision, suggestions: savedSuggestions },
+          AbortSignal.any([req.signal, deadlineHooks.timeout(spareMs)]));
+      console.info('AI_COACHING_TRANSCRIPT_POINTS', JSON.stringify({ outcome }));
+    }
 
     // #1258 (PO 2026-10-02): every SERVED generation is measured, content-free — counts and flags, never phrases.
     // Emitted only here, after save verification (Codex r4189408877): a generation that ends in 503 was never served,

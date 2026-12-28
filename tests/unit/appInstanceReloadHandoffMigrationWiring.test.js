@@ -33,6 +33,9 @@ const TRIAL_RETRY_SAVE = '20261224154000';
 const ONE_GENERATION = '20261224230000';
 const CHARGED_DAY = '20261225100000';
 const DECIDED_BY = '20261225140000';
+const TRANSCRIPT_POINTS = '20261227180000';
+const FEEDBACK_REPLY = '20261227181000';
+const PAID_DELETION = '20261227190000';
 const CLOSED_TAB = '20261208010000';
 const CANARY_OBSERVER = '20261209023000';
 const APP_INSTANCE = '20261203180000';
@@ -50,7 +53,7 @@ const config = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: J6 });
 // the privacy pair and the refund follow-up are accepted either way and left as they are.
 const productionInstalled = () => new Set([...config.requiredAppliedVersions, ACTIVATION, BILLING]);
 const ledger = (installed, { refundApplied = false } = {}) => [matched, '20260812002000 | 20260812002000 |',
-    ...EXACT_MIGRATION_ALLOWLIST.map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
+    ...EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REFUND).map(row => `${row.version} | ${installed.has(row.version) ? row.version : ''} |`),
     refundApplied ? `${REFUND} | ${REFUND} |` : `${REFUND} | |`,
 ].filter((row, i, rows) => rows.indexOf(row) === i).join('\n');
 const applied = (text, version) => text.replace(`${version} |  |`, `${version} | ${version} |`);
@@ -78,9 +81,9 @@ describe('J6 reload-handoff migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
             const after = applied(before, J6);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, REFUND], appliedDelta: `${J6}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${J6}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${J6_FILE}`, config)).toEqual({ files: [J6_FILE] });
@@ -100,7 +103,7 @@ describe('J6 reload-handoff migration in the exact allowlist', () => {
     });
 
     it('no other target requires it except the J7.c fence-open lock after it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== J6 && row.version !== FENCE_OPEN_LOCK && row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== J6 && row.version !== FENCE_OPEN_LOCK && row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(J6)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === J6 && row.mustRemainPending === true)).toEqual([]);

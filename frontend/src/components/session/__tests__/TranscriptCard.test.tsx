@@ -1,6 +1,11 @@
-import { render, screen, fireEvent } from '../../../../tests/support/test-utils';
+import { render, screen, fireEvent, act } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi } from 'vitest';
 import { TranscriptCard, type TranscriptCardProps } from '../TranscriptCard';
+
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 // #1222 S3 — the transcript card's before-state: offer overlay, dismissal, recovery link, prompt-in-place.
 describe('TranscriptCard (#1222 S3)', () => {
@@ -101,10 +106,23 @@ describe('TranscriptCard (#1222 S3)', () => {
         expect(screen.getByTestId('transcript-live-indicator')).toHaveTextContent(/Draft text in progress/i);
     });
 
-    // #891 — the finalizing banner shows the honest "~Ns" countdown when an estimate is supplied.
-    it('finalizing banner shows the "~Ns" estimate countdown', () => {
-        render(<TranscriptCard {...base} offerDismissed finalizing isPrivate finalizeEstimateSeconds={8}><p>words</p></TranscriptCard>);
-        expect(screen.getByTestId('transcript-finalizing-banner')).toHaveTextContent('~8s');
+    // PO 2026-12-27: a running counter beside "Finalizing…", so the wait never looks stuck.
+    it('the finalizing counter keeps running, says the estimate beside it, and passes it honestly', () => {
+        vi.useFakeTimers();
+        try {
+            render(<TranscriptCard {...base} offerDismissed finalizing isPrivate finalizeEstimateSeconds={8}><p>words</p></TranscriptCard>);
+            const timer = screen.getByTestId('transcript-finalizing-timer');
+            expect(timer).toHaveTextContent('00:00 (about 00:08)');
+            act(() => { vi.advanceTimersByTime(5_000); });
+            expect(timer).toHaveTextContent('00:05 (about 00:08)');
+            act(() => { vi.advanceTimersByTime(7_000); });
+            expect(timer.textContent?.trim()).toBe('00:12');
+        } finally { vi.useRealTimers(); }
+    });
+
+    it('counts even when there is no estimate', () => {
+        render(<TranscriptCard {...base} offerDismissed finalizing isPrivate><p>words</p></TranscriptCard>);
+        expect(screen.getByTestId('transcript-finalizing-timer').textContent?.trim()).toBe('00:00');
     });
 
     it('shows a distinct finalizing banner (private wording) during the post-stop decode', () => {

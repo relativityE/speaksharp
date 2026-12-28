@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { FAQ_SECTIONS } from '../faqSections';
 import { PRIV_STT } from '@/services/transcription/sttConstants';
-import { calculateSessionImprovement } from '@/services/progress/sessionImprovement';
+import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, SILENCE_IDEAL } from '@/utils/aggregateProgress';
+import { TRANSCRIPT_PARTS } from '@/contracts/transcriptPoints';
+import { calculateSessionImprovement, SCORE_POINTS } from '@/services/progress/sessionImprovement';
 import { sessionImprovementChangeLabel } from '@/services/progress/sessionImprovementCopy';
 
 /**
@@ -38,7 +40,8 @@ describe('FAQ claims match the shipped contracts', () => {
         expect(focus).toMatch(/Reset to default/);
         // NEGATIVE CONTROLS: the removed focus and the removed goal never reappear in the FAQ.
         expect(text).not.toMatch(/Sound Confident/);
-        expect(answerOf('progress-goals')).toMatch(/sessions per week/);
+        expect(answerOf('progress-goals')).toMatch(/pauses, filler words, pace or the latest AI feedback/);
+        expect(answerOf('progress-goals')).not.toMatch(/week/i);
         expect(answerOf('progress-goals')).not.toMatch(/clarity|Clear delivery/i);
     });
 
@@ -51,19 +54,26 @@ describe('FAQ claims match the shipped contracts', () => {
     it('explains the score and its points with the numbers the app itself shows, and never a percentage', () => {
         const a = answerOf('how-progress-measured');
         expect(a).toMatch(/fillers per minute.*pace.*pause rhythm/i);
-        const score = (n: number) => ({ filler: n, pace: n, pause: n });
+        // PO 2026-12-27: the points in the answer are the scorer's own.
+        expect(a).toContain(`filler words ${SCORE_POINTS.filler}, pauses ${SCORE_POINTS.pause}, pace ${SCORE_POINTS.pace} and your transcript ${SCORE_POINTS.content}`);
+        expect(a).toContain(`your main idea ${TRANSCRIPT_PARTS.main_idea}, the support for it ${TRANSCRIPT_PARTS.support} and your ending ${TRANSCRIPT_PARTS.ending}`);
+        expect(a).toContain(`out of ${100 - SCORE_POINTS.content}`);
+        expect(a).toContain(`${PACE_IDEAL[0]} to ${PACE_IDEAL[1]} words a minute`);
+        expect(a).toContain(`none left at ${FILLER_RATE_ZERO_QUALITY} a minute`);
+        expect(SILENCE_IDEAL).toEqual([5, 20]);
+        const score = (n: number) => ({ filler: n, pace: n, pause: n, content: n });
         for (const scores of [[40, 55], [40, 55, 50]]) {
             expect(a).toContain(`“${sessionImprovementChangeLabel(calculateSessionImprovement(scores.map(score)))}”`);
         }
         expect(FAQ_SECTIONS.find((s) => s.id === 'progress')!.items.flatMap((i) => i.answer).join(' ')).not.toMatch(/%|percent/i);
-        expect(a).not.toMatch(/clarity score|AI grade that/i);
+        expect(a).not.toMatch(/clarity score/i);
     });
 
     it('the first session is the baseline, in the words the app shows', () => {
         // The FAQ QUOTES the product's first-session line, so the quote must be the product's real text. It said
         // "baseline set" — a string the Progress panel never showed — and shipped that way in #1504.
         const quoted = /“([^”]+)”/.exec(answerOf('first-session-baseline'))?.[1];
-        expect(quoted).toBe(sessionImprovementChangeLabel({ status: 'baseline', score: 40, firstSession: true }));
+        expect(quoted).toBe(sessionImprovementChangeLabel({ status: 'baseline', score: 40, outOf: 100, firstSession: true, current: { filler: 40, pace: 40, pause: 40 } }));
     });
 
     it('CASUALTY: eligibility is never reduced to duration alone', () => {

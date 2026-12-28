@@ -32,7 +32,7 @@ describe('focusPointsEvidence — saved point results and recorded length (#1258
     ];
     it('#46 (PO 2026-12-24): names points by their own saved words (a number only when a saved label is blank), with times, not-detected points, and the recorded length', () => {
         expect(focusPointsEvidence(points, 204)).toEqual([
-            'Detected: “Shared task board” at 0:21, “Two-week pilot” at 1:04.',
+            'Detected: “Shared task board”, “Two-week pilot”.',
             'Not detected: “Friday review”, point 4.',
             'Recorded for 3:24.',
         ]);

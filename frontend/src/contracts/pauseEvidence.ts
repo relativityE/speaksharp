@@ -9,8 +9,13 @@
  * A zero among measured values is real evidence and is kept: "you took no long pauses" is a finding.
  * PO 2026-12-23 (A6): a snapshot whose values are ALL zero is different. It is also exactly what the app saves when no
  * audio reached the pause detector, so a saved all-zero row supports no claim (the rule repeat comparisons already use).
- * Only the take's own detector can say the zeros were measured; it passes `measuredThisTake`.
+ * Only the take's own detector can say the zeros were measured; it passes `measuredThisTake`. Such a take is saved with
+ * `PAUSES_MEASURED_KEY`, so someone who spoke without one countable pause still gets their score later. Rows without the mark
+ * (older ones, and any take whose detector heard nothing) keep claiming nothing.
  */
+export const PAUSES_MEASURED_KEY = 'pausesMeasured';
+export const PAUSES_MEASURED = 1;
+
 export const PAUSE_EVIDENCE_FIELDS = [
     'silencePercentage',
     'transitionPauses',
@@ -20,7 +25,7 @@ export const PAUSE_EVIDENCE_FIELDS = [
 
 export const hasValidPauseEvidence = (snapshot: unknown, measuredThisTake = false): boolean => {
     if (!hasCompletePauseSnapshot(snapshot)) return false;
-    return measuredThisTake || PAUSE_EVIDENCE_FIELDS.some((field) => (snapshot as Record<string, unknown>)[field] !== 0);
+    return measuredThisTake || (snapshot as Record<string, unknown>)[PAUSES_MEASURED_KEY] === PAUSES_MEASURED || PAUSE_EVIDENCE_FIELDS.some((field) => (snapshot as Record<string, unknown>)[field] !== 0);
 };
 
 /** Every pause field is present and finite. Says nothing about whether an all-zero snapshot was measured. */

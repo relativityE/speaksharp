@@ -81,7 +81,7 @@ export default function AccountPage() {
       window.location.assign(data.portalUrl);
     } catch (cause) {
       logger.error({ cause, flow }, 'Unable to open billing portal');
-      setError('Unable to open billing management. Please try again or contact support.');
+      setError('Unable to open billing management. Please try again or use Share Feedback.');
       setOpening(null);
     }
   };
@@ -120,7 +120,7 @@ export default function AccountPage() {
                       {opening === 'cancel' ? 'Opening cancellation…' : 'Cancel membership'}
                     </button>}
                   </div>
-                ) : hasPaidAccount ? <p className="text-sm text-muted-foreground">Billing management is temporarily unavailable. Please contact support.</p> : null}
+                ) : hasPaidAccount ? <p className="text-sm text-muted-foreground">Billing management is temporarily unavailable. Please use Share Feedback.</p> : null}
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               </>
             )}

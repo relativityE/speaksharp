@@ -1,5 +1,13 @@
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import { handler } from "./index.ts";
+import { handler as checkout } from "./index.ts";
+
+/** These tests are about an account whose free trial has ended. `trialState.test.ts` covers the check itself. */
+// deno-lint-ignore no-explicit-any
+const handler = (req: Request, deps: any = {}) => checkout(req, deps.createAdmin ? { ...deps, createAdmin: () => {
+  const admin = deps.createAdmin();
+  return { ...admin, rpc: (name: string, args: unknown) => name === 'account_has_product_access'
+    ? Promise.resolve({ data: false, error: null }) : admin.rpc(name, args) };
+} } : deps);
 import Stripe from "npm:stripe@16";
 
 function request(plan?: string) {
@@ -90,7 +98,7 @@ const createSupabase = (stripeCustomerId: string | null = null, profileError: un
     auth: {
       getUser: () =>
         Promise.resolve({
-          data: { user: { id: "user-123", email: "user@example.com" } },
+          data: { user: { id: "user-123", email: "user@customer-mail.com", email_confirmed_at: "2026-01-01T00:00:00Z", app_metadata: { provider: "email", live_customer: true } } },
           error: null,
         }),
     },
@@ -383,7 +391,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
     assertEquals(res.status, 200);
     assertEquals(json.checkoutUrl, "https://checkout.stripe.com/test");
     assertEquals(receivedPrice, "price_1TbnH175Lp2WYe28RTatJout");
-    assertEquals(receivedCustomerEmail, "user@example.com");
+    assertEquals(receivedCustomerEmail, "user@customer-mail.com");
     assertEquals(receivedClientReferenceId, "user-123");
   });
 
@@ -415,7 +423,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
   await t.step("rejects Pro checkout when the Pro price is not configured", async () => {
     let stripeCalled = false;
     const res = await handler(request("pro"), {
-      getEnv: (key) => key === "STRIPE_PRO_PRICE_ID" ? undefined : env(key),
+      getEnv: (key: string) => key === "STRIPE_PRO_PRICE_ID" ? undefined : env(key),
       createAdmin,
       createSupabase: createSupabase(),
       stripeClient: stripeWith({

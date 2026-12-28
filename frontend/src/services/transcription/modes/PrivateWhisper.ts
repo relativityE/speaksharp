@@ -539,6 +539,15 @@ function canEmitFirstPartial(
   return words.length >= 2 && energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
 }
 
+/** Whether `next` carries `previous` on: it repeats `run` words in a row from it and adds a word it did not have. */
+function continuesWords(previous: string, next: string, run: number): boolean {
+  const words = (text: string) => getTranscriptWords(normalizeTranscriptForGate(text));
+  const before = ` ${words(previous).join(' ')} `;
+  const after = words(next);
+  if (after.every((word) => before.includes(` ${word} `))) return false;
+  return after.some((_, i) => i + run <= after.length && before.includes(` ${after.slice(i, i + run).join(' ')} `));
+}
+
 function hasFirstTranscriptEmissionSubstance(
   text: string,
   energy: { rms: number },
@@ -825,6 +834,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private bestVisibleProvisionalTranscript: string = '';
   private liveProvisionalTranscript: string = '';
   private firstTranscriptAgreementRounds: number = 0;
+  /** Held-back live decodes of this take that heard speech and repeated words of the decode before them. */
+  private firstTranscriptHeldDecodes: number = 0;
+  private lastHeldDecodeText: string = '';
   private utteranceAudioChunks: Float32Array[] = [];
   private utteranceSampleCount: number = 0;
   // #891 duration accounting: the sample count ACTUALLY decoded (post leading/trailing trim) at commit —
@@ -1204,6 +1216,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.bestVisibleProvisionalTranscript = '';
     this.liveProvisionalTranscript = '';
     this.firstTranscriptAgreementRounds = 0;
+    this.firstTranscriptHeldDecodes = 0;
+    this.lastHeldDecodeText = '';
     this.isStopping = false;
     // #1848: this take's number, and its empty finalize intervals, are set BEFORE the engine-start await,
     // so an older stop still finalizing on this instance stops writing the moment this take begins.
@@ -1975,8 +1989,23 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           Boolean(this.liveProvisionalTranscript.trim()),
         );
         const canPromoteToFinal = hasFirstTranscriptEmissionSubstance(newText, energy, processedDurationSec);
+        // PO human test 2026-12-27: a whole take stayed a draft until Stop, so it had no closed-tab checkpoint and Focus Points
+        // had no confirmed live words. Two decodes must open with the same words, but once the held audio passes the live
+        // window's cap the window slides and every decode opens elsewhere; a quiet voice never reaches the loudness bar at
+        // all. After this many held decodes of real words the draft already on screen is confirmed. Live text only: the
+        // saved transcript is decoded from the whole take at Stop. Words invented over noise must never be confirmed this way,
+        // so a decode counts only when its newest second is at speech level (older speech in the window does not vouch for it)
+        // and it carries the decode before it on, repeating a run of its words and adding new ones, as a sliding window over real
+        // speech does. A phrase the model invents again and again adds nothing, so it is never confirmed here.
+        const heldSpeech = !force && canEmitPartial
+          && processedDurationSec >= PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS
+          && summarizeAudioEnergy(processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE)).rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD
+          && continuesWords(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
+        this.lastHeldDecodeText = newText;
+        if (heldSpeech) this.firstTranscriptHeldDecodes += 1;
+        const holdSpent = heldSpeech && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;
 
-        if (!canPromoteToFinal) {
+        if (!canPromoteToFinal && !holdSpent) {
           pushPrivateTimeline('first_transcript_substance_retain', {
             serviceId: this.serviceId,
             runId: this.instanceId,
@@ -2015,7 +2044,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           this.firstTranscriptAgreementRounds = 1;
         }
 
-        if (this.firstTranscriptAgreementRounds < PRIV_STT.FIRST_TRANSCRIPT_LOCAL_AGREEMENT_ROUNDS) {
+        if (this.firstTranscriptAgreementRounds < PRIV_STT.FIRST_TRANSCRIPT_LOCAL_AGREEMENT_ROUNDS && !holdSpent) {
           pushPrivateTimeline('first_transcript_local_agreement_retain', {
             serviceId: this.serviceId,
             runId: this.instanceId,
@@ -2041,7 +2070,15 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           return;
         }
 
-        if (stablePrefix && normalizeTranscriptForGate(stablePrefix) !== normalizeTranscriptForGate(newText)) {
+        if (holdSpent) {
+          textToEmit = mergeLiveProvisionalTranscript(this.liveProvisionalTranscript, newText);
+          pushPrivateTimeline('first_transcript_hold_spent_emit', {
+            serviceId: this.serviceId,
+            runId: this.instanceId,
+            heldDecodes: this.firstTranscriptHeldDecodes,
+            textLength: textToEmit.length,
+          });
+        } else if (stablePrefix && normalizeTranscriptForGate(stablePrefix) !== normalizeTranscriptForGate(newText)) {
           const stablePrefixWordCount = getTranscriptWords(stablePrefix).length;
           if (stablePrefixWordCount < PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS) {
             pushPrivateTimeline('first_transcript_local_agreement_prefix_too_short', {

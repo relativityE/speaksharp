@@ -1,4 +1,3 @@
-import { closeAccount, type ClosureDependencies } from './accountClosure.ts';
 import { isLoopbackHttpOrigin } from './accountClosureLocalTarget.ts';
 
 export interface ClosureRequestDependencies {
@@ -19,10 +18,8 @@ export interface ClosureRequestDependencies {
   issue(userId: string, hash: string): Promise<'issued' | 'busy' | 'unavailable'>;
   revoke(userId: string, hash: string): Promise<void>;
   sendLink(email: string, redirect: string): Promise<void>;
-  closure(req: Request): ClosureDependencies;
-  finish(userId: string, requestId: string): Promise<void>;
-  /** Inactive pending primitive: no provider mutation or destructive adapter. */
-  pending?: {
+  /** Records the request only: no provider mutation. The completion worker does the deletion. */
+  pending: {
     /** null refuses; { outcome: 'unavailable' } is the business state re-decided at confirmation; nothing is written. */
     confirm(userId: string, tokenHash: string): Promise<unknown>;
     status(): Promise<unknown>;
@@ -77,7 +74,7 @@ export async function handleClosureRequest(req: Request, deps: ClosureRequestDep
     try { body = JSON.parse(text) as Record<string, unknown>; }
     catch { return reply(400, { error: 'invalid_request' }); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'invalid_request' });
-    if (body.action === 'status' && deps.pending) {
+    if (body.action === 'status') {
       const status = await deps.pending.status();
       if (status === null) return reply(200, { outcome: 'not_pending', destructiveEnabled: false });
       if (!pendingStatus(status)) throw new Error('pending_status_unverified');
@@ -107,28 +104,13 @@ export async function handleClosureRequest(req: Request, deps: ClosureRequestDep
       || typeof body.token !== 'string' || !/^[a-f0-9]{64}$/.test(body.token)) {
       return reply(400, { error: 'explicit_confirmation_required' });
     }
-    if (deps.pending) {
-      const status = await deps.pending.confirm(user.id, await deps.hashToken(body.token));
-      if (status === null) return reply(403, { outcome: 'refused', accountDeleted: false,
-        billingClosed: false, customerDeleted: false });
-      if (unavailableStatus(status)) return reply(200, { outcome: 'unavailable', accountDeleted: false });
-      if (!pendingStatus(status)) throw new Error('pending_status_unverified');
-      return reply(202, { outcome: 'pending', requestId: status.requestId, phase: status.phase,
-        destructiveEnabled: false, checkoutPending: status.checkoutPending });
-    }
-    const adapters = deps.closure(req);
-    const originalClaim = adapters.consumeProof.bind(adapters);
-    let requestId: string | null = null;
-    const result = await closeAccount(user.id, body.token, {
-      ...adapters,
-      consumeProof: async (id, token) => {
-        const proof = await originalClaim(id, token);
-        requestId = proof?.requestId ?? null;
-        return proof;
-      },
-    });
-    if (requestId && result.accountDeleted === false) await deps.finish(user.id, requestId);
-    return reply(result.outcome === 'deleted' ? 200 : result.outcome === 'refused' ? 403 : 409, result);
+    const status = await deps.pending.confirm(user.id, await deps.hashToken(body.token));
+    if (status === null) return reply(403, { outcome: 'refused', accountDeleted: false,
+      billingClosed: false, customerDeleted: false });
+    if (unavailableStatus(status)) return reply(200, { outcome: 'unavailable', accountDeleted: false });
+    if (!pendingStatus(status)) throw new Error('pending_status_unverified');
+    return reply(202, { outcome: 'pending', requestId: status.requestId, phase: status.phase,
+      destructiveEnabled: false, checkoutPending: status.checkoutPending });
   } catch {
     return reply(503, { error: 'account_closure_unavailable' });
   }

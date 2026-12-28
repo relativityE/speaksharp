@@ -32,7 +32,7 @@ describe('TrackedFillerWordsCard (G16 D3)', () => {
     it('CASUALTY: names exactly the four counted words, and never a bigger number', () => {
         render(<TrackedFillerWordsCard />);
         const line = screen.getByTestId('tracked-filler-words-count');
-        expect(line).toHaveTextContent(/^Counting um, uh, ah, you know$/);
+        expect(line).toHaveTextContent(/^Filler words tracked: um, uh, ah, you know$/);
         expect(line.textContent ?? '').not.toMatch(/\d|like|basically|actually/i);
     });
 

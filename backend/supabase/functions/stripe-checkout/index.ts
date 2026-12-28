@@ -5,6 +5,7 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode, type StripeMode } from '../_shared/accountClosureConfigProbe.ts';
 import { isApprovedLocalBillingSandbox } from './localSandbox.ts';
+import { refusesLiveBilling } from '../_shared/billingAccount.ts';
 
 // Port configuration for local development fallback (inlined to avoid bundler issues)
 const DEV_PORT = 5174;
@@ -251,6 +252,10 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
         responseHeaders
       );
     }
+    // Before anything is read for billing or sent to Stripe: only a customer reaches LIVE Stripe, never a test or unverified account.
+    if (refusesLiveBilling(user, getEnv("STRIPE_SECRET_KEY"))) {
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
+    }
     console.log(`[Stripe Checkout] ✅ User authenticated: ${user.id} (${user.email || 'no-email'})`);
 
     const requestBody = await req.json().catch(() => ({})) as {
@@ -374,6 +379,12 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       if (!serviceKey) throw new Error('billing coordination unavailable');
       const admin: SupabaseClient = deps.createAdmin?.() ?? createClient(getEnv('SUPABASE_URL')!,serviceKey,
         { auth: { persistSession:false,autoRefreshToken:false } });
+      // Checkout charges at once, so nobody inside the free 30 days (or already paid) may start one, or reopen an old one. The
+      // server's own access rule decides, with its own clock; access that cannot be read refuses.
+      const access=await admin.rpc('account_has_product_access',{p_user_id:user.id});
+      if (access.error || typeof access.data!=='boolean') throw new Error('trial state unavailable');
+      if (access.data) return createErrorResponse(ErrorCodes.TRIAL_ACTIVE,
+        "This account already has full access. Payment opens when the free trial ends.",responseHeaders);
       const existing=await admin.rpc('inspect_account_checkout',{p_user_id:user.id});
       if (existing.error || !Array.isArray(existing.data) || existing.data.length>1) throw new Error('billing readback unavailable');
       if (existing.data.length===1) {

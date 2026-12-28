@@ -122,7 +122,7 @@ export const PracticePrivacyPrompt: React.FC<PracticePrivacyPromptProps> = ({ re
           <p className="text-[16px] font-extrabold text-neutral-heading" aria-hidden="true">{PRIVACY_PROMPT_COPY.aiLegend}</p>
           <p className="mt-1 text-[14px] font-medium leading-normal text-neutral-secondary">
             {PRIVACY_PROMPT_COPY.aiHelp}{' '}
-            <a href="/privacy#service-providers" className="font-bold underline underline-offset-2">Who provides it</a>
+            <a href="/privacy#service-providers" className="font-bold underline underline-offset-2">What we share for coaching</a>
           </p>
           <div className="mt-3 flex gap-2.5" role="radiogroup" aria-label={PRIVACY_PROMPT_COPY.aiLegend}>
             <Option testId="privacy-ai-yes" title="Get AI coaching" consequence="A written review after each session."

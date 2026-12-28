@@ -472,13 +472,13 @@ test('reviewed coaching source admits exactly its pinned inputs (handler, provid
     assert.equal(admitted.id,'coaching-focus-omission-guard');
     // Claude adapter (PO 2026-11-29): + providers/claude.ts, claudeDecode.ts, claudeModels.ts and providerSpend.ts.
     // Turn-key selection (PO 2026-12-01): + coaching-selection.json and providers/approvedSelections.ts.
-    // Unsaid-detail guard (PO 2026-12-26): + transcriptDetailGuard.ts.
-    assert.equal(Object.keys(admitted.files).length,34);
+    // Unsaid-detail guard (PO 2026-12-26): + transcriptDetailGuard.ts. Transcript levels (PO 2026-12-27): + transcriptPoints.ts.
+    assert.equal(Object.keys(admitted.files).length,35);
     assert.deepEqual(nativeDenoPolicy(entry).environment.names,['GEMINI_API_KEY']);
     assert.equal(nativeDenoPolicy(entry).network,'denied');
     for(const added of ['evaluation/prompt.ts','evaluation/transcripts.json','evaluation/evaluator.ts','practicePrivacy.ts',
       'modelReadback.ts','modelReadiness.ts','modelReadinessStore.ts','providers/geminiQuota.ts','providers/geminiDecode.ts',
-      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts','transcriptDetailGuard.ts',
+      'providers/geminiModels.ts','__golden__/coaching-wire.json','reviewEvidence.ts','focusOmissionGuard.ts','transcriptDetailGuard.ts','transcriptPoints.ts',
       'providers/claude.ts','providers/claudeDecode.ts','providers/claudeModels.ts','providerSpend.ts',
       'coaching-selection.json','providers/approvedSelections.ts'])
       assert.ok(files.includes(`backend/supabase/functions/get-ai-suggestions/${added}`),added);

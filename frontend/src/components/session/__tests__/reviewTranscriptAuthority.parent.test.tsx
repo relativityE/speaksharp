@@ -75,6 +75,21 @@ describe('#1416 F-05 the review transcript comes from the retained authority', (
         expect(screen.queryByTestId('review-transcript-retry')).not.toBeInTheDocument();
     });
 
+    it('keeps the words that were on screen at Stop until the finished transcript replaces them', () => {
+        // PO 2026-12-27: the words vanished at Stop and came back only when finalizing ended.
+        const { rerender } = render(<SessionOverhaulView {...after} isFinalizing draftAtStop="the draft I was reading" reviewStillSettling reviewTranscript={{ kind: 'unavailable' }} />);
+        expect(screen.getByTestId('transcript-draft-at-stop')).toHaveTextContent('the draft I was reading');
+        rerender(<SessionOverhaulView {...after} draftAtStop="the draft I was reading" reviewTranscript={{ kind: 'available', text: 'the finished words' }} />);
+        expect(screen.queryByTestId('transcript-draft-at-stop')).not.toBeInTheDocument();
+        expect(screen.getByTestId('session-shell').textContent).toContain('finished');
+    });
+
+    it('a finished take never falls back to its draft', () => {
+        render(<SessionOverhaulView {...after} draftAtStop="old draft" reviewTranscript={{ kind: 'unavailable' }} />);
+        expect(screen.queryByTestId('transcript-draft-at-stop')).not.toBeInTheDocument();
+        expect(screen.getByTestId('review-transcript-notice')).toBeInTheDocument();
+    });
+
     it('keeps aged-out and never-captured as different sentences', () => {
         const { rerender } = render(<SessionOverhaulView {...after} reviewTranscript={{ kind: 'expired' }} />);
         expect(screen.getByTestId('review-transcript-notice')).toHaveTextContent(/no longer stored/i);

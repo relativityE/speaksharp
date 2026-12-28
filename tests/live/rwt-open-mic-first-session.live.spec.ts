@@ -30,6 +30,7 @@ import { createClient } from '@supabase/supabase-js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { j1dRunnerAdmission } from './helpers/rwtJ1dJourney';
+import { AFTER_STOP_ROW, afterStopVerdict, armAfterStopWatch } from './helpers/rwtAfterStop';
 import { J1C_LEG, J1C_ROW, sessionRowsReader, shortStopRow, shortStopTakeOf, type ShortStopTake } from './helpers/rwtShortStop';
 import { test } from './helpers/rwtProductionTest';
 import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_STOP_WORST_CASE_MS, boundedStopWithTrace, withDeadline } from './helpers/rwtMainThreadTrace';
@@ -734,6 +735,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             const liveMarks: Record<string, number> = {};     // the highlighted words in the live transcript
             let duringTakeMarks: number | null = null;          // their total, evidence for the after-Stop highlight row
             let reviewMarks: string[] | null = null;            // after Stop: the review transcript's highlighted words (memory only)
+            let afterStop: Awaited<ReturnType<typeof armAfterStopWatch>> | null = null;   // the draft and the finalizing time, from Stop to the save
             let breakdownRead: BreakdownRead | null = null;     // after Stop: the whole FillerBreakdown read (#5, #8)
             // #2 #6 (#2300): one bounded page read of the review's markers after Stop (null = unread → HOLD).
             let prAMarkers: { fillerRate: MarkerRead | null; pauses: MarkerRead | null; pausesUnavailable: MarkerRead | null; pausesReason: string | null;
@@ -795,6 +797,7 @@ test.describe('RWT — Open Mic first session @live', () => {
 
                         // ── Row 5 — Stop ────────────────────────────────────────────────────────────────────
                         await test.step('row 5 — Stop', async () => {
+                            afterStop = await armAfterStopWatch(page as never);
                             stoppedAt = Date.now();
                             diag.mark('row5_stop_entered');
                             // Bounded: whether Stop succeeds, rejects or hangs, the trace is recorded before the step continues or fails.
@@ -830,6 +833,10 @@ test.describe('RWT — Open Mic first session @live', () => {
                 persistedId = await page.evaluate(() => document.documentElement.getAttribute('data-session-persisted-id'));
                 if (persistedId && firstPracticeAt !== null) receipt.meta.firstPracticeToSaveAckMs = Math.round(performance.now() - firstPracticeAt);
                 const saveMs = Date.now() - stoppedAt;
+                // The watch samples every 200 ms, so its last look may predate the save by one sample.
+                await page.waitForTimeout(400);
+                const waited = afterStopVerdict(await afterStop?.read() ?? null);
+                receipt.row(AFTER_STOP_ROW, waited.status, waited.detail, { leg: 'J1.a', reason: waited.reason });
                 receipt.row('session saved', persistedId ? 'PASS' : 'FAIL', persistedId ? 'the take saved' : 'no persisted session id', { saveMs });
                 if (!persistedId) return;
                 // Saved EXACTLY once: this new account must hold one completed session, not a duplicate save.

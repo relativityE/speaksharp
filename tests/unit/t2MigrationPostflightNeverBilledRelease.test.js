@@ -16,7 +16,8 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   GOAL_SYNC_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, REFUSED_SAVE_MIGRATION, REVIEW_EVIDENCE_MIGRATION,
   RUN_OWNED_START_RECOVERY_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION,
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
-  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
+  COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -265,6 +266,147 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     // CONTROL: the platform's default table grants, which production may carry and row security makes harmless, are not drift.
     await pg.exec('GRANT ALL ON public.objective_evidence TO anon, authenticated');
     await pg.exec(decidedPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // Transcript points: also independent, admitted only as the last row, with or without the three before it.
+    const points = TRANSCRIPT_POINTS_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, retry.version], [...BEFORE, one.version], [...BEFORE, day.version], [...BEFORE, decided.version], ledger]) expect(() => contract([...before, points.version])).not.toThrow();
+    expect(() => contract([...BEFORE, points.version, decided.version])).toThrow();
+    const pointsPostflight = readFileSync('scripts/transcript-points-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/transcript-points-db-preflight.sql');
+    await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, points.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [points.version]);
+    ledger.push(points.version);
+    await executeRetrySql('scripts/transcript-points-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/transcript-points-db-preflight.sql', 'utf8'))).rejects.toThrow('TRANSCRIPT_POINTS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const saver = 'public.save_transcript_points_v1(uuid,uuid,integer,jsonb,jsonb)';
+    const guard = 'public.guard_transcript_points_write_v1()';
+    const bodyOf = async fn => (await pg.query(`SELECT pg_get_functiondef(to_regprocedure('${fn}')) AS body`)).rows[0].body;
+    const [saverBody, guardBody] = [await bodyOf(saver), await bodyOf(guard)];
+    for (const [drift, restore] of [[saverBody.replace(/BEGIN/, 'BEGIN /* drift */'), saverBody],
+      [`GRANT EXECUTE ON FUNCTION ${saver} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${saver} FROM authenticated`],
+      [`REVOKE EXECUTE ON FUNCTION ${saver} FROM service_role`, `GRANT EXECUTE ON FUNCTION ${saver} TO service_role`],
+      [`ALTER FUNCTION ${guard} SECURITY DEFINER`, guardBody]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+      if (drift.startsWith('ALTER FUNCTION')) await pg.exec(`ALTER FUNCTION ${guard} SECURITY INVOKER`);
+    }
+    // The column and its guard triggers are proven by this postflight alone.
+    for (const [drift, restore] of [
+      ['ALTER TABLE public.sessions DISABLE TRIGGER a_guard_transcript_points_update', 'ALTER TABLE public.sessions ENABLE TRIGGER a_guard_transcript_points_update'],
+      ["ALTER TABLE public.sessions ALTER COLUMN transcript_points SET DEFAULT '{}'::jsonb", 'ALTER TABLE public.sessions ALTER COLUMN transcript_points DROP DEFAULT']]) {
+      await pg.exec(drift);
+      await expect(pg.exec(pointsPostflight)).rejects.toThrow('TRANSCRIPT_POINTS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    await pg.exec(pointsPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // The feedback reply address: also independent, admitted only as the last row.
+    const reply = FEEDBACK_REPLY_EMAIL_MIGRATION;
+    for (const before of [BEFORE, [...BEFORE, points.version], ledger]) expect(() => contract([...before, reply.version])).not.toThrow();
+    expect(() => contract([...BEFORE, reply.version, points.version])).toThrow();
+    const replyPostflight = readFileSync('scripts/feedback-reply-email-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/feedback-reply-email-db-preflight.sql');
+    await expect(pg.exec(replyPostflight)).rejects.toThrow('FEEDBACK_REPLY_EMAIL_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await executeRetrySql(join(DIR, reply.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [reply.version]);
+    ledger.push(reply.version);
+    await executeRetrySql('scripts/feedback-reply-email-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(readFileSync('scripts/feedback-reply-email-db-preflight.sql', 'utf8'))).rejects.toThrow('FEEDBACK_REPLY_EMAIL_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const ownerCheck = 'public.enforce_report_session_ownership()';
+    const ownerCheckBody = await bodyOf(ownerCheck);
+    const safe = 'user_issue_reports_reply_email_safe';
+    const safeCheck = (await pg.query(`SELECT pg_get_constraintdef(oid) AS body FROM pg_constraint WHERE conname='${safe}'`)).rows[0].body;
+    for (const [drift, restore] of [[ownerCheckBody.replace(/NEW\.reply_email := NULL;/, 'NULL;'), ownerCheckBody],
+      ['ALTER TABLE public.user_issue_reports DISABLE TRIGGER trg_enforce_report_session_ownership', 'ALTER TABLE public.user_issue_reports ENABLE TRIGGER trg_enforce_report_session_ownership'],
+      [`ALTER TABLE public.user_issue_reports DROP CONSTRAINT ${safe}`, `ALTER TABLE public.user_issue_reports ADD CONSTRAINT ${safe} ${safeCheck}`],
+      ['CREATE POLICY drift ON public.user_issue_reports FOR SELECT TO authenticated USING (true)', 'DROP POLICY drift ON public.user_issue_reports'],
+      ['ALTER TABLE public.user_issue_reports DISABLE ROW LEVEL SECURITY', 'ALTER TABLE public.user_issue_reports ENABLE ROW LEVEL SECURITY']]) {
+      await pg.exec(drift);
+      await expect(pg.exec(replyPostflight)).rejects.toThrow('FEEDBACK_REPLY_EMAIL_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    // CONTROL: the platform's default table grants are not drift, because row security decides who reads.
+    await pg.exec('GRANT ALL ON public.user_issue_reports TO anon, authenticated');
+    await pg.exec(replyPostflight);
+    expect((await verify()).passed).toBe(true);
+
+    // Deletion for paying customers needs both earlier deletion migrations, is the last row, and leaves every other expectation as it was.
+    const paid = PAID_ACCOUNT_DELETION_MIGRATION;
+    expect(() => contract([...BEFORE, paid.version])).toThrow();
+    expect(() => contract([...BEFORE, NEVER.version, paid.version])).toThrow();
+    expect(() => contract([...BEFORE, NEVER.version, DELETION_ADMISSION_MIGRATION.version, paid.version])).not.toThrow();
+    expect(() => contract([...ledger.filter(v => v !== points.version && v !== reply.version), paid.version, points.version])).toThrow();
+    // Production order: deletion admission is still held there, so it is applied after the later independent rows, just before this one.
+    await apply(DELETION_ADMISSION_MIGRATION);
+    ledger.sort();
+    expect((await verify()).passed).toBe(true);
+    await apply(paid);
+    await pg.exec(readFileSync('scripts/account-deletion-db-postflight.sql', 'utf8'));
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    const portal = 'public.begin_account_portal_v1(uuid, jsonb)';
+    await pg.exec(`GRANT EXECUTE ON FUNCTION ${portal} TO authenticated`);
+    await expect(verify()).rejects.toThrow(`T2 catalog mismatch: function:${portal}`);
+    await pg.exec(`REVOKE EXECUTE ON FUNCTION ${portal} FROM authenticated`);
+    expect((await verify()).passed).toBe(true);
+
+    // The refund follow-up signal is applied last although its version sorts early: it needs all four of this release's other updates.
+    const refund = STRIPE_REFUND_FOLLOWUPS_MIGRATION;
+    expect(() => contract([...ledger, refund.version].sort())).not.toThrow();
+    for (const missing of [DELETION_ADMISSION_MIGRATION, points, reply, paid]) {
+      expect(() => contract([...ledger.filter(v => v !== missing.version), refund.version].sort())).toThrow();
+    }
+    const refundPreflight = readFileSync('scripts/stripe-refund-followups-db-preflight.sql', 'utf8');
+    const refundPostflight = readFileSync('scripts/stripe-refund-followups-db-postflight.sql', 'utf8');
+    await executeRetrySql('scripts/stripe-refund-followups-db-preflight.sql');
+    await expect(pg.exec(refundPostflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    // Order: with any of the four not recorded, the preflight refuses.
+    await pg.query('DELETE FROM supabase_migrations.schema_migrations WHERE version=$1', [paid.version]);
+    await expect(pg.exec(refundPreflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [paid.version]);
+    await apply(refund);
+    ledger.sort();
+    await executeRetrySql('scripts/stripe-refund-followups-db-postflight.sql');
+    expect((await verify()).passed).toBe(true);
+    await expect(pg.exec(refundPreflight)).rejects.toThrow('REFUND_FOLLOWUPS_LEDGER_MISMATCH');
+    await pg.exec('ROLLBACK');
+    const recorder = 'public.record_stripe_refund_followup(text,text,boolean,text)';
+    const closer = 'public.reconcile_stripe_refund_followup(text,text,text,text)';
+    const recorderBody = await bodyOf(recorder);
+    const signals = 'public.stripe_refund_followups';
+    const [reasonRule] = (await pg.query(`SELECT conname, pg_get_constraintdef(oid) AS body FROM pg_constraint
+      WHERE conrelid='${signals}'::regclass AND contype='c' AND pg_get_constraintdef(oid) LIKE '%partial_refund%'`)).rows;
+    for (const [drift, restore] of [[recorderBody.replace(/BEGIN/, 'BEGIN /* drift */'), recorderBody],
+      [`GRANT EXECUTE ON FUNCTION ${recorder} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${recorder} FROM authenticated`],
+      [`REVOKE EXECUTE ON FUNCTION ${recorder} FROM service_role`, `GRANT EXECUTE ON FUNCTION ${recorder} TO service_role`],
+      [`GRANT EXECUTE ON FUNCTION ${closer} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${closer} FROM service_role`],
+      [`GRANT SELECT ON ${signals} TO service_role`, `REVOKE SELECT ON ${signals} FROM service_role`],
+      [`ALTER TABLE ${signals} DISABLE ROW LEVEL SECURITY`, `ALTER TABLE ${signals} ENABLE ROW LEVEL SECURITY`],
+      [`CREATE POLICY drift ON ${signals} FOR SELECT TO authenticated USING (true)`, `DROP POLICY drift ON ${signals}`],
+      [`ALTER TABLE ${signals} ALTER COLUMN status DROP DEFAULT`, `ALTER TABLE ${signals} ALTER COLUMN status SET DEFAULT 'unresolved'`],
+      [`ALTER TABLE ${signals} DROP CONSTRAINT ${reasonRule.conname}`, `ALTER TABLE ${signals} ADD CONSTRAINT ${reasonRule.conname} ${reasonRule.body}`]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(refundPostflight)).rejects.toThrow('REFUND_FOLLOWUPS_CATALOG_MISMATCH');
+      await pg.exec('ROLLBACK');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(refundPostflight);
     expect((await verify()).passed).toBe(true);
   }, 120_000);
 });

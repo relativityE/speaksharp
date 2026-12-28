@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LocalMeaningEvaluation, LocalMeaningStatus } from '@/services/objective/localMeaningEvaluation';
-import { focusMeaningReview, KEYWORDS_ONLY_NOTE, noFocusActionReason, POINTS_NOT_CREDITED, RECHECK_PENDING_NOTE, strengthFor } from '../focusMeaningReview';
+import { ALL_POINTS_FOUND_NOTE, focusMeaningReview, isPointsFoundNote, KEYWORDS_ONLY_NOTE, noFocusActionReason, POINTS_NOT_CREDITED, RECHECK_PENDING_NOTE, strengthFor } from '../focusMeaningReview';
 import { savedNextActionCopy } from '../savedNextAction';
 
 const LABELS = ['Costs fell ten percent', 'Hiring two engineers', 'Launch in March'];
@@ -16,7 +16,7 @@ describe('focusMeaningReview — one result behind the action, the evidence and 
     it('the action names the point the person wrote, with one concrete tip for each missed point', () => {
         expect(copyOf(['covered', 'missing', 'covered'])).toEqual({
             title: 'Make this point next run: “Hiring two engineers”.',
-            measure: 'This take: 2 of 3 points detected.',
+            measure: 'This take: 2 of 3 points made.',
             tips: [{ label: 'Hiring two engineers', tip: 'Say it right after “Costs fell ten percent”.' }],
         });
         expect(copyOf(['missing', 'covered', 'missing'])).toMatchObject({
@@ -25,10 +25,22 @@ describe('focusMeaningReview — one result behind the action, the evidence and 
         });
     });
 
-    it('every point found: no action, and the reason says so', () => {
-        const review = focusMeaningReview(evaluation(['covered', 'partial', 'covered']));
+    it('every point made: no action, and the reason says so', () => {
+        const review = focusMeaningReview(evaluation(['covered', 'covered', 'covered']));
         expect(review.action).toBeNull();
-        expect(noFocusActionReason(review, undefined)).toMatch(/All of your points were found/);
+        expect(noFocusActionReason(review, undefined)).toBe(ALL_POINTS_FOUND_NOTE);
+    });
+
+    it('PO 2026-12-27: a partly made point is counted apart from the made ones and named in What to improve', () => {
+        expect(copyOf(['covered', 'partial', 'missing'])).toEqual({
+            title: 'Make this point next run: “Launch in March”.',
+            measure: 'This take: 1 of 3 points made, 1 partly.',
+            tips: [{ label: 'Launch in March', tip: 'Say it before you close.' }, { label: 'Hiring two engineers', tip: 'You made part of this point. Finish it.' }],
+        });
+        const review = focusMeaningReview(evaluation(['covered', 'partial', 'covered']));
+        const note = noFocusActionReason(review, undefined)!;
+        expect([review.action, note]).toEqual([null, 'All of your points were found, but you made only part of “Hiring two engineers”. Finish it next run.']);
+        expect([note, ALL_POINTS_FOUND_NOTE, KEYWORDS_ONLY_NOTE].map(isPointsFoundNote)).toEqual([true, true, false]);
     });
 
     it('keywords only: a plain note, and a re-check line only while one is coming', () => {

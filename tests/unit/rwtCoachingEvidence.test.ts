@@ -14,6 +14,7 @@ import {
   coachingTakeContractVerdict,
   coachingSessionBindingSha256,
   evaluateCoachingPromptBinding,
+  askingTranscriptLevels,
   recomputeCoachingPromptSha256,
   writeRwtCoachingEvidenceArtifact,
   type RwtCoachingTakeEvidence,
@@ -138,7 +139,7 @@ const focusTake = (suffix: string, fixtureKey: FocusFixtureKey = 'focus_points_t
   // "a clear point", so "What went well" comes from the results.
   value.renderedSuggestions.what_worked = 'You made “Customer impact”.';
   value.renderedSuggestions.next_step = { kind: 'saved_action', sessionId: value.sessionId, actionKind: 'focus_coverage', source: 'app',
-    title: 'Make this point next run: “Support capacity”.', measure: 'This take: 1 of 2 points detected.' };
+    title: 'Make this point next run: “Support capacity”.', measure: 'This take: 1 of 2 points made.' };
   return attachPromptGenerationReceipt(value);
 };
 
@@ -231,7 +232,7 @@ describe('RWT restricted synthetic coaching evidence', () => {
     `;
     const expectedPrompt = template.replace(/\{\{(TRANSCRIPT|METRICS)\}\}/g,
       (_marker, name: string) => name === 'TRANSCRIPT' ? readback.transcript : expectedSignals);
-    const expectedDigest = createHash('sha256').update(expectedPrompt, 'utf8').digest('hex');
+    const expectedDigest = createHash('sha256').update(askingTranscriptLevels(expectedPrompt), 'utf8').digest('hex');
     expect(digest(metrics)).toBe(expectedDigest);
     const noAction = digest({ ...metrics, next_action_signal: null });
     expect(noAction).not.toBe(expectedDigest);

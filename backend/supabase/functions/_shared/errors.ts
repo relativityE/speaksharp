@@ -28,6 +28,7 @@ export const ErrorCodes = {
     STRIPE_API_ERROR: 'STRIPE_API_ERROR',
     STRIPE_WEBHOOK_INVALID: 'STRIPE_WEBHOOK_INVALID',
     PAYMENTS_DISABLED: 'payments_disabled',
+    TRIAL_ACTIVE: 'trial_active',
 
     // Configuration (500)
     CONFIG_MISSING_ENV: 'CONFIG_MISSING_ENV',
@@ -63,6 +64,7 @@ const errorCodeToStatus: Record<ErrorCode, number> = {
     [ErrorCodes.STRIPE_API_ERROR]: 502,
     [ErrorCodes.STRIPE_WEBHOOK_INVALID]: 400,
     [ErrorCodes.PAYMENTS_DISABLED]: 403,
+    [ErrorCodes.TRIAL_ACTIVE]: 409,
     [ErrorCodes.CONFIG_MISSING_ENV]: 500,
     [ErrorCodes.CONFIG_INVALID_PRICE]: 500,
     [ErrorCodes.INTERNAL_ERROR]: 500,

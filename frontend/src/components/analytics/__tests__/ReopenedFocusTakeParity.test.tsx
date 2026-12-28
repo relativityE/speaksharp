@@ -102,13 +102,13 @@ describe('a reopened Focus take shows what the review showed after Stop', () => 
         expect(text('review-what-went-well')).toBe(COACH);
         expect(screen.getByTestId('review-what-went-well-source')).toBeInTheDocument();
         expect(text('review-no-measured-step')).toBe(noFocusActionReason(afterStop, undefined));
-        expect(text('saved-coverage-total')).toBe('3/3 points detected');
+        expect(text('saved-coverage-total')).toBe('3/3 points made');
     });
 
     it('a partly made point is named as partly detected, with no time, in both places', async () => {
         await saveAndReopen(async () => judged(['covered', 'partial', 'missing']));
         const lines = [...screen.getByTestId('review-evidence').querySelectorAll('p')].slice(1).map((p) => p.textContent);
-        expect(lines).toEqual(['Detected: “Costs fell ten percent” at 0:06.', 'Partly detected: “Hiring two engineers”.', 'Not detected: “Launch in March”.', 'Recorded for 1:00.']);
+        expect(lines).toEqual(['Detected: “Costs fell ten percent”.', 'Partly detected: “Hiring two engineers”.', 'Not detected: “Launch in March”.', 'Recorded for 1:00.']);
         expect(text('focus-point-1-verdict')).toBe('Partly detected');
     });
 });

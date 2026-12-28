@@ -44,11 +44,11 @@ describe('terminalMessage: only the page\'s plain "deleted" counts', () => {
         const cases: Array<[string, ReturnType<typeof terminalMessage>]> = [
             ['Your account has been deleted.', 'deleted'],
             ['Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.', 'deleted'],
-            ['Your account was deleted, but complete cleanup could not be verified. Please contact support.', 'deleted_cleanup_unverified'],
+            ['Your account was deleted, but complete cleanup could not be verified.', 'deleted_cleanup_unverified'],
             ['Verification was refused or expired. Request a new emailed link while signed in to the correct account.', 'refused'],
-            ['We could not verify the deletion result. Do not assume your account or billing was changed. Please contact support before retrying.', 'unverified'],
+            ['We could not verify the deletion result. Do not assume your account or billing was changed. Please use Share Feedback before retrying.', 'unverified'],
             ['Your deletion request is pending. Your account has not been deleted. Previously accepted work must settle before deletion can proceed.', 'pending'],
-            ['Billing is closed, but your account has not been deleted. Request a new verification link after one minute or contact support.', 'refused'],
+            ['Billing is closed, but your account has not been deleted. Request a new verification link after one minute or use Share Feedback.', 'refused'],
             ['Checking your account deletion status…', 'none'],
         ];
         for (const [text, want] of cases) {
