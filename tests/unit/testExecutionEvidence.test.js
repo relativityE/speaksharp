@@ -15,7 +15,7 @@ import {runtimeIdentity,canonicalPath} from '../../scripts/efficacy-reporter.mjs
 import {TEST_EFFICACY_CONTRACTS,MEANINGFUL_COVERAGE_MANIFEST} from '../../scripts/lib/softwareQualityEvidenceQualification.mjs';
 import {dependencyPaths,runVitestExecution,selectExecutionContracts} from '../../scripts/run-test-efficacy.mjs';
 import {HELPER_CONTRACTS} from '../../scripts/lib/helperExecutionEvidence.mjs';
-import {executionBatchIdentity} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
+import {executionBatchIdentity,reconcileExecutionBatches} from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 const framework=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 const {test:registerTest}=framework;
 // #2034: most tests here run child processes synchronously, and Vitest does not return to the event loop between
@@ -126,19 +126,28 @@ test('deduplicates bound helper consumers within eight phases and batches a nint
   assert.equal(ninth.length,9);
   assert.ok(ninth.some(item=>item.testFile==='tests/unit/extra.test.ts'),'the ninth contract is batched, not trimmed');
   assert.deepEqual(ninth.map(item=>item.batch),[0,0,0,0,0,0,0,0,1]);
-  // 96 is the inclusive Vitest ceiling: every contract is planned once, in twelve batches of eight, and a 97th is refused.
-  assert.equal(VITEST_MAX_BATCHES,12);
-  const overflow=Array.from({length:88},(_,n)=>`tests/unit/overflow-${String(n).padStart(2,'0')}.test.ts`);
+  // 120 is the inclusive Vitest ceiling: every contract is planned once, in fifteen batches of eight, and a 121st is refused.
+  assert.equal(VITEST_MAX_BATCHES,15);
+  const overflow=Array.from({length:112},(_,n)=>`tests/unit/overflow-${String(n).padStart(3,'0')}.test.ts`);
   const full=selectExecutionContracts(dir,[...files,...overflow]);
-  assert.equal(full.length,96);
-  assert.equal(new Set(full.map(item=>item.testFile)).size,96);
+  assert.equal(full.length,120);
+  assert.equal(new Set(full.map(item=>item.testFile)).size,120);
   for(const file of overflow)assert.ok(full.some(item=>item.testFile===file),`${file} is planned, not trimmed`);
-  for(let batch=0;batch<12;batch++)assert.equal(full.filter(item=>item.batch===batch).length,8);
+  for(let batch=0;batch<15;batch++)assert.equal(full.filter(item=>item.batch===batch).length,8);
   // The first selection past the old 64 limit is planned in full.
   const sixtyFive=selectExecutionContracts(dir,[...files,...overflow.slice(0,57)]);
   assert.equal(sixtyFive.length,65);assert.equal(Math.max(...sixtyFive.map(item=>item.batch)),8);
   assert.throws(()=>selectExecutionContracts(dir,[...files,...overflow,'tests/unit/extra.test.ts']),
-    /NOT RUN: changed Vitest execution exceeds 12 batches of 8 files/);
+    /NOT RUN: changed Vitest execution exceeds 15 batches of 8 files/);
+  // The selection that needed the fifteenth batch: 117 contracts are credited only by all fifteen receipts, each once and in full.
+  const real=selectExecutionContracts(dir,[...files,...overflow.slice(0,109)]);
+  assert.equal(real.length,117);
+  const receipts=Array.from({length:15},(_,index)=>({batch:executionBatchIdentity(real,index),tests:real.filter(item=>item.batch===index)}));
+  assert.deepEqual(receipts.map(item=>item.tests.length),[...Array(14).fill(8),5]);
+  assert.doesNotThrow(()=>reconcileExecutionBatches(receipts,real,'Vitest'));
+  for(const changed of [receipts.slice(0,14),[...receipts,receipts[14]],[...receipts.slice(0,14),receipts[0]],
+    [...receipts.slice(0,14),{...receipts[14],tests:receipts[14].tests.slice(1)}]])
+    assert.throws(()=>reconcileExecutionBatches(changed,real,'Vitest'),/Vitest (execution batch|contracts in batch)/);
   const helperOnly=selectExecutionContracts(dir,[pairs[0][0]]);
   assert.equal(helperOnly.length,1);assert.equal(helperOnly[0].consumerExecution,undefined);
   assert.deepEqual(selectExecutionContracts(dir,['tests/live/helpers/unregistered.ts']),[]);
