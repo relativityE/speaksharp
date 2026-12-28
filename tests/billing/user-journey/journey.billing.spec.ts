@@ -1,4 +1,4 @@
-import { test as base, expect, type Page, type Locator } from '@playwright/test';
+import { test as base, expect, type Page, type Locator, type Request as PageRequest } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -29,7 +29,7 @@ import { transientPrivateDir } from '../../live/helpers/rwtTransientFile';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
 import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
 import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
-import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
+import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps, assertStripeBillingPage,
   billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
@@ -1542,7 +1542,10 @@ class SandboxJourney {
         const shown = await seen(portal, opened?.status() ?? null);
         throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}`);
       });
-      this.checkpoint(`portal_offers_${portalControlWords(await labels(portal))}`);
+      const live = await seen(portal, opened?.status() ?? null);
+      assertStripeBillingPage(live, 'portal_before_deletion');
+      requireFact(portalCanChangeBilling(live.controls), 'portal_not_actionable_before_deletion');
+      this.checkpoint(`portal_offers_${portalControlWords(live.controls)}`);
       old = { portal, issued };
       this.steps.add('portal_opened');
     });
@@ -1635,7 +1638,7 @@ class SandboxJourney {
     });
 
     // Two separate facts about the billing page opened before the deletion, and the step needs both. First the page itself, still
-    // open: it says it is over, or its own Cancel was really pressed and changed nothing. Then the SAME issued link opened once
+    // open: it says it is over, or its own Cancel was pressed to a definite refusal and changed nothing. Then the SAME issued link opened once
     // more: Stripe refuses it or says it is over. That refusal says nothing about the page that was already open, and it is not
     // credited to the deletion: whether the link could have been opened again before it is unknown. One attempt each: an outage, a
     // missed press or an unreadable page fails.
@@ -1644,10 +1647,23 @@ class SandboxJourney {
       requireFact(old, 'old_page_never_opened');
       const { portal } = old;
       const settled = billingState(...await read());
-      const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i }));
+      const named = { name: /Cancel (plan|subscription)/i };
+      const dialog = portal.getByRole('dialog');
+      const shownAt = new URL(portal.url()).pathname;
+      // Stripe's confirmation is its own dialog or its own page. The first button, still on the page it was pressed on, is neither.
+      const confirm = async () => await dialog.first().isVisible() ? dialog.getByRole('button', named).first()
+        : new URL(portal.url()).pathname !== shownAt ? portal.getByRole('button', named).first() : null;
+      // Only what the page asks Stripe to change, from each press on. Statuses only: no address, body or header is kept.
+      let asked: PageRequest[] = [];
+      const listen = (request: PageRequest) => { if (request.method() !== 'GET' && ['https://billing.stripe.com', 'https://api.stripe.com'].includes(new URL(request.url()).origin)) asked.push(request); };
+      portal.on('request', listen);
+      const press = async (button: Locator) => { asked = []; await button.click({ timeout: 15_000 }); await sleep(5_000); };
       const outcome = await tryStillOpenPage({ seen: () => seen(portal, null),
-        cancelVisible: () => cancel.first().isVisible(), pressCancel: () => cancel.first().click({ timeout: 15_000 }),
-        confirmVisible: async () => { await sleep(5_000); return cancel.last().isVisible(); }, pressConfirm: () => cancel.last().click({ timeout: 15_000 }) });
+        pressCancel: () => press(portal.getByRole('button', named).or(portal.getByRole('link', named)).first()),
+        confirmation: async () => { const button = await confirm(); return button === null ? 'none' : await button.isVisible() ? 'ready' : await dialog.first().isVisible() ? 'unresolved' : 'none'; },
+        pressConfirm: async () => { const button = await confirm(); requireFact(button, 'old_page_confirm_not_pressed'); await press(button); },
+        answers: () => Promise.all(asked.map(request => Promise.race([request.response().then(response => response?.status() ?? 0, () => 0), sleep(15_000).then(() => 0)]))) })
+        .finally(() => portal.off('request', listen));
       this.checkpoint(`old_page_${outcome}`);
       await sleep(5_000);
       requireFact(billingState(...await read()) === settled, 'old_page_changed_billing');

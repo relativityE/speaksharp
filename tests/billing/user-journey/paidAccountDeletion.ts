@@ -68,29 +68,55 @@ export function portalControlWords(controls: readonly string[] | null): string {
   return ['cancel', 'renew', 'resume', 'restart', 'reactivate', 'update', 'change', 'add', 'pay'].filter(word => new RegExp(`\\b${word}\\b`).test(text)).join('_') || 'none';
 }
 
-/** What this proof does to a page, one action each. A press that does not land must reject. */
-export type StillOpenPage = { seen(): Promise<OldPortalAnswer>; cancelVisible(): Promise<boolean>; pressCancel(): Promise<unknown>;
-  confirmVisible(): Promise<boolean>; pressConfirm(): Promise<unknown> };
+/** A page counts only when it is Stripe's own billing page and can be read: a look-alike control anywhere else proves nothing. */
+export function assertStripeBillingPage(answer: OldPortalAnswer, code: string): asserts answer is OldPortalAnswer & { page: OldPortalFacts; controls: readonly string[] } {
+  let origin: string | null = null; try { origin = new URL(answer.url).origin; } catch { /* judged below */ }
+  requireFact(origin === 'https://billing.stripe.com', `${code}_not_stripe_${oldPortalClass(answer)}`);
+  requireFact(answer.page?.readable && answer.controls !== null, `${code}_unreadable_${oldPortalClass(answer)}`);
+}
+
+/** A definite client error: the request was understood and refused. An outage, a rate limit or no answer is not. */
+const REFUSED = [400, 401, 403, 404, 410];
+
 /**
- * The billing page that was open before the deletion, judged as it stands and before its link is opened again. It holds only if the page
- * itself says it is over and offers no change, or if its own Cancel (and Stripe's confirmation, when shown) was really pressed; the caller
- * then reads that nothing changed at Stripe. A page that only offers other changes, a press that missed, or a page that merely shows no
- * control proves nothing and fails here.
+ * What this proof does to a page, one action each. A press that does not land must reject. `confirmation` tells Stripe's own
+ * confirmation (a dialog, or a page of its own) from the button already pressed; `unresolved` is a dialog this proof cannot complete.
+ * `answers` is the status of every request to change something that the page sent to Stripe since the last press (0: never answered).
  */
-export async function tryStillOpenPage(page: StillOpenPage): Promise<'said_over' | 'pressed' | 'pressed_and_confirmed'> {
+export type StillOpenPage = { seen(): Promise<OldPortalAnswer>; pressCancel(): Promise<unknown>; confirmation(): Promise<'none' | 'ready' | 'unresolved'>;
+  pressConfirm(): Promise<unknown>; answers(): Promise<readonly number[]> };
+/**
+ * The billing page that was open before the deletion, judged as it stands and before its link is opened again. It must be Stripe's own
+ * readable page. It holds only if it says it is over and offers no change, or if its own Cancel was pressed (and Stripe's confirmation,
+ * when it asks for one) and that ended in a definite answer: the page then says it is over, or Stripe refused every change it asked for.
+ * The caller also reads that nothing changed at Stripe. A page that only offers other changes, a press that missed, a confirmation left
+ * open, or a press with no definite answer proves nothing and fails here.
+ */
+export async function tryStillOpenPage(page: StillOpenPage): Promise<'said_over' | 'over_after_cancel' | 'cancel_refused'> {
   const land = async (press: () => Promise<unknown>, code: string) => { try { await press(); } catch { throw new Error(`BILLING_JOURNEY:${code}`); } };
-  if (await page.cancelVisible()) {
-    await land(page.pressCancel, 'old_page_cancel_not_pressed');
-    if (!await page.confirmVisible()) return 'pressed';
-    await land(page.pressConfirm, 'old_page_confirm_not_pressed');
-    return 'pressed_and_confirmed';
+  const before = await page.seen();
+  assertStripeBillingPage(before, 'old_page');
+  if (!before.controls.some(label => /\bcancel (plan|subscription)\b/i.test(label))) {
+    requireFact(!portalCanChangeBilling(before.controls), `old_page_untried_controls_${portalControlWords(before.controls)}`);
+    requireFact(before.page.ended, `old_page_not_over_${oldPortalClass(before)}`);
+    return 'said_over';
   }
-  const answer = await page.seen();
-  const seen = oldPortalClass(answer);
-  requireFact(answer.page?.readable && answer.controls !== null, `old_page_unreadable_${seen}`);
-  requireFact(!portalCanChangeBilling(answer.controls), `old_page_untried_controls_${portalControlWords(answer.controls)}`);
-  requireFact(answer.page.ended, `old_page_not_over_${seen}`);
-  return 'said_over';
+  await land(page.pressCancel, 'old_page_cancel_not_pressed');
+  const asked = await page.confirmation();
+  requireFact(asked !== 'unresolved', 'old_page_confirmation_unresolved');
+  if (asked === 'ready') {
+    await land(page.pressConfirm, 'old_page_confirm_not_pressed');
+    requireFact(await page.confirmation() !== 'unresolved', 'old_page_confirmation_unresolved');
+  }
+  const answers = await page.answers();
+  const after = await page.seen();
+  assertStripeBillingPage(after, 'old_page_after_cancel');
+  const offers = portalCanChangeBilling(after.controls);
+  if (after.page.ended && !offers) return 'over_after_cancel';
+  // Without a completed confirmation, a refusal counts only if the page is left with nothing to change.
+  requireFact(answers.length > 0 && answers.every(status => REFUSED.includes(status)) && (asked === 'ready' || !offers),
+    `old_page_cancel_unsettled_${asked === 'ready' ? 'confirmed' : 'unconfirmed'}_answers_${answers.slice(0, 4).join('_') || 'none'}_${oldPortalClass(after)}`);
+  return 'cancel_refused';
 }
 
 /**
@@ -119,7 +145,7 @@ export function assertOldPortalRefused(answer: OldPortalAnswer): 'said_over' | '
   requireFact(origin === 'https://billing.stripe.com', `old_portal_left_stripe_${seen}`);
   requireFact(page?.readable && controls !== null, `old_portal_unreadable_${seen}`);
   requireFact(!portalCanChangeBilling(controls), 'old_portal_still_offers_changes');
-  requireFact([400, 401, 403, 404, 410].includes(status) || page.ended, `old_portal_not_refused_${seen}`);
+  requireFact(REFUSED.includes(status) || page.ended, `old_portal_not_refused_${seen}`);
   return page.ended ? 'said_over' : 'refused';
 }
 
