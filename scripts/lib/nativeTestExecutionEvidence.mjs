@@ -855,7 +855,7 @@ const coachingFillerEvidenceProfiles = coachingPrivacyAndFallbackProfiles.map(it
 // Keep prior profiles and every coaching import, selection and permission pin unchanged.
 const coachingViteSecurityProfiles = coachingFillerEvidenceProfiles.map(item => ({
   ...item, files: {...item.files,
-    'package.json': 'e4cf75b2452ff548c6ad4f55d11083668fcfc5d136e4d2690259d4450f8519b2',
+    'package.json': 'd3eb5988b76eb431d681514dc691990e182374d0db3b6c74f3447a683f656e46',
     'pnpm-lock.yaml': 'e3c389e0d0c66ef8a5b8cfeecf85c2338ae5e97e83b168f34a1ac28f98176cf0',
   },
 }));
