@@ -1496,9 +1496,11 @@ class SandboxJourney {
   }
 
   /**
-   * Before LIVE payments: a paying account opens its billing page, keeps it open, and deletes itself from the Account page in
-   * another tab. The app must end the subscription and then delete the customer; the account, its saved take and its sign-in are
-   * gone; and the billing page opened earlier, tried as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
+   * Before LIVE payments: a paying account opens its billing page, keeps it open in another tab, and deletes itself from the
+   * Account page. SpeakSharp itself stays in ONE tab, as the app requires: run 52343691764 opened it in a second one and stopped
+   * there, and the app's refusal of a second tab is the inferred cause (not reproduced). Every action has its own code, so a stop
+   * is never unclassified. The app must end the subscription and then delete the customer; the account, its saved take and its
+   * sign-in are gone; and the billing page opened earlier, tried as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
    */
   async deletedWhilePaying(): Promise<void> {
     // Real saved work, so an empty account can never pass for deleted data.
@@ -1512,29 +1514,31 @@ class SandboxJourney {
     };
     requireFact(await savedTakes() === 1, 'saved_take_not_readable');
     const labels = (page: Page) => page.locator('button:visible, a:visible, [role="button"]:visible').allInnerTexts().catch(() => null);
-    const portal = await this.page.context().newPage();
-    await portal.goto(`${this.targets.app}/account`);
-    await portal.getByRole('button', { name: 'Manage billing', exact: true }).click();
-    await portal.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
-      .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened'); });
-    const issued = issuedPortalLink(portal.url());
-    // The control for everything below: this very page can change billing now.
+    const must = <T>(action: Promise<T>, code: string): Promise<T> => action.catch(() => { throw new Error(`BILLING_JOURNEY:${code}`); });
+    await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_opened');
+    await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
+    await must(this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 }), 'portal_not_opened');
+    const issued = issuedPortalLink(this.page.url());
+    // The control for everything below: opening this same issued link again works now, and that page can change billing now.
+    const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
+    await must(portal.goto(issued), 'portal_link_not_reopened_before_deletion');
     const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i })).first();
     await cancel.waitFor({ state: 'visible', timeout: 60_000 }).catch(() => { throw new Error('BILLING_JOURNEY:portal_not_actionable_before_deletion'); });
     requireFact(portalCanChangeBilling(await labels(portal)), 'portal_not_actionable_before_deletion');
     this.steps.add('portal_opened');
 
-    await this.page.goto(`${this.targets.app}/account`);
-    await this.page.getByTestId('account-delete-link').click();
-    await this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 });
-    await this.page.getByRole('button', { name: 'Email me a verification link' }).click();
+    await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_reopened');
+    await must(this.page.getByTestId('account-delete-link').click(), 'delete_account_link_unavailable');
+    await must(this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 }), 'deletion_page_not_opened');
+    await must(this.page.getByRole('button', { name: 'Email me a verification link' }).click(), 'deletion_email_button_unavailable');
     await expect(this.page.getByText('Check your account email.', { exact: false })).toBeVisible({ timeout: 60_000 })
       .catch(() => { throw new Error('BILLING_JOURNEY:deletion_link_not_sent'); });
+    this.checkpoint('deletion_email_requested');
     const ownDeletionLink = await this.deletionLinkFromInbox();
-    await this.page.goto(ownDeletionLink);
-    await this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 });
-    await this.page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
-    await this.page.getByRole('button', { name: 'Permanently delete my account' }).click();
+    await must(this.page.goto(ownDeletionLink), 'deletion_link_not_opened');
+    await must(this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 }), 'deletion_link_wrong_page');
+    await must(this.page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check(), 'deletion_acknowledgement_unavailable');
+    await must(this.page.getByRole('button', { name: 'Permanently delete my account' }).click(), 'deletion_button_unavailable');
     this.steps.add('deletion_confirmed');
     const complete = this.page.getByRole('button', { name: 'Complete permanent account deletion' });
     const check = this.page.getByRole('button', { name: 'Check deletion status' });
@@ -1544,9 +1548,9 @@ class SandboxJourney {
       const step = deletionLoopStep({ terminal, completeVisible: await complete.isVisible().catch(() => false),
         statusButtonVisible: await check.isVisible().catch(() => false), msSinceStatusCheck: Date.now() - checkedAt });
       if (step === 'complete') {
-        await this.page.getByLabel('I confirm permanent account deletion now, with no refund.').check();
-        await complete.click();
-      } else if (step === 'check_status') { await check.click(); checkedAt = Date.now(); }
+        await must(this.page.getByLabel('I confirm permanent account deletion now, with no refund.').check(), 'deletion_completion_unconfirmed');
+        await must(complete.click(), 'deletion_completion_unavailable');
+      } else if (step === 'check_status') { await must(check.click(), 'deletion_status_unavailable'); checkedAt = Date.now(); }
       return step === 'stop' ? terminal : null;
     }, Boolean, 'deletion_not_finished');
     requireFact(finished === 'deleted', `deletion_ended_${finished}`);
