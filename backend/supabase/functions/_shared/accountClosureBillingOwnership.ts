@@ -45,6 +45,8 @@ export async function ownsStripeCustomer(stripe: Provider, live: boolean, userId
 interface AdmissionPorts {
   live: boolean | null;
   stripe: Provider | null;
+  /** The mark of the key `stripe` uses (billingCredential). */
+  credential: string | null;
   /** The profile's bound customer; undefined when it cannot be read. */
   customerId(userId: string): Promise<string | null | undefined>;
   /** Unsettled checkouts, exactly as inspect_account_checkout returns them. */
@@ -66,7 +68,8 @@ const PORTALS_PER_REQUEST = 5;
  *
  * A billing page whose answer was lost is asked for again under its own idempotency key, and Stripe returns what the first call
  * produced. Stripe may forget a key after 24 hours, so the database marks an opening answerable for 20 hours only; past that
- * nothing is asked and it stays held for an operator. Only a definite answer clears it. Clearing it does not claim an earlier link is dead: a link still open
+ * nothing is asked and it stays held for an operator. The same holds once another Stripe key is in use: that key's account may
+ * never have seen the first call, so repeating it could open a new page and prove nothing. Only a definite answer clears it. Clearing it does not claim an earlier link is dead: a link still open
  * in a browser is harmless because deletion cancels every subscription at once, reads them all again directly before it deletes
  * the customer, and a deleted customer has no billing page.
  *
@@ -82,6 +85,8 @@ export async function deletionBillingReady(userId: string, ports: AdmissionPorts
   if (customer === null && open.length === 0 && portals.length === 0) return true;
   const stripe = ports.stripe;
   if (!stripe || ports.live === null || await ports.mayAskStripe(userId) !== true) return false;
+  if ((portals as { answerable?: unknown; request?: unknown }[]).some(row => row?.answerable !== true
+    || !ports.credential || readPortalRequest(row.request)?.credential !== ports.credential)) return false;
   for (const row of open as { operation_id?: unknown; session_id?: unknown; phase?: unknown }[]) {
     if (row.phase !== 'open' || typeof row.operation_id !== 'string' || typeof row.session_id !== 'string') return false;
     const session = await stripe.checkout.sessions.retrieve(row.session_id);
@@ -89,7 +94,6 @@ export async function deletionBillingReady(userId: string, ports: AdmissionPorts
       || session.metadata?.userId !== userId || session.status !== 'expired') return false;
     if (await ports.settleExpired(userId, row.operation_id, row.session_id) !== true) return false;
   }
-  if ((portals as { answerable?: unknown }[]).some(row => row?.answerable !== true)) return false;
   for (const row of portals.slice(0, PORTALS_PER_REQUEST) as { operation_id?: unknown; request?: unknown }[]) {
     const request = readPortalRequest(row.request);
     if (!request || request.customer !== customer || typeof row.operation_id !== 'string') return false;

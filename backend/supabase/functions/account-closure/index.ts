@@ -13,6 +13,7 @@ import { createServerCompletionPolicyPorts, type CompletionPolicyPorts } from '.
 import { ACCOUNT_COMPLETION_EXECUTION_PATH, handleAccountCompletionExecutionRequest } from '../_shared/accountClosureCompletionExecutionRequest.ts';
 import type { CompletionBinding } from '../_shared/accountClosureCompletionAdapter.ts';
 import { deletionBillingReady } from '../_shared/accountClosureBillingOwnership.ts';
+import { billingCredential } from '../_shared/billingPortalOperation.ts';
 import { refusesLiveBilling } from '../_shared/billingAccount.ts';
 import { ACCOUNT_COMPLETION_ACTIVATION_PATH, handleAccountCompletionActivation } from '../_shared/accountClosureCompletionActivation.ts';
 
@@ -60,7 +61,7 @@ export function buildDependencies(env: Env, admin: SupabaseClient, auth: Supabas
   const completionScope = async (userId: string): Promise<string | null> => {
     try {
       if (!await deletionBillingReady(userId, {
-        live: stripeLive(env), stripe,
+        live: stripeLive(env), stripe, credential: await billingCredential(env('STRIPE_SECRET_KEY')),
         customerId: async id => {
           const { data, error } = await admin.from('user_profiles').select('stripe_customer_id').eq('id', id).maybeSingle();
           const value: unknown = data?.stripe_customer_id;

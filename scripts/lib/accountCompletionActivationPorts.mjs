@@ -6,7 +6,7 @@ import { prepareAccountCompletionBinding } from './accountCompletionBinding.mjs'
 import { createWorkerEvidence } from './accountDeletionWorkerEvidence.mjs';
 
 // Must equal ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 in the worker's accountClosureCompletionRuntimeBinding.ts (guarded by test).
-export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = 'e57063e4722307a5cc05471100907388e8adf6d2cb5dd7220ae7afb66b760a7e';
+export const ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 = '1ae3067e061e12aa8965b0a1391df87e055558d973de7f8b6aab2129efb6cc2b';
 const FUNCTION = 'account-closure';
 const PROJECT = /^[a-z0-9-]{1,63}$/;
 function stop(code) { throw new Error(`ACCOUNT_COMPLETION_PORT_${code}`); }

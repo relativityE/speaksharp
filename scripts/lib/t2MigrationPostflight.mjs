@@ -692,7 +692,7 @@ const PAID_ACCOUNT_DELETION_SUCCESSOR = [PAID_ACCOUNT_DELETION_MIGRATION, {
   'function:public.resume_interrupted_account_completion_v2(uuid, text)': '2f5243fe9d675322bd92cac9604eab91',
   'function:public.retire_disabled_account_completion_coverage_v2(uuid, text)': 'fcba69b229a8434206c3432530847913',
   'table:public.account_completion_activations': 'f70dc60c548abd5585394748339c5298',
-  'table:public.account_portal_operations': 'c107fc62931d517a8a83df1b1bcce5d5',
+  'table:public.account_portal_operations': '03a983523add8b9b38c6bc3ae630b48a',
 }];
 
 export function t2ReleaseContract(root, installed, options = {}) {

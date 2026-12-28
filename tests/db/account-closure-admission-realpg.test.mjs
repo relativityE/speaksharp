@@ -246,7 +246,7 @@ test('deletion admission: native two-session serialization with every availabili
     // Deletion against a payment or a portal opening of the SAME account, in both orders. Whichever commits second sees the first.
     const checkoutSql = a => service(`SELECT begin_account_checkout('${a.user}')`);
     const portalSql = a => service(`SELECT coalesce(begin_account_portal_v1('${a.user}',
-      '{"customer":"cus_${a.user}","flow":"manage","subscription":null,"returnUrl":"https://app.example/account"}')::text,'refused')`);
+      '{"customer":"cus_${a.user}","flow":"manage","subscription":null,"returnUrl":"https://app.example/account","credential":"${'a1b2c3d4'.repeat(8)}"}')::text,'refused')`);
     const customer = () => { const a = person(); sql(`UPDATE user_profiles SET stripe_customer_id='cus_${a.user}' WHERE id='${a.user}'`); return a; };
     const fence = a => sql(`SELECT coalesce((SELECT phase FROM account_billing_fences WHERE user_id='${a.user}'),'none')`);
     const word = r => r.stdout.trim().split('\n').at(-1);

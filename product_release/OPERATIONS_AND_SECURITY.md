@@ -235,7 +235,10 @@ older account that carries a Stripe id but is not enrolled is refused before any
 
 **After every later Edge release** the deletion worker has a new identity, so deletion answers "unavailable" until it is
 disabled and enabled again. Include that in the release plan. The worker also checks its own settings on every request: turning
-payments off, or changing the Stripe key, price or site address, pauses deletion until it is disabled and enabled again.
+payments off, or changing the Stripe mode (LIVE or TEST), price or site address, pauses deletion until it is disabled and enabled
+again. It does **not** notice a new key of the same mode, or a key of another Stripe account: disable deletion before changing
+the key, and enable it again afterwards. A billing page whose answer was lost under the old key is then never asked for again; it
+stays held until an operator reconciles it as above.
 
 **Emergency off.** `disable-account-deletion` does not depend on `main` being green. A request already acknowledged keeps its
 place, and that outstanding coverage refuses the next enable until it is cleared.

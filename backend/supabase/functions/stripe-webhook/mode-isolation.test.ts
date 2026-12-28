@@ -142,3 +142,14 @@ Deno.test("the webhook reports the key it was started with to the release operat
   // Started with a TEST key, and the setting has changed since: no report, so the activation cannot count it as LIVE.
   assertEquals((await ask(server("test"), "service")).status, 503);
 });
+
+Deno.test("a worker started with the other mode's key reads no event, and Stripe is told to send it again", async () => {
+  for (const [started, setting] of [["test", "sk_live_synthetic"], ["live", "sk_test_synthetic"], ["live", undefined], ["live", "sk_live_synthetic"]] as const) {
+    const calls: string[] = [];
+    const serve = webhookServer(async () => ({ webhookSecret: "whsec", stripeMode: started, supabase: {}, stripe: { webhooks: { constructEvent: () => { calls.push("event"); throw new Error("unsigned"); },
+      constructEventAsync: () => { calls.push("event"); return Promise.reject(new Error("unsigned")); } } } }) as never, (key) => key === "STRIPE_SECRET_KEY" ? setting : undefined);
+    const response = await serve(new Request("https://fixture-project.supabase.co/functions/v1/stripe-webhook", { method: "POST", headers: { "Stripe-Signature": "mock" }, body: "{}" }));
+    const same = started === "live" && setting === "sk_live_synthetic";
+    assertEquals([calls.length > 0, response.status >= 500], [same, !same]);
+  }
+});

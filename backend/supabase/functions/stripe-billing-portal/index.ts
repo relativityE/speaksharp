@@ -6,7 +6,7 @@ import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
 import { refusesLiveBilling, stripeKeyMode } from "../_shared/billingAccount.ts"
 import { isApprovedLocalBillingSandbox } from "../stripe-checkout/localSandbox.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode, type StripeMode } from "../_shared/accountClosureConfigProbe.ts"
-import { portalDefinitelyRefused, portalSessionOptions, portalSessionParams, type PortalRequest } from "../_shared/billingPortalOperation.ts"
+import { billingCredential, portalDefinitelyRefused, portalSessionOptions, portalSessionParams, type PortalRequest } from "../_shared/billingPortalOperation.ts"
 
 const STRIPE_SECRET_KEY = Deno.env.get("STRIPE_SECRET_KEY");
 if (!STRIPE_SECRET_KEY && import.meta.main) {
@@ -117,6 +117,12 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
     return createErrorResponse(ErrorCodes.PAYMENTS_DISABLED, "Billing management is not available.", responseHeaders);
   }
 
+  // A warm worker keeps the key it was started with. If the setting has since moved to the other mode, the checks here would judge
+  // one key while Stripe is asked with the other, so nothing is asked (as in checkout).
+  if (capturedMode !== "unknown" && capturedMode !== configuredKeyMode(getEnv("STRIPE_SECRET_KEY"))) {
+    return createErrorResponse(ErrorCodes.PAYMENTS_DISABLED, "Billing management is not available.", responseHeaders);
+  }
+
   const authHeader = req.headers.get("Authorization");
   if (!authHeader) {
     return createErrorResponse(
@@ -188,8 +194,11 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
     if (!deps.createAdmin && !serviceKey) throw new Error("billing coordination unavailable");
     const admin: BillingFence = deps.createAdmin?.() ?? createClient(getEnv("SUPABASE_URL")!, serviceKey!,
       { auth: { persistSession: false, autoRefreshToken: false } }) as unknown as BillingFence;
+    // The mark of the key this worker actually asks with, which is the one it was started with.
+    const credential = await billingCredential(deps.stripeClient === undefined ? STRIPE_SECRET_KEY : getEnv("STRIPE_SECRET_KEY"));
+    if (!credential) throw new Error("billing coordination unavailable");
     const request: PortalRequest = { customer: customerId, flow, subscription: flow === "cancel" ? subscriptionId : null,
-      returnUrl: `${getEnv("SITE_URL")!}/account?billing=returned` };
+      returnUrl: `${getEnv("SITE_URL")!}/account?billing=returned`, credential };
     const begun = await admin.rpc("begin_account_portal_v1", { p_user_id: user.id, p_request: request });
     if (begun.error || (begun.data !== null && typeof begun.data !== "string")) throw new Error("billing coordination unavailable");
     if (begun.data === null) {

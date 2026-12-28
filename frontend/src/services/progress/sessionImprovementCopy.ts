@@ -10,7 +10,7 @@ const FIRST_SCORE_COPY = 'Your first scored session sets your baseline.';
 
 /** PO 2026-12-27: each part's name and what earns its full points, from the scorer's own targets. */
 export const SCORE_PART_COPY: Readonly<Record<ScoreMetric, { name: string; rule: string }>> = {
-    filler: { name: 'Filler words', rule: `Full points for none, 0 points at ${FILLER_RATE_ZERO_QUALITY} or more a minute.` },
+    filler: { name: 'Filler words', rule: `Full points for 0 detected (best effort), 0 points at ${FILLER_RATE_ZERO_QUALITY} or more a minute.` },
     pause: { name: 'Pauses', rule: `Full points when ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}% of the recording is silence, 0 points at ${SILENCE_IDEAL[1] + SILENCE_TOLERANCE}% or more.` },
     pace: { name: 'Pace', rule: `Full points at ${PACE_IDEAL[0]}\u2013${PACE_IDEAL[1]} words a minute, 0 points at ${PACE_IDEAL[0] - PACE_TOLERANCE} or ${PACE_IDEAL[1] + PACE_TOLERANCE}.` },
     content: { name: 'Transcript', rule: 'Focus Points: your points made, half for a point partly made. Open Mic: main idea 8, support 8, ending 4, judged by AI feedback.' },

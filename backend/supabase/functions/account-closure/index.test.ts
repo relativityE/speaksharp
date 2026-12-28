@@ -1,3 +1,4 @@
+import { billingCredential } from '../_shared/billingPortalOperation.ts';
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import type Stripe from 'npm:stripe@16';
@@ -374,7 +375,8 @@ Deno.test('admission: an unavailable reply with extra fields is unverified (503)
   const response = await handleClosureRequest(post(confirmBody), deps);
   assertEquals(response.status, 503);
 });
-const OPENING = { operation_id: 'op-lost', answerable: true, request: { customer: 'cus', flow: 'manage', subscription: null, returnUrl: 'https://example.test/account?billing=returned' } };
+const OPENING = { operation_id: 'op-lost', answerable: true, request: { customer: 'cus', flow: 'manage', subscription: null, returnUrl: 'https://example.test/account?billing=returned',
+  credential: await billingCredential('sk_live_synthetic') } };
 for (const [label, account] of [['a test account', { live_customer: true, test_account: true }], ['an account nobody enrolled', { provider: 'email' }]] as const) {
   Deno.test(`isolation: ${label} never reaches LIVE Stripe when it asks to be deleted`, async () => {
     // Nothing billed: it is deletable, and Stripe is not asked anything at all.
@@ -396,6 +398,11 @@ Deno.test('an unanswered billing page is asked for again with its own key before
   const f = await fixture(); f.settings.profile = { stripe_customer_id: 'cus' }; f.settings.portals = [OPENING];
   await handleClosureRequest(post({ action: 'request' }), f.deps);
   assertEquals(f.settings.asked.slice(0, 2), ['billing-portal:op-lost', 'finish:op-lost']);
+  // Opened with a key that has since been replaced: never asked again, so the request is refused and the page stays held.
+  const other = await fixture(); other.settings.profile = { stripe_customer_id: 'cus' };
+  other.settings.portals = [{ ...OPENING, request: { ...OPENING.request, credential: 'b'.repeat(64) } }];
+  await handleClosureRequest(post({ action: 'request' }), other.deps);
+  assertEquals(scopeOf(other.calls, 'issue_account_closure_pending_token'), null); assertEquals(other.settings.asked, []);
 });
 Deno.test('settings changed while deletion is on: every deletion request is unavailable before anything is read or written', async () => {
   for (const [key, value] of [['STRIPE_SECRET_KEY', 'sk_test_synthetic'], ['PAYMENTS_ENABLED', 'false'], ['STRIPE_PRO_PRICE_ID', 'price_other1']]) {

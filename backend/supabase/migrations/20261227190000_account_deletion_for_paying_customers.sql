@@ -24,13 +24,15 @@ $guard$;
 
 -- Billing-portal openings whose result is not known: one row from just before the Stripe call until Stripe has answered it. The
 -- row keeps exactly what was asked, so the same question can be put to Stripe again under the same idempotency key (the
--- operation id). It names the account's own customer and subscription, as its profile does, and never holds a portal link.
+-- operation id), and a one-way mark (SHA-256) of the Stripe key that asked, because only that key can ask it again. It names the
+-- account's own customer and subscription, as its profile does, and never holds a portal link.
 CREATE TABLE public.account_portal_operations (
   operation_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL REFERENCES public.user_profiles(id) ON DELETE CASCADE,
   request jsonb NOT NULL CHECK (coalesce(jsonb_typeof(request)='object'
-    AND request-ARRAY['customer','flow','subscription','returnUrl']='{}'::jsonb
+    AND request-ARRAY['customer','flow','subscription','returnUrl','credential']='{}'::jsonb
     AND jsonb_typeof(request->'customer')='string' AND jsonb_typeof(request->'returnUrl')='string'
+    AND jsonb_typeof(request->'credential')='string' AND request->>'credential' ~ '^[0-9a-f]{64}$'
     AND CASE request->>'flow' WHEN 'manage' THEN request->'subscription'='null'::jsonb
       WHEN 'cancel' THEN jsonb_typeof(request->'subscription')='string' ELSE false END, false)),
   opened_at timestamptz NOT NULL DEFAULT clock_timestamp()

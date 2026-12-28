@@ -1,5 +1,6 @@
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import { deletionBillingReady, ownsStripeCustomer } from './accountClosureBillingOwnership.ts';
+import { billingCredential } from './billingPortalOperation.ts';
 
 const USER = '11111111-1111-4111-8111-111111111111', OTHER = '22222222-2222-4222-8222-222222222222', CUS = 'cus_fixture';
 type Row = Record<string, unknown>;
@@ -52,10 +53,11 @@ Deno.test('a list that never ends, or repeats a page, is not proof', async () =>
   assertEquals(await ownsStripeCustomer(f.sdk, false, USER, CUS), false);
 });
 
+const KEY = 'a'.repeat(64);
 const ready = (o: { customer?: string | null | undefined; ops?: unknown; over?: Parameters<typeof stripe>[0]; live?: boolean | null; noStripe?: boolean;
-  portals?: unknown; mayAsk?: boolean } = {}) => {
+  portals?: unknown; mayAsk?: boolean; credential?: string | null } = {}) => {
   const f = stripe(o.over); const settled: string[] = [], finished: string[] = [];
-  return { settled, finished, calls: f.calls, run: () => deletionBillingReady(USER, { live: o.live === undefined ? false : o.live, stripe: o.noStripe ? null : f.sdk,
+  return { settled, finished, calls: f.calls, run: () => deletionBillingReady(USER, { live: o.live === undefined ? false : o.live, credential: 'credential' in o ? o.credential! : KEY, stripe: o.noStripe ? null : f.sdk,
     customerId: async () => 'customer' in o ? o.customer : CUS, checkouts: async () => 'ops' in o ? o.ops : [],
     settleExpired: async (_u, op) => { settled.push(op); return true; },
     portals: async () => 'portals' in o ? o.portals : [], finishPortal: async (_u, op) => { finished.push(op); return true; },
@@ -80,7 +82,7 @@ Deno.test('an unreadable profile, a missing Stripe client or an unknown key mode
   assertEquals(await ready({ noStripe: true }).run(), false);
   assertEquals(await ready({ live: null }).run(), false);
 });
-const opening = (id: string, over: Row = {}, answerable: unknown = true) => ({ operation_id: id, answerable, request: { customer: CUS, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account' , ...over } });
+const opening = (id: string, over: Row = {}, answerable: unknown = true) => ({ operation_id: id, answerable, request: { customer: CUS, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account', credential: KEY, ...over } });
 Deno.test('a billing page whose answer was lost is asked for again, word for word under its own key, and cleared only by a definite answer', async () => {
   const again = ready({ portals: [opening('op-a'), opening('op-b', { flow: 'manage', subscription: null })] });
   assertEquals(await again.run(), true); assertEquals(again.finished, ['op-a', 'op-b']);
@@ -105,6 +107,18 @@ Deno.test('no age, no lost reply and no ambiguous answer ever clears a billing p
     [opening('op-a', {}, false)], [opening('op-a'), opening('op-b', {}, false)], [{ ...opening('op-a'), answerable: undefined }], [opening('op-a', {}, null)]]) {
     const r = ready({ portals }); assertEquals(await r.run(), false); assertEquals([r.finished, r.calls], [[], []]);
   }
+});
+Deno.test('a page asked for with another Stripe key is never asked for again: nothing is called, settled or cleared', async () => {
+  for (const o of [{ credential: 'b'.repeat(64) }, { credential: null }, { portals: [opening('op-a'), opening('op-b', { credential: 'b'.repeat(64) })] },
+    { portals: [opening('op-a', { credential: undefined })] }]) {
+    const r = ready({ portals: [opening('op-a')], ops: [op()], ...o }); assertEquals(await r.run(), false); assertEquals([r.finished, r.settled, r.calls], [[], [], []]);
+  }
+  // Without a lost page the key's mark does not matter.
+  assertEquals(await ready({ credential: null }).run(), true);
+});
+Deno.test('the mark tells two keys apart, repeats for the same key, and never contains the key', async () => {
+  const [a, again, b] = await Promise.all(['sk_live_one', 'sk_live_one', 'sk_live_two'].map(billingCredential));
+  assertEquals([a === again, a === b, /^[0-9a-f]{64}$/.test(a!), await billingCredential(undefined)], [true, false, true, null]);
 });
 Deno.test('many lost pages are worked off a few at a time, and the account waits until none is left', async () => {
   const r = ready({ portals: ['1', '2', '3', '4', '5', '6'].map(id => opening(id)) });

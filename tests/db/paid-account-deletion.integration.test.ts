@@ -75,7 +75,7 @@ const settle = (a: Account, id: string, exec: string, sub: string) => service('S
 const complete = (a: Account, id: string, exec: string) => service('SELECT complete_account_pending_completion_v1($1,$2,$3,$4)', [a.user, id, exec, scope]) as Promise<{ phase: string } | null>;
 const profile = async (a: Account) => (await rows<{ c: string; s: string }>('SELECT stripe_customer_id c,stripe_subscription_id s FROM user_profiles WHERE id=$1', [a.user]))[0];
 const checkout = (a: Account) => service('SELECT begin_account_checkout($1)', [a.user]);
-const portalRequest = (over: Record<string, unknown> = {}) => (customer: string) => JSON.stringify({ customer, flow: 'manage', subscription: null, returnUrl: 'https://app.example/account', ...over });
+const portalRequest = (over: Record<string, unknown> = {}) => (customer: string) => JSON.stringify({ customer, flow: 'manage', subscription: null, returnUrl: 'https://app.example/account', credential: 'a1b2c3d4'.repeat(8), ...over });
 const openPortal = async (a: Account, make = portalRequest()) => await service('SELECT begin_account_portal_v1($1,$2::jsonb)', [a.user, make((await profile(a)).c)]) as string | null;
 const closePortal = (a: Account, op: string) => service('SELECT finish_account_portal_v1($1,$2)', [a.user, op]);
 
@@ -260,7 +260,7 @@ describe('payment and deletion exclude each other', () => {
         const next = (await openPortal(a))!; expect(next).not.toBe(op); expect(await closePortal(a, next)).toBe(true);
         expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(false);
         expect(await rows('SELECT * FROM inspect_account_portal_v1($1)', [a.user], 'service_role')).toEqual([
-            { operation_id: op, answerable: false, request: { customer: c, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account' } }]);
+            { operation_id: op, answerable: false, request: { customer: c, flow: 'cancel', subscription: 'sub_1', returnUrl: 'https://app.example/account', credential: 'a1b2c3d4'.repeat(8) } }]);
         // It can be answered by asking Stripe again only while Stripe surely remembers its key (24 hours; 20 leaves room).
         for (const [age, answerable] of [['0 minutes', true], ['19 hours 59 minutes', true], ['20 hours 1 minute', false], ['24 hours', false]] as const) {
             await rows(`UPDATE account_portal_operations SET opened_at=now()-interval '${age}' WHERE user_id=$1`, [a.user]);
@@ -272,7 +272,8 @@ describe('payment and deletion exclude each other', () => {
     it('records only this account\'s own customer and a request that can be asked again', async () => {
         const a = await paying(); const other = (await profile(await paying())).c;
         await expect(openPortal(a, () => portalRequest()(other))).rejects.toThrow('portal customer mismatch');
-        for (const over of [{ flow: 'other' }, { flow: 'cancel' }, { subscription: 'sub_1' }, { returnUrl: null }, { url: 'https://billing.example' }])
+        for (const over of [{ flow: 'other' }, { flow: 'cancel' }, { subscription: 'sub_1' }, { returnUrl: null }, { url: 'https://billing.example' },
+            { credential: undefined }, { credential: 'sk_live_whole_key' }, { credential: 'a1b2c3d4' }])
             await expect(openPortal(a, portalRequest(over))).rejects.toThrow(/check constraint/);
         expect(await one('SELECT _account_deletion_eligible_v1($1,NULL)', [a.user])).toBe(true);
     });

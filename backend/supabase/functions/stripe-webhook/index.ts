@@ -410,6 +410,9 @@ export function webhookServer(start: () => Promise<Runtime> = createRuntime, env
       const runtime = await runtimePromise
       const probe = await accountClosureConfigProbe(req, env, 'stripe-webhook', () => readAccountClosureEffectiveConfig(env, runtime.stripeMode))
       if (probe) return probe
+      // A warm worker keeps the key it was started with. If the setting has since moved to the other mode, no event is read: the
+      // mode checks would judge one key while Stripe is asked with the other. The error makes Stripe send the event again.
+      if (runtime.stripeMode !== configuredKeyMode(env("STRIPE_SECRET_KEY"))) throw new Error("stripe mode changed")
       return handler(req, runtime.stripe, runtime.supabase, runtime.webhookSecret)
     } catch (err) {
       const error = err as Error

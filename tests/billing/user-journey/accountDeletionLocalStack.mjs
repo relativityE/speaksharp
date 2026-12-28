@@ -27,7 +27,7 @@ import process from 'node:process';
 import { configurationDigest } from '../../../scripts/lib/accountDeletionWorkerEvidence.mjs';
 
 /** _shared/accountClosureCompletionRuntimeBinding.ts ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256 (a unit control keeps them equal). */
-export const COMPLETION_SCHEMA_SHA256 = 'e57063e4722307a5cc05471100907388e8adf6d2cb5dd7220ae7afb66b760a7e';
+export const COMPLETION_SCHEMA_SHA256 = '1ae3067e061e12aa8965b0a1391df87e055558d973de7f8b6aab2129efb6cc2b';
 /** The only target this grant is for: the CLI stack's gateway, as the served function sees it. */
 export const LOCAL_TARGET = 'http://kong:8000';
 /** The four workers activation requires on one released commit (20261227190000 _account_workers_settled_v1). */
