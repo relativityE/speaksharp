@@ -5,6 +5,7 @@
  * each build (file:line on every fixture); the expected label and reason come from the app's own sessionImprovementCopy.ts.
  */
 import { createHash } from 'node:crypto';
+import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { type BreakdownRead, breakdownProblem, openBreakdownInPage, readBreakdownInPage,
     AFTER_TAKE_IMPROVEMENT, type AfterRecordingImprovement, authStorageEntriesInPage, type CalcModule, evaluationWritten, expectedSessionImprovement,
@@ -226,6 +227,32 @@ describe('the in-page reads', () => {
 describe('PO 2026-12-27: the points behind the score', () => {
     const ok = breakdownFor('65 / 100')!;
     const of80 = breakdownFor('48 / 80')!;
+    it('presses the one score on the page and reads the points its popover lists (ScoreBreakdown.tsx)', () => {
+        const root = '[data-testid="after-take-improvement"]';
+        const score = '<button data-testid="score-breakdown-trigger">65 / 100</button>';
+        const part = (id: string, points: string) => `<li data-testid="score-part-${id}"><span>${id}</span><span data-testid="score-part-points">${points}</span></li>`;
+        const popover = `<div data-testid="score-breakdown"><ul>${part('filler', '30 / 30')}${part('pause', '25 / 25')}${part('pace', '10 / 25')}${part('content', '0 / 20')}</ul>`
+            + '<p data-testid="score-sum">30 + 25 + 10 + 0 = 65 / 100</p></div>';
+        const dom = (html: string) => new JSDOM(`<body>${html}</body>`).window.document;
+        const shown = dom(`<div data-testid="after-take-improvement">${score}</div>`);
+        let presses = 0;
+        shown.querySelector('button')!.addEventListener('click', () => { presses += 1; shown.body.insertAdjacentHTML('beforeend', popover); });
+        expect(readBreakdownInPage(undefined, shown)).toEqual({ opened: false, parts: [], sum: null });
+        expect(openBreakdownInPage(root, shown)).toBe(true);
+        expect(presses).toBe(1);
+        const read = readBreakdownInPage(undefined, shown);
+        expect(read).toEqual({ opened: true, sum: { earned: 65, outOf: 100 }, parts: [
+            { id: 'filler', earned: 30, max: 30 }, { id: 'pause', earned: 25, max: 25 }, { id: 'pace', earned: 10, max: 25 }, { id: 'content', earned: 0, max: 20 }] });
+        expect(breakdownProblem('65 / 100', read)).toBeNull();
+        // No score, two scores, or a score elsewhere on the page is never pressed.
+        for (const html of ['<div data-testid="after-take-improvement"></div>', `<div data-testid="after-take-improvement">${score}${score}</div>`, score]) {
+            expect(openBreakdownInPage(root, dom(html))).toBe(false);
+        }
+        // A part without readable points is not read as zero.
+        const unread = readBreakdownInPage(undefined, dom(`<div data-testid="score-breakdown">${part('pace', 'soon')}</div>`));
+        expect(unread).toEqual({ opened: true, parts: [{ id: 'pace', earned: NaN, max: NaN }], sum: null });
+        expect(breakdownProblem('65 / 100', unread)).toMatchObject({ reason: 'breakdown_parts_wrong' });
+    });
     it('adds up, out of 100 and out of 80', () => {
         expect(breakdownProblem('65 / 100', ok)).toBeNull();
         expect(breakdownProblem('48 / 80', of80)).toBeNull();
