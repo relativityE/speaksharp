@@ -18,7 +18,7 @@ type CompletionReadiness = (ownerId: string, requestId: string) => boolean;
 const CONFIRMATION_MESSAGES: Readonly<Record<DeletionConfirmation, string>> = Object.freeze({
   deleted: 'Your account has been deleted.',
   deleted_notice: 'Your account has been deleted. Your trial email is retained to prevent repeat trials. Historical billing and support records may remain.',
-  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified. Please contact support.',
+  deleted_cleanup_unverified: 'Your account was deleted, but complete cleanup could not be verified.',
 });
 
 const UNAVAILABLE_MESSAGE = "Account deletion isn't available yet. Your account has not been changed.";
