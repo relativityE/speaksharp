@@ -3,22 +3,31 @@ import { handler } from "./index.ts";
 
 const price = { id: "price_pro", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
 const customer = { id: "user_1", email: "person@customer-mail.com", email_confirmed_at: "2026-12-27T00:00:00Z", app_metadata: { live_customer: true } };
-type Options = { key?: string; event?: unknown; subscription?: unknown; account?: unknown; accountError?: unknown; type?: string };
+type Options = { key?: string; event?: unknown; subscription?: unknown; account?: unknown; accountError?: unknown; type?: string;
+  /** The profiles bound to the customer, then to the subscription. */ owners?: string[][]; ownerError?: unknown; state?: string; priceId?: string };
+
+/** The service client: the canonical billing identity, the account it names, and the database functions, each recorded in order. */
+const database = ({ calls, account, accountError = null, owners = [["user_1"], ["user_1"]], ownerError = null, answer = { success: true, entitlement: "pro" } }:
+  Pick<Options, "account" | "accountError" | "owners" | "ownerError"> & { calls: string[]; answer?: unknown }) => ({
+  auth: { admin: { getUserById: () => { calls.push("account"); return Promise.resolve({ data: { user: account }, error: accountError }); } } },
+  from: (table: string) => ({ select: () => ({ eq: (column: string, id: string) => ({ limit: () => {
+    assertEquals(table, "user_profiles"); calls.push(`profile:${column}=${id}`);
+    return Promise.resolve({ data: owners[column === "stripe_customer_id" ? 0 : 1].map((user) => ({ id: user })), error: ownerError });
+  } }) }) }),
+  rpc: (name: string) => { calls.push(name); return Promise.resolve({ data: answer, error: null }); },
+});
 
 /** One event through the real handler; every provider and database call is recorded in order. */
-async function run({ key, event, subscription, account = customer, accountError = null, type = "checkout.session.completed" }: Options) {
+async function run({ key, event, subscription, account = customer, accountError, type = "checkout.session.completed", owners, ownerError, state = "active", priceId = "price_pro" }: Options) {
   const calls: string[] = [];
   const object = type === "checkout.session.completed"
-    ? { id: "cs_1", metadata: { userId: "user_1" }, client_reference_id: "user_1", customer: "cus_1", subscription: "sub_1" } : { id: "sub_1" };
+    ? { id: "cs_1", metadata: { userId: "user_1" }, client_reference_id: "user_1", customer: "cus_1", subscription: "sub_1" } : type.startsWith("invoice.") ? { id: "in_1", subscription: "sub_1" } : { id: "sub_1" };
   const stripe = {
     webhooks: { constructEvent: () => ({ id: "evt_1", type, created: 1000, livemode: event, data: { object } }) },
-    subscriptions: { retrieve: () => { calls.push("stripe"); return Promise.resolve({ id: "sub_1", livemode: subscription, status: "active", customer: "cus_1",
-      current_period_end: 3000, items: { data: [{ price }] } }); } },
+    subscriptions: { retrieve: () => { calls.push("stripe"); return Promise.resolve({ id: "sub_1", livemode: subscription, status: state, customer: "cus_1",
+      current_period_end: 3000, items: { data: [{ price: { ...price, id: priceId } }] } }); } },
   };
-  const supabase = {
-    auth: { admin: { getUserById: () => { calls.push("account"); return Promise.resolve({ data: { user: account }, error: accountError }); } } },
-    rpc: (name: string) => { calls.push(name); return Promise.resolve({ data: { success: true, entitlement: "pro" }, error: null }); },
-  };
+  const supabase = database({ calls, account, accountError, owners, ownerError });
   const env: Record<string, string | undefined> = { STRIPE_SECRET_KEY: key, STRIPE_PRO_PRICE_ID: "price_pro" };
   const response = await handler(new Request("http://localhost", { method: "POST", headers: { "Stripe-Signature": "mock" }, body: "{}" }),
     stripe, supabase, "secret", (name) => env[name]);
@@ -51,9 +60,66 @@ Deno.test("a LIVE payment is not bound to a test, unenrolled, different or unrea
   assertEquals([unread.status, unread.granted], [403, false]);
 });
 
-Deno.test("CONTROL: each mode still grants its own payment, and a later LIVE change needs no second enrollment read", async () => {
+Deno.test("CONTROL: each mode still grants its own first payment", async () => {
   assertEquals(await run({ key: "sk_live_x", event: true, subscription: true }).then((r) => [r.status, r.granted]), [200, true]);
   assertEquals(await run({ key: "sk_test_x", event: false, subscription: false, account: null }).then((r) => [r.status, r.granted]), [200, true]);
-  const later = await run({ key: "sk_live_x", event: true, subscription: true, type: "customer.subscription.updated", account: null });
-  assertEquals([later.status, later.granted, later.calls.includes("account")], [200, true, false]);
+});
+
+const renewal = { key: "sk_live_x", event: true, subscription: true };
+const RENEWALS = ["customer.subscription.updated", "invoice.payment_succeeded"];
+
+Deno.test("a LIVE renewal grants only when the subscription's own bound profile is an enrolled customer", async () => {
+  for (const type of RENEWALS) {
+    const paid = await run({ ...renewal, type });
+    assertEquals([paid.status, paid.granted], [200, true]);
+    // Our own billing identity names the account: both columns are read, and the account before anything is granted.
+    assertEquals(paid.calls, ["stripe", "profile:stripe_customer_id=cus_1", "profile:stripe_subscription_id=sub_1", "account", "apply_stripe_subscription_snapshot"]);
+    for (const refused of [
+      { account: { ...customer, app_metadata: { test_account: true, live_customer: true } } }, { account: { ...customer, app_metadata: {} } },
+      { account: null }, { accountError: { message: "down" } }, { owners: [[], []] }, { owners: [["user_1"], ["user_2"]] },
+      { owners: [["user_1", "user_2"], []] }, { ownerError: { message: "down" } },
+    ]) {
+      const { status, granted } = await run({ ...renewal, type, ...refused });
+      assertEquals([type, JSON.stringify(refused), status, granted], [type, JSON.stringify(refused), 403, false]);
+    }
+  }
+});
+
+Deno.test("a LIVE state that takes access away is applied for anyone, without an enrollment read", async () => {
+  for (const status of ["past_due", "unpaid", "canceled", "incomplete_expired", "paused"]) {
+    const ended = await run({ ...renewal, type: "customer.subscription.updated", state: status, account: null, owners: [[], []] });
+    assertEquals([status, ended.status, ended.granted, ended.calls.includes("account")], [status, 200, true, false]);
+  }
+  // A wrong price also revokes: it reaches the database, then answers non-2xx.
+  const wrong = await run({ ...renewal, type: "customer.subscription.updated", priceId: "price_other", account: null });
+  assertEquals([wrong.status === 200, wrong.granted], [false, true]);
+});
+
+Deno.test("a TEST renewal needs no enrollment", async () => {
+  const later = await run({ key: "sk_test_x", event: false, subscription: false, type: "customer.subscription.updated", account: null, owners: [[], []] });
+  assertEquals([later.status, later.granted, later.calls], [200, true, ["stripe", "apply_stripe_subscription_snapshot"]]);
+});
+
+Deno.test("a LIVE refund reaches Stripe only for an enrolled customer; anyone else's leaves an operator signal", async () => {
+  const refund = async (account: unknown, owners: string[][] = [["user_1"], ["user_1"]]) => {
+    const calls: string[] = [];
+    const invoice = { id: "in_1", customer: "cus_1", livemode: true, subscription: "sub_1", status: "paid", currency: "usd", amount_paid: 1000 };
+    const sub = { id: "sub_1", customer: "cus_1", livemode: true, status: "active", cancel_at_period_end: false, latest_invoice: "in_1", items: { data: [{ price }] } };
+    const stripe = {
+      webhooks: { constructEvent: () => ({ id: "evt_1", type: "charge.refunded", created: 1000, livemode: true, data: { object: { id: "ch_1", customer: "cus_1",
+        livemode: true, amount: 1000, amount_refunded: 1000, refunded: true, currency: "usd", invoice: "in_1" } } }) },
+      invoices: { retrieve: () => Promise.resolve(invoice) },
+      subscriptions: { retrieve: () => Promise.resolve(sub), update: () => { calls.push("update"); return Promise.resolve({ ...sub, cancel_at_period_end: true }); } },
+    };
+    const response = await handler(new Request("http://localhost", { method: "POST", headers: { "Stripe-Signature": "mock" }, body: "{}" }),
+      stripe, database({ calls, account, owners, answer: true }), "secret", (name) => ({ STRIPE_SECRET_KEY: "sk_live_x", STRIPE_PRO_PRICE_ID: "price_pro" } as Record<string, string>)[name]);
+    await response.body?.cancel();
+    return { status: response.status, changed: calls.includes("update"), signalled: calls.includes("record_stripe_refund_followup") };
+  };
+  assertEquals(await refund(customer), { status: 200, changed: true, signalled: false });
+  for (const [account, owners] of [[{ ...customer, app_metadata: { canary: true } }], [{ ...customer, app_metadata: {} }], [null], [customer, [[], []]],
+    [customer, [["user_1"], ["user_2"]]]] as [unknown, string[][]?][]) {
+    const out = await refund(account, owners);
+    assertEquals([out.status === 200, out.changed, out.signalled], [false, false, true]);
+  }
 });

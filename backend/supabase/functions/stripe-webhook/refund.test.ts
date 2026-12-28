@@ -106,6 +106,11 @@ const refundEvent = (charge = fullCharge(), id = "evt_refund_1", created: unknow
   new Request("http://localhost", { method: "POST", headers: { "Stripe-Signature": "mock" },
     body: JSON.stringify({ id, livemode: false, created, type: "charge.refunded", data: { object: charge } }) });
 
+/** The refund rules alone, for an account the webhook has already found enrolled (TEST, or LIVE with its owner read). */
+// deno-lint-ignore no-explicit-any
+const refundOf = (stripe: any, charge: any, eventId: string, price: string | undefined, at?: unknown) =>
+  scheduleCancellationAfterRefund(stripe, charge, eventId, price, at, () => Promise.resolve(true));
+
 const updates = (calls: Call[]) => calls.filter(c => c[0] === "subscriptions.update");
 
 Deno.test("refund → cancel at period end", async (t) => {
@@ -252,7 +257,7 @@ Deno.test("refund → cancel at period end", async (t) => {
 
   await t.step("the follow-up names the subscription from the refunded invoice, not from the event", async () => {
     const { stripe, calls } = fakeStripe({ invoice: invoiceFor({ subscription: { id: "sub_from_invoice" } }) });
-    const out = await scheduleCancellationAfterRefund(stripe, fullCharge({ subscription: "sub_spoofed" }), "evt", PRO);
+    const out = await refundOf(stripe, fullCharge({ subscription: "sub_spoofed" }), "evt", PRO);
     assertEquals(out, { outcome: "scheduled", subscriptionId: "sub_from_invoice" });
     assertEquals(updates(calls)[0]?.[1], "sub_from_invoice");
   });
@@ -355,7 +360,7 @@ Deno.test("refund → cancel at period end", async (t) => {
       assertEquals(updates(calls), [], String(status));
     }
     const named = fakeStripe({ sub: proSub({ latest_invoice: "in_2" }), invoices: { in_2: invoiceFor({ id: "in_2", status: "open" }) } });
-    assertEquals(await scheduleCancellationAfterRefund(named.stripe, fullCharge(), "evt", PRO),
+    assertEquals(await refundOf(named.stripe, fullCharge(), "evt", PRO),
       { outcome: "unverified", reason: "a later renewal invoice is still outstanding", code: "renewal_outstanding" });
     // A latest invoice that is not this subscription's, unreadable, or missing: unverified.
     const cases: Record<string, unknown>[] = [
@@ -391,7 +396,7 @@ Deno.test("refund → cancel at period end", async (t) => {
       assertEquals(res.status >= 500, true, JSON.stringify([chargeOver, invoiceOver]));
       assertEquals(updates(calls), [], JSON.stringify([chargeOver, invoiceOver]));
     }
-    const out = await scheduleCancellationAfterRefund(fakeStripe({ invoice: invoiceFor({ currency: undefined }) }).stripe,
+    const out = await refundOf(fakeStripe({ invoice: invoiceFor({ currency: undefined }) }).stripe,
       fullCharge({ currency: undefined }), "evt", PRO);
     assertEquals(out, { outcome: "unverified", reason: "charge currency unreadable", code: "refund_unreadable" });
   });
@@ -418,7 +423,7 @@ Deno.test("refund → cancel at period end", async (t) => {
     }
     const named = fakeStripe({ invoices: { in_2: invoiceFor({ id: "in_2", status: "open" }) },
       updated: proSub({ cancel_at_period_end: true, latest_invoice: "in_2" }) });
-    assertEquals(await scheduleCancellationAfterRefund(named.stripe, fullCharge(), "evt", PRO),
+    assertEquals(await refundOf(named.stripe, fullCharge(), "evt", PRO),
       { outcome: "unverified", reason: "after update: a later renewal invoice is still outstanding",
         code: "renewal_outstanding_after_update" });
     // An update answer whose latest invoice is missing, unreadable or another subscription's is unverified too.
@@ -649,14 +654,14 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
     // Unreadable: still scheduled (the member is not left to renew), then reported unverified after the update.
     for (const transitions of [undefined, null, {}, { paid_at: null }, { paid_at: "2500" }, { paid_at: 0 }, { paid_at: 2500.5 }]) {
       const { stripe, calls } = paidLater(transitions);
-      const out = await scheduleCancellationAfterRefund(stripe, fullCharge(), "evt", PRO, REFUNDED_AT);
+      const out = await refundOf(stripe, fullCharge(), "evt", PRO, REFUNDED_AT);
       assertEquals(out.outcome === "unverified" ? out.code : out.outcome, "boundary_unverified_after_update", JSON.stringify(transitions));
       assertEquals(updates(calls).length, 1, JSON.stringify(transitions));
     }
     // Already scheduled, or already ended: nothing to apply, so unverified straight away.
     for (const sub of [proSub({ cancel_at_period_end: true, latest_invoice: "in_2" }), proSub({ status: "canceled", latest_invoice: "in_2" })]) {
       const { stripe, calls } = fakeStripe({ sub, invoices: { in_2: invoiceFor({ id: "in_2", status: "paid", status_transitions: {} }) } });
-      const out = await scheduleCancellationAfterRefund(stripe, fullCharge(), "evt", PRO, REFUNDED_AT);
+      const out = await refundOf(stripe, fullCharge(), "evt", PRO, REFUNDED_AT);
       assertEquals(out.outcome === "unverified" ? out.code : out.outcome, "subscription_state_unverified", sub.status);
       assertEquals(updates(calls), []);
     }
@@ -674,8 +679,8 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
     }
     // A void renewal, or the refunded invoice itself, needs no time: scheduled without a signal.
     const voided = fakeStripe({ sub: proSub({ latest_invoice: "in_2" }), invoices: { in_2: invoiceFor({ id: "in_2", status: "void", status_transitions: {} }) } });
-    assertEquals((await scheduleCancellationAfterRefund(voided.stripe, fullCharge(), "evt", PRO)).outcome, "scheduled");
-    assertEquals((await scheduleCancellationAfterRefund(fakeStripe().stripe, fullCharge(), "evt", PRO)).outcome, "scheduled");
+    assertEquals((await refundOf(voided.stripe, fullCharge(), "evt", PRO)).outcome, "scheduled");
+    assertEquals((await refundOf(fakeStripe().stripe, fullCharge(), "evt", PRO)).outcome, "scheduled");
   });
 
   await t.step("every unverified path carries a closed code", async () => {
@@ -689,10 +694,24 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
       [{ amount_refunded: 0 }, {}, "refund_unreadable"],
     ];
     for (const [charge, opts, code] of paths) {
-      const out = await scheduleCancellationAfterRefund(fakeStripe(opts).stripe, fullCharge(charge), "evt", PRO);
+      const out = await refundOf(fakeStripe(opts).stripe, fullCharge(charge), "evt", PRO);
       assertEquals(out.outcome === "unverified" ? out.code : out.outcome, code, JSON.stringify([charge, opts]));
     }
-    assertEquals((await scheduleCancellationAfterRefund(fakeStripe().stripe, fullCharge(), "evt", undefined)).outcome === "unverified"
+    assertEquals((await refundOf(fakeStripe().stripe, fullCharge(), "evt", undefined)).outcome === "unverified"
       ? "configuration_missing" : "x", "configuration_missing");
   });
+});
+
+Deno.test("a refund whose account cannot be shown to be enrolled changes nothing in Stripe", async () => {
+  for (const mayChange of [undefined, () => Promise.resolve(false), () => Promise.reject(new Error("unread"))]) {
+    const { stripe, calls } = fakeStripe();
+    const out = await scheduleCancellationAfterRefund(stripe, fullCharge(), "evt", PRO, REFUNDED_AT, mayChange);
+    assertEquals([out.outcome, out.outcome === "unverified" && out.code, updates(calls)], ["unverified", "ownership_mismatch", []]);
+  }
+  // The question names the customer and subscription Stripe itself returned, once, before the change.
+  const asked: string[][] = [];
+  const { stripe, calls } = fakeStripe();
+  const out = await scheduleCancellationAfterRefund(stripe, fullCharge(), "evt", PRO, REFUNDED_AT,
+    (customer, subscription) => { assertEquals(updates(calls), []); asked.push([customer, subscription]); return Promise.resolve(true); });
+  assertEquals([out.outcome, asked, updates(calls).length], ["scheduled", [["cus_1", "sub_1"]], 1]);
 });

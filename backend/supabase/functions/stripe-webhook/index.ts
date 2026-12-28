@@ -58,6 +58,27 @@ async function validateSubscriptionPrice(
   return problems.length ? { ok: false, retryable: false, reason: problems.join(",") } : { ok: true, retryable: false };
 }
 
+/**
+ * Is this LIVE Stripe customer (and subscription) bound to one enrolled customer's profile? The account comes from our own
+ * canonical billing identity, never from the event. No binding, two different ones, or any failed read answers false.
+ */
+async function enrolledOwner(supabase: SupabaseClient, customerId: string, subscriptionId: string | null): Promise<boolean> {
+  const owners = new Set<string>();
+  for (const [column, id] of [["stripe_customer_id", customerId], ["stripe_subscription_id", subscriptionId]] as const) {
+    if (!id) continue;
+    const found = await supabase.from("user_profiles").select("id").eq(column, id).limit(2);
+    if (found?.error || !Array.isArray(found?.data)) return false;
+    for (const row of found.data) owners.add(String(row?.id));
+  }
+  if (owners.size !== 1) return false;
+  return await enrolledCustomer(supabase, [...owners][0]);
+}
+
+async function enrolledCustomer(supabase: SupabaseClient, userId: string): Promise<boolean> {
+  const account = await supabase.auth.admin.getUserById(userId);
+  return !account?.error && account?.data?.user?.id === userId && billingAccount(account.data.user) === "customer";
+}
+
 export async function handler(
   req: Request,
   stripe: StripeClient,
@@ -155,7 +176,10 @@ export async function handler(
         // one row per refunded charge) that only an operator's reconciliation closes. It records only; it never
         // retries the refund, voids an invoice or cancels again.
         const refund = await scheduleCancellationAfterRefund(stripe, event.data.object, event.id,
-          getEnv("STRIPE_PRO_PRICE_ID"), event.created);
+          getEnv("STRIPE_PRO_PRICE_ID"), event.created,
+          // A LIVE subscription is changed only for the enrolled customer it is bound to. Anyone else's refund changes nothing
+          // in Stripe and leaves the operator signal below.
+          async (customer, subscription) => keyMode !== "live" || await enrolledOwner(supabase, customer, subscription));
         if (refund.outcome === "unverified") {
           const recorded = await recordRefundFollowup(supabase, event, refund.code);
           console.error(`[Stripe Webhook] refund follow-up uncertain for ${verifiedEventId}: ${refund.reason}; `
@@ -223,8 +247,7 @@ export async function handler(
     // A LIVE payment is first bound to an account only when that account is an enrolled customer. Checkout already refused
     // anyone else, so this is the second lock: a failed or negative read is non-2xx, stays visible and is redelivered.
     if (bindUserId && keyMode === "live") {
-      const account = await supabase.auth.admin.getUserById(bindUserId);
-      if (account?.error || account?.data?.user?.id !== bindUserId || billingAccount(account.data.user) !== "customer") {
+      if (!await enrolledCustomer(supabase, bindUserId)) {
         console.error(`[Stripe Webhook] live payment is not for an enrolled customer; refused ${verifiedEventId}`);
         return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
       }
@@ -249,6 +272,15 @@ export async function handler(
       } else {
         hasApprovedPrice = true;
       }
+    }
+
+    // A LIVE renewal carries no account, so access is granted or extended only when the subscription's own bound profile is an
+    // enrolled customer. A state that grants nothing (past due, cancelled, ended, wrong price) is always applied: refusing it
+    // would leave access behind.
+    if (!bindUserId && keyMode === "live" && grantingStatus && hasApprovedPrice
+      && !await enrolledOwner(supabase, customerId, subscriptionId)) {
+      console.error(`[Stripe Webhook] live subscription is not bound to an enrolled customer; refused ${verifiedEventId}`);
+      return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
     }
 
     // Apply the CANONICAL snapshot (the DB maps the current status to entitlement). DB uncertainty is
