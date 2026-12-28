@@ -34,13 +34,19 @@ test('the app\'s own journal proves the subscription was settled before the cust
     [line('cancel:sub_1', ''), ...good.slice(1)]]) assert.throws(judge(bad), code('deletion_journal_unreadable'));
 });
 
-test('Stripe\'s events are the app\'s own two effects: its exact cancellation, then a separate customer deletion', () => {
-  assert.doesNotThrow(() => assertProviderEffectsAreTheApps([end()], [removal()], ids));
-  // Deleting the customer also ends its subscription, inside that one request and without the app's key: never the app's cancellation.
-  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2', key: null })], [removal('req_2')], ids), code('subscription_not_ended_by_the_app'));
+test('Stripe\'s events are two separate requests: a cancellation, then a customer deletion', () => {
+  // Stripe says a key has no effect on a DELETE, so the event may carry the app's key or none; another request's key is refused.
+  for (const key of [KEY, null, undefined]) assert.doesNotThrow(() => assertProviderEffectsAreTheApps([end({ key })], [removal()], ids));
+  // Deleting the customer also ends its subscription, inside that one request: never the app's cancellation.
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2', key: null })], [removal('req_2')], ids), code('deletion_requests_not_distinct'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ key: `${KEY}x` })], [removal()], ids), code('subscription_not_ended_by_the_app'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2' })], [removal('req_2')], ids), code('deletion_requests_not_distinct'));
-  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: null })], [removal()], ids), code('deletion_requests_not_distinct'));
+  // A request Stripe does not name proves nothing: a canceled status alone never passes.
+  for (const unnamed of [null, '', undefined]) {
+    assert.throws(() => assertProviderEffectsAreTheApps([end({ id: unnamed, key: null })], [removal()], ids), code('deletion_requests_not_named'));
+    assert.throws(() => assertProviderEffectsAreTheApps([end({ key: null })], [removal(unnamed ?? null)], ids), code('deletion_requests_not_named'));
+  }
+  assert.throws(() => assertProviderEffectsAreTheApps([{ ...end(), request: null }], [removal()], ids), code('deletion_requests_not_named'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ created: 11 })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
   assert.throws(() => assertProviderEffectsAreTheApps([end({ created: undefined })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
   assert.throws(() => assertProviderEffectsAreTheApps([], [removal()], ids), code('subscription_end_not_proven'));
@@ -55,9 +61,14 @@ test('an old billing page passes only when Stripe refuses the issued link or say
   assert.equal(portalCanChangeBilling(['Return to SpeakSharp', 'Privacy']), false);
   assert.throws(() => portalCanChangeBilling(null), code('old_portal_unreadable'));
   const link = 'https://billing.stripe.com/p/session/test_abc';
-  assert.equal(issuedPortalLink(link), link);
-  for (const other of ['', 'https://billing.stripe.com/p/login/test_abc', 'https://billing.stripe.com/p/session/live_abc', 'https://billing.stripe.example/p/session/test_abc'])
-    assert.throws(() => issuedPortalLink(other), code('portal_link_unexpected'));
+  // Both shapes Stripe has documented are the issued link, whole: its secret is what the later attempt opens (run 52349139551).
+  for (const issued of [link, 'https://billing.stripe.com/p/session?secret=test_abc', 'https://billing.stripe.com/p/session?secret=test_alive_x'])
+    assert.equal(issuedPortalLink(issued), issued);
+  for (const [other, reason] of [['', 'portal_link_unreadable'], ['https://billing.stripe.example/p/session/test_abc', 'portal_link_not_stripe'],
+    ['https://billing.stripe.com/p/session/live_abc', 'portal_link_is_live'], ['https://billing.stripe.com/p/session?secret=live_abc', 'portal_link_is_live'],
+    ['https://billing.stripe.com/p/login/test_abc', 'portal_link_not_a_session'], ['https://billing.stripe.com/p/sessions', 'portal_link_not_a_session']])
+    assert.throws(() => issuedPortalLink(other), code(reason));
+  assert.match(oldPortalClass({ status: 200, url: 'https://billing.stripe.com/p/session?secret=test_abc', page: null, controls: null }), /_page_session_/);
   const answer = { status: 200, url: link, page: oldPortalFacts({ innerText: 'This billing session has expired. Return to the site to start again.' }), controls: ['Return to site'] };
   assert.equal(assertOldPortalRefused(answer), 'said_over');
   // A plain refusal is accepted as a refusal only, never as Stripe saying the link is over.
@@ -98,15 +109,16 @@ test('off the disposable local stack the journey is refused before any account o
   assert.deepEqual(await drive(false, 'conversion'), { called: ['setup', 'checkout'], error: null });
 });
 
-test('SpeakSharp stays in one tab: the billing link is opened again in the other tab before deletion, and every stop has its own code (run 52343691764)', async () => {
+test('SpeakSharp stays in one tab: the billing link is opened again in the other tab before deletion, and every stop has its own code (runs 52343691764 and 52349139551)', async () => {
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const head = '  async deletedWhilePaying(): Promise<void> {'; const start = spec.indexOf(head);
   const stop = spec.indexOf('    const ownDeletionLink = await this.deletionLinkFromInbox();', start);
   assert.ok(start > 0 && stop > start);
   const body = ts.transpile(`(async function (this: any) {${spec.slice(start + head.length, stop)}})`, { target: ts.ScriptTarget.ES2022 });
-  const app = 'http://localhost:5173'; const link = 'https://billing.stripe.com/p/session/test_abc';
+  // Stripe's current link, and the different address its page settles on: only the first is what the app was issued.
+  const app = 'http://localhost:5173'; const link = 'https://billing.stripe.com/p/session?secret=test_abc'; const landed = 'https://billing.stripe.com/p/session';
   const drive = async (missing: string | null) => {
-    const tabs: { address: string }[] = []; const steps: string[] = []; const reopened: string[] = [];
+    const tabs: { address: string }[] = []; const steps: string[] = []; const reopened: string[] = []; let asked: (request: unknown) => void = () => undefined;
     // As SingleBrowserInstance: a second SpeakSharp tab shows none of the app's controls while another one is open.
     const context = { newPage: async () => { if (missing === 'new tab') throw new Error('Target closed'); return tab(); } };
     const tab = () => {
@@ -115,12 +127,13 @@ test('SpeakSharp stays in one tab: the billing link is opened again in the other
         control: (name: string, stripe: boolean) => {
           const here = stripe ? page.address === link : page.address.startsWith(app) && tabs.filter(t => t.address.startsWith(app)).length === 1;
           const act = async () => { if (!here || missing === name) throw new Error('Timeout 120000ms exceeded.'); };
-          const found = { click: async () => { await act(); if (name === 'Manage billing') page.address = link; if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
+          const found = { click: async () => { await act(); if (name === 'Manage billing') { asked({ url: () => link, isNavigationRequest: () => true }); page.address = landed; } if (name === 'account-delete-link') page.address = `${app}/account/delete`; },
             waitFor: act, first: () => found, or: () => found };
           return found;
         },
         getByRole: (_role: string, options: { name: string | RegExp }) => page.control(String(options.name), options.name instanceof RegExp),
         getByTestId: (id: string) => page.control(id, false), getByText: () => ({}),
+        waitForRequest: (match: (request: unknown) => boolean) => new Promise<{ url(): string }>(done => { asked = request => { if (match(request)) done(request as { url(): string }); }; }),
         waitForURL: async (match: (url: URL) => boolean) => { if (!match(new URL(page.address))) throw new Error('Timeout'); },
         locator: () => ({ allInnerTexts: async () => page.address === link ? ['Cancel subscription'] : [] }) };
       tabs.push(page); return page;

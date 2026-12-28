@@ -1516,9 +1516,12 @@ class SandboxJourney {
     const labels = (page: Page) => page.locator('button:visible, a:visible, [role="button"]:visible').allInnerTexts().catch(() => null);
     const must = <T>(action: Promise<T>, code: string): Promise<T> => action.catch(() => { throw new Error(`BILLING_JOURNEY:${code}`); });
     await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_opened');
+    // The link is read from the app's own first navigation to Stripe, not from the address where Stripe's page settles.
+    const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
+      { timeout: 180_000 }).then(request => request.url(), () => null);
     await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
     await must(this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 }), 'portal_not_opened');
-    const issued = issuedPortalLink(this.page.url());
+    const issued = issuedPortalLink(await sent ?? '');
     // The control for everything below: opening this same issued link again works now, and that page can change billing now.
     const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
     await must(portal.goto(issued), 'portal_link_not_reopened_before_deletion');
@@ -1564,9 +1567,13 @@ class SandboxJourney {
         { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
     } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
     const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
-    assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
-      { customer: this.customer, subscription: this.subscription, closureRequest });
-    this.steps.add('subscription_ended_first');
+    // Judged now and named in the progress, but thrown at the end: the account, data and billing results below are independent of it.
+    let disagreement: unknown = null;
+    try {
+      assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
+        { customer: this.customer, subscription: this.subscription, closureRequest });
+      this.steps.add('subscription_ended_first');
+    } catch (error) { disagreement = error; this.checkpoint(safeFailureReason(error)); }
     this.steps.add('customer_deleted');
 
     const gone = async () => authPresence(await this.admin.auth.admin.getUserById(this.uid)) === 'absent';
@@ -1582,6 +1589,23 @@ class SandboxJourney {
       === 'refused', 'deleted_account_signed_in');
     this.steps.add('sign_in_refused');
 
+    // The deleted account's own earlier session asks for billing again. Read before the old page, so a Stripe page this proof does
+    // not recognise can never hide this answer.
+    for (const [what, name, body] of [['portal', 'stripe-billing-portal', {}],
+      ['checkout', 'stripe-checkout', { plan: 'pro', conversionSource: 'billing_user_journey' }]] as const) {
+      const answer = await this.member.functions.invoke(name, { body });
+      const response = (answer.error as { context?: unknown } | null)?.context;
+      assertBillingRefused(answer.error ? response instanceof Response ? response.status : null : 200,
+        response instanceof Response ? await response.json().catch(() => null) : answer.data, what);
+    }
+    const stillOver = async () => {
+      requireFact((await this.eventsOf('customer.subscription.created')).length === 1, 'subscription_created_after_deletion');
+      assertBillingSettled(...await read());
+      requireFact(await gone(), 'account_came_back');
+    };
+    await stillOver();
+    this.steps.add('no_new_billing');
+
     // The page opened before the deletion: press what it still shows, then open the SAME issued link once more. Stripe must
     // refuse it or say it is over, and Stripe's own records must be unchanged. One attempt: an outage or an unreadable page fails.
     // The progress line names which of the two was seen, so the result is never read as more than it is.
@@ -1596,20 +1620,9 @@ class SandboxJourney {
       page: await portal.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
     this.checkpoint(`old_portal_${oldPortal}`);
     requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
+    await stillOver();
     this.steps.add('old_portal_powerless');
-
-    // The deleted account's own earlier session asks for billing again.
-    for (const [what, name, body] of [['portal', 'stripe-billing-portal', {}],
-      ['checkout', 'stripe-checkout', { plan: 'pro', conversionSource: 'billing_user_journey' }]] as const) {
-      const answer = await this.member.functions.invoke(name, { body });
-      const response = (answer.error as { context?: unknown } | null)?.context;
-      assertBillingRefused(answer.error ? response instanceof Response ? response.status : null : 200,
-        response instanceof Response ? await response.json().catch(() => null) : answer.data, what);
-    }
-    requireFact((await this.eventsOf('customer.subscription.created')).length === 1, 'subscription_created_after_deletion');
-    assertBillingSettled(...await read());
-    requireFact(await gone(), 'account_came_back');
-    this.steps.add('no_new_billing');
+    if (disagreement) throw disagreement;
   }
 
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */

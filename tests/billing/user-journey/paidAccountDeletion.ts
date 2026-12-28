@@ -16,10 +16,16 @@ export function portalCanChangeBilling(labels: readonly string[] | null): boolea
   return labels.some(label => PORTAL_CONTROL.test(label));
 }
 
-/** The exact TEST billing link Stripe issued to this account; the only address the after-deletion attempt may open. */
+/**
+ * The billing link the app sent this account to; the only address the after-deletion attempt may open. Stripe does not promise the
+ * link's shape: it was `/p/session/test_…` and is now documented as `/p/session?secret=test_…` (run 52349139551 stopped on that).
+ * So the shape is not the proof of test mode, which Stripe's own records give; a link that names live mode is still refused.
+ */
 export function issuedPortalLink(raw: string): string {
-  let url: URL; try { url = new URL(raw); } catch { throw new Error('BILLING_JOURNEY:portal_link_unexpected'); }
-  requireFact(url.origin === 'https://billing.stripe.com' && /^\/p\/session\/test_[A-Za-z0-9_-]+/.test(url.pathname), 'portal_link_unexpected');
+  let url: URL; try { url = new URL(raw); } catch { throw new Error('BILLING_JOURNEY:portal_link_unreadable'); }
+  requireFact(url.origin === 'https://billing.stripe.com', 'portal_link_not_stripe');
+  requireFact(!/[/=]live_/.test(`${url.pathname}${url.search}`), 'portal_link_is_live');
+  requireFact(/^\/p\/session(\/|$)/.test(url.pathname), 'portal_link_not_a_session');
   return url.toString();
 }
 
@@ -49,7 +55,7 @@ export function oldPortalClass(answer: OldPortalAnswer): string {
   let kind = 'elsewhere';
   try {
     const url = new URL(answer.url);
-    if (url.origin === 'https://billing.stripe.com') kind = url.pathname.startsWith('/p/session/') ? 'session' : url.pathname.startsWith('/p/login') ? 'login' : 'other';
+    if (url.origin === 'https://billing.stripe.com') kind = /^\/p\/session(\/|$)/.test(url.pathname) ? 'session' : url.pathname.startsWith('/p/login') ? 'login' : 'other';
   } catch { kind = 'unknown'; }
   const words = (answer.page?.words ?? []).join('_').replaceAll(' ', '');
   return `status_${Number.isInteger(answer.status) ? answer.status : 'none'}_page_${kind}_words_${words || 'none'}`;
@@ -96,9 +102,11 @@ export function assertBillingSettledBeforeCustomerDeletion(journal: string, subs
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /**
- * Stripe's own records name the same two effects. The one subscription-end event was caused by the app's own cancellation for this
- * closure (its exact idempotency key), so it was not a side effect of deleting the customer; the one customer deletion is another
- * request and is not dated earlier. Request ids and one-second dates alone never prove the order: the journal above does.
+ * Stripe's own records agree with the journal above. Deleting a customer also ends its subscription, inside that one request, so
+ * the subscription's one end event must name an API request, and a different one from the customer deletion's, and not be dated later.
+ * That rules the side effect out; the journal is what names the app's own cancellation, completed only on Stripe's answer to it, and
+ * the order. A request Stripe does not name fails here. The cancellation key is no proof: Stripe says a key has no effect on a DELETE,
+ * so it may be absent, but any key that is present must be the app's own for this closure.
  */
 export function assertProviderEffectsAreTheApps(ended: readonly unknown[], removed: readonly unknown[],
   ids: { customer: string; subscription: string; closureRequest: string }): void {
@@ -108,9 +116,10 @@ export function assertProviderEffectsAreTheApps(ended: readonly unknown[], remov
   requireFact(ends.length === 1 && about(ends[0]).status === 'canceled', 'subscription_end_not_proven');
   requireFact(deletes.length === 1, 'customer_deletion_not_proven');
   const [end, removal] = [row(row(ends[0]).request), row(row(deletes[0]).request)];
-  requireFact(end.idempotency_key === `account-closure:${ids.closureRequest}:${ids.subscription}`, 'subscription_not_ended_by_the_app');
-  requireFact(typeof end.id === 'string' && end.id && typeof removal.id === 'string' && removal.id && end.id !== removal.id,
-    'deletion_requests_not_distinct');
+  requireFact((end.idempotency_key ?? null) === null || end.idempotency_key === `account-closure:${ids.closureRequest}:${ids.subscription}`,
+    'subscription_not_ended_by_the_app');
+  requireFact([end.id, removal.id].every(id => typeof id === 'string' && id), 'deletion_requests_not_named');
+  requireFact(end.id !== removal.id, 'deletion_requests_not_distinct');
   const [endedAt, removedAt] = [row(ends[0]).created, row(deletes[0]).created];
   requireFact(typeof endedAt === 'number' && typeof removedAt === 'number' && endedAt <= removedAt, 'customer_deleted_before_subscription_ended');
 }
