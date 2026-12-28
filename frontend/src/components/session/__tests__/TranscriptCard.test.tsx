@@ -2,6 +2,11 @@ import { render, screen, fireEvent, act } from '../../../../tests/support/test-u
 import { describe, it, expect, vi } from 'vitest';
 import { TranscriptCard, type TranscriptCardProps } from '../TranscriptCard';
 
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // #1222 S3 — the transcript card's before-state: offer overlay, dismissal, recovery link, prompt-in-place.
 describe('TranscriptCard (#1222 S3)', () => {
     const base: TranscriptCardProps = {

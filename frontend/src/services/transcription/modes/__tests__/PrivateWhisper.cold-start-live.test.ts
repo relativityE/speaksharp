@@ -23,6 +23,10 @@ import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, SESSION_PAUSE } from '../../sttConstants';
 
 vi.mock('@xenova/transformers', () => ({}));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+  TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+  TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 const mocks = vi.hoisted(() => ({
   init: vi.fn(),

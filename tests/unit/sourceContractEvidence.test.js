@@ -74,7 +74,7 @@ const ROUTES=[[SOURCE_CONTRACTS[3],products,1],[SOURCE_CONTRACTS[4],recording,2]
 test('billing registrations require the actual helper consumer and every registered callable body',()=>{
   const helper='tests/billing/user-journey/contract.ts';
   assert.deepEqual(registeredHelper(helper),{helperFile:helper,testFile:'tests/billing/user-journey/contract.test.ts',
-    callables:['requireFact','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
+    callables:['requireFact','assertTrialCheckoutRefused','safeFailureReason','receipt','assertTestPrice','assertInvoice','isCorrelatedDelivery','assertSandboxConfiguration',
       'historySeedFailure','retentionActive','retentionActivationFailure','retentionRowsFailure','retentionViewFailure','portalClickBlocker']});
   assert.equal(executionRoute(helper,root).runner,'vitest-helper');
   assert.equal(executionRoute(helper,root).applicable,true);

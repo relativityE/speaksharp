@@ -67,10 +67,10 @@ describe('account closure — approved no-refund, retained-trial-email policy', 
     expect(deps.preserveTrialEmail).toHaveBeenCalledWith('owner', 'trial@example.test');
   });
 
-  it.each([
-    null, { ...proof, userId: 'someone-else' }, { ...proof, expiresAt: 1000 },
-    { ...proof, expiresAt: NaN }, { ...proof, requestId: '' },
-  ])('refuses invalid, wrong-account or expired verification before Stripe calls', async (value) => {
+  it.each<[string, ClosureProof | null]>([
+    ['missing', null], ['wrong-account', { ...proof, userId: 'someone-else' }], ['expired', { ...proof, expiresAt: 1000 }],
+    ['undated', { ...proof, expiresAt: NaN }], ['unnumbered', { ...proof, requestId: '' }],
+  ])('refuses %s verification before Stripe calls', async (_case, value) => {
     const { deps, order } = fixture();
     vi.mocked(deps.consumeProof).mockResolvedValue(value);
     expect((await closeAccount('owner', deps)).outcome).toBe('refused');

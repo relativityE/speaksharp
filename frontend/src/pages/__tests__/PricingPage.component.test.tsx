@@ -12,6 +12,10 @@ import { trackConversionCtaViewed } from '@/services/conversionFunnel';
 
 vi.unmock('@/components/ui/sonner');
 vi.mock('@/lib/supabaseClient');
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 // Control the payments-enabled gate; default true preserves the existing enabled-state tests.
 vi.mock('@/config/appRuntimeConfig', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/config/appRuntimeConfig')>()),

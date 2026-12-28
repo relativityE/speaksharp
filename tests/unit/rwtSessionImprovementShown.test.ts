@@ -230,15 +230,15 @@ describe('PO 2026-12-27: the points behind the score', () => {
         expect(breakdownProblem('65 / 100', ok)).toBeNull();
         expect(breakdownProblem('48 / 80', of80)).toBeNull();
     });
-    it.each<[string, string, BreakdownRead]>([
-        ['breakdown_not_shown', '65 / 100', { opened: false, parts: [], sum: null }],
-        ['breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.slice(0, 3) }],
-        ['breakdown_parts_wrong', '48 / 80', { ...of80, parts: [...of80.parts, { id: 'content', earned: 0, max: 20 }] }],
-        ['breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.map((p) => (p.id === 'filler' ? { ...p, max: 40 } : p)) }],
-        ['breakdown_does_not_add_up', '66 / 100', ok],
-        ['breakdown_does_not_add_up', '65 / 100', { ...ok, sum: { earned: 64, outOf: 100 } }],
-        ['breakdown_does_not_add_up', '65 / 100', { ...ok, sum: null }],
-    ])('FAIL %s (%s)', (reason, label, read) => { expect(breakdownProblem(label, read)).toMatchObject({ reason }); });
+    it.each<[string, string, string, BreakdownRead]>([
+        ['never opened', 'breakdown_not_shown', '65 / 100', { opened: false, parts: [], sum: null }],
+        ['a part missing', 'breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.slice(0, 3) }],
+        ['a part too many out of 80', 'breakdown_parts_wrong', '48 / 80', { ...of80, parts: [...of80.parts, { id: 'content', earned: 0, max: 20 }] }],
+        ['a part worth the wrong maximum', 'breakdown_parts_wrong', '65 / 100', { ...ok, parts: ok.parts.map((p) => (p.id === 'filler' ? { ...p, max: 40 } : p)) }],
+        ['another score than the points', 'breakdown_does_not_add_up', '66 / 100', ok],
+        ['a wrong total', 'breakdown_does_not_add_up', '65 / 100', { ...ok, sum: { earned: 64, outOf: 100 } }],
+        ['no total', 'breakdown_does_not_add_up', '65 / 100', { ...ok, sum: null }],
+    ])('FAIL when it shows %s: %s', (_case, reason, label, read) => { expect(breakdownProblem(label, read)).toMatchObject({ reason }); });
     it('decides the row: a score whose points do not add up FAILs; unread points HOLD', () => {
         const doc = page([V4_AFTER('measured', SCORE, CHANGE)], 'after');
         const s = saved(page([SAVED_SCORE(SCORE)], 'saved', null));
