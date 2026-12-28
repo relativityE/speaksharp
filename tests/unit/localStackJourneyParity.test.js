@@ -56,6 +56,20 @@ function manualView(job, archived) {
         expect(keep.with.name).toBe('billing-local-stack-closed-tab-retention-${{ github.run_id }}');
         view.steps = view.steps.filter(s => !isolated.includes(s));
     }
+    // The paid-account deletion proof: four steps, dispatched for that one journey only and never by the nightly, plus the one line
+    // that hands the served functions its grant. Exactly these; every other journey's job must still equal the contract.
+    const proof = view.steps.filter(s => /^Paid deletion proof: /.test(s.name ?? ''));
+    const alone = "inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}";
+    expect(proof.map(s => s.if)).toEqual(archived.steps.some(s => s.id === 'grant') ? []
+        : ['${{ ' + alone, '${{ ' + alone, '${{ ' + alone, '${{ always() && ' + alone]);
+    expect(JSON.stringify(view.steps.filter(s => !proof.includes(s)))).not.toMatch(/accountDeletionLocalStack\.mjs prepare --payments on/);
+    view.steps = view.steps.filter(s => !proof.includes(s));
+    if (proof.length) {
+        const serve = view.steps.find(s => s.name === "Serve this commit's Edge functions locally");
+        const grant = '    if [ -f "$RUNNER_TEMP/deletion-grant.env" ]; then cat "$RUNNER_TEMP/deletion-grant.env"; fi\n';
+        expect(serve.run.split(grant)).toHaveLength(2);
+        serve.run = serve.run.replace(grant, '');
+    }
     // Nightly cut (d): the exact-commit checkout runs for a dispatch only; the nightly's first checkout is already github.sha and
     // dispatch_check proves commit_sha == github.sha before it. Exactly that condition on exactly that one step.
     const commitCheckouts = view.steps.filter(s => s.uses === 'actions/checkout@v6');

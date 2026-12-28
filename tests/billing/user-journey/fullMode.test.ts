@@ -253,7 +253,10 @@ test('Checkout is validated before navigation: every page.goto of a Checkout URL
   assert.ok(order.every(index => index > -1) && order[0] < order[1] && order[1] < order[2], 'URL, then provider identity, then navigation');
   // Nowhere else does the browser go to a Checkout URL, and the three Checkout entries all use the helper.
   const gotos = [...SPEC.matchAll(/this\.page\.goto\(([^)]*)\)/g)].map(match => match[1]);
-  assert.deepEqual(gotos.filter(arg => !arg.includes('this.targets.app')), ['raw as string']);
+  // One other address is not the app's own: the emailed deletion link, checked to be this stack's Auth returning to this app.
+  assert.deepEqual(gotos.filter(arg => !arg.includes('this.targets.app')), ['raw as string', 'ownDeletionLink']);
+  const inbox = between('  async deletionLinkFromInbox(): Promise<string> {', '\n  }\n');
+  assert.match(inbox, /const link = deletionLink\([^\n]*this\.targets\.api, this\.targets\.app\);\n {4}requireFact\(link, 'deletion_link_missing'\);\n {4}return link;$/);
   assert.equal(SPEC.match(/await this\.openCheckout\(/g)?.length, 4);
   // The fourth entry is J2's walk-away: the same helper, so the walked-away session is validated before the browser goes there.
   assert.match(SPEC, /const walked = await this\.openCheckout\(await invoke\(\)\);/);

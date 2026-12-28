@@ -2,7 +2,7 @@ import { test as base, expect, type Page, type Locator } from '@playwright/test'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
@@ -27,9 +27,13 @@ import { DELIVERY_KEYS, deliverySignalsVerdict, savedDeliverySignals, type Deliv
 import { PDF_SAVED_COLUMNS, pdfTruthVerdict } from '../../live/helpers/rwtPdfTruth';
 import { transientPrivateDir } from '../../live/helpers/rwtTransientFile';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
-import type { PROOF_JOURNEYS } from './journeySteps.mjs';
+import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
+import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
+import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
+  billingState, issuedPortalLink, oldPortalFacts, portalCanChangeBilling } from './paidAccountDeletion';
+import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
-type ProofJourney = typeof PROOF_JOURNEYS[number];
+type ProofJourney = typeof PROOF_JOURNEYS[number] | typeof RELEASE_PROOF_JOURNEYS[number];
 
 // Run 47418828925: the Stripe teardown also runs from a fixture with its own time budget, so a test timeout cannot skip it.
 const test = withStripeTeardown(base);
@@ -1150,6 +1154,8 @@ class SandboxJourney {
     if (useLocalStack) await runnerPreflight(env);
     // #2051's rehearsal journeys need this run's listener log and Edge switch: the disposable local stack only.
     requireFact(useLocalStack || !(ROLLBACK_REHEARSAL_JOURNEYS as readonly string[]).includes(this.journey), 'rehearsal_local_stack_only');
+    // The paid deletion proof deletes an account and its Stripe customer: refused here, before any account or Checkout exists.
+    requireFact(useLocalStack || this.journey !== 'paid_account_deletion', 'paid_deletion_local_stack_only');
     await this.setup();
     if (this.journey === 'teardown_timeout') return this.stallPastTimeout();
     await this.checkout();
@@ -1175,6 +1181,8 @@ class SandboxJourney {
       } finally { await fresh.close(); }
       this.steps.add('sign_in_again');
       await this.record(); this.steps.add('next_recording');
+    } else if (this.journey === 'paid_account_deletion') {
+      await this.deletedWhilePaying();
     } else if (this.journey === 'paid_account_kept') {
       await this.keptOnReturn();
     } else if (this.journey === 'renewal_recovery') {
@@ -1459,6 +1467,147 @@ class SandboxJourney {
     this.steps.add('renewal_delivery');
   }
 
+  /** The one deletion link sent to this run's own address, from this stack's own inbox (loopback only). Never logged. */
+  async deletionLinkFromInbox(): Promise<string> {
+    const inbox = env.BILLING_SANDBOX_MAIL_URL ?? 'http://127.0.0.1:54324';
+    requireFact(['127.0.0.1', 'localhost'].includes(new URL(inbox).hostname), 'inbox_not_loopback');
+    const get = async (path: string): Promise<Record<string, unknown> | null> => {
+      const response = await fetch(`${inbox}${path}`, { redirect: 'error', signal: AbortSignal.timeout(10_000) }).catch(() => null);
+      return response?.ok ? response.json().catch(() => null) : null;
+    };
+    type Mail = { ID?: unknown; To?: { Address?: unknown }[] };
+    const mine = await this.poll(async () => {
+      const found = await get(`/api/v1/search?query=${encodeURIComponent(`to:"${this.email}"`)}`);
+      return ((found?.messages ?? []) as Mail[]).filter(mail => mail.To?.length === 1
+        && String(mail.To[0].Address ?? '').toLowerCase() === this.email.toLowerCase());
+    }, mail => mail.length > 0, 'deletion_email_missing');
+    requireFact(mine.length === 1 && typeof mine[0].ID === 'string', 'deletion_email_ambiguous');
+    const message = await get(`/api/v1/message/${encodeURIComponent(mine[0].ID)}`);
+    const link = deletionLink(`${message?.Text ?? ''}\n${message?.HTML ?? ''}`, this.targets.api, this.targets.app);
+    requireFact(link, 'deletion_link_missing');
+    return link;
+  }
+
+  /** Every event of one type about this run's customer since the run began. A full page is never read as the whole list. */
+  async eventsOf(type: string): Promise<unknown[]> {
+    const listed = await this.stripe(`events?${new URLSearchParams({ type, 'created[gte]': String(this.startedAt), limit: '100' })}`);
+    requireFact(Array.isArray(listed.data) && listed.has_more === false, 'event_page_incomplete');
+    return (listed.data as BillingEvent[]).filter(event => event.data?.object?.customer === this.customer || event.data?.object?.id === this.customer);
+  }
+
+  /**
+   * Before LIVE payments: a paying account opens its billing page, keeps it open, and deletes itself from the Account page in
+   * another tab. The app must end the subscription and then delete the customer; the account, its saved take and its sign-in are
+   * gone; and the billing page opened earlier, tried as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
+   */
+  async deletedWhilePaying(): Promise<void> {
+    // Real saved work, so an empty account can never pass for deleted data.
+    await this.record();
+    assertTakeReadable(await this.history(this.member), this.savedSession, 'saved_take_not_readable');
+    this.steps.add('take_saved');
+    const savedTakes = async () => {
+      const kept = await this.admin.from('sessions').select('id').eq('id', this.savedSession);
+      requireFact(!kept.error && Array.isArray(kept.data), 'saved_take_unreadable');
+      return kept.data.length;
+    };
+    requireFact(await savedTakes() === 1, 'saved_take_not_readable');
+    const labels = (page: Page) => page.locator('button:visible, a:visible, [role="button"]:visible').allInnerTexts().catch(() => null);
+    const portal = await this.page.context().newPage();
+    await portal.goto(`${this.targets.app}/account`);
+    await portal.getByRole('button', { name: 'Manage billing', exact: true }).click();
+    await portal.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 })
+      .catch(() => { throw new Error('BILLING_JOURNEY:portal_not_opened'); });
+    const issued = issuedPortalLink(portal.url());
+    // The control for everything below: this very page can change billing now.
+    const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i })).first();
+    await cancel.waitFor({ state: 'visible', timeout: 60_000 }).catch(() => { throw new Error('BILLING_JOURNEY:portal_not_actionable_before_deletion'); });
+    requireFact(portalCanChangeBilling(await labels(portal)), 'portal_not_actionable_before_deletion');
+    this.steps.add('portal_opened');
+
+    await this.page.goto(`${this.targets.app}/account`);
+    await this.page.getByTestId('account-delete-link').click();
+    await this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 });
+    await this.page.getByRole('button', { name: 'Email me a verification link' }).click();
+    await expect(this.page.getByText('Check your account email.', { exact: false })).toBeVisible({ timeout: 60_000 })
+      .catch(() => { throw new Error('BILLING_JOURNEY:deletion_link_not_sent'); });
+    const ownDeletionLink = await this.deletionLinkFromInbox();
+    await this.page.goto(ownDeletionLink);
+    await this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 });
+    await this.page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check();
+    await this.page.getByRole('button', { name: 'Permanently delete my account' }).click();
+    this.steps.add('deletion_confirmed');
+    const complete = this.page.getByRole('button', { name: 'Complete permanent account deletion' });
+    const check = this.page.getByRole('button', { name: 'Check deletion status' });
+    let checkedAt = -Infinity;
+    const finished = await this.poll(async () => {
+      const terminal = terminalMessage(await this.page.getByRole('status').allInnerTexts().catch(() => []));
+      const step = deletionLoopStep({ terminal, completeVisible: await complete.isVisible().catch(() => false),
+        statusButtonVisible: await check.isVisible().catch(() => false), msSinceStatusCheck: Date.now() - checkedAt });
+      if (step === 'complete') {
+        await this.page.getByLabel('I confirm permanent account deletion now, with no refund.').check();
+        await complete.click();
+      } else if (step === 'check_status') { await check.click(); checkedAt = Date.now(); }
+      return step === 'stop' ? terminal : null;
+    }, Boolean, 'deletion_not_finished');
+    requireFact(finished === 'deleted', `deletion_ended_${finished}`);
+
+    const read = async () => [await this.stripe(`subscriptions/${this.subscription}`), await this.stripe(`customers/${this.customer}`)] as const;
+    assertBillingSettled(...await read());
+    const removed = await this.poll(() => this.eventsOf('customer.deleted'), events => events.length > 0, 'customer_deletion_not_proven');
+    let journal: string;
+    try {
+      journal = execFileSync('psql', [localDbUrl(env.LOCAL_DB_URL ?? ''), '-X', '-q', '-tA', '-v', 'ON_ERROR_STOP=1', '-c', closureJournalSql(this.uid)],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000 });
+    } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
+    const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
+    assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
+      { customer: this.customer, subscription: this.subscription, closureRequest });
+    this.steps.add('subscription_ended_first');
+    this.steps.add('customer_deleted');
+
+    const gone = async () => authPresence(await this.admin.auth.admin.getUserById(this.uid)) === 'absent';
+    requireFact(await gone(), 'auth_user_not_deleted');
+    const residue = await this.admin.rpc('verify_account_closure_residue', { p_user_id: this.uid, p_email: this.email });
+    requireFact(!residue.error && residue.data === true, 'account_data_remains');
+    this.steps.add('account_deleted');
+    requireFact(await savedTakes() === 0, 'saved_take_remains');
+    this.steps.add('take_removed');
+    const fresh = createClient(this.targets.api, env.BILLING_SANDBOX_ANON_KEY!, { auth: { autoRefreshToken: false, persistSession: false } });
+    const { data, error } = await fresh.auth.signInWithPassword({ email: this.email, password: this.password });
+    requireFact(signInOutcome({ session: data?.session ?? null, error: error ? { status: error.status ?? null, code: error.code ?? null, message: error.message } : null })
+      === 'refused', 'deleted_account_signed_in');
+    this.steps.add('sign_in_refused');
+
+    // The page opened before the deletion: press what it still shows, then open the SAME issued link once more. Stripe must
+    // refuse it or say it is over, and Stripe's own records must be unchanged. One attempt: an outage or an unreadable page fails.
+    // The progress line names which of the two was seen, so the result is never read as more than it is.
+    const settled = billingState(...await read());
+    await cancel.click({ timeout: 15_000 }).catch(() => undefined);
+    await sleep(5_000);
+    const confirm = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
+    if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 15_000 }).catch(() => undefined);
+    const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
+    await sleep(10_000);
+    const oldPortal = assertOldPortalRefused({ status: reopened?.status() ?? null, url: portal.url(), controls: await labels(portal),
+      page: await portal.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
+    this.checkpoint(`old_portal_${oldPortal}`);
+    requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
+    this.steps.add('old_portal_powerless');
+
+    // The deleted account's own earlier session asks for billing again.
+    for (const [what, name, body] of [['portal', 'stripe-billing-portal', {}],
+      ['checkout', 'stripe-checkout', { plan: 'pro', conversionSource: 'billing_user_journey' }]] as const) {
+      const answer = await this.member.functions.invoke(name, { body });
+      const response = (answer.error as { context?: unknown } | null)?.context;
+      assertBillingRefused(answer.error ? response instanceof Response ? response.status : null : 200,
+        response instanceof Response ? await response.json().catch(() => null) : answer.data, what);
+    }
+    requireFact((await this.eventsOf('customer.subscription.created')).length === 1, 'subscription_created_after_deletion');
+    assertBillingSettled(...await read());
+    requireFact(await gone(), 'account_came_back');
+    this.steps.add('no_new_billing');
+  }
+
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
   readonly teardown = onceOnly(() => this.cleanup());
 
@@ -1522,6 +1671,8 @@ const { journeys: RUN_JOURNEYS } = selectRunnerJourneys(env.BILLING_RUNNER_MODE)
 function journeyTest(journey: RunnerJourney | ProofJourney): void {
   test(`billing ${journey}: genuine Stripe sandbox delivery`, async ({ page, stripeTeardown }, info) => {
     if (journey === 'teardown_timeout') test.setTimeout(TEARDOWN_PROOF_TIMEOUT_MS);
+    // Checkout, a saved take and a whole deletion in one test; the job allows 60 minutes.
+    if (journey === 'paid_account_deletion') test.setTimeout(900_000);
     let run: SandboxJourney | undefined;
     let failed = false;
     let reason: string | null = null;
@@ -1559,3 +1710,5 @@ for (const journey of BILLING_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) jour
 for (const journey of FULL_MODE_JOURNEYS) if (RUN_JOURNEYS.includes(journey)) journeyTest(journey);
 // Run 47418828925 proof (billing teardown_timeout:): collected only when the workflow is dispatched for it, never in a mode.
 if (env.JOURNEY === 'teardown_timeout') journeyTest('teardown_timeout');
+// The paid-account deletion proof: likewise only when dispatched for it, never in a mode or the nightly.
+if (env.JOURNEY === 'paid_account_deletion') journeyTest('paid_account_deletion');

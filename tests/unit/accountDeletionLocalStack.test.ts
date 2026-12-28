@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { COMPLETION_SCHEMA_SHA256, GRANT_WINDOW_MS, LOCAL_TARGET, REFUSAL, STACK_WORKERS, WORKER_AGE_MS, activationUrl, buildDeletionGrant,
-    closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
+    closureJournalSql, closurePhaseSql, confirmActivation, envFileLines, liveCompletionSql, localDbUrl, proposalRefusal, proposedActivationId, retainedDataSql }
     from '../billing/user-journey/accountDeletionLocalStack.mjs';
 import { createHash } from 'node:crypto';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding }
@@ -56,6 +56,15 @@ describe('disposable deletion grant for the billing local stack', () => {
             await expect(readAccountClosureCompletionRuntimeBinding((k) => over[k] ?? envFor(g)(k))).rejects.toThrow();
         }
         expect(() => buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: undefined })).toThrow('TEST price');
+    });
+    it('the paid deletion proof grants payments ON, and only a stack served that way accepts it', async () => {
+        const paid = buildDeletionGrant({ projectId: PROJECT, candidateSha: COMMIT, releaseRef: REF, priceId: PRICE, paymentsEnabled: true, now: NOW,
+            ids: { worker: 'w1', challenge: CHALLENGE } });
+        const on = (k: string) => (k === 'PAYMENTS_ENABLED' ? 'true' : envFor(paid)(k));
+        expect((await readAccountClosureCompletionRuntimeBinding(on)).scopeDigest).toBe(paid.completionScopeDigest);
+        await expect(readAccountClosureCompletionRuntimeBinding(envFor(paid))).rejects.toThrow();
+        await expect(readAccountClosureCompletionRuntimeBinding((k) => (k === 'STRIPE_SECRET_KEY' ? 'sk_live_disposable' : on(k)))).rejects.toThrow();
+        expect(paid.completionScopeDigest).not.toBe(grant().completionScopeDigest);
     });
     it('the seed names exactly the four workers the activation RPC requires, on this commit, past its minimum age', () => {
         const g = grant();
@@ -150,6 +159,10 @@ describe('disposable deletion grant for the billing local stack', () => {
         expect(closurePhaseSql('d0110000-0000-4000-8000-000000000001'))
             .toBe("SELECT phase FROM public.account_closure_attempts WHERE user_id='d0110000-0000-4000-8000-000000000001'::uuid;");
         expect(() => closurePhaseSql("x' OR true --")).toThrow('uuid');
+        const journal = closureJournalSql('d0110000-0000-4000-8000-000000000001');
+        expect(journal).toMatch(/^SELECT [^;]+WHERE e\.user_id='d0110000-0000-4000-8000-000000000001'::uuid ORDER BY s\.xmin::text::bigint, s\.key;$/);
+        expect(journal).not.toMatch(/INSERT|UPDATE|DELETE/);
+        expect(() => closureJournalSql("x' OR true --")).toThrow('uuid');
         const spec = readFileSync('tests/billing/user-journey/account-deletion.billing.spec.ts', 'utf8');
         // Run 45407419238: service_role has no grant on account_closure_attempts, so this read returned `unread`.
         expect(spec).not.toMatch(/admin\.from\('account_closure_attempts'\)/);

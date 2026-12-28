@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'vitest';
+import { parse } from 'yaml';
+import ts from 'typescript';
+import { safeFailureReason } from './contract';
+import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
+  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling } from './paidAccountDeletion';
+import { LOCAL_STACK_JOURNEYS, RELEASE_PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } from './journeySteps.mjs';
+import { MODES, PHASES, planRun } from './runnerPlan.mjs';
+
+const REQUEST = 'd0110000-0000-4000-8000-000000000001';
+const ids = { customer: 'cus_1', subscription: 'sub_1', closureRequest: REQUEST };
+const KEY = `account-closure:${REQUEST}:sub_1`;
+const end = (over: { id?: unknown; key?: unknown; created?: unknown; object?: object } = {}) => ({ created: 'created' in over ? over.created : 10,
+  request: { id: 'id' in over ? over.id : 'req_1', idempotency_key: 'key' in over ? over.key : KEY },
+  data: { object: { id: 'sub_1', customer: 'cus_1', status: 'canceled', ...over.object } } });
+const removal = (id: unknown = 'req_2', created: unknown = 10) => ({ created, request: { id, idempotency_key: null }, data: { object: { id: 'cus_1' } } });
+const code = (name: string) => new RegExp(`BILLING_JOURNEY:${name}$`);
+
+test('the app\'s own journal proves the subscription was settled before the customer was deleted', () => {
+  const line = (key: string, at: number | string, phase = 'completed', request = REQUEST) => `${request}|${key}|${phase}|${at}`;
+  const good = [line('cancel:sub_1', 101), line('settle_billing', 104), line('delete_customer', 109), line('delete_auth', 120)];
+  const judge = (lines: string[]) => () => assertBillingSettledBeforeCustomerDeletion(`${lines.join('\n')}\n`, 'sub_1');
+  assert.equal(assertBillingSettledBeforeCustomerDeletion(good.join('\n'), 'sub_1'), REQUEST);
+  // Reversed, and ambiguous (the same transaction): neither is an order.
+  assert.throws(judge([line('cancel:sub_1', 101), line('settle_billing', 109), line('delete_customer', 104)]), code('deletion_journal_out_of_order'));
+  assert.throws(judge([line('cancel:sub_1', 105), line('settle_billing', 104), line('delete_customer', 109)]), code('deletion_journal_out_of_order'));
+  assert.throws(judge([line('cancel:sub_1', 101), line('settle_billing', 104), line('delete_customer', 104)]), code('deletion_journal_out_of_order'));
+  assert.throws(judge([line('cancel:sub_1', 101), line('delete_customer', 109)]), code('deletion_journal_incomplete'));
+  assert.throws(judge([line('settle_billing', 104), line('delete_customer', 109)]), code('deletion_journal_wrong_subscription'));
+  assert.throws(judge([line('cancel:sub_2', 101), ...good.slice(1)]), code('deletion_journal_wrong_subscription'));
+  for (const bad of [[], [line('cancel:sub_1', 101, 'unknown'), ...good.slice(1)], [...good.slice(0, 3), line('delete_auth', 120, 'completed', 'd0110000-0000-4000-8000-000000000002')],
+    [line('cancel:sub_1', ''), ...good.slice(1)]]) assert.throws(judge(bad), code('deletion_journal_unreadable'));
+});
+
+test('Stripe\'s events are the app\'s own two effects: its exact cancellation, then a separate customer deletion', () => {
+  assert.doesNotThrow(() => assertProviderEffectsAreTheApps([end()], [removal()], ids));
+  // Deleting the customer also ends its subscription, inside that one request and without the app's key: never the app's cancellation.
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2', key: null })], [removal('req_2')], ids), code('subscription_not_ended_by_the_app'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ key: `${KEY}x` })], [removal()], ids), code('subscription_not_ended_by_the_app'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: 'req_2' })], [removal('req_2')], ids), code('deletion_requests_not_distinct'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ id: null })], [removal()], ids), code('deletion_requests_not_distinct'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ created: 11 })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ created: undefined })], [removal()], ids), code('customer_deleted_before_subscription_ended'));
+  assert.throws(() => assertProviderEffectsAreTheApps([], [removal()], ids), code('subscription_end_not_proven'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end({ object: { customer: 'cus_other' } })], [removal()], ids), code('subscription_end_not_proven'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end(), end({ id: 'req_3' })], [removal()], ids), code('subscription_end_not_proven'));
+  assert.throws(() => assertProviderEffectsAreTheApps([end()], [], ids), code('customer_deletion_not_proven'));
+});
+
+test('an old billing page passes only when Stripe refuses the issued link or says it is over: blank, unread, outage or merely empty pages fail', () => {
+  assert.equal(portalCanChangeBilling(['Cancel subscription']), true);
+  assert.equal(portalCanChangeBilling(['Add payment method']), true);
+  assert.equal(portalCanChangeBilling(['Return to SpeakSharp', 'Privacy']), false);
+  assert.throws(() => portalCanChangeBilling(null), code('old_portal_unreadable'));
+  const link = 'https://billing.stripe.com/p/session/test_abc';
+  assert.equal(issuedPortalLink(link), link);
+  for (const other of ['', 'https://billing.stripe.com/p/login/test_abc', 'https://billing.stripe.com/p/session/live_abc', 'https://billing.stripe.example/p/session/test_abc'])
+    assert.throws(() => issuedPortalLink(other), code('portal_link_unexpected'));
+  const answer = { status: 200, url: link, page: oldPortalFacts({ innerText: 'This billing session has expired. Return to the site to start again.' }), controls: ['Return to site'] };
+  assert.equal(assertOldPortalRefused(answer), 'said_over');
+  // A plain refusal is accepted as a refusal only, never as Stripe saying the link is over.
+  assert.equal(assertOldPortalRefused({ ...answer, status: 404, page: oldPortalFacts({ innerText: 'Something went wrong here' }) }), 'refused');
+  for (const status of [null, 408, 429, 500, 503]) assert.throws(() => assertOldPortalRefused({ ...answer, status }), code('old_portal_outage_status_[a-z0-9_]+'));
+  for (const page of [null, oldPortalFacts({ innerText: null }), oldPortalFacts({ innerText: '  \n ' })]) assert.throws(() => assertOldPortalRefused({ ...answer, page }), code('old_portal_unreadable_status_[a-z0-9_]+'));
+  assert.throws(() => assertOldPortalRefused({ ...answer, controls: null }), code('old_portal_unreadable_status_[a-z0-9_]+'));
+  // A readable page with no control but no ending either: absence of a button is not Stripe's answer.
+  assert.throws(() => assertOldPortalRefused({ ...answer, page: oldPortalFacts({ innerText: 'SpeakSharp partners with Stripe for simplified billing.' }), controls: [] }), code('old_portal_not_refused_status_[a-z0-9_]+'));
+  assert.throws(() => assertOldPortalRefused({ ...answer, controls: ['Cancel subscription'] }), code('old_portal_still_offers_changes'));
+  assert.throws(() => assertOldPortalRefused({ ...answer, url: 'https://example.test/' }), code('old_portal_left_stripe_status_[a-z0-9_]+'));
+  // An unproven page is named by its status and fixed words only, in a form the receipt keeps; its text and address never leave the test.
+  const unknown = { status: 200, url: `${link}?secret=abc`, page: oldPortalFacts({ innerText: 'Hello Pat Example, please Log in with your email pat@example.test' }), controls: [] };
+  assert.equal(oldPortalClass(unknown), 'status_200_page_session_words_login_email');
+  assert.equal(oldPortalClass({ status: null, url: 'about:blank', page: null, controls: null }), 'status_none_page_elsewhere_words_none');
+  const failure = (() => { try { assertOldPortalRefused(unknown); return null; } catch (error) { return error; } })();
+  assert.equal(safeFailureReason(failure), 'old_portal_not_refused_status_200_page_session_words_login_email');
+  // What leaves the page holds no page text at all, only the two facts and known words.
+  assert.deepEqual(oldPortalFacts({ innerText: 'Hello Pat Example, this billing session has expired.' }), { readable: true, ended: true, words: ['expired'] });
+});
+
+test('off the disposable local stack the journey is refused before any account or Checkout exists', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const start = spec.indexOf('  async run(): Promise<void> {'); const stop = spec.indexOf('    this.stage = this.journey;', start);
+  assert.ok(start > 0 && stop > start);
+  const body = ts.transpile(`(async function (this: any) {${spec.slice(start + '  async run(): Promise<void> {'.length, stop)}})`, { target: ts.ScriptTarget.ES2022 });
+  const drive = async (useLocalStack: boolean, journey: string) => {
+    const called: string[] = [];
+    const requireFact = (value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); };
+    const run = new Function('useLocalStack', 'runnerPreflight', 'env', 'requireFact', 'ROLLBACK_REHEARSAL_JOURNEYS', `return ${body}`)(
+      useLocalStack, async () => { called.push('preflight'); }, {}, requireFact, []) as (this: unknown) => Promise<void>;
+    const error = await run.call({ journey, setup: async () => { called.push('setup'); }, checkout: async () => { called.push('checkout'); },
+      stallPastTimeout: async () => undefined }).then(() => null, (e: Error) => e.message);
+    return { called, error };
+  };
+  assert.deepEqual(await drive(false, 'paid_account_deletion'), { called: [], error: 'BILLING_JOURNEY:paid_deletion_local_stack_only' });
+  assert.deepEqual(await drive(true, 'paid_account_deletion'), { called: ['preflight', 'setup', 'checkout'], error: null });
+  assert.deepEqual(await drive(false, 'conversion'), { called: ['setup', 'checkout'], error: null });
+});
+
+test('billing is settled, and any change made afterwards is seen', () => {
+  const sub = { id: 'sub_1', status: 'canceled', canceled_at: 5, ended_at: 5, cancel_at_period_end: false, default_payment_method: null, latest_invoice: 'in_1' };
+  const gone = { id: 'cus_1', deleted: true };
+  assert.doesNotThrow(() => assertBillingSettled(sub, gone));
+  assert.throws(() => assertBillingSettled({ ...sub, status: 'active' }, gone), code('subscription_not_ended'));
+  assert.throws(() => assertBillingSettled(sub, { id: 'cus_1' }), code('customer_not_deleted'));
+  assert.equal(billingState(sub, gone), billingState({ ...sub }, { ...gone }));
+  for (const changed of [{ status: 'active' }, { cancel_at_period_end: true }, { latest_invoice: 'in_2' }, { default_payment_method: 'pm_1' }]) {
+    assert.notEqual(billingState({ ...sub, ...changed }, gone), billingState(sub, gone));
+  }
+  assert.throws(() => billingState({}, gone), code('billing_state_unreadable'));
+});
+
+test('a deleted account is refused billing by the server, never by an outage', () => {
+  for (const status of [401, 403, 404, 409]) assert.doesNotThrow(() => assertBillingRefused(status, { error: 'x' }, 'portal'));
+  for (const status of [null, 200, 408, 429, 500, 503]) assert.throws(() => assertBillingRefused(status, {}, 'portal'), code('deleted_account_portal_not_refused'));
+  assert.throws(() => assertBillingRefused(403, { checkoutUrl: 'https://example.test' }, 'checkout'), code('deleted_account_got_checkout'));
+});
+
+test('the journey is dispatched on its own: in no runner mode, never in the nightly, and only it can enable deletion with payments on', () => {
+  assert.deepEqual([...RELEASE_PROOF_JOURNEYS], ['paid_account_deletion']);
+  assert.ok(LOCAL_STACK_JOURNEYS.includes('paid_account_deletion'));
+  assert.ok(!(RUNNER_JOURNEYS as readonly string[]).includes('paid_account_deletion'));
+  assert.deepEqual(PHASES.find(phase => phase.id === 'paid_account_deletion')!.modes, []);
+  for (const mode of MODES) assert.ok(planRun(mode).phases.every(phase => phase.id !== 'paid_account_deletion'), mode);
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  assert.match(spec, /^if \(env\.JOURNEY === 'paid_account_deletion'\) journeyTest\('paid_account_deletion'\);$/m);
+  for (const step of REQUIRED_STEPS.paid_account_deletion) assert.ok(spec.includes(`steps.add('${step}')`), step);
+  const steps = parse(readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8')).jobs.journey.steps as { name?: string; if?: string; run?: string }[];
+  const only = "${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}";
+  const at = (name: string) => { const i = steps.findIndex(step => step.name === name); assert.ok(i >= 0, name); return i; };
+  const order = ['Paid deletion proof: local sign-in links and inbox for this stack only', 'Start the disposable local Supabase stack (migrations from this commit)',
+    'Paid deletion proof: propose deletion on this stack only', "Serve this commit's Edge functions locally",
+    "Paid deletion proof: confirm through this stack's served worker", 'Run the billing journey against the local stack'].map(at);
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  for (const i of [order[0], order[2], order[4]]) assert.equal(steps[i].if, only);
+  assert.match(steps[order[2]].run!, /prepare --payments on /);
+  assert.equal(steps.filter(step => /accountDeletionLocalStack/.test(step.run ?? '')).length, 2);
+});

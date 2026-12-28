@@ -139,6 +139,12 @@ export const PHASES = [
     proves: 'paid practice with coaching, a linked repeat, comparison and a returning sign-in on one paid account',
     runtimeNeeds: ['GEMINI_API_KEY in the protected environment (coaching)'],
   }),
+  // Before LIVE payments: a paying account deletes itself. In no mode; the app, never this test, cancels and deletes at Stripe.
+  browser('paid_account_deletion', [], {
+    requires: ['payment_gate'],
+    events: ['checkout.session.completed', 'customer.subscription.deleted', 'customer.deleted'],
+    proves: 'a paying account deletes itself: the subscription ends before the customer is deleted, the account and its sign-in are gone, and a billing page opened earlier can change nothing',
+  }),
   // Run 47418828925: a runner proof, in no mode, so no plan ever counts it. Dispatched on its own, it makes its fixture, stalls
   // past a short test timeout and stays red; the workflow's Stripe residue check then shows the teardown still removed it.
   browser('teardown_timeout', [], {
