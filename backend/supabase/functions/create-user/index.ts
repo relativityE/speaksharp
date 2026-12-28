@@ -86,6 +86,7 @@ Deno.serve(async (req: Request) => {
                 email,
                 password,
                 email_confirm: true,
+                app_metadata: { test_account: true }, // never served by LIVE Stripe (_shared/billingAccount.ts)
             });
 
             if (error) {

@@ -311,7 +311,8 @@ async function provisionCredential({ adminClient, makeSignInClient, secrets = {}
         // 3a) DEFINITIVELY absent → create exactly one email-confirmed user; write NO tier/sub/trial. Then
         //     authenticate with the supplied password and bind the authenticated id to the created id.
         if (control) control.creationAttempted = true;
-        const { data, error } = await adminClient.auth.admin.createUser({ email, password, email_confirm: true });
+        const { data, error } = await adminClient.auth.admin.createUser({ email, password, email_confirm: true,
+            app_metadata: { test_account: true } }); // never served by LIVE Stripe (functions/_shared/billingAccount.ts)
         if (error) {
             if (cfg.createOnly) return blocked(purpose, maskedEmail, 'throwaway_creation_not_confirmed', { creation_attempted: true });
             // A create race means it now exists → re-lookup strictly and verify reuse (never duplicate).

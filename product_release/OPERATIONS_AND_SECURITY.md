@@ -202,7 +202,14 @@ post-test action. Neither installation nor the preflight authorizes activation, 
 
 ---
 
-### 2.7 Account deletion: switching it on, off, and recovery
+### 2.7 Who LIVE Stripe serves
+
+With a LIVE key, checkout and the billing portal serve only an account we enrolled (`live_customer`). Everyone else is refused
+before any Stripe call, and a test marker always wins over enrollment. To let one invited person pay, the Product Owner runs
+`scripts/enroll-live-customer.sql` after that person wrote back from their address to say they created the account. Test
+accounts are created with a marker; the older reusable ones get theirs from `sync_reviewers` in `setup-test-users.yml`.
+
+### 2.8 Account deletion: switching it on, off, and recovery
 
 Any account can be deleted, including a paying one. Deletion cancels the subscription and removes the Stripe customer before
 the account goes. It is **off** until `enable-account-deletion` in `production-release.yml` succeeds, and that needs its own

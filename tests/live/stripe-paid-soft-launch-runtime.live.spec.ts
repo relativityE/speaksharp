@@ -129,6 +129,7 @@ const createLiveUser = async (
     email,
     password: PASSWORD,
     email_confirm: true,
+    app_metadata: { test_account: true },
   });
   if (error || !data.user) {
     throw new Error(`Failed to create ${email}: ${error?.message ?? 'no user returned'}`);
