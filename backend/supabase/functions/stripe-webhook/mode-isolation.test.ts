@@ -43,6 +43,14 @@ Deno.test("an event from the other mode, or with no readable mode, is refused be
   }
 });
 
+// The event the live readiness check sends: signed, LIVE and of a type the webhook does not handle.
+Deno.test("a LIVE event the webhook does not handle is acknowledged with no provider, account or database call", async () => {
+  const unhandled = { type: "customer.updated", subscription: true };
+  assertEquals(await run({ ...unhandled, key: "sk_live_x", event: true }), { status: 200, calls: [], granted: false });
+  assertEquals(await run({ ...unhandled, key: "sk_live_x", event: false }), { status: 400, calls: [], granted: false });
+  assertEquals(await run({ ...unhandled, key: "sk_test_x", event: true }), { status: 400, calls: [], granted: false });
+});
+
 Deno.test("a subscription from the other mode grants nothing", async () => {
   for (const [key, event, subscription] of [["sk_live_x", true, false], ["sk_test_x", false, true], ["sk_live_x", true, undefined]] as const) {
     const { status, granted } = await run({ key, event, subscription });

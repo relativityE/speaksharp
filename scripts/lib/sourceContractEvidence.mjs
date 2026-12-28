@@ -172,6 +172,11 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/live/nightly-run-inventory.live.spec.ts',
   // #2187 (R3): the Practice Loop journey's 1+1 count reads the AI step under "Coach’s note" first. Wiring only; never run here.
   'tests/live/practice-loop-journey.live.spec.ts',
+  // Stripe LIVE/TEST separation: the signed no-op event's stated mode and the runtime accounts' server-side test marker, as wiring
+  // only. Never run here; deployed readiness needs its own approved run. The webhook's own answer to this event runs in
+  // stripe-webhook/mode-isolation.test.ts, and what the marker refuses in _shared/billingAccount.test.ts.
+  'tests/live/stripe-webhook-readiness.live.spec.ts',
+  'tests/live/stripe-paid-soft-launch-runtime.live.spec.ts',
   // Protected J1.e browser wiring only. No deployed-path or verdict credit.
   TRIAL_EXPIRY_SPEC,
   TRIAL_REFUSAL_BROWSER,
@@ -579,6 +584,23 @@ const wiring={
     "requireFact(!stripeFailed && !accountFailed && stripeClean && !this.uncertainStripeCreate, failure ?? 'cleanup_unproven');",
     'for (const journey of BILLING_JOURNEYS)',
     "requireFact(!failed && !cleanupFailed && result.result === 'PASSED', 'journey_incomplete_see_sanitized_receipt');",
+  ],
+  "tests/live/stripe-webhook-readiness.live.spec.ts":[
+    "expect(response.status(), JSON.stringify(evidence)).toBe(400);",
+    "expect(body?.error?.code, JSON.stringify(evidence)).toBe('STRIPE_WEBHOOK_INVALID');",
+    "if (!STRIPE_LIVE_WEBHOOK_SECRET || /mock/i.test(STRIPE_LIVE_WEBHOOK_SECRET)) { throw new Error(",
+    "const payload = JSON.stringify({ id: eventId, object: 'event', api_version: '2024-06-20', type: 'customer.updated', created: Math.floor(Date.now() / 1000), livemode: true, data: {",
+    "const signature = createHmac('sha256', STRIPE_LIVE_WEBHOOK_SECRET) .update(`${timestamp}.${payload}`, 'utf8') .digest('hex');",
+    "data: Buffer.from(payload, 'utf8'),",
+    "expect(response.status(), JSON.stringify(evidence)).toBe(200);",
+    "expect(body?.received, JSON.stringify(evidence)).toBe(true);",
+    "expect(body?.error, JSON.stringify(evidence)).toBeUndefined();",
+  ],
+  "tests/live/stripe-paid-soft-launch-runtime.live.spec.ts":[
+    "const IS_LIVE_MODE = STRIPE_RUNTIME_MODE === 'live';",
+    "const { data, error } = await admin.auth.admin.createUser({ email, password: PASSWORD, email_confirm: true, app_metadata: { test_account: true }, });",
+    ".toMatch(IS_LIVE_MODE ? /^sk_live_/ : /^sk_test_/)",
+    "await Promise.allSettled(createdUsers.map((user) => admin.auth.admin.deleteUser(user.id)));",
   ],
   // Offline sign-in wiring only. This does not execute credentials or certify a served release.
   "tests/live/auth.live.spec.ts":[
