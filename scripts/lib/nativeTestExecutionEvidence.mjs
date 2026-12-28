@@ -943,9 +943,11 @@ const coachingUnusedPackagesProfiles=coachingConsentRereadProfiles.map(item=>({.
     'pnpm-lock.yaml':'e16efdbcacd2c972e2377caffe62a546e9003847b1538c71950e5e8f0779e359',
 }}));
 // PO 2026-12-27: an Open Mic request also asks three closed transcript levels, and the coach is no longer given a point time. The handler,
-// its test, the new transcriptPoints.ts, the provider bodies, the evaluator and the golden change; retain every historical profile, the
+// its test, the new transcriptPoints.ts, the provider bodies, the evaluator, the golden and the package files change; retain every historical profile, the
 // selected model and synthetic-only permissions.
 const coachingTranscriptPointsProfiles=coachingUnusedPackagesProfiles.map(item=>({...item,files:{...item.files,
+    'package.json':'bff547d6f612679992b2178e57a0f0709501f8c5d580150438a8c857530b0d7f',
+    'pnpm-lock.yaml':'698fad11d2004deadbe38f7f292258b1d9b17e978ea0df87b90368007ead3248',
     'backend/supabase/functions/get-ai-suggestions/index.ts':'93d797ecbd697449bd6b7531f2a00bf388a87752d858f6543f369e830e5740be',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'a22deedfd19ca5b755eff9a1c3b113a20b45e0682b5a1f70a81cd1cc9452ea1b',
     'backend/supabase/functions/get-ai-suggestions/transcriptPoints.ts':'4eb698855c41a265ecdda4b4c0c52dc1b414341ebd131d4540948aa5d1749a6f',
