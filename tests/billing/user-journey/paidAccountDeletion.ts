@@ -62,6 +62,18 @@ export function oldPortalClass(answer: OldPortalAnswer): string {
 }
 
 /**
+ * Checks beside the deletion itself. Each one that fails is named at once and still fails the run at the end, but it never stops the
+ * deletion from being tried: run 52383567029 stopped on a billing-page check, so a paid deletion had still never been attempted.
+ */
+export function sideChecks(note: (error: unknown) => void) {
+  const failed: unknown[] = [];
+  return {
+    check: async (run: () => Promise<void>): Promise<void> => { try { await run(); } catch (error) { failed.push(error); note(error); } },
+    settle: (): void => { if (failed.length) throw failed[0]; },
+  };
+}
+
+/**
  * The issued link gives no billing access on this attempt: a readable page, from Stripe, that says it is over (`said_over`) or that
  * Stripe refused with a definite client error (`refused`). `refused` does not prove that Stripe ended the session, and neither proves
  * that an earlier press on the old page reached Stripe; Stripe's unchanged records are read separately. An outage, a rate limit, a

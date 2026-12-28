@@ -30,7 +30,7 @@ import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teard
 import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
 import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
 import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
-  billingState, issuedPortalLink, oldPortalFacts, portalCanChangeBilling } from './paidAccountDeletion';
+  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, sideChecks } from './paidAccountDeletion';
 import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
 type ProofJourney = typeof PROOF_JOURNEYS[number] | typeof RELEASE_PROOF_JOURNEYS[number];
@@ -1498,9 +1498,12 @@ class SandboxJourney {
   /**
    * Before LIVE payments: a paying account opens its billing page, keeps it open in another tab, and deletes itself from the
    * Account page. SpeakSharp itself stays in ONE tab, as the app requires: run 52343691764 opened it in a second one and stopped
-   * there, and the app's refusal of a second tab is the inferred cause (not reproduced). Every action has its own code, so a stop
-   * is never unclassified. The app must end the subscription and then delete the customer; the account, its saved take and its
-   * sign-in are gone; and the billing page opened earlier, tried as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
+   * there, and the app's refusal of a second tab is the inferred cause (not reproduced). The app's own link is opened for the FIRST
+   * time in the other tab: run 52383567029 opened it twice, the second page showed no way to change billing, and Stripe's docs do
+   * not say a link may be opened again. The billing-page checks are side checks (`sideChecks`): any failure still fails the run, but
+   * the deletion is always tried. Every action has its own code, so a stop is never unclassified. The app must end the subscription
+   * and then delete the customer; the account, its saved take and its sign-in are gone; and the billing page opened earlier, tried
+   * as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
    */
   async deletedWhilePaying(): Promise<void> {
     // Real saved work, so an empty account can never pass for deleted data.
@@ -1516,19 +1519,30 @@ class SandboxJourney {
     const labels = (page: Page) => page.locator('button:visible, a:visible, [role="button"]:visible').allInnerTexts().catch(() => null);
     const must = <T>(action: Promise<T>, code: string): Promise<T> => action.catch(() => { throw new Error(`BILLING_JOURNEY:${code}`); });
     await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_opened');
-    // The link is read from the app's own first navigation to Stripe, not from the address where Stripe's page settles.
-    const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
-      { timeout: 180_000 }).then(request => request.url(), () => null);
-    await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
-    await must(this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 }), 'portal_not_opened');
-    const issued = issuedPortalLink(await sent ?? '');
-    // The control for everything below: opening this same issued link again works now, and that page can change billing now.
+    const side = sideChecks(error => this.checkpoint(safeFailureReason(error)));
     const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
-    await must(portal.goto(issued), 'portal_link_not_reopened_before_deletion');
+    const seen = async (status: number | null) => ({ status, url: portal.url(), controls: await labels(portal),
+      page: await portal.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
     const cancel = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).or(portal.getByRole('link', { name: /Cancel (plan|subscription)/i })).first();
-    await cancel.waitFor({ state: 'visible', timeout: 60_000 }).catch(() => { throw new Error('BILLING_JOURNEY:portal_not_actionable_before_deletion'); });
-    requireFact(portalCanChangeBilling(await labels(portal)), 'portal_not_actionable_before_deletion');
-    this.steps.add('portal_opened');
+    let issued: string | null = null;
+    await side.check(async () => {
+      // The link is read from the app's own navigation to Stripe, which is stopped here so that this tab stays on SpeakSharp and the
+      // other tab is the first to open the link.
+      const toStripe = (url: URL) => url.origin === 'https://billing.stripe.com';
+      await must(this.page.route(toStripe, route => route.abort()), 'portal_link_not_caught');
+      const sent = this.page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).origin === 'https://billing.stripe.com',
+        { timeout: 180_000 }).then(request => request.url(), () => null);
+      await must(this.page.getByRole('button', { name: 'Manage billing', exact: true }).click(), 'manage_billing_unavailable');
+      issued = issuedPortalLink(await sent ?? '');
+      await must(this.page.unroute(toStripe), 'portal_link_not_caught');
+      // The control for everything below: this page can change billing now. What it shows instead is named in fixed words only.
+      const opened = await must(portal.goto(issued), 'portal_not_opened');
+      await this.poll(async () => portalCanChangeBilling(await labels(portal) ?? []), Boolean, 'portal_not_actionable_before_deletion').catch(async () => {
+        const shown = await seen(opened?.status() ?? null);
+        throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}`);
+      });
+      this.steps.add('portal_opened');
+    });
 
     await must(this.page.goto(`${this.targets.app}/account`), 'account_page_not_reopened');
     await must(this.page.getByTestId('account-delete-link').click(), 'delete_account_link_unavailable');
@@ -1568,12 +1582,11 @@ class SandboxJourney {
     } catch { throw new Error('BILLING_JOURNEY:deletion_journal_unreadable'); }
     const closureRequest = assertBillingSettledBeforeCustomerDeletion(journal, this.subscription);
     // Judged now and named in the progress, but thrown at the end: the account, data and billing results below are independent of it.
-    let disagreement: unknown = null;
-    try {
+    await side.check(async () => {
       assertProviderEffectsAreTheApps(await this.eventsOf('customer.subscription.deleted'), removed,
         { customer: this.customer, subscription: this.subscription, closureRequest });
       this.steps.add('subscription_ended_first');
-    } catch (error) { disagreement = error; this.checkpoint(safeFailureReason(error)); }
+    });
     this.steps.add('customer_deleted');
 
     const gone = async () => authPresence(await this.admin.auth.admin.getUserById(this.uid)) === 'absent';
@@ -1607,22 +1620,26 @@ class SandboxJourney {
     this.steps.add('no_new_billing');
 
     // The page opened before the deletion: press what it still shows, then open the SAME issued link once more. Stripe must
-    // refuse it or say it is over, and Stripe's own records must be unchanged. One attempt: an outage or an unreadable page fails.
+    // refuse it or say it is over, and Stripe's own records must be unchanged. A refusal is not credited to the deletion: whether
+    // the link could have been opened again before it is unknown. What is proven is that neither gives billing access now.
+    // One attempt: an outage or an unreadable page fails.
     // The progress line names which of the two was seen, so the result is never read as more than it is.
-    const settled = billingState(...await read());
-    await cancel.click({ timeout: 15_000 }).catch(() => undefined);
-    await sleep(5_000);
-    const confirm = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
-    if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 15_000 }).catch(() => undefined);
-    const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
-    await sleep(10_000);
-    const oldPortal = assertOldPortalRefused({ status: reopened?.status() ?? null, url: portal.url(), controls: await labels(portal),
-      page: await portal.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
-    this.checkpoint(`old_portal_${oldPortal}`);
-    requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
-    await stillOver();
-    this.steps.add('old_portal_powerless');
-    if (disagreement) throw disagreement;
+    await side.check(async () => {
+      requireFact(issued !== null && this.steps.has('portal_opened'), 'old_portal_never_opened');
+      const settled = billingState(...await read());
+      await cancel.click({ timeout: 15_000 }).catch(() => undefined);
+      await sleep(5_000);
+      const confirm = portal.getByRole('button', { name: /Cancel (plan|subscription)/i }).last();
+      if (await confirm.isVisible().catch(() => false)) await confirm.click({ timeout: 15_000 }).catch(() => undefined);
+      const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
+      await sleep(10_000);
+      const oldPortal = assertOldPortalRefused(await seen(reopened?.status() ?? null));
+      this.checkpoint(`old_portal_${oldPortal}`);
+      requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
+      await stillOver();
+      this.steps.add('old_portal_powerless');
+    });
+    side.settle();
   }
 
   /** One teardown for this run, shared by the test body's `finally` and the stripeTeardown fixture: never deletes twice. */
