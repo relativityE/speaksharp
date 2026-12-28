@@ -16,10 +16,16 @@ export function portalCanChangeBilling(labels: readonly string[] | null): boolea
   return labels.some(label => PORTAL_CONTROL.test(label));
 }
 
-/** The exact TEST billing link Stripe issued to this account; the only address the after-deletion attempt may open. */
+/**
+ * The billing link the app sent this account to; the only address the after-deletion attempt may open. Stripe does not promise the
+ * link's shape: it was `/p/session/test_…` and is now documented as `/p/session?secret=test_…` (run 52349139551 stopped on that).
+ * So the shape is not the proof of test mode, which Stripe's own records give; a link that names live mode is still refused.
+ */
 export function issuedPortalLink(raw: string): string {
-  let url: URL; try { url = new URL(raw); } catch { throw new Error('BILLING_JOURNEY:portal_link_unexpected'); }
-  requireFact(url.origin === 'https://billing.stripe.com' && /^\/p\/session\/test_[A-Za-z0-9_-]+/.test(url.pathname), 'portal_link_unexpected');
+  let url: URL; try { url = new URL(raw); } catch { throw new Error('BILLING_JOURNEY:portal_link_unreadable'); }
+  requireFact(url.origin === 'https://billing.stripe.com', 'portal_link_not_stripe');
+  requireFact(!/[/=]live_/.test(`${url.pathname}${url.search}`), 'portal_link_is_live');
+  requireFact(/^\/p\/session(\/|$)/.test(url.pathname), 'portal_link_not_a_session');
   return url.toString();
 }
 
@@ -49,7 +55,7 @@ export function oldPortalClass(answer: OldPortalAnswer): string {
   let kind = 'elsewhere';
   try {
     const url = new URL(answer.url);
-    if (url.origin === 'https://billing.stripe.com') kind = url.pathname.startsWith('/p/session/') ? 'session' : url.pathname.startsWith('/p/login') ? 'login' : 'other';
+    if (url.origin === 'https://billing.stripe.com') kind = /^\/p\/session(\/|$)/.test(url.pathname) ? 'session' : url.pathname.startsWith('/p/login') ? 'login' : 'other';
   } catch { kind = 'unknown'; }
   const words = (answer.page?.words ?? []).join('_').replaceAll(' ', '');
   return `status_${Number.isInteger(answer.status) ? answer.status : 'none'}_page_${kind}_words_${words || 'none'}`;
