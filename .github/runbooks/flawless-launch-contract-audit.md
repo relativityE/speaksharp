@@ -49,7 +49,7 @@ This audit PR must consume those accepted seams. It must not duplicate #1282's t
 
 - Replace the live root-page five-minute offer with the complete 30-day product.
 - Remove permanent-Free, expanded-limit, recording-time-upsell, Cloud-upsell and Private-upsell language.
-- Present trial as a trial, not as paid Pro.
+- Present trial as a trial, not as paid membership.
 - Make expired-state messaging match the retained-access matrix.
 - Reconcile routed pages, reusable/dead marketing components, navigation, dialogs, analytics empty states, accessibility labels and metadata.
 
@@ -71,7 +71,7 @@ This audit PR must consume those accepted seams. It must not duplicate #1282's t
 
 ### Tests and mocks
 
-- Replace Free/Basic/Pro feature-tier fixtures with trial-active, paid, expired and terminal-lapse lifecycle fixtures.
+- Replace former feature-tier fixtures with trial-active, paid, expired and terminal-lapse lifecycle fixtures.
 - Remove sample and accumulated-quota expectations.
 - Remove customer Cloud/Browser/Native switching expectations.
 - Strengthen the public-copy scanner to reject five-minute/session/trial synonyms, Browser/Cloud customer claims, quota upsells, $9.99/999-cent launch pricing and permanent-Free claims.

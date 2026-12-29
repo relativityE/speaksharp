@@ -11,7 +11,7 @@ import { useUserProfile } from "@/hooks/useUserProfile";
 import { useUsageLimit } from "@/hooks/useUsageLimit";
 import { getEffectiveSubscriptionStatus, isPro, hasPaidProEntitlement } from "@/constants/subscriptionTiers";
 import { arePaymentsEnabled } from "@/config/appRuntimeConfig";
-import { membershipPresentation, trialPresentationState } from '@/pages/membershipPresentation';
+import { membershipPresentation, trialPresentationState, trialDaysRemaining } from '@/pages/membershipPresentation';
 import logger from "@/lib/logger";
 import {
   buildCheckoutBody,
@@ -36,7 +36,8 @@ const Navigation = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { session, signOut } = useAuthProvider();
-  const { data: profile } = useUserProfile();
+  const profileQuery = useUserProfile();
+  const profile = profileQuery.data;
   const usage = useUsageLimit();
   const usageLimit = usage.data;
   // Feedback carries an opaque account reference for support follow-up and never carries transcript
@@ -56,16 +57,25 @@ const Navigation = () => {
   const { surface: practiceSurface } = usePracticeSurface();
   const [isUpgrading, setIsUpgrading] = useState(false);
   const effectiveSubscriptionStatus = getEffectiveSubscriptionStatus(usageLimit?.subscription_status, profile);
-  // A confirmed paid Pro (profile says 'pro' AND carries Stripe/subscription evidence) must never be
+  // A confirmed paid member (profile says 'pro' AND carries Stripe/subscription evidence) must never be
   // treated as Free for the nav CTA — even if check_usage_limit transiently reports a non-'pro' tier
   // (load race, or a usage-limit quirk). getEffectiveSubscriptionStatus prefers usageLimit over the
-  // profile, so gating the upgrade button on it alone flashed "Upgrade to Pro" at real Pro users.
+  // profile, so gating the upgrade button on it alone flashed "Subscribe" at paid members.
   // hasPaidProEntitlement is the canonical paid signal and is unaffected by that override.
   const hasActiveProductAccess = isPro(effectiveSubscriptionStatus) || hasPaidProEntitlement(profile);
   const isConfirmedPaidUser = hasPaidProEntitlement(profile);
   const membershipStatus = membershipPresentation(profile, trialPresentationState(usage)).status;
-  const accountMembershipLabel = isConfirmedPaidUser ? 'Pro'
-    : membershipStatus === 'Trial' ? 'Trial' : membershipStatus === 'Free' ? 'Inactive'
+  // The effective access tier also represents a trial: never use it as evidence of payment.
+  // Wait for a readable profile and an explicit trial-active flag before showing TRIAL.
+  const profileKnown = Boolean(profile) && !profileQuery.isLoading && !profileQuery.isPending && !profileQuery.isError;
+  const membershipBadge = !profileKnown ? null : isConfirmedPaidUser ? 'ACTIVE'
+    : membershipStatus === 'Trial' &&
+      (profile?.subscription_status === 'free' || profile?.subscription_status === 'pro') ? 'TRIAL' : null;
+  const trialDays = membershipBadge === 'TRIAL' ? trialDaysRemaining(usageLimit?.trial_expires_at) : null;
+  const showTrialNudge = trialDays !== null && trialDays <= 14;
+  const trialDaysLabel = showTrialNudge ? `${trialDays} ${trialDays === 1 ? 'day' : 'days'} left` : '';
+  const accountMembershipLabel = isConfirmedPaidUser ? 'Active'
+    : membershipStatus === 'Trial' ? 'Trial' : membershipStatus === 'Free' ? 'No active membership'
       : membershipStatus === 'Checking' ? 'Checking membership…' : 'Membership status unavailable';
 
   const handleSignOut = async () => {
@@ -318,7 +328,7 @@ const Navigation = () => {
               {session ? (
                 <>
                   {/* Header-actions order (PO 2026-08-09): Report issue · FAQ · subscription badge · avatar.
-                      FAQ sits BETWEEN Report issue and the subscription designation; the PRO/Upgrade badge
+                      FAQ sits BETWEEN Report issue and the subscription designation; the membership/subscribe badge
                       sits next to the account identity (avatar) below. */}
                   <IssueReportDialog
                     userId={session.user?.id ?? null}
@@ -411,18 +421,24 @@ const Navigation = () => {
                       ) : (
                         <>
                           <Zap className="h-4 w-4 mr-2" />
-                          Upgrade to Pro
+                          Subscribe
                         </>
                       )}
                     </Button>
                   )}
-                  {session && isConfirmedPaidUser && (
+                  {session && membershipBadge && (
                     <Badge
                       variant="secondary"
-                      className="bg-signature-ground text-signature-text border border-signature-border shadow-none animate-in fade-in zoom-in duration-300 px-3 py-1"
+                      className={`shrink-0 px-2 py-1 ${membershipBadge === 'ACTIVE' || showTrialNudge ? 'bg-signature-ground text-signature-text border border-signature-border shadow-none' : 'border border-border text-muted-foreground'}`}
                       data-testid={TEST_IDS.PRO_BADGE}
                     >
-                      <Link to="/account" aria-label="Pro membership · Account"><Zap className="w-3 h-3 mr-1 fill-current" />PRO</Link>
+                      <Link to="/account" aria-label={showTrialNudge ? `Trial · ${trialDaysLabel} · Account` : `${membershipBadge === 'ACTIVE' ? 'Active membership' : 'Trial'} · Account`}>
+                        {membershipBadge}
+                        {showTrialNudge && <>
+                          <span className="hidden sm:inline"> · {trialDaysLabel}</span>
+                          <span className="sm:hidden" aria-hidden="true"> · {trialDays}d</span>
+                        </>}
+                      </Link>
                     </Badge>
                   )}
                   <DropdownMenu>

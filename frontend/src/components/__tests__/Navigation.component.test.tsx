@@ -555,24 +555,24 @@ describe('Navigation', () => {
         it('hides the upgrade button for a confirmed paid Pro even when usage-limit reports free', () => {
             // Regression: check_usage_limit can transiently report a non-'pro' tier for a real Pro.
             // getEffectiveSubscriptionStatus prefers that usage-limit value, so the nav used to flash
-            // "Upgrade to Pro" at paid users. It must trust the profile's paid entitlement instead.
+            // "Subscribe" at paid users. It must trust the profile's paid entitlement instead.
             mockUseUserProfile.mockReturnValue({ data: paidProProfile, isLoading: false, error: null });
             mockUseUsageLimit.mockReturnValue({ data: { subscription_status: 'free' } });
 
             renderNavigation('/');
 
             expect(screen.queryByTestId('nav-upgrade-button')).not.toBeInTheDocument();
-            expect(screen.getByText('PRO')).toBeInTheDocument();
+            expect(screen.getByTestId('pro-badge')).toHaveTextContent('ACTIVE');
         });
 
         it('shows the upgrade button for a genuine free user', () => {
             mockUseUserProfile.mockReturnValue({ data: { subscription_status: 'free' }, isLoading: false, error: null });
-            mockUseUsageLimit.mockReturnValue({ data: { subscription_status: 'free' } });
+            mockUseUsageLimit.mockReturnValue({ data: { subscription_status: 'free', trial_active: false } });
 
             renderNavigation('/');
 
             expect(screen.getByTestId('nav-upgrade-button')).toBeInTheDocument();
-            expect(screen.queryByText('PRO')).not.toBeInTheDocument();
+            expect(screen.queryByTestId('pro-badge')).not.toBeInTheDocument();
         });
 
         it('does not present an active trial as paid Pro and labels its account menu Trial', async () => {
@@ -588,18 +588,29 @@ describe('Navigation', () => {
             renderNavigation('/');
 
             expect(screen.queryByTestId('nav-upgrade-button')).not.toBeInTheDocument();
-            expect(screen.queryByTestId('pro-badge')).not.toBeInTheDocument();
-            expect(screen.queryByText('PRO')).not.toBeInTheDocument();
+            expect(screen.getByTestId('pro-badge')).toHaveTextContent('TRIAL');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
             expect(screen.getByText(/· Trial$/)).toBeVisible();
         });
 
-        it('keeps a confirmed paid account labeled Pro even if usage also reports an active trial', async () => {
+        it.each([
+            { days: 15, label: 'Trial · Account' },
+            { days: 14, label: 'Trial · 14 days left · Account' },
+            { days: 1, label: 'Trial · 1 day left · Account' },
+            { days: 0, label: 'Trial · Account' },
+        ])('shows only server-expiry-based trial nudge for $days days', ({ days, label }) => {
+            mockUseUserProfile.mockReturnValue({ data: { subscription_status: 'free', trial_expires_at: '2999-01-01T00:00:00Z' }, isLoading: false });
+            mockUseUsageLimit.mockReturnValue({ data: { trial_active: true, trial_expires_at: new Date(Date.now() + days * 86400000).toISOString() } });
+            renderNavigation('/');
+            expect(screen.getByRole('link', { name: label })).toBeVisible();
+        });
+
+        it('keeps a confirmed paid account labeled Membership even if usage also reports an active trial', async () => {
             mockUseUserProfile.mockReturnValue({ data: paidProProfile, isLoading: false, error: null });
             mockUseUsageLimit.mockReturnValue({ data: { trial_active: true } });
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
-            expect(screen.getByText(/· Pro$/)).toBeVisible();
+            expect(screen.getByText(/· Active$/)).toBeVisible();
             expect(screen.queryByText(/· Trial$/)).not.toBeInTheDocument();
         });
 
@@ -608,7 +619,7 @@ describe('Navigation', () => {
             mockUseUsageLimit.mockReturnValue({ data: { trial_active: false } });
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
-            expect(screen.getByText(/· Inactive$/)).toBeVisible();
+            expect(screen.getByText(/· No active membership$/)).toBeVisible();
             expect(screen.queryByText(/· Trial$/)).not.toBeInTheDocument();
         });
 
@@ -616,13 +627,31 @@ describe('Navigation', () => {
             { state: 'pending', data: undefined, isLoading: true, isError: false, label: /· Checking membership…$/ },
             { state: 'failed with cached trial', data: { trial_active: true }, isLoading: false, isError: true, label: /· Membership status unavailable$/ },
             { state: 'missing flag', data: {}, isLoading: false, isError: false, label: /· Membership status unavailable$/ },
-        ])('does not label an unconfirmed account Free, Trial or Pro when usage is $state', async (usage) => {
+        ])('does not label an unconfirmed account Inactive, Trial or Membership when usage is $state', async (usage) => {
             mockUseUserProfile.mockReturnValue({ data: { subscription_status: 'free' }, isLoading: false, error: null });
             mockUseUsageLimit.mockReturnValue(usage);
             renderNavigation('/');
             await userEvent.click(screen.getByTestId('nav-account-avatar'));
             expect(screen.getByText(usage.label)).toBeVisible();
-            expect(screen.queryByText(/· (Inactive|Trial|Pro)$/)).not.toBeInTheDocument();
+            expect(screen.queryByTestId('pro-badge')).not.toBeInTheDocument();
+            expect(screen.queryByText(/· (No active membership|Trial|Active)$/)).not.toBeInTheDocument();
+        });
+
+        it.each([
+            { isLoading: true, isError: false },
+            { isLoading: false, isError: true },
+        ])('does not display a status badge when the profile is unreadable ($isLoading/$isError)', (state) => {
+            mockUseUserProfile.mockReturnValue({ data: paidProProfile, ...state });
+            mockUseUsageLimit.mockReturnValue({ data: { trial_active: false } });
+            renderNavigation('/');
+            expect(screen.queryByTestId('pro-badge')).not.toBeInTheDocument();
+        });
+
+        it('keeps the ACTIVE badge until a confirmed paid membership actually ends', () => {
+            mockUseUserProfile.mockReturnValue({ data: { ...paidProProfile, stripe_cancel_at_period_end: true }, isLoading: false, error: null });
+            mockUseUsageLimit.mockReturnValue({ data: { trial_active: false } });
+            renderNavigation('/');
+            expect(screen.getByTestId('pro-badge')).toHaveTextContent('ACTIVE');
         });
 
         it.each(['/session', '/session/', '/Session', '/session/abc123', '/analytics', '/ANALYTICS', '/analytics/42', '/pricing'])(

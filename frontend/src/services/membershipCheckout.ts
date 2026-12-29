@@ -2,7 +2,7 @@ import { getSupabaseClient } from '@/lib/supabaseClient';
 import { buildCheckoutBody, trackCheckoutStarted, type ConversionSource } from '@/services/conversionFunnel';
 
 const CHECKOUT_FAILED = 'Unable to start checkout. Please try again or use Share Feedback if it continues.';
-const TRIAL_STILL_ACTIVE = 'Your free trial is still active, so there is nothing to pay yet. You can continue with Pro when it ends.';
+const TRIAL_STILL_ACTIVE = 'Your free trial is still active, so there is nothing to pay yet. You can subscribe when it ends.';
 
 /** What to tell the user when checkout did not open. Only the server's closed `trial_active` code changes the message. */
 export async function checkoutFailureMessage(err: unknown): Promise<string> {
@@ -15,11 +15,11 @@ export async function checkoutFailureMessage(err: unknown): Promise<string> {
 }
 
 /**
- * The ONE Pro checkout path. Every surface that offers paid continuation (the Pricing page, the landing pricing
+ * The ONE membership checkout path. Every surface that offers paid continuation (the Pricing page, the landing pricing
  * section) starts checkout through here, so the governed `checkout_started` event, the Edge Function contract and
  * the redirect cannot drift between surfaces. Callers own the payments-enabled gate and user-facing error copy.
  */
-export async function startProCheckout(source: ConversionSource): Promise<void> {
+export async function startMembershipCheckout(source: ConversionSource): Promise<void> {
     trackCheckoutStarted({ source, plan: 'pro' });
 
     const supabase = getSupabaseClient();

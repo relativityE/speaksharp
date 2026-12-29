@@ -11,11 +11,11 @@
 
 ## Current documentation map — 29 December 2026
 
-The 14 approved root documents below are the only current Markdown authorities. The source snapshot in RELEASE_STATUS includes the latest product, score, privacy, account deletion, Stripe 2026, Edge publication, nightly and cleanup changes through #2338. Current source does not automatically establish served truth. This refresh keeps release status, contract, architecture, procedure, roadmap and historical evidence separate; no document grants execution authority.
+The 14 approved root documents below are the only current Markdown authorities. The source snapshot in RELEASE_STATUS includes the latest product, score, privacy, account deletion, Stripe 2026, Edge publication, nightly and cleanup changes through #2339 and the current consolidated follow-up. Current source does not automatically establish served truth. This refresh keeps release status, contract, architecture, procedure, roadmap and historical evidence separate; no document grants execution authority.
 
 At the audited source the tree contained 85 tracked files, 19 Markdown: 14 root authorities, four evidence Markdown and one financial review. Four dated/fixture Markdown documents have been moved to test evidence in this branch (original evidence and test coverage retained). The branch has 15 Markdown documents under product_release: the 14 authorities plus the placement-pending financial model review, currentized separately. Do not treat them as canonical product docs. Earlier inventory counts and archived pointers remain historical, not a current file count. The active source evidence map is [EVIDENCE_INDEX.md](./EVIDENCE_INDEX.md).
 
-Read [RELEASE_STATUS.md](./RELEASE_STATUS.md) for the exact release stage and [ROADMAP.md](./ROADMAP.md) for remaining work. The PO requires an unattended 23/23 nightly; paid deletion is a distinct TEST preflight, no exception. Membership branding changes occur after qualification and are not live yet. The planned owner-directed full-history squash is being prepared separately; no protected main rewrite or release tag is authorized merely by documentation.
+Read [RELEASE_STATUS.md](./RELEASE_STATUS.md) for the exact release stage and [ROADMAP.md](./ROADMAP.md) for remaining work. The PO requires an unattended 23/23 nightly; paid deletion is a distinct TEST preflight, no exception. Membership branding changes are included in the next reviewed integrated candidate, not the currently served build. The owner-directed full-history squash is prepared separately; no protected main rewrite or release tag is authorized merely by documentation.
 
 
 

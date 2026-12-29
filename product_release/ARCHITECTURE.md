@@ -5,7 +5,7 @@ See the [account-exit policy boundary](./ENTITLEMENTS_AND_BILLING.md#account-exi
 **Status:** Authoritative (SSOT for system structure, boundaries, persistence & retention, and authority ADRs)
 **Owner:** Engineering (relativityE)
 **Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
-**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `7ac19e0c`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The SpeakSharp beta platform — the React/Vite SPA, the Supabase persistence + Edge Function layer, and the CI/release machinery that ships them.
 **Class:** Architecture invariant / ADR.
 **Authority:** The source for system context, component boundaries and ownership, trust/data-flow, persistence & retention boundaries, identity & session lifecycle, the engine identity/provenance contract, requested-mode vs normalized-capability separation, failure/fail-closed boundaries, the release-identity mechanism, and the authoritative-source ADRs (entitlement, retention).

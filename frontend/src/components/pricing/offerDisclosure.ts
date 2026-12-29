@@ -6,12 +6,12 @@ export function offerDisclosureChips(paymentsEnabled: boolean): readonly [string
     return [
         'Private transcription keeps audio local',
         'AI coaching is your choice; it sends saved transcripts to an AI service',
-        paymentsEnabled ? 'Pro continues only after Stripe confirmation' : 'No card is collected until paid continuation opens',
+        paymentsEnabled ? 'Membership continues only after Stripe confirmation' : 'No card is collected until paid continuation opens',
     ];
 }
 
 /** The non-clickable state shown in place of paid checkout while enrollment is closed. */
 export const PAID_CONTINUATION_UNAVAILABLE = Object.freeze({
     title: "Paid continuation isn't open yet.",
-    detail: 'The complete product is free for your first 30 days — no card required. Paid continuation ($10/month) opens when Pro enrollment is enabled.',
+    detail: 'The complete product is free for your first 30 days — no card required. Paid continuation ($10/month) opens when paid memberships are enabled.',
 });

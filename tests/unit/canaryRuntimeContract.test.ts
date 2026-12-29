@@ -76,7 +76,8 @@ describe('production canary authoritative start contract', () => {
         expect(smoke).toContain('CANARY_ENTITLEMENT_DENIED:');
         expect(smoke).toContain('classifyCanaryUsageEntitlement(u, CANARY_USER.lane)');
         expect(smoke).toContain("if (CANARY_USER.lane === 'paid-continuation')");
-        expect(smoke).toContain("page.getByTestId(TEST_IDS.PRO_BADGE)).toHaveCount(0)");
+        expect(smoke).toContain("page.getByTestId(TEST_IDS.PRO_BADGE).getByRole('link', { name: /^Trial");
+        expect(smoke).toContain("page.getByTestId(TEST_IDS.PRO_BADGE)).toHaveText('ACTIVE'");
         expect(smoke).toContain('html[data-runtime-state="RECORDING"][data-stt-resolved-mode="private"]');
         expect(smoke).toContain('[data-testid="session-shell"][data-session-state="during"]');
         expect(smoke).toContain('body[data-stt-policy="private"]');

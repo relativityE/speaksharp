@@ -155,7 +155,7 @@ export function buildPolicyForUser(
     options?: Record<string, never>
 ): TranscriptionPolicy {
     // #1184 STT exclusivity: Private is the ONLY engine. The tier flag and `allowCloud` are retained for
-    // call-site compatibility but can NO LONGER widen the engine set — a Free user, a Pro user, and any
+    // call-site compatibility but can NO LONGER widen the engine set — an unpaid user, a paid member, and any
     // requested `allowCloud:true` all resolve to the same Private-only policy. `uiMode` cannot re-enable
     // native/cloud either (`allowNative/allowCloud` stay false, so `resolveMode` can only return 'private').
     // `options.allowCloud` can no longer widen the engine set — Cloud is never user-facing.

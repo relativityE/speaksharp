@@ -119,8 +119,8 @@ describe('subscriptionTiers', () => {
 	    });
 
 	    describe('getTierLabel', () => {
-        it('returns "Pro" for pro users', () => {
-            expect(getTierLabel('pro')).toBe('Pro');
+        it('returns "Membership" for the legacy pro status', () => {
+            expect(getTierLabel('pro')).toBe('Membership');
         });
 
         it('does not expose a retired Basic product label', () => {

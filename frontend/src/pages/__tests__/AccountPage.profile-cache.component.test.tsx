@@ -63,7 +63,7 @@ describe('Account billing return with the real ProfileGuard and shared profile c
     expect(client.getQueryState(key)?.error).toBeNull();
     expect(client.getQueryData(key)).toEqual(profile);
     expect(screen.queryByText('Profile Sync Failed')).not.toBeInTheDocument();
-    expect(screen.getByText('Pro · Active')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Manage billing' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Cancel membership' })).toBeEnabled();
     expect(screen.getByText(/latest confirmed membership status/)).toBeVisible();
@@ -75,7 +75,8 @@ describe('Account billing return with the real ProfileGuard and shared profile c
     mount();
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(client.getQueryData(key)).toEqual(ending);
-    expect(screen.getByText('Pro · Ending')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
+    expect(screen.getByText(/Membership access is scheduled to end|Cancellation is scheduled/)).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Manage billing' })).toBeEnabled();
   });
@@ -95,7 +96,7 @@ describe('Account billing return with the real ProfileGuard and shared profile c
     expect(client.getQueryState(key)?.error).toBeNull();
     expect(client.getQueryData(key)).toEqual(profile);
     expect(profileService.getById).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('Pro · Active') !== null).toBe(boundary === 'timeout');
+    expect(screen.queryByText('Membership · Active') !== null).toBe(boundary === 'timeout');
     expect(screen.queryByText('Profile Sync Failed')).not.toBeInTheDocument();
   });
 
@@ -103,7 +104,7 @@ describe('Account billing return with the real ProfileGuard and shared profile c
     mount(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
     expect(profileService.getById).not.toHaveBeenCalled();
-    expect(screen.getByText('Pro · Active')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
   });
 
   it('normal initial-profile failure still exhausts retries and shows the real guard failure screen', async () => {
@@ -156,8 +157,8 @@ describe('Account billing return with the real ProfileGuard and shared profile c
       resolveB({ data: { ...active, trial_active: false, subscription_status: 'free', is_pro: false, can_start: false }, error: null });
       await vi.advanceTimersByTimeAsync(1);
     });
-    expect(screen.getByText('Inactive')).toBeVisible();
-    expect(within(screen.getByRole('menu')).getByText(/· Inactive$/)).toBeVisible();
+    expect(screen.getByText('No active membership')).toBeVisible();
+    expect(within(screen.getByRole('menu')).getByText(/· No active membership$/)).toBeVisible();
     expect(client.getQueryData(['usageLimit', ownerA.id])).toMatchObject({ trial_active: true });
     expect(client.getQueryData(['usageLimit', ownerB.id])).toMatchObject({ trial_active: false });
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();

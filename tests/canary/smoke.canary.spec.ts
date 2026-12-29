@@ -203,9 +203,9 @@ test.describe('Production Smoke Canary @canary', () => {
 
         // Private is the only customer engine for both the trial and paid-continuation lanes.
         if (CANARY_USER.lane === 'paid-continuation') {
-            await expect(page.getByTestId(TEST_IDS.PRO_BADGE)).toBeVisible({ timeout: 15000 });
+            await expect(page.getByTestId(TEST_IDS.PRO_BADGE)).toHaveText('ACTIVE', { timeout: 15000 });
         } else {
-            await expect(page.getByTestId(TEST_IDS.PRO_BADGE)).toHaveCount(0);
+            await expect(page.getByTestId(TEST_IDS.PRO_BADGE).getByRole('link', { name: /^Trial(?: · \d+ days? left)? · Account$/ })).toBeVisible({ timeout: 15000 });
         }
         await expect(page.getByTestId('mic-download').or(page.getByTestId('mic-start')).first()).toBeVisible();
         });

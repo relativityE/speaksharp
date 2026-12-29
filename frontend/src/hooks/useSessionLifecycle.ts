@@ -1490,7 +1490,7 @@ export const useSessionLifecycle = ({
 
     // Mode sync: follow the profile-derived default until the user explicitly
     // chooses a mode. This prevents a pre-profile native default from latching
-    // for Pro users after profile hydration.
+    // for entitled users after profile hydration.
     useEffect(() => {
         if (!profileReadyForStt) return;
 

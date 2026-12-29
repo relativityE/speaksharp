@@ -50,7 +50,7 @@ export const LANDING_TIERS: readonly [LandingTier, LandingTier] = [
     },
     {
         plan: 'pro',
-        name: 'Pro',
+        name: 'Membership',
         label: 'Per month, after trial',
         price: '$10',
         features: ['Everything in the trial, unchanged', 'Your session history keeps building', 'Cancel any time'],
@@ -58,13 +58,13 @@ export const LANDING_TIERS: readonly [LandingTier, LandingTier] = [
 ];
 
 /** §5.4 enabled: the paid control's label. */
-export const LANDING_PRO_CTA = 'Continue for $10/month';
+export const LANDING_MEMBERSHIP_CTA = 'Continue for $10/month';
 
 /**
  * L3 / §5.4 disabled: a plain, forward-looking line in the paid control's slot — never an apology, never the
  * product's build state, never a control.
  */
-export const LANDING_PRO_UNAVAILABLE_LINE = 'Available at the end of your trial.';
+export const LANDING_MEMBERSHIP_UNAVAILABLE_LINE = 'Available at the end of your trial.';
 
 /**
  * §5.5: the two unconditional factual chips (no cards, billing or trial length), plus a third ONLY when
@@ -88,5 +88,5 @@ export function landingDisclosureChips(
         'Private transcription keeps audio local',
         'AI coaching is your choice; it sends saved transcripts to an AI service',
     ];
-    return paymentsEnabled ? [...factual, 'Pro continues only after Stripe confirmation'] : factual;
+    return paymentsEnabled ? [...factual, 'Membership continues only after Stripe confirmation'] : factual;
 }

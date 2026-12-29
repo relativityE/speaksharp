@@ -120,7 +120,7 @@ describe('UserFillerWordsManager Integration', () => {
 
             // Should show title: 'User Words'
             expect(screen.getByText(/^User Words$/i)).toBeInTheDocument();
-            expect(screen.queryByText(/upgrade to pro/i)).not.toBeInTheDocument();
+            expect(screen.queryByText(/subscribe/i)).not.toBeInTheDocument();
         });
 
         it('allows adding words for Free users', () => {

@@ -65,7 +65,7 @@ const KNOWN: Record<string, { name: string; checked: string; limits: string; lin
   App: { name: 'SpeakSharp', checked: 'The production page responded', limits: 'Does not run sign-in, recording or any user journey.', link: 'Open SpeakSharp' },
   'Vercel API': { name: 'Vercel', checked: 'Latest production deployment ready', limits: 'Does not verify app features or every deployment.', link: 'Open Vercel deployments' },
   'Supabase API': { name: 'Supabase', checked: 'Auth settings and usage endpoint reachable', limits: 'Reads Auth settings and checks whether the usage endpoint accepts a preflight. Does not sign a user in, run the function or query the database.', link: 'Open Supabase' },
-  'Stripe API': { name: 'Stripe', checked: 'Balance and active Pro price readable', limits: 'Read-only. Does not create a charge, exercise checkout or verify webhook delivery.', link: 'Open Stripe' },
+  'Stripe API': { name: 'Stripe', checked: 'Balance and active monthly price readable', limits: 'Read-only. Does not create a charge, exercise checkout or verify webhook delivery.', link: 'Open Stripe' },
   'Sentry API': { name: 'Sentry', checked: 'Sentry APIs responsive', limits: 'Does not send a test error or verify ingestion.', link: 'Open Sentry' },
   'PostHog API': { name: 'PostHog', checked: 'Analytics test query responded', limits: 'Does not send a test event or verify ingestion.', link: 'Open PostHog' },
 };
@@ -125,7 +125,7 @@ const currentAge = (value?: string | null) => {
 const HTTP_FIELDS: Record<string, Record<string, string>> = {
   'Vercel API': { http: 'Vercel API' },
   'Supabase API': { auth: 'Auth settings', 'check-usage-limit': 'Usage preflight' },
-  'Stripe API': { balance: 'Balance', pro: 'Pro price' },
+  'Stripe API': { balance: 'Balance', pro: 'Monthly price' },
   'Sentry API': { project: 'Sentry project' },
   'PostHog API': { query: 'Analytics query' },
 };

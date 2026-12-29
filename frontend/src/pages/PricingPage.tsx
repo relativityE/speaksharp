@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle, ShieldCheck, Zap } from 'lucide-react';
+import { CheckCircle, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { getSupabaseClient } from '@/lib/supabaseClient';
@@ -9,7 +9,7 @@ import {
   trackConversionCtaViewed,
   type ConversionSource,
 } from '@/services/conversionFunnel';
-import { checkoutFailureMessage, startProCheckout } from '@/services/proCheckout';
+import { checkoutFailureMessage, startMembershipCheckout } from '@/services/membershipCheckout';
 import { offerDisclosureChips, PAID_CONTINUATION_UNAVAILABLE } from '@/components/pricing/offerDisclosure';
 import { PRICING_HEADING, PRICING_TIERS, pricingIntro, type PricingTier } from '@/components/pricing/pricingTiers';
 import { toast } from '@/lib/toast';
@@ -31,7 +31,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
 
   useEffect(() => {
     // #1266 — never record a PAID-OFFER view when enrollment is unavailable. When payments are disabled the
-    // Pro (checkout) card renders an informational "not open yet" notice, NOT a live offer, so emitting
+    // Membership card renders an informational "not open yet" notice, NOT a live offer, so emitting
     // `pricing_pro_card` viewed would be misleading paid-conversion evidence. The free-trial CTA is always a
     // real offer, so it is unaffected. Mirrors the checkout-click guard below.
     if (tier.action === 'checkout' && !arePaymentsEnabled()) return;
@@ -56,7 +56,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
         return;
       }
 
-      await startProCheckout(source);
+      await startMembershipCheckout(source);
     } catch (err: unknown) {
       logger.error({ err, tier: tier.name }, 'Error creating Stripe checkout session:');
       toast.error(await checkoutFailureMessage(err));
@@ -65,13 +65,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
   };
 
   return (
-    <Card className={`relative flex h-full flex-col border-border bg-card surface-shadow ${tier.isPopular ? 'border-primary' : ''}`}>
-      {tier.isPopular && (
-        <div className="absolute right-5 top-5 inline-flex items-center gap-1 rounded-full bg-signature-ground px-3 py-1 text-xs font-semibold text-signature-text border border-signature-border shadow-none">
-          <Zap className="h-3 w-3" />
-          Most popular
-        </div>
-      )}
+    <Card className={`relative flex h-full flex-col border-border bg-card surface-shadow ${tier.action === 'checkout' ? 'border-primary' : ''}`}>
       <CardHeader className="p-6 pb-4">
         <CardTitle className="text-2xl">{tier.name}</CardTitle>
         <CardDescription>{tier.priceDescription}</CardDescription>
@@ -92,16 +86,16 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
           <Button
             onClick={() => { void handleUpgrade(); }}
             className="w-full"
-            variant={tier.isPopular ? 'default' : 'outline'}
+            variant={tier.action === 'checkout' ? 'default' : 'outline'}
             disabled={isSubmitting}
           >
             {isSubmitting && tier.action === 'checkout' ? 'Starting checkout...' : tier.cta}
           </Button>
         ) : (
-          // Non-payment Wave-1 beta: the paid Pro checkout channel is not open. Keep the Pro plan
+          // Non-payment Wave-1 beta: the paid membership checkout channel is not open. Keep the membership
           // visible for transparency, but replace the (otherwise missing) checkout CTA with a
           // visible, NON-clickable informational state so the card does not read as broken. This
-          // element emits NO checkout/conversion events and does not describe Pro as purchasable.
+          // element emits NO checkout/conversion events and does not present membership as purchasable.
           <div
             data-testid="pricing-pro-beta-unavailable"
             className="w-full rounded-md border border-border bg-muted/40 px-4 py-3 text-center"
@@ -171,11 +165,11 @@ const BillingManagementPanel: React.FC<{ paymentsEnabled: boolean }> = ({ paymen
             </Button>
           ) : (
             <p className="text-sm leading-6 text-muted-foreground md:text-right">
-              Billing management appears here for paid Pro accounts after Stripe confirms the subscription.
+              Billing management appears here for members with a paid subscription after Stripe confirms the subscription.
             </p>
           )}
           <p className="text-xs leading-5 text-muted-foreground md:text-right">
-            No payment is made if Checkout is cancelled. Pro unlocks only after Stripe confirmation reaches your account.
+            No payment is made if Checkout is cancelled. Membership starts only after Stripe confirmation reaches your account.
           </p>
         </div>
       </div>

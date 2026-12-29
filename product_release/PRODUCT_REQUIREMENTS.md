@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for user-visible product requirements)
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
-**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `7ac19e0c`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The SpeakSharp individual speaking-practice product. Enterprise expansion is future direction, not current scope.
 **Class:** Product requirement.
 **Authority:** User-visible product guarantees, failure behavior, non-goals, and the feature contract.
@@ -16,7 +16,7 @@
 - Focus meaning is semantic, not simple keyword matching. Only fully made points turn green live; after Stop, separate made, partly made, missed and meaning unverified. Say e.g. "2 of 4 points made, 1 partly"; never credit partial/unspoken points as complete. The same saved result drives coaching/review, not reclassification on reopen. Paraphrase, accent, room and device performance still need actual use evidence.
 - Session improvement is a personal delivery assessment: filler 30, pause 25, pace 25, transcript 20 (Focus meaning or opted-in Open Mic transcript ratings; /80 if unavailable), up to four earlier matching sessions. Show honest first baseline, signed points, component breakdown and no fabricated zero. Weekly practice goal and separately selected improvement priorities are not scores; Compare and recent saved sessions support return practice.
 - AI coaching is optional, requires save consent, and uses the saved take and measured evidence. Exactly "What went well" and "What to improve"; no invented quote, unsupported claim or duplicate generic advice accepted as useful. Actual usefulness is observed separately from functional response/availability. Raw audio is never uploaded; newest-one transcript retention does not erase saved measures/history.
-- Trial 30 days no card, $10/month same product; expiry enforcement, enrolled LIVE paid continuation, cancellation preserving remaining access, permanent account deletion (including paid customers) and no real-user/test credential mixing. Visible current header still says PRO for a confirmed payer; approved replacement Trial/Active with honest last-14-day server-derived trial countdown is deferred until after 23/23. No permanent feature-limited Free product.
+- Trial 30 days no card, $10/month same product; expiry enforcement, enrolled LIVE paid continuation, cancellation preserving remaining access, permanent account deletion (including paid customers) and no real-user/test credential mixing. Visible current header still says PRO for a confirmed payer; approved replacement Trial/Active with honest last-14-day server-derived trial countdown is in the integrated follow-up candidate, not yet deployed. No permanent feature-limited Free product.
 - Share Feedback is signed-in contact: report a problem, ask a question or share an idea. Optional reply address; a follow-up is not guaranteed. No invented session attribution, no transcript/audio in ordinary reporting. Human device/usefulness checks and go/no-go are distinct from CI; source does not establish deployed behavior. See [release status](./RELEASE_STATUS.md).
 
 

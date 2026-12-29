@@ -37,7 +37,7 @@ describe('useCheckoutNotifications', () => {
       expect(toast.success).toHaveBeenCalledWith(
         'Payment received',
         expect.objectContaining({
-          description: 'We are confirming your plan with Stripe. Pro unlocks after your account updates.',
+          description: 'We are confirming your plan with Stripe. Membership becomes active after your account updates.',
         })
       );
     });

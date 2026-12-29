@@ -93,7 +93,7 @@ describe('OpsStatusPage', () => {
   });
 
   it.each([
-    ['Stripe API', 'Stripe', 'fail', 'balance=200; pro=200:inactive; body=synthetic-private-value', 'Pro price: HTTP 200; price inactive'],
+    ['Stripe API', 'Stripe', 'fail', 'balance=200; pro=200:inactive; body=synthetic-private-value', 'Monthly price: HTTP 200; price inactive'],
     ['Vercel API', 'Vercel', 'fail', 'scopeSupplied=false; http=401; provider=synthetic-private-value', 'Vercel API: HTTP 401'],
     ['Supabase API', 'Supabase', 'skip', 'missing=SYNTHETIC_PRIVATE_VALUE|SYNTHETIC_ALIAS', 'Required configuration is missing'],
     ['PostHog API', 'PostHog', 'fail', 'fetch failed', 'Could not connect to the service'],

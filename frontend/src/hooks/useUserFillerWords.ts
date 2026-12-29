@@ -80,8 +80,8 @@ export const validateUserFillerWord = (
 
     if (existingWords.length >= maxWords) {
         throw new FillerWordValidationError(isPro
-            ? `Pro limit reached (${maxWords} words).`
-            : `Free limit reached (${maxWords} words). Upgrade to Pro to add more.`
+            ? `Membership limit reached (${maxWords} words).`
+            : `Trial or inactive-account limit reached (${maxWords} words).`
         );
     }
 

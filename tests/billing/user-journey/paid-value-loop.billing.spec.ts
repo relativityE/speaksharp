@@ -447,7 +447,7 @@ class PaidValueLoop {
       await this.signIn(other);
       this.steps.add('sign_in_again');
       await other.goto(`${this.targets.app}/account`);
-      await expect(other.getByTestId('membership-status')).toContainText('Pro · Active');
+      await expect(other.getByTestId('membership-status')).toContainText('Membership · Active');
       assertComparisonShown(expected, await this.observeComparison(other));
       const stored = await this.admin.from('sessions').select('ai_suggestions,next_action_signal').eq('id', this.firstTake).maybeSingle();
       requireFact(!stored.error, 'coaching_read_failed');

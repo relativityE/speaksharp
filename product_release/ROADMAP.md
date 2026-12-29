@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
 **Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
-**Last Verified:** 2026-12-29 for the release references only. The audited source-routing baseline is `4df78825`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
+**Last Verified:** 2026-12-29 for the release references only. The audited source-routing baseline is `7ac19e0c`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -12,9 +12,9 @@
 
 ## Current work order — 29 December 2026
 
-- **Release now:** source `4df78825`; seven required isolated Stripe TEST proofs accepted, main CI green. Payments-off Edge release 10/10 verified; remaining owner-approved LIVE Stripe dashboard/config verification, exact frontend, deletion activation, RC tag and one unattended 23/23 regression. Sequence changes need direct PO approval; LIVE setup is separate from nightly, which uses TEST-only billing. No new merges while this exact candidate is being qualified. Human acceptance before pilot invitations. [Release status](./RELEASE_STATUS.md) owns changing evidence and dates.
-- **Separate local work now, integrate after current sequence:** all 14 canonical Markdown authorities refreshed; historical/template files routed to test evidence or separate work-item home. Prepare one full-history squash as the PO explicitly requested, with identical source tree, original lineage recoverable, no force-push or protection bypass without agreed exact procedure. Update release/tag identity only after fresh qualification on the new commit.
-- **After qualifying nightly:** one small reviewed membership copy change: one product SpeakSharp; Trial and Active badge, last-14-days honest server-based trial countdown, no false urgency, no paid-only brand. Preserve existing stored/API `pro` contracts and migrations. Align Account/UI, billing test literals and docs together. The approved two CI efficiency improvements (reuse unchanged reopen evidence and skip qualifier on canceled upstream) are also deferred; no alternate scheduler or extra account infrastructure.
+- **Release now:** exact R6 `7ac19e0c`: seven required isolated Stripe TEST proofs accepted, main CI green, Edge 10/10, app and deletion activation verified. Nightly 20/23 with cleanup; J3.a live marker FAIL, J1.d short-take auth HOLD, J6 concurrent-device refusal HOLD. Consolidated exact correction, fresh qualifying app release and 23/23, then human acceptance before invitations. [Release status](./RELEASE_STATUS.md) owns changing evidence. No exceptions or automatic retries.
+- **Current integrated work:** existing #2257 combines all 14 canonical Markdown updates, retained test evidence relocation, current financial assumptions, CI duplicate removal/reuse, the membership Trial/Active badge and wording, and Elon's completed regression fixes once tested. All code needs both Codex code and security review on the exact head, required CI, no unresolved findings, and the protected squash merge. The PO requires all commits since the prior baseline tag to become one identical-tree commit through the verified owner procedure; the deployed RC tag remains on its actual tested source.
+- **Membership design:** one SpeakSharp product; TRIAL with server-derived remaining days in the last 14 days, ACTIVE for confirmed paid access (including scheduled cancellation with end date), no badge for expired/unknown, clear subscribe option for eligible expired users. Preserve stored/API `pro`, configuration and migrations. Adjust test wording without weakening assertions. The integrated candidate is not yet served.
 - **Pilot outcome:** review useful practice loop, first and second sessions, Progress, feedback, reliably saved work, email/login, real device behavior and coaching relevance; prioritize actual user feedback, not perpetual test harness churn. Human judgments are not nightly gates.
 - **Later:** selected model research with real multi-device/voice evidence, filler-classification limitations and opt-in coaching usefulness/variety; no automatic model swap or vendor subscription. Current private v2 path remains. Historical owners, routes and roadmap rows below are lineage; they do not create active assignments or block this release.
 
@@ -88,12 +88,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-29: audited source 4df78825; last verified served frontend 811505bc (2026-12-27). CI is not live acceptance.
-# Historical earlier 23/23 on 811505bc; current exact release and unattended nightly pending.
-baseline: 4df78825f812de0dc53270c639e13c3c7380b105
-deployed-release: 811505bce58181a5046843f21052e550dc70df72
+# 2026-12-29: audited source and verified served frontend 7ac19e0c. CI is not live acceptance.
+# Current unattended nightly 20/23; J3.a FAIL, J1.d/J6 HOLD. Earlier 23/23 is historical.
+baseline: 7ac19e0c388cd9865201874265ccd2ca412be13c
+deployed-release: 7ac19e0c388cd9865201874265ccd2ca412be13c
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-27
+verified-on: 2026-12-29
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged

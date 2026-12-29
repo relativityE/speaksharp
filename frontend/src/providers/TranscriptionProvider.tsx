@@ -64,7 +64,7 @@ export const TranscriptionProvider: React.FC<TranscriptionProviderProps> = ({
     }, []);
 
     // 2. Policy Re-Synchronization & E2E Gating
-    // Whenever the profile changes (e.g., upgraded to Pro), re-sync the service policy through the controller.
+    // Whenever the profile changes (e.g., subscribed to membership), re-sync the service policy through the controller.
     useEffect(() => {
         if (!policyProfile?.id) return; // Wait for stable auth
 
