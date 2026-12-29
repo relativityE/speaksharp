@@ -4,8 +4,8 @@ import { test } from 'vitest';
 import { parse } from 'yaml';
 import ts from 'typescript';
 import { progressLine, safeFailureReason } from './contract';
-import { assertStripeBillingPage, assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
-  MONEY_EVENTS, assertNoNewMoney, moneyEventIds, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
+import { assertStripeBillingPage, assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertDeletedCustomerRefused, assertProviderEffectsAreTheApps,
+  MONEY_EVENTS, MONEY_OBJECTS, assertNoNewMoney, assertNoNewMoneyObjects, assertSameMoneyObjects, moneyEventIds, moneyObjects, oldPortalNote, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { LOCAL_STACK_JOURNEYS, RELEASE_PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } from './journeySteps.mjs';
 import { MODES, PHASES, planRun } from './runnerPlan.mjs';
 
@@ -55,7 +55,7 @@ test('Stripe\'s events are two separate requests: a cancellation, then a custome
   assert.throws(() => assertProviderEffectsAreTheApps([end()], [], ids), code('customer_deletion_not_proven'));
 });
 
-test('an old billing page passes only when Stripe refuses the issued link or says it is over: blank, unread, outage or merely empty pages fail', () => {
+test('the issued link is checked before it is opened, and what a reopened page says is only noted, never judged', () => {
   assert.equal(portalCanChangeBilling(['Cancel subscription']), true);
   assert.equal(portalCanChangeBilling(['Add payment method']), true);
   assert.equal(portalCanChangeBilling(['Return to SpeakSharp', 'Privacy']), false);
@@ -70,22 +70,17 @@ test('an old billing page passes only when Stripe refuses the issued link or say
     assert.throws(() => issuedPortalLink(other), code(reason));
   assert.match(oldPortalClass({ status: 200, url: 'https://billing.stripe.com/p/session?secret=test_abc', page: null, controls: null }), /_page_session_/);
   const answer = { status: 200, url: link, page: oldPortalFacts({ innerText: 'This billing session has expired. Return to the site to start again.' }), controls: ['Return to site'] };
-  assert.equal(assertOldPortalRefused(answer), 'said_over');
-  // A plain refusal is accepted as a refusal only, never as Stripe saying the link is over.
-  assert.equal(assertOldPortalRefused({ ...answer, status: 404, page: oldPortalFacts({ innerText: 'Something went wrong here' }) }), 'refused');
-  for (const status of [null, 408, 429, 500, 503]) assert.throws(() => assertOldPortalRefused({ ...answer, status }), code('old_portal_outage_status_[a-z0-9_]+'));
-  for (const page of [null, oldPortalFacts({ innerText: null }), oldPortalFacts({ innerText: '  \n ' })]) assert.throws(() => assertOldPortalRefused({ ...answer, page }), code('old_portal_unreadable_status_[a-z0-9_]+'));
-  assert.throws(() => assertOldPortalRefused({ ...answer, controls: null }), code('old_portal_unreadable_status_[a-z0-9_]+'));
-  // A readable page with no control but no ending either: absence of a button is not Stripe's answer.
-  assert.throws(() => assertOldPortalRefused({ ...answer, page: oldPortalFacts({ innerText: 'SpeakSharp partners with Stripe for simplified billing.' }), controls: [] }), code('old_portal_not_refused_status_[a-z0-9_]+'));
-  assert.throws(() => assertOldPortalRefused({ ...answer, controls: ['Cancel subscription'] }), code('old_portal_still_offers_changes'));
-  assert.throws(() => assertOldPortalRefused({ ...answer, url: 'https://example.test/' }), code('old_portal_left_stripe_status_[a-z0-9_]+'));
+  // Stripe documents no wording, status or lifetime for this page, so every one of these is a note and none can pass or fail the run.
+  const note = (over: object) => oldPortalNote({ ...answer, ...over });
+  assert.equal(note({}), 'old_portal_note_said_over_status_200_page_session_words_expired');
+  assert.equal(note({ page: oldPortalFacts({ innerText: 'SpeakSharp partners with Stripe for simplified billing.' }), controls: [] }), 'old_portal_note_said_nothing_status_200_page_session_words_none');
+  assert.equal(note({ page: oldPortalFacts({ innerText: 'Your plan with SpeakSharp' }), controls: ['Cancel subscription'] }), 'old_portal_note_offers_changes_status_200_page_session_words_none');
+  assert.equal(note({ status: null, page: null, controls: null }), 'old_portal_note_unread_status_none_page_session_words_none');
   // An unproven page is named by its status and fixed words only, in a form the receipt keeps; its text and address never leave the test.
   const unknown = { status: 200, url: `${link}?secret=abc`, page: oldPortalFacts({ innerText: 'Hello Pat Example, please Log in with your email pat@example.test' }), controls: [] };
   assert.equal(oldPortalClass(unknown), 'status_200_page_session_words_login_email');
   assert.equal(oldPortalClass({ status: null, url: 'about:blank', page: null, controls: null }), 'status_none_page_elsewhere_words_none');
-  const failure = (() => { try { assertOldPortalRefused(unknown); return null; } catch (error) { return error; } })();
-  assert.equal(safeFailureReason(failure), 'old_portal_not_refused_status_200_page_session_words_login_email');
+  assert.doesNotMatch(progressLine('checkpoint', oldPortalNote(unknown), 0), /=invalid|Pat|pat@|secret/);
   // What leaves the page holds no page text at all, only the two facts and known words.
   assert.deepEqual(oldPortalFacts({ innerText: 'Hello Pat Example, this billing session has expired.' }), { readable: true, ended: true, words: ['expired'] });
 });
@@ -219,12 +214,23 @@ test('the page that was already open is judged on its own: over, or its own Canc
   assert.equal(portalControlWords(null), 'unread'); assert.equal(portalControlWords(['Return to Pat Example']), 'return'); assert.equal(portalControlWords(['Pat Example']), 'none');
 });
 
+const KNOWN = { invoices: 'in_1', payment_intents: 'pi_1', charges: 'ch_1' };
+const ENTRY = {
+  invoices: { id: 'in_1', object: 'invoice', livemode: false, customer: 'cus_1', status: 'paid', currency: 'usd', amount_due: 1000, amount_paid: 1000, amount_remaining: 0 },
+  payment_intents: { id: 'pi_1', object: 'payment_intent', livemode: false, customer: 'cus_1', status: 'succeeded', currency: 'usd', amount: 1000, amount_received: 1000 },
+  charges: { id: 'ch_1', object: 'charge', livemode: false, customer: 'cus_1', status: 'succeeded', currency: 'usd', amount: 1000, amount_captured: 1000, amount_refunded: 0 },
+};
+const list = (...data: unknown[]) => ({ object: 'list', data, has_more: false });
+const objects = (over: Partial<Record<keyof typeof MONEY_OBJECTS, unknown>> = {}) =>
+  moneyObjects({ invoices: list(ENTRY.invoices), payment_intents: list(ENTRY.payment_intents), charges: list(ENTRY.charges), ...over }, 'cus_1', KNOWN);
+
 test('after the deletion each fact is read on its own: one failure hides no other, never adds its own step, and always fails the run', async () => {
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const from = spec.indexOf("    requireFact(finished === 'deleted'"); const to = spec.indexOf('\n  }\n', from);
   assert.ok(from > 0 && to > from);
   const names = ['requireFact', 'assertBillingSettled', 'assertBillingSettledBeforeCustomerDeletion', 'assertProviderEffectsAreTheApps', 'authPresence', 'signInOutcome', 'assertBillingRefused',
-    'billingState', 'tryStillOpenPage', 'assertOldPortalRefused', 'execFileSync', 'localDbUrl', 'closureJournalSql', 'createClient', 'sleep', 'env', 'MONEY_EVENTS', 'moneyEventIds', 'assertNoNewMoney', 'finished', 'old', 'side', 'savedTakes', 'seen'];
+    'billingState', 'tryStillOpenPage', 'oldPortalNote', 'execFileSync', 'localDbUrl', 'closureJournalSql', 'createClient', 'sleep', 'env', 'assertNoNewMoney', 'finished', 'old', 'side', 'savedTakes', 'seen',
+    'assertDeletedCustomerRefused', 'assertNoNewMoneyObjects', 'assertSameMoneyObjects', 'billed', 'portalUse'];
   const body = ts.transpile(`(async function (this: any) {${spec.slice(from, to)}})`, { target: ts.ScriptTarget.ES2022 });
   const drive = async (fault: string | null, finished = 'deleted') => {
     const steps: string[] = []; const noted: string[] = []; const read: string[] = []; const fail = (name: string) => { if (fault === name) throw new Error(`BILLING_JOURNEY:${name}`); };
@@ -242,51 +248,72 @@ test('after the deletion each fact is read on its own: one failure hides no othe
       url: () => `https://billing.stripe.com${at}`, getByRole: (role: string) => role === 'dialog' ? none : button,
       on: (_: string, listen: (request: unknown) => void) => { hear = listen; }, off: () => { hear = null; } };
     const shown = async () => ({ status: null, url: portal.url(), controls: ['Cancel subscription'], page: oldPortalFacts({ innerText: 'Your plan with SpeakSharp' }) });
+    const moneyEvents = async (known: object) => {
+      assert.equal(known, KNOWN); read.push('events');
+      return ['evt_1', ...(reopened && ['link charged', 'link unanswered and charged'].includes(fault ?? '') ? ['evt_new'] : [])];
+    };
     const stubs = [(value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); }, () => fail('customer_not_deleted'), () => { fail('deletion_journal_out_of_order'); return 'closure'; },
       () => fail('subscription_end_unnamed'), () => fault === 'account remains' ? 'present' : 'absent', () => fault === 'signs in' ? 'signed_in' : 'refused', () => fail('deleted_account_portal_not_refused'),
-      () => reopened && fault === 'page unsettled and billing changed' ? 'changed' : 'settled', tryStillOpenPage, () => { fail('old_portal_not_refused'); if (fault === 'page unsettled and billing changed' || fault?.startsWith('link unanswered')) throw new Error('BILLING_JOURNEY:old_portal_not_refused'); return 'refused'; }, () => { if (fault === 'no journal') throw new Error('psql'); return ''; }, () => '', () => '',
-      () => ({ auth: { signInWithPassword: async () => ({ data: null, error: null }) } }), async () => undefined, {}, MONEY_EVENTS, moneyEventIds, assertNoNewMoney, finished, fault === 'page never opened' ? null : { portal, issued: 'https://billing.stripe.com/p/session' },
-      side, async () => fault === 'take remains' ? 1 : 0, shown];
+      () => reopened && fault === 'billing changed' ? 'changed' : 'settled', tryStillOpenPage, oldPortalNote, () => { if (fault === 'no journal') throw new Error('psql'); return ''; }, () => '', () => '',
+      () => ({ auth: { signInWithPassword: async () => ({ data: null, error: null }) } }), async () => undefined, { BILLING_SANDBOX_PRICE_ID: 'price_1' }, assertNoNewMoney, finished, fault === 'page never opened' ? null : { portal, issued: 'https://billing.stripe.com/p/session' },
+      side, async () => fault === 'take remains' ? 1 : 0, shown,
+      assertDeletedCustomerRefused, assertNoNewMoneyObjects, assertSameMoneyObjects, fault === 'not listed before' ? null : { known: KNOWN, events: ['evt_1'], objects: { 'charges/ch_1': 'paid' } },
+      { opened: Date.now(), last: Date.now() }];
     const run = new Function(...names, `return ${body}`)(...stubs) as (this: unknown) => Promise<void>;
-    const error = await run.call({ stripe: async () => ({}), poll: async (read: () => Promise<unknown>) => read(), eventsOf: async (type: string) => {
-        read.push(type);
-        const charged = reopened && ['link charged', 'link unanswered and charged'].includes(fault ?? '') && type === 'charge.succeeded';
-        return [{ id: `evt_${type.split('.').join('_')}` }, ...(charged ? [{ id: 'evt_new' }] : [])];
-      }, checkpoint: () => undefined,
+    // One direct request to Stripe. Whatever comes back, the run's cleanup is unproven until it is a refusal.
+    const asked: unknown[] = []; const self = { customer: 'cus_1', subscription: 'sub_1', uncertainStripeCreate: false,
+      askStripe: async (...request: unknown[]) => { asked.push(request); if (fault === 'no answer') throw new Error('BILLING_JOURNEY:stripe_transport_uncertain');
+        return { status: fault === 'accepted' ? 200 : 404, body: fault === 'accepted' ? { id: 'sub_2' } : { error: { type: 'invalid_request_error', code: 'resource_missing', param: 'customer' } } }; },
+      moneyEvents, moneyObjects: async () => ({ 'charges/ch_1': 'paid', ...(fault === 'listed before the link' || (reopened && fault === 'new charge listed') || (asked.length && fault === 'refused but charged') ? { 'charges/ch_2': 'paid' } : {}) }) };
+    const error = await run.call(Object.assign(self, { stripe: async (path: string) => path.startsWith('customers/') ? { id: fault === 'another customer read back' ? 'cus_2' : 'cus_1' } : { id: 'sub_1', customer: 'cus_1' }, poll: async (read: () => Promise<unknown>) => read(), eventsOf: async () => [{ id: 'evt_1' }], checkpoint: () => undefined,
       steps: { add: (step: string) => steps.push(step) }, admin: { auth: { admin: { getUserById: async () => ({}) } }, rpc: async () => ({ data: true, error: null }) },
-      member: { functions: { invoke: async () => ({ error: null, data: {} }) } }, targets: { api: '' } }).then(() => null, (e: Error) => safeFailureReason(e));
-    return { error, steps, noted, read };
+      member: { functions: { invoke: async () => ({ error: null, data: {} }) } }, targets: { api: '' } })).then(() => null, (e: Error) => safeFailureReason(e));
+    return { error, steps, noted, read, asked, uncertain: self.uncertainStripeCreate };
   };
-  const all = ['customer_deleted', 'subscription_ended_first', 'account_deleted', 'take_removed', 'sign_in_refused', 'no_new_billing', 'old_link_changed_nothing', 'old_portal_powerless'];
+  const all = ['customer_deleted', 'subscription_ended_first', 'account_deleted', 'take_removed', 'sign_in_refused', 'no_new_billing', 'old_page_held', 'old_link_changed_nothing', 'deleted_customer_refused'];
   const clean = await drive(null);
-  assert.deepEqual({ ...clean, read: null }, { error: null, steps: all, noted: [], read: null });
-  // Both readings, before and after the link is opened again, cover every kind of money record.
-  for (const type of MONEY_EVENTS) assert.equal(clean.read.filter(seen => seen === type).length, 2, type);
+  assert.deepEqual({ ...clean, read: null }, { error: null, steps: all, noted: [], read: null, uncertain: false,
+    asked: [['subscriptions', 'POST', { customer: 'cus_1', 'items[0][price]': 'price_1', payment_behavior: 'default_incomplete' }]] });
+  // The money records are read before and after the link is opened again, and before and after Stripe is asked directly.
+  assert.equal(clean.read.length, 4);
   const without = (...lost: string[]) => all.filter(step => !lost.includes(step));
+  const again = (...lost: string[]) => [...without('old_page_held', 'old_link_changed_nothing', 'deleted_customer_refused'), '(link still opened again)', 'old_link_changed_nothing', 'deleted_customer_refused'].filter(step => !lost.includes(step));
   for (const [fault, reason, steps] of [
     ['no journal', 'deletion_journal_unreadable', without('subscription_ended_first')], ['deletion_journal_out_of_order', 'deletion_journal_out_of_order', without('subscription_ended_first')],
     ['subscription_end_unnamed', 'subscription_end_unnamed', without('subscription_ended_first')], ['take remains', 'saved_take_remains', without('take_removed')],
     ['signs in', 'deleted_account_signed_in', without('sign_in_refused')], ['deleted_account_portal_not_refused', 'deleted_account_portal_not_refused', without('no_new_billing')],
-    ['account remains', 'auth_user_not_deleted', without('account_deleted', 'no_new_billing', 'old_link_changed_nothing', 'old_portal_powerless')],
-    ['old_portal_not_refused', 'old_portal_not_refused', without('old_portal_powerless')], ['page never opened', 'old_page_never_opened', without('old_link_changed_nothing', 'old_portal_powerless')],
-    // The reopened page settles nothing, yet Stripe's records are still read: a change is named, and an unanswered link earns no credit.
-    ['page unsettled and billing changed', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
-    ['link unanswered', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
-    ['link charged', 'old_link_new_charge_or_invoice', without('old_link_changed_nothing', 'old_portal_powerless')],
-    ['link unanswered and charged', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
-    // The link opened again is refused, but the page that was already open was never really tried: no credit.
-    ['missed press', 'old_page_cancel_not_pressed', [...without('old_link_changed_nothing', 'old_portal_powerless'), '(link still opened again)', 'old_link_changed_nothing']],
+    ['account remains', 'auth_user_not_deleted', without('account_deleted', 'no_new_billing', 'old_link_changed_nothing', 'deleted_customer_refused')],
+    // No billing page was ever opened, yet Stripe is still asked directly: the two never hide each other.
+    ['page never opened', 'old_page_never_opened', without('old_page_held', 'old_link_changed_nothing')],
+    ['billing changed', 'billing_changed_after_deletion', without('old_link_changed_nothing')],
+    ['link unanswered', 'old_link_never_answered', without('old_link_changed_nothing')],
+    ['link charged', 'new_charge_or_invoice_event', without('old_link_changed_nothing', 'deleted_customer_refused')],
+    // Another customer read back as deleted is not this run's, so Stripe is never asked about it.
+    ['another customer read back', 'deleted_customer_not_this_runs', without('deleted_customer_refused')],
+    ['new charge listed', 'new_invoice_payment_or_charge', without('old_link_changed_nothing', 'deleted_customer_refused')],
+    // New since before the deletion, though already there when the link was opened again: still a new charge.
+    ['listed before the link', 'new_invoice_payment_or_charge', without('old_link_changed_nothing', 'deleted_customer_refused')],
+    ['not listed before', 'billing_before_deletion_unread', without('old_link_changed_nothing', 'deleted_customer_refused')],
+    // Stripe took the request, gave no answer, or refused it and charged all the same.
+    ['accepted', 'deleted_customer_billing_accepted', without('deleted_customer_refused')], ['no answer', 'stripe_transport_uncertain', without('deleted_customer_refused')],
+    ['refused but charged', 'new_invoice_payment_or_charge', without('deleted_customer_refused')],
+    // The page that was already open was never really tried: no credit for it.
+    ['missed press', 'old_page_cancel_not_pressed', again()],
     // The button already pressed, still on its own page, is never taken for a confirmation, and an accepted cancellation is no refusal.
-    ['same page', 'old_page_cancel_unsettled_unconfirmed_answers_none_status_none_page_session_words_none', [...without('old_link_changed_nothing', 'old_portal_powerless'), '(link still opened again)', 'old_link_changed_nothing']],
-    ['cancel accepted', 'old_page_cancel_unsettled_confirmed_answers_200_status_none_page_session_words_none', [...without('old_link_changed_nothing', 'old_portal_powerless'), '(link still opened again)', 'old_link_changed_nothing']]] as const) {
+    ['same page', 'old_page_cancel_unsettled_unconfirmed_answers_none_status_none_page_session_words_none', again()],
+    ['cancel accepted', 'old_page_cancel_unsettled_confirmed_answers_200_status_none_page_session_words_none', again()]] as const) {
     const got = await drive(fault);
     assert.deepEqual({ error: got.error, first: got.noted[0], steps: got.steps }, { error: reason, first: reason, steps }, fault);
-    if (fault === 'page unsettled and billing changed') assert.ok(got.noted.includes('old_portal_changed_billing'));
-    if (fault === 'link unanswered') assert.ok(got.noted.includes('old_link_never_answered'));
-    if (fault === 'link unanswered and charged') assert.ok(got.noted.includes('old_link_new_charge_or_invoice'));
+    assert.equal(got.uncertain, fault === 'accepted' || fault === 'no answer', fault);
   }
+  // Only this one place uses the direct request; every other request still goes through the shared `stripe`.
+  assert.equal(spec.match(/\baskStripe\(/g)?.length, 2);
+  // And an unproven create always fails the teardown, whatever else was removed.
+  assert.match(spec, /requireFact\(!stripeFailed && !accountFailed && stripeClean && !this\.uncertainStripeCreate, /);
+  // Never asked while Stripe does not say the customer is deleted.
+  assert.deepEqual((await drive('customer_not_deleted')).asked, []);
   // The server's own answer is still required before any of it.
-  assert.deepEqual(await drive(null, 'stopped'), { error: 'deletion_ended_stopped', steps: [], noted: [], read: [] });
+  assert.deepEqual(await drive(null, 'stopped'), { error: 'deletion_ended_stopped', steps: [], noted: [], read: [], asked: [], uncertain: false });
 });
 
 test('a failed side check never stops what follows, and always fails the run at the end with its first reason', async () => {
@@ -301,10 +328,94 @@ test('a failed side check never stops what follows, and always fails the run at 
 });
 
 test('one new charge, payment or invoice is seen, and an unreadable record is never "none"', () => {
-  assert.deepEqual(moneyEventIds([{ id: 'evt_1' }, { id: 'evt_2' }]), ['evt_1', 'evt_2']);
-  for (const bad of [[{}], [null], [{ id: 'evt_1' }, { id: 7 }], [{ id: 'ch_1' }]]) assert.throws(() => moneyEventIds(bad), code('money_events_unreadable'));
-  assert.doesNotThrow(() => assertNoNewMoney(['evt_1', 'evt_2'], ['evt_2', 'evt_1']));
-  assert.throws(() => assertNoNewMoney(['evt_1'], ['evt_1', 'evt_2']), code('old_link_new_charge_or_invoice'));
+  const about: Record<string, string> = { 'invoice.paid': 'in_1', 'payment_intent.succeeded': 'pi_1', 'charge.succeeded': 'ch_1' };
+  const event = (type: string, over: object = {}) => ({ id: `evt_${type.replace('.', '_')}`, object: 'event', livemode: false, type, data: { object: { id: about[type] ?? 'x_1', customer: 'cus_1' } }, ...over });
+  const theirs = (type: string) => event(type, { id: 'evt_theirs', data: { object: { id: 'x_2', customer: 'cus_2' } } });
+  const read = (type: string | null = null, page: (type: string) => unknown = () => null) => moneyEventIds(MONEY_EVENTS.map(each => each === type ? page(each) : list(event(each), theirs(each))), 'cus_1', KNOWN);
+  assert.deepEqual(read(), MONEY_EVENTS.map(type => `evt_${type.replace('.', '_')}`));
+  for (const type of MONEY_EVENTS) {
+    assert.throws(() => assertNoNewMoney(read(), read(type, each => list(event(each), event(each, { id: 'evt_new' })))), code('new_charge_or_invoice_event'));
+    for (const page of [null, { ...list(event(type)), has_more: true }, { ...list(event(type)), object: undefined }, list(event(type), null), list(event(type), {}), list(event(type), event(type)),
+      list(event(type), event(type, { id: 7 })), list(event(type, { livemode: true })), list(event(type, { type: 'customer.created' })), list(event(type), event(type, { id: 'evt_2', data: null }))])
+      assert.throws(() => read(type, () => page), code('money_events_unreadable'), type);
+    // The records the known payment left must be there, or a list that leaves this customer out would read as "nothing new".
+    if (about[type]) assert.throws(() => read(type, each => list(theirs(each))), code('money_events_missing_known_payment'));
+    else assert.throws(() => assertNoNewMoney(read(), read(type, each => list(theirs(each)))), code('known_charge_or_invoice_event_missing'));
+  }
+  assert.throws(() => moneyEventIds([], 'cus_1', KNOWN), code('money_events_unreadable'));
+});
+
+test('only Stripe\'s definite refusal about this deleted customer counts; an accepted request, an outage or another complaint fails', () => {
+  const customer = 'cus_1'; const gone = { type: 'invalid_request_error', code: 'resource_missing', param: 'customer', message: "No such customer: 'cus_1'" };
+  const judge = (status: number | null, error: unknown) => assertDeletedCustomerRefused({ status, body: { error } }, customer);
+  assert.equal(judge(400, gone), 'status_400_type_invalid_request_error_code_resource_missing_customer_gone');
+  assert.equal(judge(404, gone), 'status_404_type_invalid_request_error_code_resource_missing_customer_gone');
+  // Stripe documents the refusal, not its code: with no code, naming this customer as deleted or absent is enough.
+  assert.equal(judge(400, { type: 'invalid_request_error', message: 'Customer cus_1 has been deleted' }), 'status_400_type_invalid_request_error_code_none_customer_gone');
+  assert.equal(judge(404, { ...gone, param: undefined }), 'status_404_type_invalid_request_error_code_resource_missing_customer_gone');
+  // The message names this customer as gone, yet another part of the answer points elsewhere: contradictory, so not this refusal.
+  for (const error of [{ ...gone, param: 'price' }, { ...gone, param: 'items[0][price]' }, { ...gone, code: 'parameter_missing' }, { ...gone, code: 'secret_value' },
+    { ...gone, message: "No such price: 'price_1' (customer cus_1)" }, { ...gone, message: "No such customer: 'cus_2'" }, { ...gone, message: "No such customer: 'cus_12'" },
+    { ...gone, param: undefined, message: "No such subscription for cus_1, which was deleted" }])
+    assert.throws(() => judge(400, error), code('deleted_customer_not_refused_status_400_[a-z0-9_]+_customer_not_named_gone'));
+  // About the customer, but not because it is gone: a malformed, missing or unsuitable one, or a customer whose id only starts the same.
+  for (const error of [{ ...gone, code: 'parameter_missing', message: 'Missing required param: customer.' }, { ...gone, code: 'parameter_invalid_empty', message: 'You passed an empty string for customer' },
+    { ...gone, code: undefined, message: 'Invalid customer id' }, { ...gone, code: undefined, message: 'cus_1 has no attached payment source or default payment method' },
+    { ...gone, code: undefined, message: "No such customer: 'cus_12'" }, { ...gone, code: undefined, param: 'customer', message: undefined }])
+    assert.throws(() => judge(400, error), code('deleted_customer_not_refused_status_400_[a-z0-9_]+_customer_not_named_gone'));
+  for (const status of [200, 201, 204]) assert.throws(() => assertDeletedCustomerRefused({ status, body: { id: 'sub_2' } }, customer), code('deleted_customer_billing_accepted'));
+  for (const status of [null, 401, 403, 409, 429, 500, 503]) assert.throws(() => judge(status, gone), code('deleted_customer_not_refused_status_[a-z0-9_]+'));
+  for (const error of [undefined, null, { ...gone, type: 'api_error' }, { ...gone, param: 'items[0][price]', message: 'No such price: price_1' }, { ...gone, param: undefined, message: "No such customer: 'cus_2'" }])
+    assert.throws(() => judge(400, error), code('deleted_customer_not_refused_status_400_[a-z0-9_]+'));
+  // Refused or not, the line it leaves is fixed words only.
+  for (const error of [gone, { type: 'x y', code: 'pat@example.test', message: 'Pat' }]) {
+    const said = (() => { try { return judge(400, error); } catch (failure) { return safeFailureReason(failure); } })();
+    assert.match(said, /^[a-z0-9_]{1,160}$/); assert.doesNotMatch(progressLine('checkpoint', `deleted_customer_refused_${said}`, 0), /=invalid|pat|cus_/);
+  }
+});
+
+test('the complete lists of invoices, payments and charges show anything new or changed, and a list that cannot be read in full is never read as whole', () => {
+  const was = objects();
+  assert.deepEqual(Object.keys(was).sort(), ['charges/ch_1', 'invoices/in_1', 'payment_intents/pi_1']);
+  assert.doesNotThrow(() => assertSameMoneyObjects(was, objects()));
+  for (const kind of Object.keys(MONEY_OBJECTS) as (keyof typeof MONEY_OBJECTS)[]) {
+    const known = ENTRY[kind]; const other = { ...known, id: 'new_1' };
+    const more = objects({ [kind]: list(known, other) });
+    for (const judge of [assertNoNewMoneyObjects, assertSameMoneyObjects]) assert.throws(() => judge(was, more), code('new_invoice_payment_or_charge'), kind);
+    const refused = (page: unknown, why: string) => assert.throws(() => objects({ [kind]: page }), code(`${kind}_list_${why}`), `${kind} ${why} ${JSON.stringify(page)}`);
+    for (const page of [null, { ...list(known), object: undefined }, { ...list(known), data: null }, { ...list(known), has_more: true }, { object: 'list', data: [known] },
+      list(known, {}), list(known, null), list(known, known), list(known, { ...other, id: 7 }), list(known, { ...other, object: 'refund' }),
+      list(known, { ...other, livemode: true }), list(known, { ...other, livemode: undefined })]) refused(page, 'unreadable');
+    // No customer is not this customer.
+    for (const customer of [null, undefined, '', 'cus_2']) refused(list(known, { ...other, customer }), 'not_this_customers');
+    for (const fact of [...MONEY_OBJECTS[kind].words, ...MONEY_OBJECTS[kind].amounts]) for (const lost of [undefined, null, '']) refused(list({ ...known, [fact]: lost }), 'amounts_unreadable');
+    // The payment this run made must be in the list, or an empty answer for a deleted customer would read as "nothing new".
+    refused(list(), 'missing_known_payment'); refused(list(other), 'missing_known_payment');
+    // Changed, though nothing is new: allowed across the deletion itself, never after it.
+    const changed = objects({ [kind]: list({ ...known, status: 'changed' }) });
+    assert.doesNotThrow(() => assertNoNewMoneyObjects(was, changed));
+    assert.throws(() => assertSameMoneyObjects(was, changed), code('invoice_payment_or_charge_changed'));
+    // A known entry that is gone is an incomplete list.
+    const fewer = Object.fromEntries(Object.entries(was).filter(([id]) => id !== `${kind}/${known.id}`));
+    for (const judge of [assertNoNewMoneyObjects, assertSameMoneyObjects]) assert.throws(() => judge(was, fewer), code('known_invoice_payment_or_charge_missing'));
+  }
+});
+
+test('the lists are read by customer only: Stripe leaves test-clock objects out of any other list, so an unanswered one fails', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const head = '  async moneyObjects(known: KnownPayment): Promise<MoneyObjects> {'; const start = spec.indexOf(head); const stop = spec.indexOf('\n  }\n', start);
+  assert.ok(start > 0 && stop > start);
+  const run = new Function('moneyObjects', `return ${ts.transpile(`(async function (this: any, known: any) {${spec.slice(start + head.length, stop)}})`, { target: ts.ScriptTarget.ES2022 })}`)(moneyObjects) as (this: unknown, known: object) => Promise<object>;
+  const drive = async (down: string | null, answer: (kind: keyof typeof ENTRY) => unknown = kind => list(ENTRY[kind])) => {
+    const paths: string[] = [];
+    const found = await run.call({ customer: 'cus_1', stripe: async (path: string) => { paths.push(path);
+      const kind = path.split('?')[0] as keyof typeof ENTRY; if (kind === down) throw new Error('BILLING_JOURNEY:stripe_request_failed'); return answer(kind); } }, KNOWN).then(Object.keys, (e: Error) => safeFailureReason(e));
+    return { found, paths };
+  };
+  const paths = Object.keys(MONEY_OBJECTS).map(kind => `${kind}?customer=cus_1&limit=100`);
+  assert.deepEqual(await drive(null), { found: ['invoices/in_1', 'payment_intents/pi_1', 'charges/ch_1'], paths });
+  for (const kind of Object.keys(MONEY_OBJECTS)) assert.deepEqual(await drive(kind), { found: `${kind}_by_customer_not_answered`, paths });
+  assert.deepEqual(await drive(null, () => list()), { found: 'invoices_list_missing_known_payment', paths });
 });
 
 test('billing is settled, and any change made afterwards is seen', () => {

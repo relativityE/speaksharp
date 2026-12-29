@@ -36,6 +36,9 @@ export const STRIPE_WRITE_ALLOWLIST = [
   // #2051 webhook_redelivery: Stripe's own resend of an event this run already received, issued by the Stripe CLI's
   // `events resend` through this run's listener. It re-delivers; it creates, charges and changes nothing at Stripe.
   'POST events/:id/retry',
+  // paid_account_deletion: asked once, only of a customer Stripe has already said is deleted, and only to be refused. Anything but a
+  // refusal fails the run and leaves its cleanup unproven.
+  'POST subscriptions',
 ];
 const FIXTURE_WRITES = ['POST test_helpers/test_clocks', 'POST customers', 'DELETE test_helpers/test_clocks/:id'];
 
@@ -142,8 +145,9 @@ export const PHASES = [
   // Before LIVE payments: a paying account deletes itself. In no mode; the app, never this test, cancels and deletes at Stripe.
   browser('paid_account_deletion', [], {
     requires: ['payment_gate'],
+    writes: ['POST subscriptions'],
     events: ['checkout.session.completed', 'customer.subscription.deleted', 'customer.deleted'],
-    proves: 'a paying account deletes itself: the subscription ends before the customer is deleted, the account and its sign-in are gone, and a billing page opened earlier can change nothing',
+    proves: 'a paying account deletes itself: the subscription ends before the customer is deleted, the account and its sign-in are gone, a billing page opened earlier can change nothing, and Stripe refuses new billing for the deleted customer',
   }),
   // Run 47418828925: a runner proof, in no mode, so no plan ever counts it. Dispatched on its own, it makes its fixture, stalls
   // past a short test timeout and stays red; the workflow's Stripe residue check then shows the teardown still removed it.
