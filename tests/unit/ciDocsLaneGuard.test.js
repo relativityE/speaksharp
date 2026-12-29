@@ -61,8 +61,8 @@ describe('single core engineering lane', () => {
     const good = { ...process.env, SCOPE_RESULT:'success', FULL_REQUIRED:'true',
       QUALITY_RESULT:'success', UNIT_RESULT:'success', EDGE_RESULT:'success', BUILD_RESULT:'success',
       HEALTH_RESULT:'success', E2E_RESULT:'success', EVIDENCE_RESULT:'success', CORE_CI_REQUIRED:'true',
-      DOMAIN_SCAN_REQUIRED:'true', DOMAIN_HOSTED_REQUIRED:'false', U3_REQUIRED:'true',
-      SCA_RESULT:'success', DOMAIN_SCAN_RESULT:'success', U3_PREP_RESULT:'success', U3_RESULT:'success',
+      DOMAIN_SCAN_REQUIRED:'true', DOMAIN_HOSTED_REQUIRED:'false',
+      SCA_RESULT:'success', DOMAIN_SCAN_RESULT:'success',
       BASE_ONLY_PROOF:'' };
     const run = changes => spawnSync('bash', ['-c',step.run], { env:{ ...good,...changes }, encoding:'utf8' }).status;
     expect(run({})).toBe(0);

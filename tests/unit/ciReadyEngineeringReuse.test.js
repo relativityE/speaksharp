@@ -136,8 +136,8 @@ it('the actual workflow report reuses Ready evidence, but the merge job still re
         PR_NUMBER:'2203',PR_HEAD_SHA:head,PR_BASE_SHA:base,GITHUB_SHA:checkout,PR_ACTION:'ready_for_review',
         SCOPE_RESULT:'success',FULL_REQUIRED:'true',DOCS_LANE:'false',QUALITY_RESULT:'skipped',UNIT_RESULT:'skipped',
         EDGE_RESULT:'skipped',BUILD_RESULT:'skipped',HEALTH_RESULT:'skipped',E2E_RESULT:'skipped',EVIDENCE_RESULT:'skipped',
-        CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',DOMAIN_HOSTED_REQUIRED:'false',U3_REQUIRED:'true',
-        SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',U3_PREP_RESULT:'success',U3_RESULT:'success',BASE_ONLY_PROOF:JSON.stringify(proof) };
+        CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',DOMAIN_HOSTED_REQUIRED:'false',
+        SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',BASE_ONLY_PROOF:JSON.stringify(proof) };
     const run = (script, extra) => spawnSync('bash',['-c',script],{env:{...env,...extra},encoding:'utf8'});
     expect(run(report,{}).status).toBe(0);
     expect(run(report,{PR_ACTION:'synchronize'}).status).not.toBe(0);

@@ -1,32 +1,36 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 
-const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
-const workflow = ci.slice(ci.indexOf('  u3-deps-prep:'), ci.indexOf('  # ---- Thin aggregate status'));
+const ci = parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
+const runner = readFileSync('scripts/test-audit.sh', 'utf8');
+const playwright = readFileSync('playwright.config.ts', 'utf8');
+const spec = readFileSync('tests/e2e/progress-cross-page.e2e.spec.ts', 'utf8');
 
-describe('#1047 U3 review-evidence authority', () => {
-  it('fails before evidence unless checked-out HEAD is the exact supplied 40-character SHA', () => {
-    const validation = workflow.indexOf('- name: Validate exact reviewed SHA');
-    const build = workflow.indexOf('- name: Build production app');
-    const evidence = workflow.indexOf('- name: Run U3 evidence matrix');
-
-    expect(validation).toBeGreaterThan(-1);
-    expect(validation).toBeLessThan(build);
-    expect(validation).toBeLessThan(evidence);
-    expect(workflow).toContain('^[0-9a-f]{40}$');
-    expect(workflow).toContain('ACTUAL_SHA="$(git rev-parse HEAD)"');
-    expect(workflow).toContain('test "$ACTUAL_SHA" = "$REVIEWED_SHA"');
+describe('#1047 cross-page evidence is produced by the required E2E lane once', () => {
+  it('keeps the full-suite spec in the ordinary four-shard execution and required report', () => {
+    expect(ci.jobs['u3-deps-prep']).toBeUndefined();
+    expect(ci.jobs['cross-page-evidence']).toBeUndefined();
+    expect(ci.on.workflow_dispatch.inputs.reviewed_sha).toBeUndefined();
+    expect(ci.jobs.e2e.strategy.matrix.shard).toEqual([1, 2, 3, 4]);
+    const step = ci.jobs.e2e.steps.find((s: { name: string }) => s.name === 'Run E2E Test Shard');
+    expect(step.run).toContain('pnpm ci:test');
+    expect(step.env.STT_ENGINE).toBe('mock');
+    expect(runner).toContain('--project=full-suite --no-deps --shard=');
+    expect(playwright).toContain("testMatch: ['tests/e2e/**/*.spec.ts']");
+    expect(playwright).not.toContain('progress-cross-page');
+    expect(ci.jobs.report.needs).toContain('e2e');
+    expect(ci.jobs['merge-qualification'].needs).toContain('e2e');
   });
 
-  it('uploads only explicit U3 screenshots plus a sanitized manifest under the exact contract name', () => {
-    expect(workflow).toContain('tests/e2e/progress-cross-page.e2e.spec.ts');
-    expect(workflow).toContain('inputs.reviewed_sha || github.event.pull_request.head.sha');
-    expect(workflow).toContain("find test-results/1047-u3-cross-page -maxdepth 1 -type f -name '*.png'");
-    expect(workflow).toContain('No approved U3 screenshots were produced');
-    expect(workflow).not.toContain("find test-results -name '*.png'");
-    expect(workflow).toContain('evidence/manifest.json');
-    expect(workflow).toContain('schema: "speaksharp.review-evidence.v1"');
-    expect(workflow).toContain('name: pr${{ inputs.pr || github.event.pull_request.number }}-${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}-1047-u3-cross-page');
-    expect(workflow).toContain('retention-days: 1');
+  it('publishes the same five surfaces across all three viewports via the existing shard uploader', () => {
+    const upload = ci.jobs.e2e.steps.find((s: { name: string }) => s.name === 'Upload UX Review Screenshots');
+    expect(upload.with.path.split('\n')).toContain('test-results/1047-u3-cross-page/*.png');
+    expect(upload.with.name).toContain('ux-review-screenshots-shard-');
+    expect(upload.with['retention-days']).toBe(1);
+    expect(spec).toContain("const SHOTS = 'test-results/1047-u3-cross-page'");
+    expect([...spec.matchAll(/screenshotMatrix\(page, '([^']+)'\)/g)].map(match => match[1]).sort())
+      .toEqual(['history', 'marketing', 'practice', 'review-progress', 'session']);
+    for (const viewport of ['mobile-320', 'tablet-768', 'desktop-1280']) expect(spec).toContain(viewport);
   });
 });

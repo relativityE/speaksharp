@@ -39,14 +39,8 @@ describe('Playwright-dependent jobs run on a runner image the pinned Playwright 
     it('ci.yml: every environment-setup job is on ubuntu-24.04, except full-evidence on ubuntu-26.04', () => {
         const { jobs } = load('.github/workflows/ci.yml');
         expect(Object.keys(jobs).filter((name) => setsUpEnvironment(jobs[name])).sort()).toEqual(
-            ['build', 'cross-page-evidence', 'deps-prep', 'e2e', 'edge-tests', 'full-evidence', 'lighthouse-advisory', 'quality',
-                'u3-deps-prep', 'unit-coverage-merge', 'unit-shard']);
-        expect(offPin(jobs, setsUpEnvironment)).toEqual([]);
-    });
-
-    it('#1047 U3 cross-page evidence: both jobs (apt-bundle producer and Playwright consumer) are on ubuntu-24.04', () => {
-        const { jobs } = load('.github/workflows/ci.yml');
-        expect(Object.keys(jobs).filter((name) => ['cross-page-evidence', 'u3-deps-prep'].includes(name) && setsUpEnvironment(jobs[name])).sort()).toEqual(['cross-page-evidence', 'u3-deps-prep']);
+            ['build', 'deps-prep', 'e2e', 'edge-tests', 'full-evidence', 'lighthouse-advisory', 'quality',
+                'unit-coverage-merge', 'unit-shard']);
         expect(offPin(jobs, setsUpEnvironment)).toEqual([]);
     });
 
@@ -63,7 +57,7 @@ describe('Playwright-dependent jobs run on a runner image the pinned Playwright 
     });
 
     it('negative controls: a job moved back to a floating or unsupported label is reported', () => {
-        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/specialized-release-proofs.yml', 'private-recording-proof', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/ci.yml', 'cross-page-evidence', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
+        for (const [file, job, select] of [['.github/workflows/rc-gates.yml', 'gate-3-dast', installsPlaywright], ['.github/workflows/specialized-release-proofs.yml', 'private-recording-proof', installsPlaywright], ['.github/workflows/ci.yml', 'deps-prep', setsUpEnvironment], ['.github/workflows/ci.yml', 'e2e', setsUpEnvironment], ['.github/workflows/canary.yml', 'canary-check', installsPlaywright], ['.github/workflows/stt-evidence.yml', 'private-v2-production-worker', runsPlaywrightInstall]] as const) {
             for (const label of ['ubuntu-latest', 'ubuntu-26.04']) {
                 const { jobs } = load(file);
                 jobs[job]['runs-on'] = label;

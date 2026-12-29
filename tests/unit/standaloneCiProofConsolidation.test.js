@@ -15,11 +15,10 @@ describe('formerly standalone PR/push evidence jobs', () => {
         expect(ci.on.pull_request.branches).toBeUndefined();
         expect(ci.jobs.scope.if).toContain("github.base_ref == 'main'");
         expect(ci.jobs['sca-osv'].if).toContain("github.base_ref == 'main'");
-        expect(ci.jobs['domain-zero-reference'].if).not.toContain('github.base_ref');
-        expect(ci.jobs['u3-deps-prep'].if).not.toContain('github.base_ref');
+        expect(ci.jobs['domain-zero-reference'].if).toBeUndefined();
         const report = ci.jobs.report;
         const guard = report.steps.find((step) => step.name === 'Enforce Selected Lane');
-        for (const id of ['sca-osv', 'domain-zero-reference', 'domain-hosted-config', 'u3-deps-prep', 'cross-page-evidence']) {
+        for (const id of ['sca-osv', 'domain-zero-reference', 'domain-hosted-config']) {
             expect(report.needs).toContain(id);
             expect(Object.values(guard.env)).toContain('${{ needs.' + id + '.result }}');
         }
@@ -31,7 +30,7 @@ describe('formerly standalone PR/push evidence jobs', () => {
 
     it('waits for the supplemental jobs audited on a Ready retry before qualifying a merge', () => {
         const merge = ci.jobs['merge-qualification'];
-        for (const id of ['sca-osv', 'domain-zero-reference', 'u3-deps-prep', 'cross-page-evidence']) {
+        for (const id of ['sca-osv', 'domain-zero-reference']) {
             expect(merge.needs).toContain(id);
         }
     });
@@ -43,7 +42,7 @@ describe('formerly standalone PR/push evidence jobs', () => {
         expect(jobs['sca-osv'].steps).toEqual(sca.jobs['sca-osv'].steps);
         expect(jobs['domain-zero-reference'].steps).toEqual(domain.jobs.scan.steps);
         expect(jobs['domain-hosted-config'].steps).toEqual(domain.jobs['hosted-config'].steps);
-        for (const id of ['sca-osv', 'domain-zero-reference', 'domain-hosted-config', 'u3-deps-prep', 'cross-page-evidence']) {
+        for (const id of ['sca-osv', 'domain-zero-reference', 'domain-hosted-config']) {
             expect(jobs[id].permissions).toEqual({ contents: 'read' });
         }
         expect(jobs['domain-hosted-config'].if).toContain("github.ref == 'refs/heads/main'");
@@ -62,8 +61,6 @@ describe('formerly standalone PR/push evidence jobs', () => {
         expect(qualify('CI - Test Audit','topic')).toBe(false);
         expect(qualify('Review Event','topic')).toBe(true);
         expect(qualify('Unrelated','main')).toBe(false);
-        expect(ci.jobs['cross-page-evidence'].env.VITE_SUPABASE_ANON_KEY).toBe('');
-        expect(ci.jobs['cross-page-evidence'].steps.filter(step => step.env?.VITE_SUPABASE_ANON_KEY)).toHaveLength(2);
     });
 
 });

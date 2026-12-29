@@ -59,6 +59,8 @@ docs interpret the evidence
 
 **GitHub Actions is authoritative for release evidence** because it provides controlled runners, repository secrets, stable run IDs, and uploaded artifacts. Local runs are useful for debugging and fast feedback, but local-only output does not close release evidence unless a release document explicitly says so.
 
+The ordinary four-shard E2E lane runs the cross-page progress specification, including its responsive and accessibility assertions. Its existing UX artifact uploader includes the five surfaces across three viewports. The former standalone U3 jobs repeated these same assertions and are retired; the artifact represents the tested integration candidate, not a separately asserted bare PR head.
+
 ---
 
 ## 3. Quality evidence sources

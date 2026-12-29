@@ -66,7 +66,7 @@ describe('#1260 unaffiliated-domain zero-reference scanner', () => {
     // work is the secret-free `scan` job (which carries no `if`).
     // The token must never sit in a job whose guard admits pull_request. Assert the token-bearing block's
     // guard resolves to the trusted-context condition.
-    const hostedJob = workflow.slice(workflow.indexOf('  domain-hosted-config:'), workflow.indexOf('  u3-deps-prep:'));
+    const hostedJob = workflow.slice(workflow.indexOf('  domain-hosted-config:'), workflow.indexOf('  # ---- Thin aggregate status'));
     const guard = hostedJob.match(/if:\s*\$\{\{([^}]*)\}\}/)?.[1] ?? '';
     expect(guard).toContain("github.ref == 'refs/heads/main'");
     expect(guard).not.toContain('pull_request');
