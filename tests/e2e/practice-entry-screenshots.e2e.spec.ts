@@ -152,7 +152,7 @@ test.describe('Practice landing — default entry, Objective unavailable, surfac
 
     // === FOCUS POINTS ACTIVATED (#1046 slice 5b) — the Objective card opens the real capture dialog ===
     const guidedCta = page.getByTestId('practice-card-objective');
-    await expect(guidedCta).toHaveAccessibleName(/start focus points/i);
+    await expect(guidedCta).toHaveAccessibleName('Set your focus points');
     // The pre-launch SOON badge is gone now that the product is live (and never "Planned").
     await expect(page.getByTestId('objective-soon-badge')).toHaveCount(0);
     await expect(page.getByText('Planned', { exact: false })).toHaveCount(0);

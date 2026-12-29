@@ -122,5 +122,8 @@ describe('wiring — the Open Mic suite exports through the private dir and stil
         expect(spec).toMatch(/\} finally \{\s+transient\.remove\(\);/);
         expect(spec).toContain("canonicalizeForLeakCheck(text).includes(transcriptCanonical)");
         expect(spec).toContain("'the exported PDF contains the saved session transcript'");
+        // The browser's own name for the download is judged too, never published.
+        expect(spec).toContain('const plainName = pdfFileNameIsPlain(download.suggestedFilename());');
+        expect(spec).toContain("receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',");
     });
 });

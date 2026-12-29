@@ -1262,7 +1262,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                         const carries = transcriptCanonical !== '' && canonicalizeForLeakCheck(text).includes(transcriptCanonical);
                         const plainName = pdfFileNameIsPlain(download.suggestedFilename());
                         receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',
-                            carries && !plainName ? 'the PDF file name is not the plain numbered one' : carries ? 'the exported PDF contains the saved session transcript, under a plain file name' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
+                            carries && !plainName ? 'the PDF file name is not the plain numbered one' : carries ? 'the exported PDF contains the saved session transcript' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
                             { pdfWords: countWords(text) });
                     } finally {
                         transient.remove(); // holds transcript text; removed on success and failure

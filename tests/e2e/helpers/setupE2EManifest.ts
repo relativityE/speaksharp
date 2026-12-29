@@ -685,8 +685,10 @@ export async function setupE2EManifest(
           return { data: { user: currentSession.user, session: currentSession }, error: null };
         },
         signUp: async ({ email }: { email?: string } = {}) => {
-          // Mirror the app flow: signUp succeeds without a session; AuthPage then calls signInWithPassword.
-          return { data: { user: synthUser(email), session: null }, error: null };
+          // An auto-confirming project: signUp itself returns the session, and AuthPage never starts a second login.
+          currentSession = synthSession(email);
+          authListeners.forEach((cb) => cb('SIGNED_IN', currentSession));
+          return { data: { user: currentSession.user, session: currentSession }, error: null };
         },
         signOut: async () => {
           currentSession = null;

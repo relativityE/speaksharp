@@ -185,7 +185,7 @@ test('sibling installer policies remain independent: native PG16 journal, pinned
     const current = matrixJobs();
     const originalClosure = archivedJobs('account-closure-full-chain-proof');
     const originalPartial = archivedJobs('db-push-partial-apply-matrix').proof;
-    assert.deepEqual(Object.keys(originalClosure), ['proof', 'save-journal-cleanup']);
+    assert.deepEqual(Object.keys(originalClosure), ['proof', 'save-journal-cleanup', 'run-owned-auth']);
     assertAccountClosureInstallerPolicy(originalClosure.proof);
     const journal = current['account_closure_save-journal-cleanup'].steps;
     const oldJournal = originalClosure['save-journal-cleanup'].steps;
