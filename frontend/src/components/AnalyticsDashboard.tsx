@@ -6,6 +6,7 @@ import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { NavLink } from 'react-router-dom';
 import { TrendingUp, Clock, Layers, Download, Target, Gauge, BarChart, Settings, Activity, Mic, ChevronDown, AudioLines } from 'lucide-react';
 import logger from '../lib/logger';
+import { toast } from '@/lib/toast';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -80,7 +81,7 @@ import { latestScoredNote, sessionImprovementChangeLabel, sessionImprovementReas
  * #1258 (RWT run 36955422629): a history-list row is the metrics-only LIST select (#1306 Step 3) and never carries
  * `transcript`, so a PDF built from it could never include the transcript page. A list download therefore reads THIS
  * one session's detail row first — the same single-session read as opening it — and builds the PDF from that. If the
- * detail read fails, the PDF is built from the list row as before (metrics, no transcript page). The detail surface
+ * detail read fails, report it rather than silently exporting a different, incomplete report. The detail surface
  * already holds the detail row.
  */
 const downloadSessionPdf = (
@@ -88,7 +89,7 @@ const downloadSessionPdf = (
 ): void => {
     // #1573 Codex P1 (review 5460913397; 4223017340): bound to the signed-in owner AND the auth epoch that started it. A
     // sign-out or account switch while the detail/progress reads are in flight moves the epoch and discards the work — no
-    // previous-account PDF (transcript or metrics fallback), no success event — even when the sign-in time is unknown.
+    // previous-account PDF, no success event — even when the sign-in time is unknown.
     // No owner at the start fails closed. Nothing is aborted at the wire (#1422); the late answer is simply not used.
     const startedOwner = currentOwnerId();
     const startedEpoch = authEpoch();
@@ -96,12 +97,18 @@ const downloadSessionPdf = (
     if (!stillCurrent()) return;
     const source = surface === 'session_detail'
         ? Promise.resolve(session)
-        : getSessionById(session.id).then((detail) => detail ?? session, () => session);
+        : getSessionById(session.id);
+    const reportUnavailable = () => {
+        if (stillCurrent()) toast.error('Unable to load this session report. Please try again.');
+        return false;
+    };
     void source.then((pdfSession) => {
-        const foreignRow = typeof pdfSession.user_id === 'string' && pdfSession.user_id !== startedOwner;
-        if (!stillCurrent() || foreignRow) return false;
+        if (!stillCurrent()) return false;
+        if (!pdfSession || pdfSession.id !== session.id) return reportUnavailable();
+        const foreignRow = pdfSession.user_id !== startedOwner;
+        if (foreignRow) return false;
         return generateSessionPdf(pdfSession, username, isPro, sessionsForDay, stillCurrent);
-    }).then(
+    }, reportUnavailable).then(
         (saved) => { if (saved) trackSessionPdfDownloaded(surface); },
         () => undefined,
     );

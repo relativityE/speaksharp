@@ -3,6 +3,7 @@ import { progressFocusKey } from '@/lib/progressFocusPreference';
 import { DEFAULT_CUSTOM_PICKS, writeCustomPicks } from '@/lib/progressCustomPicks';
 import { clearLocalStorageExceptUnsettledStarts } from '@/services/recordingLease';
 import { setCurrentLogin } from '@/services/loginSessionLog';
+import { toast } from '@/lib/toast';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
@@ -1154,7 +1155,10 @@ describe('AnalyticsDashboard', () => {
     // renders persisted measurements and exactly one durable next action; nothing recomputes from text.
     describe('#1306 session-detail is metrics-only (no transcript surface)', () => {
         // #1573: a PDF is bound to the signed-in owner (AuthProvider applies it before any authenticated surface renders).
-        beforeEach(() => setCurrentLogin('test-user', 1_790_000_000_000));
+        beforeEach(() => {
+            setCurrentLogin('test-user', 1_790_000_000_000);
+            sessionDetailRead.mockReset().mockResolvedValue(detailSession({})[0]);
+        });
         afterEach(() => setCurrentLogin(null, null));
 
         const completedSignal = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
@@ -1216,7 +1220,7 @@ describe('AnalyticsDashboard', () => {
 
         // #1258 (RWT run 36955422629): the list row is the metrics-only LIST select and never carries `transcript`, so a
         // PDF downloaded from the list had no transcript page. A list download builds the PDF from THIS session's detail
-        // row; a failed detail read still produces the metrics PDF from the list row; the detail surface reads nothing.
+        // row; a failed detail read reports an error and produces no incomplete PDF; the detail surface reads nothing.
         for (const surface of ['history_list'] as const) {
             it(`#1258: a PDF from ${surface} is built from this session's detail row, which carries the transcript`, async () => {
                 const { generateSessionPdf } = await import('../../lib/pdfGenerator');
@@ -1230,22 +1234,26 @@ describe('AnalyticsDashboard', () => {
                 expect(vi.mocked(generateSessionPdf).mock.calls[0][0]).toBe(detail);
             });
 
-            it(`#1258: a failed detail read on ${surface} still downloads the metrics PDF from the list row`, async () => {
+            it.each(['reject', 'missing', 'wrong-session'] as const)(`#1258: a %s detail read on ${surface} reports an error and does not download`, async (outcome) => {
                 const { generateSessionPdf } = await import('../../lib/pdfGenerator');
                 vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
-                sessionDetailRead.mockReset().mockRejectedValue(new Error('Unable to load this session.'));
-                renderFor(surface);
-                press[surface]();
-                await vi.waitFor(() => expect(generateSessionPdf).toHaveBeenCalledTimes(1));
-                const built = vi.mocked(generateSessionPdf).mock.calls[0][0];
-                expect(built.id).toBe('sx');
-                expect(built).not.toHaveProperty('transcript');
+                pdfDownloaded.mockReset();
+                const errorToast = vi.spyOn(toast, 'error');
+                try {
+                    if (outcome === 'reject') sessionDetailRead.mockReset().mockRejectedValue(new Error('Unable to load this session.'));
+                    else sessionDetailRead.mockReset().mockResolvedValue(outcome === 'missing' ? null : detailSession({ id: 'other-session' })[0]);
+                    renderFor(surface);
+                    press[surface]();
+                    await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith('Unable to load this session report. Please try again.'));
+                    expect(generateSessionPdf).not.toHaveBeenCalled();
+                    expect(pdfDownloaded).not.toHaveBeenCalled();
+                } finally { errorToast.mockRestore(); }
             });
         }
 
         // #1573 Codex P1 (review 5460913397): a list PDF is bound to the login that started it. Its detail read can finish
         // after a sign-out or account switch; then nothing is generated (no old-account transcript or metrics PDF) and
-        // nothing is reported — whether the read resolved or failed into the list-row fallback.
+        // nothing is reported — whether the read resolved or failed.
         describe('#1573: a list PDF never completes for a login other than the one that started it', () => {
             afterEach(() => setCurrentLogin(null, null));
             const startDeferred = async (outcome: 'resolve' | 'reject', after: () => void) => {
