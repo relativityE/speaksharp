@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for the index of dated proof artifacts — an index, not the proofs themselves)
 **Owner:** Product-Ops / Quality (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-08 (partial) — the tracked `evidence/` snapshot is 94 files (48 Markdown) on main `1fa0c225`. The 2026-12-07 verification of the §2 J1–J9 ledger pointer is unchanged. As of 2026-09-15: the 66-file evidence tree and current issue-held decision evidence were reconciled; dated and retained artifacts remain immutable.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** All dated release-proof artifacts for the SpeakSharp beta — where each lives, when it was captured, and what it proved at that moment.
 **Class:** Evidence index.
 **Authority:** The source for **where** dated proof artifacts live and **what date/point-in-time** they represent. It is a map to evidence, not a verdict.
@@ -9,10 +9,18 @@
 **Supersedes:** the ad-hoc "current truth source" framing of `evidence/README.md`; dated closeout, public-launch and entitlement records are retained below as evidence, not current posture.
 **Evidence Sources:** the `product_release/evidence/` tree itself; `evidence/retained/attribution-sanitation-crosswalk.md` for pre-2026-07-15 SHA provenance.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!IMPORTANT]
-> **Currentized 15 Sep 2026.** The evidence tree was inventoried without rewriting dated or retained artifacts. The partial RWT, #1468 managed-identity verification, and #1263 Moonshine long-form runs currently live as issue/PR decision evidence; they are not silently promoted into permanent files or model-selection rows. The Moonshine probe is a failure observation and the basis for deferring Moonshine until after RWT or MVP; it is not a comparison row and not a current RWT prerequisite. Current pass/fail and deployed identity remain in `RELEASE_STATUS.md`.
-<!-- /pm-currentization:2026-09-15 -->
+## Current evidence routing — 29 December 2026
+
+Source audit: `4df78825`. The cleanup merged in #2328 and #2326 retired obsolete dated evidence, duplicate archives, unused scripts and dead tests while retaining live-consumed fixtures and protected workflow parity. Inventory counts in the historical sections below no longer describe the current tree. The 14 root Markdown authorities remain canonical; dated measurements and fixture bytes retain their provenance and do not authorize or qualify a release.
+
+- [Exact candidate record](./release-records/4df78825f812de0dc53270c639e13c3c7380b105-candidate-run52533763451-1.json) and [CI](https://github.com/relativityE/speaksharp/actions/runs/52531340890): candidate only, not deployment.
+- [Prior nightly 52116542642](https://github.com/relativityE/speaksharp/actions/runs/52116542642): 23/23 and verified cleanup for `811505bc`, not the current candidate.
+- Six Stripe commercial TEST receipts on `ee29acdf`: [conversion](https://github.com/relativityE/speaksharp/actions/runs/52439010499), [renewal](https://github.com/relativityE/speaksharp/actions/runs/52439628256), [failed checkout](https://github.com/relativityE/speaksharp/actions/runs/52440174189), [portal expiry](https://github.com/relativityE/speaksharp/actions/runs/52440803399), [refund](https://github.com/relativityE/speaksharp/actions/runs/52441359993), [paid retention](https://github.com/relativityE/speaksharp/actions/runs/52441998345). The reviewed test-only #2338 leaves these six journey implementations, shared request path and relevant product source unchanged; retain their original identities.
+- [New paid-deletion proof 52533815774](https://github.com/relativityE/speaksharp/actions/runs/52533815774): 17/17 TEST assertions plus combined PASS and stack/Stripe cleanup, exact `4df78825`; record digest verified. No real charge, live portal proof, or invitation authority.
+- [R5 Edge release 52534842038](https://github.com/relativityE/speaksharp/actions/runs/52534842038): 10/10 advanced and ACTIVE; reconciliation artifact 18152166441 ZIP SHA-256 `b97f7851c4b2117be4e4dc324568ab7f4730d59d92150b07e317eb8df735c965` independently matched; publication bound to R5 and attempt 1. No frontend deployment or LIVE activation inferred.
+- Dated rehearsal, usefulness templates and the [workflow-fixture README](../tests/evidence/retained/release-documents/workflow-contracts-README.md) live under test evidence; the protected workflow fixture bytes are unchanged from reviewed main and inert. Three inherited archive-manifest mismatches are recorded in its relocated README; no manifest or fixture rewrite. Human product usefulness is a separate advisory review, never a human step in automated regression. See [Quality](./QUALITY.md).
+
+
 
 # SpeakSharp Evidence Index
 
@@ -173,7 +181,7 @@ The historical v4 exploration material lives in `evidence/stt/retained-v4-explor
 
 The following records are retained byte-for-byte for dated evidence, reproducibility, rejected-experiment history, test-consumer or bounded receiving role. They are not current product/deployment/operational instructions. Current policy follows canonical roots and the #1674 receiving register; historical model queues do not select new work. This explicit index identifies their existing evidence consumer, but does not by itself justify permanent retention under the newer document-disposition contract. No historical result is rewritten or promoted. The 1314 context script remains bound to its frozen source; finance is unvalidated/separate; the merged 1665 handoff is provenance, not a current assignment. Proposed consolidation/removal needs a content and inbound-consumer review and separate approval; this task deletes nothing.
 
-- [product_release/evidence/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md](evidence/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md) — retained dated source; evidence/provenance, not release authority.
+- [tests/evidence/retained/release-documents/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md](../tests/evidence/retained/release-documents/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md) — retained dated source; evidence/provenance, not release authority.
 - [product_release/archive/superseded-work-2026-12-09/1314-atomic-rpc-evidence-packet.md](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-work-2026-12-09/1314-atomic-rpc-evidence-packet.md) — retained historical work packet; not release authority.
 - [product_release/archive/superseded-work-2026-12-09/1314-correction-design.md](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-work-2026-12-09/1314-correction-design.md) — retained historical work packet; not release authority.
 - [product_release/archive/superseded-work-2026-12-07/P0_PRIVATE_STT_FINDINGS.md](https://github.com/relativityE/speaksharp/blob/9c4e52be8f5b0e7a5ded7037495fdce13aaddf23/product_release/archive/superseded-work-2026-12-07/P0_PRIVATE_STT_FINDINGS.md) — retained dated source; evidence/provenance, not release authority.

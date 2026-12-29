@@ -1,7 +1,7 @@
 **Status:** Authoritative for the bounded current work routing below; wider canonical reconciliation remains open under #1318.
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-10-28 — bounded source/component currency correction; independent review and qualification remain required.
-**Last Verified:** 2026-12-11 for the release references only. The audited source-routing baseline is `cd6bd564`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 for the release references only. The audited source-routing baseline is `4df78825`. [RELEASE_STATUS.md](./RELEASE_STATUS.md) owns the exact verified frontend, Edge, migrations and GO/HOLD.
 **Applies To:** RWT/Alpha, MVP/Beta sequencing and explicitly deferred SpeakSharp work.
 **Class:** Open gap / risk.
 **Authority:** The source for Now / Next / Later / Declined work and implementation order.
@@ -10,11 +10,20 @@
 **Evidence Sources:** current linked owning issues, `RELEASE_STATUS.md`, and [Sam's #1318 assignment](https://github.com/relativityE/speaksharp/issues/1318#issuecomment-6234300137).
 **Release Records:** saved in Git and indexed from [`RELEASE_STATUS.md`](./RELEASE_STATUS.md), which owns release evidence and GO/HOLD.
 
+## Current work order — 29 December 2026
+
+- **Release now:** source `4df78825`; seven required isolated Stripe TEST proofs accepted, main CI green. Payments-off Edge release 10/10 verified; remaining owner-approved LIVE Stripe dashboard/config verification, exact frontend, deletion activation, RC tag and one unattended 23/23 regression. Sequence changes need direct PO approval; LIVE setup is separate from nightly, which uses TEST-only billing. No new merges while this exact candidate is being qualified. Human acceptance before pilot invitations. [Release status](./RELEASE_STATUS.md) owns changing evidence and dates.
+- **Separate local work now, integrate after current sequence:** all 14 canonical Markdown authorities refreshed; historical/template files routed to test evidence or separate work-item home. Prepare one full-history squash as the PO explicitly requested, with identical source tree, original lineage recoverable, no force-push or protection bypass without agreed exact procedure. Update release/tag identity only after fresh qualification on the new commit.
+- **After qualifying nightly:** one small reviewed membership copy change: one product SpeakSharp; Trial and Active badge, last-14-days honest server-based trial countdown, no false urgency, no paid-only brand. Preserve existing stored/API `pro` contracts and migrations. Align Account/UI, billing test literals and docs together. The approved two CI efficiency improvements (reuse unchanged reopen evidence and skip qualifier on canceled upstream) are also deferred; no alternate scheduler or extra account infrastructure.
+- **Pilot outcome:** review useful practice loop, first and second sessions, Progress, feedback, reliably saved work, email/login, real device behavior and coaching relevance; prioritize actual user feedback, not perpetual test harness churn. Human judgments are not nightly gates.
+- **Later:** selected model research with real multi-device/voice evidence, filler-classification limitations and opt-in coaching usefulness/variety; no automatic model swap or vendor subscription. Current private v2 path remains. Historical owners, routes and roadmap rows below are lineage; they do not create active assignments or block this release.
+
+
 # SpeakSharp Roadmap
 
-**Current release order:** Finish and qualify the remaining source changes, then separately publish and verify the latest frontend before the unattended J1–J9 regression. The closed-tab migration is already present. Verify the nightly canary independently; its result does not replace J1–J9.
+**Historical 2 December release order (superseded by the current work order above).** Earlier routing does not create new owner assignments.
 
-## Free-pilot priorities (2 December)
+## Free-pilot priorities (2 December; historical)
 
 Release receipts, identities and verification results live only in the
 [current release checklist](./RELEASE_STATUS.md#current-release-checklist--2-december-2026) and the
@@ -79,12 +88,12 @@ dated source/release receipt and does not independently verify GitHub or Product
 Routing here grants no deployment, activation or acceptance authority.
 
 <!-- CURRENCY-BLOCK
-# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
-# Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
-deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
+# 2026-12-29: audited source 4df78825; last verified served frontend 811505bc (2026-12-27). CI is not live acceptance.
+# Historical earlier 23/23 on 811505bc; current exact release and unattended nightly pending.
+baseline: 4df78825f812de0dc53270c639e13c3c7380b105
+deployed-release: 811505bce58181a5046843f21052e550dc70df72
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-11
+verified-on: 2026-12-27
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
@@ -177,7 +186,7 @@ Accepted work, deferred. Nothing in this section is declined, and nothing is dro
 | **Enterprise and team capabilities** — organization accounts and administration; SSO/SAML and SCIM; role-based access and organization isolation; audit logs; organization-configurable retention/deletion; procurement/security documentation; support/SLA and incident-response commitments; cohort reports and content-free exports; organization policy controls | **#1307**, the consolidated parking lot (preserves the selected ideas from closed #1048 and #1075). The durable architectural constraints live in `ARCHITECTURE.md` §14. | Accepted and parked. Build nothing until #1307's activation gate is met: released and stable MVP, a concrete request, an explicit Product Owner choice, a new scoped issue, and resolved privacy/security/retention/trademark implications. |
 | **On-prem / self-hosted deployment** | This file is the classification authority; `ARCHITECTURE.md` §14 states the boundary it sits against. | Accepted as **Later**, explicitly **not declined**. Separate per-customer databases/deployments and per-tenant models are Declined below; on-prem/self-hosted is not. |
 | **Demand validation and market discovery** | **#1307** — the three current strengths recorded there are positioning hypotheses to validate, not feature requirements. | Accepted, sequenced strictly after the product is release-qualified. Competitive analysis must not change current requirements, acceptance criteria, gates, sequencing, or scope. |
-| **Financial and pricing validation** | `work_items/financial-analysis/FINANCIAL_MODEL_REVIEW_2026-10-12.md` and the workbook it records (supersedes the 2026-09-05 record, kept unchanged), held as a point-in-time artifact. | Accepted as an **unvalidated planning forecast**. It is not evidence, not a product promise, and authorizes no pricing or entitlement change. |
+| **Financial and pricing validation** | `work_items/financial-analysis/FINANCIAL_MODEL_REVIEW_2026-12-29.md` and its historical October workbook, with current planning assumptions and explicit cost sensitivities. | Accepted as an **unvalidated planning forecast**. It is not evidence, not a product promise, and authorizes no pricing or entitlement change. |
 
 ### Declined
 

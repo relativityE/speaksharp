@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
 const processDoc = read('product_release/RELEASE_PROCESS.md');
-const rehearsal = read('product_release/evidence/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md');
+const rehearsal = read('tests/evidence/retained/release-documents/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md');
 const workingInstructions = read('AGENTS.md');
 const edgeReleaseWorkflow = read('.github/workflows/deploy-supabase-edge-release.yml');
 

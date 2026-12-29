@@ -1,8 +1,8 @@
 **Status:** Authoritative (SSOT for personal session-over-session Progress and the single next practice action)
 **Owner:** Product Owner (relativityE)
 
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §4's exclusion behaviour for zero-filler takes checked against `record_progress_evaluation` in migration `20261025021046` on main `8deef902`. Otherwise this is the 2026-09-15 historical review: closed implementation/consolidation provenance and retained acceptance are distinguished below.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** Every surface that tells a user how their practice is changing over time and what to practise next — Progress, Session review, and history.
 **Class:** Product requirement / decision.
 **Authority:** The source for what Progress means, which sessions may influence it, how direction is derived and worded, the two-suggestion Session review, selection of one next practice action, and what must never be claimed.
@@ -12,10 +12,17 @@
 **Supersedes:** the planned canonical destination formerly named `COACHING_SCORE.md` (never created) and the Personal-Progress direction in `SPEAKSHARP_SESSION_PROGRESS.operational.md` (interim source; archived at documentation closeout per `DOC_MIGRATION_LEDGER.md`).
 **Evidence Sources:** `DOC_MIGRATION_LEDGER.md` extraction mapping; the code paths cited inline; #1045 Product-Owner decisions.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!CAUTION]
-> **Implementation provenance is separate from release qualification.** Each eligible saved session still requires exactly one **What went well** and one **What to improve** suggestion. Closed #1473 retains automatic-generation/failure/retry consolidation provenance; closed #1471/#1476 retain durable single-tab/cross-tab progress implementation provenance. Remaining deployed acceptance is retained by #1258/#1593, presentation by #1474, and existing copy/comparison acceptance by #1254. The persisted filler evidence state `complete | unobservable | no_speech` is not yet shipped, and its remaining persistence work is not assigned (lineage in §4); an empty object or zero without affirmative completeness contributes nothing and must never become a flattering zero, clean-delivery claim, or perfect clarity. New consequential residual defects route to #1491 rather than reopening completed assignments by an old pin.
-<!-- /pm-currentization:2026-09-15 -->
+## Current delivery assessment — 29 December 2026 (source)
+
+#2300, #2289 and #2327 align saved review, Progress and coaching to the same measured take. The headline is a personal delivery assessment, not an objective performance grade or clarity score. The authoritative 30/25/25/20-point calculation is §5b and `frontend/src/services/progress/sessionImprovement.ts`; its copy module shares baseline/difference/breakdown presentation. Persist transcript-level ratings in the existing opted-in Open Mic request; reads neither fetch old transcript text nor re-query a model. Focus Points uses saved made/partly/missed statuses; an unverified point is not missing or zero.
+
+Show exact points versus up to four earlier matching measures; distinguish /80 from /100, first baseline from restarted baseline, missing/invalid evidence from measured zero, and genuine points from relative percentages. Look for the latest scored matching session among the recent history, not just the latest unscored one. Compare stays same-product and compatible; meaningful difference in evidence, not forced wording variation, drives the next action.
+
+The three delivery signals remain fillers, measured pauses and pace/WPM; transcript points are separate. Clarity and microphone level are supporting evidence/recording diagnostics, not independent weighted improvement components. Weekly-only practice target and improvement choices (pause analysis, fillers, WPM, AI feedback) are distinct from scores. No cross-product comparison, invented value or retry of AI on reopen. Earlier legacy clear-delivery eligibility material below is not a competing headline scorer.
+
+Functional automated acceptance requires the correct take-bound response or truthful refusal. Coaching relevance, grounding, repeated advice and whether the user would try it are assessed on consented real-user feedback, separately from automated pass/fail; no manual judgment inside nightly.
+
+
 
 # SpeakSharp Progress and Next Action (v1)
 
@@ -102,7 +109,7 @@ The 3-word `MIN_RELIABLE_SCORING_WORDS` rule (`sessionAnalysis.ts`) decides whet
 
 Every excluded session records a deterministic exclusion reason (`not_completed`, `too_short`, `too_few_words`, `no_clarity_evidence`, `no_transcript`, `engine_not_comparable`, `unverified_attribution`); an unknowable reason is recorded as `unknown`, never guessed.
 
-**Current server behaviour: a zero-filler take is not yet a measured zero (verified 7 December 2026).** The server's
+**Historical server evaluator behaviour (7 December 2026; not the current headline delivery assessment).** The server's
 `record_progress_evaluation` (migration `20261025021046`) counts filler evidence only when the validated filler total is
 **positive**. A total of 0 is treated as unobservable, because no affirmative completeness state is persisted that could
 show the zero was genuine. So a take with no fillers is excluded with `no_clarity_evidence`. It does not move Progress, and
@@ -111,7 +118,7 @@ zero is valid" rule above applies only once an affirmative filler-completeness s
 is persisted and read by the server. An eligible clear-delivery value of zero is a separate case: it cannot be used as the
 denominator of a relative change (§5). Lineage: #1472 was closed as a transfer, not
 a fix, into the register retained on #1548. #1548 later merged, but its approved release was frontend-only and did not
-ship database persistence. The remaining persistence work is not assigned. This note records current behaviour; it does
+ship database persistence. The remaining persistence work is not assigned. This note records dated behaviour; it does
 not change the requirement.
 
 **Comparable cohort** = exact `engine` × exact `engine_version` × exact `model_name` × formula version. `model_name` is included because `engine_version` is **not proven** to uniquely and durably identify the producing model for every engine — `sessions` stores the two independently (`engine_version`, `model_name`), so version alone could silently mix two models. A user who changes engine, version or model **starts a new cohort**; no cross-cohort difference is ever computed or displayed, and the interface says the comparison restarted rather than showing a false jump.

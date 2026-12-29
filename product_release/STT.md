@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for STT runtime and data contracts, baselines, accuracy, and SLOs)
 **Owner:** Engineering / Product Owner (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-10 (partial). §1 and §8 model selection and retired-v4 refusal checked against main `b5779243`; §7 retains the 7 December uh/ah decision. Earlier fallback proposals and device qualification remain historical or unverified, not live release proof.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** Customer Private STT, the internal deterministic E2E hook, and retired model attribution readback.
 **Class:** Runtime and data contract.
 **Authority:** STT audio route, lifecycle, attribution, failure behavior, metric validity, and evidence requirements.
@@ -9,20 +9,15 @@
 **Supersedes:** Earlier Browser/Cloud customer-engine maps, sample eligibility, and multi-engine selector requirements in this file.
 **Evidence Sources:** `tests/STT_BENCHMARKS.json`; permanent model-evaluation history at `evidence/stt/README.md`; current `frontend/src/services/transcription/` implementation and tests; issue #1033 single-producer decision; #1044 v4 HOLD decision; qualification artifacts indexed by `EVIDENCE_INDEX.md`.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!CAUTION]
-> **Historical model direction and current source behavior are distinct.**
->
-> **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: any future candidate or fallback configuration requires comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
->
-> **Historical model direction (retired).** The earlier plan compared v4 on WebGPU with a labeled, pre-Start v2 fallback. Its four-cell control and device-specific findings remain historical evidence, not an executable procedure or an activation choice on current source.
->
-> **Current source:** The checked-in selector names `v2:base.en`. The selector, runtime switch, and engine construction refuse retired v4. Its identifiers remain readable in historical attribution. New comparison authorization offers only `v2:base.en/open_mic` and `v2:base.en/focus_points`. The actual served model still requires release-bound verification.
->
-> **What is already observable, and what is not.** Candidate identity is not unobservable. During an authorized comparison `__SS_ACTIVE_CANDIDATE__` reports `requested`, `observed`, `expected`, `matches` and `source` (`config` | `runtime_switch` | `remote_safety_kill`), and the server-owned `session_attribution_authority` row carries durable identity — `engine_class`, `engine`, `engine_version`, `model_id`, `provider`, `resolved_device`, `authority_version` — readable by the owning authenticated user. The real gaps are narrower: ordinary Canary does not yet consume that authoritative row, and no durable receipt yet distinguishes **requested primary** from **effective candidate**, nor records a **fallback cause**, proof that v2 was selected **before Start**, or proof the engine stayed **locked for the take**. #1488 owns authoritative Canary attribution; #1263 owns customer selection, fallback, locking and attribution as ordered subtasks in one PR home.
->
-> **Future model work requires fresh selection.** Preserved #1567/#1568 source and earlier evidence remain provenance; they are not a work assignment, a release, or permission to restore v4. Any newly selected configuration needs comparable device/model evidence, useful Open Mic and Focus Points journeys, applicable requested and observed attribution, and separate Product Owner approval. The current v2 release is not dependent on a new benchmark.
-<!-- /pm-currentization:2026-09-15 -->
+## Current shipping speech contract — 29 December 2026 (source)
+
+Private v2 base.en is the only customer producer; v4 retired source and old model-certification runners were removed in #2326. Native is an internal deterministic E2E hook only. No new model acquisition or vendor speech fallback. Focus Points uses the separate on-device meaning model; its readiness is prepared alongside STT, cached, and must be confirmed before the same Start intent proceeds. Open Mic needs STT only. One recording lease and producer per take.
+
+Live transcript remains a draft until sufficient confirmed evidence; preserve draft through finalization, then replace with final authoritative text. Watchdog/buffer and silence protections, first/last-word and recovery behavior are tested; do not infer actual device latency or perfect accuracy. The 10-minute cap has an advance warning, finalization shows elapsed time rather than a fake countdown, and pending-save/recovery messages reflect the real state. Reopen the same saved take, not a new session. #2308 second-pass filler listening improves detection without collapsing um/uh/ah into one word; unobservable zero stays unavailable, genuine count over real words is best-effort.
+
+On-device meaning uses semantic coverage; only fully made points are green; partly made, missed and unverified remain distinct. No keyword fallback pretending a point is proven. Live timing is observed, not a promise for every accent/device; before-Stop outcome matters for nightly. Device failure preserves honest state and must not silently switch to a cloud speech engine. Human retest on the exact deployed candidate remains required; old model comparisons below are historical.
+
+
 
 # SpeakSharp STT Contract
 

@@ -3,8 +3,8 @@
 > **HISTORICAL EVIDENCE — dated protocol fixed 2026-11-11 before any session was reviewed, NOT current release truth.** Product authority stays in the canonical root documents.
 
 **Dated 2026-11-11. Evidence protocol, not product authority.** The binding coaching contract stays in
-[`PROGRESS_AND_NEXT_ACTION.md`](../../PROGRESS_AND_NEXT_ACTION.md) §7 and §9 and the human-evidence boundary in
-[`QUALITY.md`](../../QUALITY.md). This file fixes, before any session is reviewed, how outcome 3 ("prove current
+[`PROGRESS_AND_NEXT_ACTION.md`](../../../../product_release/PROGRESS_AND_NEXT_ACTION.md) §7 and §9 and the human-evidence boundary in
+[`QUALITY.md`](../../../../product_release/QUALITY.md). This file fixes, before any session is reviewed, how outcome 3 ("prove current
 coaching is useful") is judged on real saved sessions.
 
 **Approval.** Standard approved by Sam (2026-11-11 14:08 UTC). Qualification bar approved by Sam (2026-11-11

@@ -2,8 +2,8 @@
 
 **Status:** HOLD. Current source qualification, deployed build and live journey acceptance are tracked separately below. Dated sections retain historical evidence.
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-10-28 — specialist source review and current-main receiving; exact-head qualification remains a separate gate.
-**Last Verified:** 2026-12-11. Exact CI candidate `cd6bd564` ([saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)); served frontend `3d0680d0` verified 2026-12-11; canary-readiness migration last verified 2026-12-10.
+**Last Reviewed:** 2026-12-29 — source reconciliation; independent review pending.
+**Last Verified:** 2026-12-29. Exact CI candidate `4df78825` ([saved candidate record](./release-records/4df78825f812de0dc53270c639e13c3c7380b105-candidate-run52533763451-1.json)); prior verified served frontend `811505bc` on 27 December. New Edge release verified 10/10; new frontend and LIVE configuration not yet verified.
 **Applies To:** Current production deployment + RWT/Alpha and MVP/Beta release tracks.
 **Class:** Runtime fact.
 **Authority:** The only source for changing release/deployment status, baselines, run IDs, blockers, and go/no-go.
@@ -12,15 +12,33 @@
 **Evidence Sources:** the exact GitHub PR, issue-comment and workflow receipts linked below.
 **Saved Release Records:** [Exact, immutable CI and deployment receipts](./release-records/). The [release record workflow](https://github.com/relativityE/speaksharp/actions/workflows/release-record.yml?query=branch%3Amain) writes them; Git retains them beyond the Actions retention window. A candidate record is not live acceptance.
 
-**Current candidate:** `cd6bd564` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/48780674954) ([candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json)). The last verified served frontend is `3d0680d0` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48833654158); canonical readback 11 December 20:05 UTC). It succeeds `12732422` ([release receipt](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). The canary-readiness migration has a separate [postflight receipt](https://github.com/relativityE/speaksharp/actions/runs/48549344437). **Live J1–J9 acceptance: 0/9; HOLD.** No live J5.b trace on the candidate.
+**Current candidate:** `4df78825` passed [main CI](https://github.com/relativityE/speaksharp/actions/runs/52531340890), [candidate record](./release-records/4df78825f812de0dc53270c639e13c3c7380b105-candidate-run52533763451-1.json). **Pilot HOLD** until the release, unattended 23/23 and focused human acceptance. The earlier verified served frontend is `811505bc` ([52115638482](https://github.com/relativityE/speaksharp/actions/runs/52115638482)); its 23/23 nightly [52116542642](https://github.com/relativityE/speaksharp/actions/runs/52116542642) is not current-candidate acceptance.
+
+## Current release checklist — 29 December 2026, 14:12 UTC
+
+| Stage | Current verified evidence |
+|---|---|
+| Source | Repository main audited source: `4df78825f812de0dc53270c639e13c3c7380b105`. #2338 protected squash merge; exact reviewed tree `6ba91a36919f9fc27a9e96356db94915ff153d68`. Main CI green. |
+| Schema | Five authorized migrations applied and read back: 20261223020000 [52397998224](https://github.com/relativityE/speaksharp/actions/runs/52397998224), 20261227180000 [52406910190](https://github.com/relativityE/speaksharp/actions/runs/52406910190), 20261227181000 [52409417425](https://github.com/relativityE/speaksharp/actions/runs/52409417425), 20261227190000 [52411263731](https://github.com/relativityE/speaksharp/actions/runs/52411263731), 20261112130000 [52412504541](https://github.com/relativityE/speaksharp/actions/runs/52412504541). Do not repeat. |
+| Stripe TEST | Six unaffected lifecycle journeys PASS on `ee29acdf`; see [Evidence index](./EVIDENCE_INDEX.md). New exact `4df78825` paid deletion [52533815774](https://github.com/relativityE/speaksharp/actions/runs/52533815774) 17/17, combined PASS, stack stopped/destroyed and Stripe fixtures removed. Customer-specific direct provider rejection, canceled subscription, app account/data deletion, complete money-record readback; reopened page observation not a gate. No exceptions, no real charge. |
+| Full Edge | Prior verified release `70733fb4` [52421483515](https://github.com/relativityE/speaksharp/actions/runs/52421483515) 10/10 functions ACTIVE, payments OFF. R5 [52534842038](https://github.com/relativityE/speaksharp/actions/runs/52534842038) succeeded payments OFF, publication and final verify jobs PASS. Digest-verified artifact 18152166441 binds exact commit/run/attempt, 10/10 advanced and ACTIVE: stripe-webhook 245, stripe-checkout 243, get-ai-suggestions 243, check-usage-limit 178, create-user 123, stripe-billing-portal 86, observability-smoke 54, attest-session-engine 36, objective-register-source 35, account-closure 30. This is not frontend, LIVE billing or deletion activation proof. |
+| Managed test accounts | Four present marked, two absent; original sync run [52424581387](https://github.com/relativityE/speaksharp/actions/runs/52424581387) failed overall. PO accepted the exact absent-account disposition, no accounts created. |
+| LIVE config | Product renamed SpeakSharp, $10 USD/month default created; old $9.99 price archived. Portal cancellation enabled. New Endive Snapshot webhook with six event types and aligned worker settings still to verify. No LIVE charge/activation yet evidenced. |
+| Frontend / closure | Prior exact served frontend `811505bce58181a5046843f21052e550dc70df72`. R5 app release, payments configuration and deletion enablement still pending verified receipts. |
+| Tag / nightly / human | No v1.0.0-rc.1 or v1.0.0 tag at prior remote check. Await exact release, authorized tag, one unattended all-23 regression with cleanup under 60 min, then focused human acceptance. No pilot GO. |
+
+The PO directed the complete current release to finish before a separate full-history squash and documentation/naming changes are brought forward. A local identical-tree squash is prepared; remote main has not been rewritten. Do not treat new commit identity as the already served release, or relabel earlier receipts.
+
+**Historical 11 December receipt (not current):** the old exact source and served identities remain in Git and below.
+
 
 <!-- CURRENCY-BLOCK
-# 2026-12-11: audited source cd6bd564; last verified served frontend 3d0680d0 (readback 2026-12-11). CI is not live acceptance.
-# Fallback enabled in configuration 4 December (v231, same Edge source); automatic fallback not yet proven; no release-bound J1-J9 acceptance. Historical 24/24 credit is unchanged.
-baseline: cd6bd56418042b18f1a1cf96d78347cdde9d0852
-deployed-release: 3d0680d0edba3153ff3d24445d17c4a492101381
+# 2026-12-29: audited source 4df78825; last verified served frontend 811505bc (2026-12-27). CI is not live acceptance.
+# Historical earlier 23/23 on 811505bc; current exact release and unattended nightly pending.
+baseline: 4df78825f812de0dc53270c639e13c3c7380b105
+deployed-release: 811505bce58181a5046843f21052e550dc70df72
 # verified-on dates the verified served identity, not the current source audit.
-verified-on: 2026-12-11
+verified-on: 2026-12-27
 release-blocker: production-journey-recovery
 retention-campaign: off-critical-path
 task-1304-1: merged
@@ -51,12 +69,14 @@ lane-moonshine: returned
 
 ## Current release checklist — 2 December 2026
 
-**Current decision (11 December): HOLD.** There is no owner GO and no live J1–J9 acceptance on the intended release (0/9). Candidate CI, deployment, and live journey results are separate.
+> Historical checklist, superseded by the 29 December checklist above. The first two identity rows are the current machine-readable reconciliation rows; remaining old checklist evidence describes December 11.
+
+**Historical decision (11 December): HOLD.** There is no owner GO and no live J1–J9 acceptance on the intended release (0/9). Candidate CI, deployment, and live journey results are separate.
 
 | Area | Target or identity | Verified state | Still needed |
 |---|---|---|---|
-| Repository `main` (audited source, 2026-12-11) | `cd6bd56418042b18f1a1cf96d78347cdde9d0852` | [Saved candidate record](./release-records/cd6bd56418042b18f1a1cf96d78347cdde9d0852-candidate-run48783360407-1.json) verifies candidate CI only. | Not a frontend deployment or journey acceptance. |
-| Production served frontend `__APP_RELEASE__ =` (verified 11 December 2026) | `3d0680d0edba3153ff3d24445d17c4a492101381` | Public readback matches [frontend release 48833654158](https://github.com/relativityE/speaksharp/actions/runs/48833654158); it succeeds `12732422` ([release 48279415337](https://github.com/relativityE/speaksharp/actions/runs/48279415337)). | Identity only; no one-instance or J1–J9 acceptance inferred. |
+| Repository `main` (audited source, 2026-12-29) | `4df78825f812de0dc53270c639e13c3c7380b105` | [Main CI](https://github.com/relativityE/speaksharp/actions/runs/52531340890) passed; [saved candidate record](./release-records/4df78825f812de0dc53270c639e13c3c7380b105-candidate-run52533763451-1.json). | Candidate CI only; does not establish deployment or journey acceptance. |
+| Production served frontend `__APP_RELEASE__ =` (verified 27 December 2026) | `811505bce58181a5046843f21052e550dc70df72` | [Frontend release 52115638482](https://github.com/relativityE/speaksharp/actions/runs/52115638482), [nightly 52116542642](https://github.com/relativityE/speaksharp/actions/runs/52116542642). | Prior exact served build only; current candidate not deployed. |
 | Edge and database | Runtime and schema identity | Last verified Edge `d6b4efe8` ([receipt](https://github.com/relativityE/speaksharp/actions/runs/47386901157)). [Database postflight](https://github.com/relativityE/speaksharp/actions/runs/48549344437) confirmed the canary-readiness migration and lists the closed-tab migration as applied. | Automatic coaching fallback is configured, not demonstrated. |
 | Journeys | Hosted J1–J9 on the intended release | No live J5.b trace on this candidate. Older J3.b and J8 evidence does not carry forward as a pass. | Verify the served candidate, collect the J5.b trace, then record current-build J1–J9 verdicts and cleanup. |
 | Safety and launch | Checkout closed and owner GO | The checkout-closed proof is pinned to [its tested build](https://github.com/relativityE/speaksharp/actions/runs/46666898091). Live deletion and Vercel rollback checks were deferred in [#2040](https://github.com/relativityE/speaksharp/issues/2040); disposable deletion is not a live-route proof. | No pilot GO, checkout opening, or paid launch. |
@@ -67,7 +87,7 @@ J1.b's automated filler checks (`uh`, `um` and `ah`) count and gate. Only the hu
 
 ## Canonical J1–J9 journey ledger — 1 December 2026
 
-**Historical only: 24/24 legs had evidence recorded, not 24 current passes.** Credits include bounded diagnostics, disposable-stack passes, and owner exceptions. Missing or expired receipts do not gain or lose credit. Current live acceptance remains **0/9**.
+**Historical only: 24/24 legs had evidence recorded, not 24 current passes.** Credits include bounded diagnostics, disposable-stack passes, and owner exceptions. Missing or expired receipts do not gain or lose credit. At that date live acceptance remained **0/9**.
 
 [Preserved per-leg ledger, receipts, and evidence limitations](https://github.com/relativityE/speaksharp/blob/0e4765cc5dcb1eb90ab3b86d8aee8f4c27aa6f23/product_release/RELEASE_STATUS.md#canonical-j1j9-journey-ledger--1-december-2026)
 
@@ -319,7 +339,7 @@ carried obligations and remaining approvals. Source delivery cannot claim stages
 
 This is the initial retarget inventory. For subsequent executions and credit, see the [current release checklist](#current-release-checklist--2-december-2026).
 
-The release route for outcome 5 is the nine-journey suite (J1–J9, 24 legs), not the retired
+At the November retarget, the route for outcome 5 was the nine-journey suite (J1–J9, then 24 legs; current qualifying nightly is 23), not the retired
 R10 cloud-test campaign of 15 single-spec cases (Product Owner, 14 November: the legacy
 15-case run is not executed; the nine-journey suite is the priority). Every former case except
 the retired AHT-15 is carried by the leg below that replaces it, so no other case ID or closure

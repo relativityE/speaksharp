@@ -1,7 +1,7 @@
 **Status:** Authoritative (canonical portal)
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-08 (partial) — the tracked-file census and the 14-authority map were checked on main. As of 2026-09-15: the complete 142-file tree was inventoried; all 14 canonical authorities were reviewed; archived and dated evidence remained immutable.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded document inventory and authority reconciliation; exact source, deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** All SpeakSharp product/release documentation under `product_release/`
 **Class:** Procedure (documentation portal)
 **Authority:** Entry point, precedence model, and canonical-document map — the SSOT for *documentation structure and authority*.
@@ -9,12 +9,15 @@
 **Supersedes:** archived `content_list.md`; absorbs archived `PRECEDENCE.md` (§1).
 **Evidence Sources:** the 14 canonical documents (§2) and the archived migration ledger.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!IMPORTANT]
-> **Portal currentized 15 Sep 2026.** The 14 root Markdown documents remain the only current authorities. The former `BACKLOG.md` is retained for historical provenance; it must not be revived. **`ROADMAP.md` is the live backlog authority.**
->
-> **Review census:** 142 files were inventoried: 14 canonical root files, 48 archived files, 66 evidence files, 5 historical `v4_work` files, and 9 `work_items` files. The 106 Markdown files were checked by authority class. Root authorities were currentized where facts or ownership changed; `archive/**`, dated/retained evidence, pinned SQL packets, images, JSON evidence, and the financial workbook remain point-in-time artifacts and were not rewritten. Non-root material is actionable only when an open owning issue explicitly adopts it.
-<!-- /pm-currentization:2026-09-15 -->
+## Current documentation map — 29 December 2026
+
+The 14 approved root documents below are the only current Markdown authorities. The source snapshot in RELEASE_STATUS includes the latest product, score, privacy, account deletion, Stripe 2026, Edge publication, nightly and cleanup changes through #2338. Current source does not automatically establish served truth. This refresh keeps release status, contract, architecture, procedure, roadmap and historical evidence separate; no document grants execution authority.
+
+At the audited source the tree contained 85 tracked files, 19 Markdown: 14 root authorities, four evidence Markdown and one financial review. Four dated/fixture Markdown documents have been moved to test evidence in this branch (original evidence and test coverage retained). The branch has 15 Markdown documents under product_release: the 14 authorities plus the placement-pending financial model review, currentized separately. Do not treat them as canonical product docs. Earlier inventory counts and archived pointers remain historical, not a current file count. The active source evidence map is [EVIDENCE_INDEX.md](./EVIDENCE_INDEX.md).
+
+Read [RELEASE_STATUS.md](./RELEASE_STATUS.md) for the exact release stage and [ROADMAP.md](./ROADMAP.md) for remaining work. The PO requires an unattended 23/23 nightly; paid deletion is a distinct TEST preflight, no exception. Membership branding changes occur after qualification and are not live yet. The planned owner-directed full-history squash is being prepared separately; no protected main rewrite or release tag is authorized merely by documentation.
+
+
 
 # SpeakSharp Documentation Portal
 

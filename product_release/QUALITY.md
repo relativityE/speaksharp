@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for quality evidence taxonomy, engineering test protocol, general SLOs, and the RC test inventory)
 **Owner:** Engineering / Quality (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §7a records the PO's J1–J9 acceptance decisions (23 Nov, 4 Dec, 14 Oct/27 Nov, 7 Dec, 30 Nov 2026), and §8's manual protocol is aligned to the 30 November post-MVP decision. Other sections keep their 2026-09-16 verification: the incomplete RWT, exact-head review discipline, received-event boundary, and comparable **v2/v4** evidence requirements were reconciled, with Moonshine deferred until after RWT or MVP.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The SpeakSharp beta platform — how software quality is measured, what evidence closes it, and which tests count for a controlled tester release.
 **Class:** Procedure / SLO.
 **Authority:** The source for the evidence chain, quality evidence sources & targets, general (non-STT) service-level objectives, the RC test inventory and gate map, engineering acceptance criteria, the manual hardware-validation protocol, and interpretation/closure rules.
@@ -9,10 +9,15 @@
 **Supersedes:** `SOFTWARE_QUALITY.operational.md`, `QUALITY_METRICS.md`, the general (non-STT) content of `SERVICE_LEVELS.operational.md`, and `RC_TEST_INVENTORY.md` (interim sources; archived at documentation closeout per `DOC_MIGRATION_LEDGER.md`).
 **Evidence Sources:** `DOC_MIGRATION_LEDGER.md` §3.E extraction mapping; the CI workflows and `frontend/`/`backend/`/`tests/` paths cited inline; CI-generated evidence under `product_release/evidence/` (indexed by `EVIDENCE_INDEX.md`).
 
-<!-- pm-currentization:2026-09-15 -->
-> [!CAUTION]
-> **Currentized 15 Sep 2026.** The prior RWT is incomplete: Stop B is partial, the official v2 cell did not run, and existing v2/v4 observations are descriptive. **Moonshine activation remains deferred pending qualification and is not required for current release evidence.** Its repeated long-form span, abrupt-stop tail loss, and live rewrite are the reason for that deferral and remain failures to investigate at the model-driving boundary whenever it is picked up; output cleanup is never evidence. Exact-head Code/Security review, full CI, user-visible proof, and received-event readback remain separate required layers.
-<!-- /pm-currentization:2026-09-15 -->
+## Current qualification model — 29 December 2026 (source)
+
+The qualifying automated regression is one **unattended 23-leg nightly**, not a 24-leg historical ledger or a nine-row rollup masquerading as individual results. All selected required legs must actually execute and pass, cleanup must be verified, and total elapsed time must be under 60 minutes. No human click, manual screenshot, quality vote or per-leg approval inside the run; launch authority is separate. J2 and J9.a use isolated Stripe TEST snapshots with the same updated CLI and $10 contract. Paid-account deletion is a standalone pre-release TEST proof, not a 24th leg. No LIVE charge in regression.
+
+J1/J3 functional coaching PASS requires the proper bound response, not a human satisfaction score. Content-free fixed quality observations (unsupported claim, duplicate advice, conflicting signal, missing open point, unable to judge) are advisory follow-up; a wrong take or absent required result is not a pass. Human evaluation of wording, acoustic fillers and focus accuracy remains separate, after the exact candidate qualifies. Correct live green after the 10s observation target is timing information; a point not green before Stop, early/wrong green, credit for partial/unspoken points or missing required evidence fails. No exception or manufactured pass.
+
+Proof layers: exact-head CI and protected review; isolated TEST commercial behavior; verified publication and actual deployed identity/effective configuration; exact full nightly; then focused human acceptance and explicit pilot decision. A test-only correction may reuse unaffected verified behavior with documented identical relevant inputs, never relabel the old run or bypass a required exact-identity gate. No unapproved retries, live probes, quotas or additional regressions. #2326 and #2328 retired unused tooling and evidence; Knip and source-contract checks enforce live consumer coverage. See [release status](./RELEASE_STATUS.md) for the latest evidence; the historical 23/23 on earlier served source is not current-candidate acceptance.
+
+
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
 
@@ -302,17 +307,16 @@ The current journey ledger lives in `RELEASE_STATUS.md`. These rules decide what
   setup failure ended the run (that proves nothing).
 - **Where a row may pass (PO, 23 November and 4 December 2026).** A row built for CI or the disposable/sandbox stack passes
   on that run; every other row needs a run on the released build. Until post-MVP, Stripe test mode and the disposable stack
-  are acceptable, and that evidence is always labelled sandbox, never live. A lost take still counts as a failure. The PO directed that the legacy 24 legs map onto nine tracked journey rows.
+  are acceptable, and that evidence is always labelled sandbox, never live. A lost take still counts as a failure. The legacy 24 legs mapped onto nine tracked journey rows; the current automated qualification has 23 legs. Real-user LIVE readiness is separate.
 - **External provider limits (PO, 14 October and 27 November 2026).** A coaching-provider 5xx, free-tier 429 or provider
   timeout is a recorded non-fail, with counts, when the app handled it honestly: the take saved, and a clear "not
   available" message offered Retry. A provider outage can explain missing evidence, but it never turns a required check
   into a PASS: that check stays unproven until a run actually exercises it. A missing required proof is HOLD, never PASS.
   Provider trouble is distinguished from a product FAIL only where it was independently diagnosed. App-side faults still fail: no provider attempt, wrong-take binding, an unsaved take,
   no Retry, accepted contract-invalid output, or a persist failure.
-- **Documented model-only exception (PO, 7 December 2026).** The J1 "uh" written as "Ah" by the shipping model is an
+- **Historical model-only exception (PO, 7 December 2026; not a current PASS or nightly waiver).** The J1 "uh" written as "Ah" by the shipping model is an
   explicit exception, never a PASS (`STT.md` §7). It covers nothing else.
-- **Human and real-device testing is post-MVP (PO, 30 November 2026).** MVP and free-pilot release rely on automated
-  evidence; see `PRODUCT_REQUIREMENTS.md` §11. The manual protocol in §8 applies after MVP.
+- **Current release sequencing (PO, 29 December 2026).** The 23-leg nightly is unattended; the focused human and real-device retest follows the exact release/nightly before real-user invitations. The November free-pilot deferral is historical; see `PRODUCT_REQUIREMENTS.md` §11.
 
 ---
 

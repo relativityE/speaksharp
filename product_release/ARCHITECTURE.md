@@ -4,8 +4,8 @@ See the [account-exit policy boundary](./ENTITLEMENTS_AND_BILLING.md#account-exi
 
 **Status:** Authoritative (SSOT for system structure, boundaries, persistence & retention, and authority ADRs)
 **Owner:** Engineering (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §4 meaning matcher, §5 transcript opt-in (#1835) and `newest_one_v1`, and §6 instance and lease rules (#2055, `active_recording_lease`) checked against main `8deef902`. Other sections keep their 2026-09-15 verification: reconciled to the shipped #1416/#1463/#1466 foundation and the still-open retention, progress, review, filler, and model-readiness boundaries.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The SpeakSharp beta platform — the React/Vite SPA, the Supabase persistence + Edge Function layer, and the CI/release machinery that ships them.
 **Class:** Architecture invariant / ADR.
 **Authority:** The source for system context, component boundaries and ownership, trust/data-flow, persistence & retention boundaries, identity & session lifecycle, the engine identity/provenance contract, requested-mode vs normalized-capability separation, failure/fail-closed boundaries, the release-identity mechanism, and the authoritative-source ADRs (entitlement, retention).
@@ -13,10 +13,17 @@ See the [account-exit policy boundary](./ENTITLEMENTS_AND_BILLING.md#account-exi
 **Supersedes:** `ARCHITECTURE.operational.md` and `CODEBASE_MAP.md` (interim sources; archived at documentation closeout per `DOC_MIGRATION_LEDGER.md`).
 **Evidence Sources:** `DOC_MIGRATION_LEDGER.md` §3.C extraction mapping; the `frontend/` and `backend/` code paths cited inline; the engine-provenance contract proven in #1033; the release-identity mechanism (#1027).
 
-<!-- pm-currentization:2026-09-15 -->
-> [!IMPORTANT]
-> The architecture remains one canonical Production surface and one engine per take. #1416, #1463, and #1466 shipped bounded navigation/feedback, progress-debt, and Practice Loop placement foundations. Closed #1471/#1476 retain durable-progress implementation provenance; closed #1473 retains automatic-review consolidation provenance. Remaining deployed journey acceptance belongs to #1258/#1593, filler-evidence completeness persistence is not yet shipped or assigned (`PROGRESS_AND_NEXT_ACTION.md` §4), full G10 presentation to #1474, and existing copy/comparison acceptance to #1254. Newest-one retention is the approved policy. Closed #1452 records its dated correction/activation disposition; it is not an outstanding activation prerequisite or proof that all retention journeys passed. Read current runtime/application evidence in `RELEASE_STATUS.md`. Historical newest-two migrations remain immutable provenance.
-<!-- /pm-currentization:2026-09-15 -->
+## Current architecture — 29 December 2026 (source)
+
+- One React/Vite customer application, Supabase Postgres/RLS and Edge Functions, one on-device Private v2 producer per recording. Native is an isolated deterministic test hook; retired v4, Browser and Cloud customer paths are not available. The meaning model is separate from STT: Open Mic needs STT, Focus Points needs both and waits for both to become ready (#2302, #2306, #2317).
+- The verified account-wide recording lease and document identity prevent simultaneous active takes; recovery reopens the same saved review rather than inventing a replacement. Admission, finalization, save, retention and coaching remain distinct states (#2079, #2300, #2324, #2327).
+- A ten-minute cap is technical, not commercial. Keep draft transcript visible while finalizing, provide honest elapsed time, preserve confirmed saves, and leave a retryable pending state on uncertain save/readback. Never call a pending save lost.
+- Server owns trial/paid access and actual Stripe identity. LIVE billing admission requires server-written enrollment and a confirmed email; test marks/reserved test identities take precedence. Stripe TEST runs only in a disposable local stack. The four billing functions share the pinned Stripe API version and explicit price/site/configuration identity. No secrets reach browser or telemetry.
+- Paid-account closure is per-account: durable intent, billing-operation journal, settled checkout/subscription, cancellation before customer deletion, then account/data/Auth cleanup. An uncertain opening or Stripe effect stays fenced; expiry alone does not establish settlement. Completion authorization is separately enabled, tied to the exact deployed workers and configuration.
+- Feedback has an optional reply address, not a promised response. Audio stays on-device; newest-one transcript retention and distinct save/coaching consents are unchanged. An opted-in coaching request may include text and measured delivery evidence; ordinary telemetry remains content-free.
+- Release identity is exact source, actual served frontend, per-function publication and effective configuration; those are separate. Full Edge publication uses supported `forceBundle=true` and same-run provider readback, never a version bump inferred from a local bundle. See [operations](./OPERATIONS_AND_SECURITY.md) and [release status](./RELEASE_STATUS.md).
+
+
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
 

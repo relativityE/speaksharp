@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for the external, tester-facing beta copy)
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-12-28 (source reconciliation; distribution still requires live acceptance)
-**Last Verified:** 2026-12-07 — tester-facing copy checked against main `8deef902` and the served `8deef902` build: 30-day trial, $10/month and no card (trial migration `20260812042000`, `PricingPage.tsx`, `AuthPage.tsx`); the one-tab rule (#2055); the Practice privacy choices (#1835; the earlier controlled-test instructions required Save transcripts and No coaching; the real-user pilot lets people choose); "Speak now" (`SessionPage.tsx`); automatic save; reopening from Progress; the on-by-default meaning check (flag on in the served bundle); and the clean-take rule for the next action. Distribution remains governed by RELEASE_STATUS.md.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `4df78825`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The controlled invite-only SpeakSharp beta — the copy sent to human testers (intro, invitation, walkthrough, feedback prompts).
 **Class:** Product copy (external).
 **Authority:** The source for what testers are told and asked. This is the only place external tester copy is maintained; operators send from here verbatim.
@@ -9,10 +9,13 @@
 **Supersedes:** the external (tester-facing) content of `SOFT_RELEASE_TESTER_INSTRUCTIONS.md` (interim source; archived at documentation closeout per `DOC_MIGRATION_LEDGER.md` §3.H).
 **Evidence Sources:** `DOC_MIGRATION_LEDGER.md` §3.H extraction mapping; the product surfaces the copy describes (verified in `PRODUCT_REQUIREMENTS.md` / `QUALITY.md`).
 
-<!-- pm-currentization:2026-09-15 -->
-> [!CAUTION]
-> **Reviewed 15 Sep 2026; do not distribute while `RELEASE_STATUS.md` is HOLD.** This remains the target tester-facing copy. Before sending it, re-read the exact deployed release and verify that automatic Practice Loop review, progress persistence, truthful filler availability, and the approved landing/session presentation are actually shipped. Contract text is not proof of deployed behavior.
-<!-- /pm-currentization:2026-09-15 -->
+## Current invitation boundary — 29 December 2026
+
+This copy is ready for review, not for distribution until the exact release qualifies and the PO approves invitations. Use the canonical live site only. Explain one product, 30 days free without card then $10/month; no feature-limited free tier. Do not describe paid membership as another product. Current code's visible PRO badge is being changed separately after the qualifying nightly; don't promise the future Trial/Active badge yet.
+
+Open Mic: practise any presentation or speech. Focus Points: enter the ideas you want to cover, then speak naturally in your own words; do not simply read the list. Both start only when you press the mic, and the same press proceeds once required models are ready. After Stop, finalization and save are distinct; review the saved transcript, delivery assessment (where measured), the two coaching phrases only if opted in, then Practice Again or recent sessions. Feedback may include a question, problem or idea; optional reply email, no promised reply. The human tester's impressions are product feedback, never a manual step in automated regression.
+
+
 
 # SpeakSharp Beta Tester Guide
 
@@ -44,7 +47,7 @@ Keep this file **free of technical detail** (flags, model variants, telemetry, e
 
 ## 2. What is SpeakSharp?
 
-SpeakSharp is a private speaking-practice coach. **Open Mic** is the simplest way to start an unstructured take. **Focus Points** is optional guidance when specific ideas must land. Every customer practice session uses Private transcription on your device; speech audio is not uploaded to a transcription provider.
+SpeakSharp is a private speaking-practice coach. **Open Mic** is the simplest way to start an unstructured take. **Focus Points** checks specific ideas you want to cover. Every customer practice session uses Private transcription on your device; speech audio is not uploaded to a transcription provider.
 
 The complete product is **free for 30 days**, then **$10/month** to continue with the same product. There is no permanent feature-limited Free tier, and Private transcription is not a paid add-on. The tester chooses when to begin by pressing the mic. If that press must prepare the model first, recording begins automatically when preparation completes.
 
@@ -59,7 +62,7 @@ Hi there,
 
 Thank you again for helping us test SpeakSharp.
 
-SpeakSharp is a private speaking-practice coach. Open Mic is the simplest way to practice any presentation or speech. Focus Points is optional guidance when you want to check that specific ideas came through. Every recording uses Private transcription on your device.
+SpeakSharp is a private speaking-practice coach. Open Mic is the simplest way to practice any presentation or speech. Focus Points lets you enter ideas and check how well they came through. Every recording uses Private transcription on your device.
 
 Nothing records until you press the mic. If that press must prepare the Private model first, recording begins automatically as soon as preparation finishes; you do not press twice.
 
