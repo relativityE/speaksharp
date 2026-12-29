@@ -225,8 +225,17 @@ Product Owner approval.
   checked again right before the proposal;
 - the deletion worker confirms the one-time proposal within 10 minutes.
 
-After deletion is on, saving any Edge secret makes it unavailable again, safely. To bring it
-back, run `disable-account-deletion`, then `enable-account-deletion`.
+After deletion is on, saving any Edge secret makes it unavailable again, safely.
+
+**Turning it back on.** One full Edge release supports one enable attempt that saves the manifest: that save, like any other saved
+secret, moves every function past the versions the release recorded. So after deletion was on, or after an enable attempt that
+saved the manifest, or after any secret was saved, `enable-account-deletion` refuses until there is a new release. In this order
+(the release and the enable each need their own Product Owner approval):
+
+1. run `disable-account-deletion` if deletion is on;
+2. save every setting that must change;
+3. run a full `edge-functions` release of the current exact green `main` commit (a coaching-only or deletion-only release is not enough);
+4. after at least 15 minutes, run `enable-account-deletion`, with no Edge secret saved in between.
 
 The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
 per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A
@@ -240,10 +249,11 @@ opening with `finish_account_portal_v1`.
 older account that carries a Stripe id but is not enrolled is refused before any Stripe call; support handles it.
 
 **After every later Edge release** the deletion worker has a new identity, so deletion answers "unavailable" until it is
-disabled and enabled again. Include that in the release plan. The worker also checks its own settings on every request: turning
-payments off, or changing the Stripe mode (LIVE or TEST), price or site address, pauses deletion until it is disabled and enabled
-again. It does **not** notice a new key of the same mode, or a key of another Stripe account: disable deletion before changing
-the key, and enable it again afterwards. A billing page whose answer was lost under the old key is then never asked for again; it
+turned back on as above; when that release was a full one with no secret saved since, it is the release step 3 asks for. Include
+that in the release plan. The worker also checks its own settings on every request: turning
+payments off, or changing the Stripe mode (LIVE or TEST), price or site address, pauses deletion until it is turned back on
+as above. It does **not** notice a new key of the same mode, or a key of another Stripe account: disable deletion before changing
+the key, and turn it back on as above afterwards. A billing page whose answer was lost under the old key is then never asked for again; it
 stays held until an operator reconciles it as above.
 
 **Emergency off.** `disable-account-deletion` does not depend on `main` being green. A request already acknowledged keeps its
