@@ -29,6 +29,7 @@
  *     PARTIAL when any claim is supported or weak; else MISSING.
  *   - Subject / attribution guards on the supporting clause (v3):
  *       first-person or imperative claim + a third party leading the clause      → no credit (missing);
+ *       a claim that names nobody + an outside party leading the clause (colleagues are not one) → no credit (missing);
  *       group claim (customers / managers) + a different group leading the clause → no credit (missing);
  *       a bare "they / them / it" leading the clause                             → at most partial;
  *       a reported view ("X claims / says / asked …")                            → no credit (missing).
@@ -306,6 +307,9 @@ const GROUPS: Record<string, RegExp> = {
     manager: /\b(managers?)\b/i,
 };
 const OTHER_PARTIES = /\b(competitors?|rivals?|other (companies|teams|firms|vendors)|many (companies|teams|firms)|some (companies|teams|firms)|someone|somebody|others|investors?|staff|employees|engineers?|designers?|developers?|executives?|vendors?|partners?|analysts?|sales (staff|team|people|reps?)|(?<!our )the [a-z]+ team|the board)\b/i;
+/** People who may be the speaker's own colleagues. For a point that names nobody ("People are burning out") they are who it is about, so the
+ *  model judges the sentence. Any other point ("We…", a named group or party) still reads them as somebody else. */
+const COLLEAGUES = /\b(staff|employees|engineers?|designers?|developers?|sales (staff|team|people|reps?))\b/gi;
 // Singular first person is the speaker too (deferred Codex P2 on #1995: "I need two engineers in March").
 const FIRST_PERSON_CLAIM = /^(we|our|us|i|my|me)\b/i;
 const IMPERATIVE_START = /^(keep|launch|hire|cut|reduce|grow|move|train|measure|pilot|raise|add|build|ship|answer|review|increase|decrease|improve|start|stop|test|use|make|create|deliver|invite|share|focus|hold|run|track|set|cap|limit|expand|fix|replace|remove|switch)\b/i;
@@ -357,7 +361,9 @@ function windowVerdict(point: string, claim: string, text: string): 'missing' | 
     // there is its OBJECT, not its subject (Codex P2 on #1995).
     const ownTeam = /\b(our|we|us|i|my|me)\b/i.test(lead) || IMPERATIVE_START.test(quote);
     // a claim without an explicit group is about the speaker's own team/process (e.g. "Security review happens…")
-    if ((subj.kind === 'first' || subj.kind === 'other') && OTHER_PARTIES.test(lead) && !ownTeam) return 'missing';
+    if (subj.kind === 'first' && OTHER_PARTIES.test(lead) && !ownTeam) return 'missing';
+    // "Engineers at a competitor…" still names another party once the colleague word is set aside.
+    if (subj.kind === 'other' && OTHER_PARTIES.test(lead.replace(COLLEAGUES, '')) && !ownTeam) return 'missing';
     if (subj.kind === 'group') {
         const otherGroup = Object.entries(GROUPS).some(([g, re]) => g !== subj.group && re.test(lead));
         if (otherGroup || (OTHER_PARTIES.test(lead) && !GROUPS[subj.group].test(lead))) return 'missing';
