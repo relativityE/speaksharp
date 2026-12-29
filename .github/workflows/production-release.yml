@@ -20,6 +20,10 @@ on:
         description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
         type: boolean
         default: false
+      approved_price_sha256:
+        description: 'enable-account-deletion only: SHA-256 of the approved LIVE Stripe price id'
+        type: string
+        default: ''
       confirm:
         description: 'Type RELEASE <operation> AT <exact SHA>'
         type: string
@@ -448,12 +452,16 @@ jobs:
     if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && (inputs.operation == 'enable-account-deletion' || inputs.operation == 'disable-account-deletion') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    outputs:
+      approved_price_sha256: ${{ steps.check.outputs.approved_price_sha256 }}
     steps:
-      - name: Require the exact confirmation for the current main head and the reviewed main-only gate
+      - id: check
+        name: Require the exact confirmation for the current main head and the reviewed main-only gate
         env:
           OPERATION: ${{ inputs.operation }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           CONFIRM: ${{ inputs.confirm }}
+          APPROVED_PRICE_SHA256: ${{ inputs.approved_price_sha256 }}
           CURRENT_SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
@@ -468,6 +476,11 @@ jobs:
               and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
           gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
             jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
+          # Enable names the one approved price. The emergency disable never needs it.
+          if [ "$OPERATION" = enable-account-deletion ]; then
+            [[ "$APPROVED_PRICE_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::approved_price_sha256 must be the SHA-256 of the approved price id'; exit 1; }
+            echo "approved_price_sha256=$APPROVED_PRICE_SHA256" >> "$GITHUB_OUTPUT"
+          fi
 
   enable-account-deletion:
     needs: [production-policy, validate-release, validate-account-deletion-operation]
@@ -477,7 +490,8 @@ jobs:
       group: production-database-migrations
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # Saving the worker's manifest can restart the 15-minute minimum, which this job then waits out.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
@@ -513,15 +527,21 @@ jobs:
         run: |
           set -euo pipefail
           runs="$(gh api "repos/$REPOSITORY/actions/workflows/production-release.yml/runs?head_sha=$EXPECTED_HEAD_SHA&event=workflow_dispatch&status=success&per_page=50" \
-            --jq '.workflow_runs[] | select(.head_branch == "main") | .id')"
-          for run in $runs; do
-            name="$(gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
-              --jq '[.artifacts[] | select(.expired == false and (.name | startswith("edge-version-reconciliation-")))][0].name // empty')"
-            if [ -n "$name" ]; then
-              gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/edge-release"
-              exit 0
-            fi
-          done
+            --jq '.workflow_runs | sort_by(.created_at) | reverse[] | select(.head_branch == "main" and .conclusion == "success") | "\(.id) \(.run_attempt)"')"
+          while read -r run attempt; do
+            [ -n "$run" ] || continue
+            # The newest run that published the functions decides. Its latest attempt must be the one that did, and its only record.
+            job="$(gh api "repos/$REPOSITORY/actions/runs/$run/attempts/$attempt/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.name == "release-edge / deploy-edge-functions") | .conclusion] | join(",")')"
+            [ "$job" != skipped ] && [ -n "$job" ] || continue
+            names="$(gh api "repos/$REPOSITORY/actions/runs/$run/artifacts?per_page=100" \
+              --jq '[.artifacts[] | select(.name | startswith("edge-version-reconciliation-")) | select(.expired == false) | .name] | join(",")')"
+            name="edge-version-reconciliation-$run-$attempt"
+            [ "$job" = success ] && [ "$names" = "$name" ] || { echo '::error::the newest Edge release of this commit has no single version record of its own'; exit 1; }
+            gh run download "$run" --repo "$REPOSITORY" --name "$name" --dir "$RUNNER_TEMP/edge-release"
+            echo "EDGE_RELEASE_RUN=$run-$attempt" >> "$GITHUB_ENV"
+            exit 0
+          done <<< "$runs"
           echo '::error::no successful Edge release of this commit has kept its version record'
           exit 1
       # The runner rechecks exact green main itself before anything else. Both credentials are present in this step only: the
@@ -536,6 +556,7 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          APPROVED_PRICE_SHA256: ${{ needs.validate-account-deletion-operation.outputs.approved_price_sha256 }}
         run: |
           set -euo pipefail
           set -a; . "$RUNNER_TEMP/account-deletion-pooler.env"; set +a
