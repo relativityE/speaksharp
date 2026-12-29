@@ -5,7 +5,7 @@ import {
     deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, historyResponseIds,
     isOwnerHistoryRead, J1D_ADMISSION_ENV, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, type J1dObservations,
     j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
-    newestSavedProduct, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
+    newestSavedProduct, publicPagesVerdict, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
 } from '../live/helpers/rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
@@ -88,6 +88,7 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     micAtReturnEntry: OFF, micOnDeepLink: OFF,
     writes: { recordingStarts: 0, sessionWrites: 0, windowClosed: true },
     finalSignOut: { logoutCompleted: true, sessionAfter: false },
+    publicPages: { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app' },
     recorder: recorderPass(),
     savedTakes: SAVED,
     shownTranscripts: {
@@ -473,6 +474,27 @@ describe('sign-out rows', () => {
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: true, sessionAfter: true } }))[row].status).toBe('FAIL');
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: false, sessionAfter: false } }))[row].status).toBe('FAIL');
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: true, sessionAfter: null } }))[row].status).toBe('HOLD');
+    });
+});
+
+describe('return-signed-out also reads the pages a visitor without an account needs', () => {
+    const PAGES = { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app/' };
+    const row = (publicPages: unknown) => j1dVerdicts(good({ publicPages: publicPages as never }))['return-signed-out'];
+    it('passes when help opens, leads to sign in, and the site shares its own address', () => {
+        expect(row(PAGES).status).toBe('PASS');
+    });
+    it.each([
+        [null, 'HOLD', 'public_pages_unread'],
+        [{ ...PAGES, helpShown: false, signInLinked: false }, 'FAIL', 'public_help_missing'],
+        [{ ...PAGES, signInLinked: false }, 'FAIL', 'public_help_no_sign_in'],
+        [{ ...PAGES, shareUrl: null }, 'FAIL', 'share_address_wrong'],
+        [{ ...PAGES, shareUrl: 'https://speaksharp.app' }, 'FAIL', 'share_address_wrong'],
+    ])('%j → %s %s', (read, status, reason) => {
+        expect(row(read)).toMatchObject({ status, reason });
+    });
+    it('never covers a sign-out that did not complete', () => {
+        const failed = publicPagesVerdict({ status: 'FAIL', detail: 'still signed in' }, PAGES);
+        expect(failed).toEqual({ status: 'FAIL', detail: 'still signed in' });
     });
 });
 

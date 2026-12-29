@@ -88,7 +88,7 @@ const AHT1811_HELPERS=[
   // Elon's UI review Dec 24 (findings 43-51): each new helper through the unit test that calls it.
   ['tests/live/helpers/rwtSessionImprovementShown.ts','tests/unit/rwtSessionImprovementShown.test.ts',["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
     "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem"]],
-  ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict"]],
+  ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict","pdfFileNameIsPlain"]],
   ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalCardInPage","goalsVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"]],
   // Nightly audit Dec 24 (human-experience checks): each new helper through the unit test that calls it.

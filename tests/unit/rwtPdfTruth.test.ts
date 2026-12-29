@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { PDF_NOT_MEASURED, PDF_SAVED_COLUMNS, PDF_TRUTH_ROW, pdfFillerTableOf, type PdfSavedRow, pdfTruthVerdict, pdfValueOf } from '../live/helpers/rwtPdfTruth';
+import { PDF_NOT_MEASURED, PDF_SAVED_COLUMNS, PDF_TRUTH_ROW, pdfFileNameIsPlain, pdfFillerTableOf, type PdfSavedRow, pdfTruthVerdict, pdfValueOf } from '../live/helpers/rwtPdfTruth';
 
 /**
  * The extracted text layer (tests/helpers/pdfText.ts: one page per line, text items joined by spaces) of v5's PDF for J1's short
@@ -127,5 +127,16 @@ describe('M8 on v6b2: the PDF says "Not measured" for every unknown and lists on
         expect(pdfTruthVerdict({ text: measured.replace('Total Filler Words 7', 'Total Filler Words 9'), saved: A }).reason).toBe('total_not_counted');
         const discourseOnly: PdfSavedRow = { ...A, filler_counts: { so: 2 } };
         expect(pdfTruthVerdict({ text: v6({ duration: '50 seconds', words: '129', wpm: '169.4 (Fast)', silence: '10.0%', short: '3', long: '0', longest: '1.2s' }), saved: discourseOnly }).status).toBe('PASS');
+    });
+});
+
+describe('the downloaded PDF is named plainly', () => {
+    it('accepts the numbered, dated name the app writes', () => {
+        expect(pdfFileNameIsPlain('SpeakSharp_session_0_20261229.pdf')).toBe(true);
+        expect(pdfFileNameIsPlain('SpeakSharp_session_12_20261229.pdf')).toBe(true);
+    });
+    it.each([null, undefined, '', 'SpeakSharp_session_0_20261229_3f2b8c1e-0000-4000-8000-000000000000.pdf',
+        'SpeakSharp_someone@example.com_0_20261229.pdf', 'SpeakSharp_session_3f2b8c1e_20261229.pdf', 'download.pdf'])('refuses %s', (name) => {
+        expect(pdfFileNameIsPlain(name)).toBe(false);
     });
 });

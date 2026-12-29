@@ -315,7 +315,9 @@ export const HELPER_CONTRACTS = Object.freeze([{
     // Nightly audit Dec 23 (#7, #8): the saved values before sign-out and the values shown after the return.
     "savedTakeFactsOf","readSavedTakeFacts","savedValuesShownVerdict",
     // Nightly audit Dec 24 (M7): the newest saved take's product for the Progress header.
-    "newestSavedProduct"],
+    "newestSavedProduct",
+    // Independent review Dec 29: the public pages read after the final sign-out.
+    "publicPagesVerdict"],
 }, {
   // Nightly audit Dec 24 (M2): the Open Mic review's Pace, Fillers (at least) and length against the saved row.
   helperFile:'tests/live/helpers/rwtReviewNumbers.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
@@ -359,7 +361,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // Nightly audit Dec 24 (M8): a session PDF prints only measured values and the counted fillers (Sam's ruling; J9.a wiring: Sam's hunk).
   helperFile:'tests/live/helpers/rwtPdfTruth.ts',testFile:'tests/unit/rwtPdfTruth.test.ts',
-  callables:["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict"],
+  callables:["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict","pdfFileNameIsPlain"],
 }, {
   // Nightly audit Dec 23 (#36): J1.a's "known script retained" row against the pinned OPEN_MIC script.
   helperFile:'tests/live/helpers/rwtScriptRetention.ts',testFile:'tests/unit/rwtScriptRetention.test.ts',

@@ -58,6 +58,11 @@ export function pdfFillerTableOf(text: string): Array<[string, number]> {
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const fillerKey = (w: string) => w.trim().toLowerCase().replace(/\s+/g, '_');
 
+/** The downloaded file's name is the plain numbered one: no account id, email or take id. The name itself never enters a detail. */
+export function pdfFileNameIsPlain(name: string | null | undefined): boolean {
+    return /^SpeakSharp_session_\d{1,4}_\d{8}\.pdf$/.test(name ?? '');
+}
+
 export type PdfTruthVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
 
 /**

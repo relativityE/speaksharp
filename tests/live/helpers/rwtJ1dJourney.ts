@@ -119,6 +119,8 @@ export interface J1dObservations {
     writes: { recordingStarts: number; sessionWrites: number; windowClosed: boolean } | null;
     /** The final sign-out: completed, and no session afterwards. */
     finalSignOut: { logoutCompleted: boolean | null; sessionAfter: boolean | null } | null;
+    /** Read signed out, after the final sign-out: the public help page, its sign-in link, and the address the site shares. null = not observed. */
+    publicPages?: PublicPagesRead | null;
     /** The sign-out recorder's observation for the first sign-out. */
     recorder: SignOutObservation | null;
     /**
@@ -377,6 +379,21 @@ export function historyPreservedVerdict(o: J1dObservations): Verdict {
         + 'are shown as Recent sessions with their saved Pace, Fillers and duration, older known takes have discoverable links, and each reopens to its own detail showing its saved transcript after the return' };
 }
 
+/** What a signed-out visitor gets: help without an account, and a share address that is this site and not somebody else's. */
+export interface PublicPagesRead { helpShown: boolean; signInLinked: boolean; shareUrl: string | null }
+export const SHARE_ORIGIN = 'https://speaksharp-public.vercel.app';
+/** The final sign-out first; then, only for a browser proven signed out, the public pages it must still reach. */
+export function publicPagesVerdict(signedOut: Verdict, read: PublicPagesRead | null | undefined): Verdict & { reason?: string } {
+    if (signedOut.status !== 'PASS') return signedOut;
+    if (!read) return { status: 'HOLD', reason: 'public_pages_unread', detail: 'the final sign-out completed, but the public help page was not observed' };
+    if (!read.helpShown) return { status: 'FAIL', reason: 'public_help_missing', detail: 'the help page did not open for a signed-out visitor' };
+    if (!read.signInLinked) return { status: 'FAIL', reason: 'public_help_no_sign_in', detail: 'the public help page does not lead to sign in' };
+    if (read.shareUrl === null || read.shareUrl.replace(/\/$/, '') !== SHARE_ORIGIN) {
+        return { status: 'FAIL', reason: 'share_address_wrong', detail: 'the address shared for this site is missing or is not this site' };
+    }
+    return { status: 'PASS', detail: `${signedOut.detail}; signed out, the help page opens and leads to sign in, and the site shares its own address` };
+}
+
 export function returnOwnerPreservedVerdict(o: J1dObservations): Verdict {
     if (!o.ownerBefore || !o.ownerAfterReturn) return { status: 'HOLD', detail: 'the owner before sign-out or after the return was not observed' };
     if (o.ownerBefore !== o.ownerAfterReturn) return { status: 'FAIL', detail: 'the return signed in as a different owner' };
@@ -452,7 +469,7 @@ export function j1dVerdicts(o: J1dObservations): Readonly<Record<J1dRow, J1dVerd
         'deep-link-exact-return': deepLinkExactReturnVerdict(o),
         'deep-link-rendered-own-detail': deepLinkRenderedOwnDetailVerdict(o),
         'deep-link-mic-off': micOff(o.micOnDeepLink, 'on the deep link'),
-        'return-signed-out': signedOutVerdict(o.finalSignOut, 'the final sign-out'),
+        'return-signed-out': publicPagesVerdict(signedOutVerdict(o.finalSignOut, 'the final sign-out'), o.publicPages),
         [SESSION_IMPROVEMENT_AFTER_RECORDING_ROW]: improvementAfterRecordingVerdict({ takeDigest: o.improvementTakeDigest ?? null,
             ownerDigest: o.ownerBefore, after: o.afterRecordingImprovement, saved: o.savedImprovement, expected: o.expectedImprovement }),
         [PROGRESS_METHOD_ROW]: ruleMethodVerdict(o.ruleMethod),

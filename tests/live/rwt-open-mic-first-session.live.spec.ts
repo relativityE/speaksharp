@@ -37,6 +37,7 @@ import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_
 import { DiagnosticRecord, ProcessSampler, diagnosticWindowFor, requireWindowBudget, runBoundedWindow } from './helpers/rwtDiagnosticWindow';
 import { readFillerBreakdown, readReviewFillerMarks, type BreakdownRead } from './helpers/rwtFillerBreakdown';
 // Nightly audit Dec 24 (M2, #23): the review's own numbers and the "What went well" label, against the saved row.
+import { pdfFileNameIsPlain } from './helpers/rwtPdfTruth';
 import { type LiveReads, livePaceVerdict, liveReadInPage, readReviewNumbersInPage, type ReviewNumbersRead, reviewNumbersVerdict } from './helpers/rwtReviewNumbers';
 import { praiseInPage, praiseSourceVerdict } from './helpers/rwtPraiseSource';
 import { SCRIPT_RETENTION_ROW, pinnedScriptFor, reopenedTranscriptOf, scriptRetentionVerdict, type ReopenedTranscript } from './helpers/rwtScriptRetention';
@@ -1259,8 +1260,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                         // The saved transcript, canonicalized (case, spacing, punctuation, split text runs), must be in the
                         // PDF. Compared in Node only; neither text reaches the receipt or any artifact.
                         const carries = transcriptCanonical !== '' && canonicalizeForLeakCheck(text).includes(transcriptCanonical);
-                        receipt.row('session PDF', carries ? 'PASS' : 'FAIL',
-                            carries ? 'the exported PDF contains the saved session transcript' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
+                        const plainName = pdfFileNameIsPlain(download.suggestedFilename());
+                        receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',
+                            carries && !plainName ? 'the PDF file name is not the plain numbered one' : carries ? 'the exported PDF contains the saved session transcript, under a plain file name' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
                             { pdfWords: countWords(text) });
                     } finally {
                         transient.remove(); // holds transcript text; removed on success and failure
