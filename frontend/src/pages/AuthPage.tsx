@@ -53,6 +53,7 @@ export default function AuthPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const [inlineErrorField, setInlineErrorField] = useState<'email' | 'password' | null>(null);
   const paymentsEnabled = arePaymentsEnabled();
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -60,6 +61,8 @@ export default function AuthPage() {
     setIsSubmitting(true);
     setError(null);
     setMessage(null);
+    setInlineError(null);
+    setInlineErrorField(null);
     logger.info({ view }, '[AuthPage] handleSubmit called');
 
     try {
@@ -71,6 +74,7 @@ export default function AuthPage() {
       }
 
       if (view === 'sign_up' && !isEmailFormatValid(normalizedEmail)) {
+        setInlineErrorField('email');
         setInlineError('Email not valid');
         setIsSubmitting(false);
         return;
@@ -79,6 +83,7 @@ export default function AuthPage() {
       if (password.length < 6 && view !== 'forgot_password') {
         const msg = friendlyErrors['Password should be at least 6 characters'];
         if (view === 'sign_up') {
+          setInlineErrorField('password');
           setInlineError(msg);
         } else {
           setError(msg);
@@ -111,20 +116,10 @@ export default function AuthPage() {
         // Credentials succeeded. The backend provisions the free controlled-beta profile.
         setInlineError(null);
 
-        if (signUpData?.session) {
-          // Auto-confirmed sign-up already owns an auth session. A second password
-          // sign-in creates a different login that cannot close the first admission.
-          authResult = { data: signUpData, error: null };
-        } else {
-          const { data: signInData, error: signInError } = await supabase.auth.signInWithPassword({ email: normalizedEmail, password });
-          if (signInError) {
-            logger.error({ err: signInError }, '[AuthPage] Post-signup sign-in failed');
-            setInlineError(mapError(signInError.message));
-            setIsSubmitting(false);
-            return;
-          }
-          authResult = { data: signInData, error: null };
-        }
+        // Auto-confirmed sign-up already owns a session. When confirmation is required,
+        // a successful sign-up has no session yet: use the confirmation message below.
+        // Never start a second login in either case.
+        authResult = { data: signUpData, error: null };
       } else { // forgot_password
         // Anti-enumeration: never reveal whether the account exists. The provider only emails a
         // registered, verified address; we ALWAYS show the same neutral response on success AND on
@@ -187,7 +182,15 @@ export default function AuthPage() {
     setError(null);
     setMessage(null);
     setPassword('');
+    setInlineError(null);
+    setInlineErrorField(null);
   };
+
+  const signupErrorFor = (field: 'email' | 'password' | null) => view === 'sign_up' && inlineError && inlineErrorField === field ? (
+    <p id="signup-inline-error" data-testid="signup-inline-error" role="alert" className="text-destructive font-semibold text-sm">
+      {inlineError}
+    </p>
+  ) : null;
 
   return (
     <div className="min-h-screen bg-background px-4 pb-16 pt-28">
@@ -219,9 +222,12 @@ export default function AuthPage() {
                     autoComplete="email"
                     placeholder="name@example.com"
                     value={email}
+                    aria-invalid={view === 'sign_up' && inlineErrorField === 'email' && Boolean(inlineError)}
+                    aria-describedby={view === 'sign_up' && inlineErrorField === 'email' && inlineError ? 'signup-inline-error' : undefined}
                     onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
                     className="h-11"
                   />
+                  {signupErrorFor('email')}
                 </div>
                 {view !== 'forgot_password' && (
                   <div className="space-y-2">
@@ -245,9 +251,13 @@ export default function AuthPage() {
                       type="password"
                       autoComplete={view === 'sign_up' ? 'new-password' : 'current-password'}
                       value={password}
+                      aria-invalid={view === 'sign_up' && inlineErrorField === 'password' && Boolean(inlineError)}
+                      aria-describedby={view === 'sign_up' ? `signup-password-guidance${inlineErrorField === 'password' && inlineError ? ' signup-inline-error' : ''}` : undefined}
                       onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
                       className="h-11"
                     />
+                    {view === 'sign_up' && <p id="signup-password-guidance" className="text-sm text-muted-foreground">Use at least 6 characters. A longer, unique password is safer.</p>}
+                    {signupErrorFor('password')}
                   </div>
                 )}
 
@@ -259,17 +269,9 @@ export default function AuthPage() {
                         ? 'The complete product is free for your first 30 days; continue for $10/month after that. Every session uses on-device Private transcription — no card required to start.'
                         : 'The complete product is free for your first 30 days — no card required. Every session uses on-device Private transcription; paid continuation ($10/month) opens when paid memberships are enabled.'}
                     </p>
-                    {inlineError && (
-                      <p
-                        className="text-destructive font-semibold text-xs mt-1 animate-in fade-in-50"
-                        data-testid="signup-inline-error"
-                        role="alert"
-                      >
-                        {inlineError}
-                      </p>
-                    )}
                   </div>
                 )}
+                {signupErrorFor(null)}
 
                 {error && (
                   <div className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
@@ -278,7 +280,7 @@ export default function AuthPage() {
                 )}
 
                 {message && (
-                  <div className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50 text-center">
+                  <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50 text-center">
                     {message}
                   </div>
                 )}
