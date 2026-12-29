@@ -149,7 +149,7 @@ export function classifyChanges(changedFiles, ctx = {}) {
     }
 
     // #1837 docs lane (drafts only): a draft `pull_request` whose resolved diff is entirely docs-lane prose takes
-    // the docs lane once scripts/ci-docs-lane-guard.mjs has confirmed it on this checkout. An unconfirmed
+    // the former docs lane once its historical static reader guard had confirmed it. An unconfirmed
     // candidate stays on the affected draft lane below, exactly as before the docs lane existed.
     const docsLaneCandidate = eventName === 'pull_request' && isDocsLaneChange(changedFiles);
     if (docsLaneCandidate && docsLaneConfirmed === true) {

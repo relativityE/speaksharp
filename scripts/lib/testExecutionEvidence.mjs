@@ -9,7 +9,7 @@ import {HELPER_CONTRACTS,registeredHelper,helperApplicability, HELPER_CONFIG, va
 import {registeredSourceContract,sourceContractApplicability,SOURCE_CONSUMER,validateSourceContractWitness} from './sourceContractEvidence.mjs';
 import {INFRA_PROBE_FILE,validatePlaywrightExecution} from './playwrightExecutionEvidence.mjs';
 import {validateSmokeExecution} from '../j1d-smoke/ciEvidence.mjs';
-import {SMOKE_CONFIG,SMOKE_FILE,SMOKE_HELPERS,smokeAffected} from '../j1d-smoke/smokeEvidence.mjs';
+import {SMOKE_CONFIG,SMOKE_FILE,SMOKE_HELPERS,SMOKE_SPECS,smokeAffected} from '../j1d-smoke/smokeEvidence.mjs';
 import {COACHING_EDGE_TEST,COACHING_QUALITY_TEST,nativeTestRoute,nativeHelper,validateNativeReceipt,SQL_CONTRACTS,sqlContract,sqlSourceBinding,validateSqlWitness,
   NATIVE_BATCH_SIZE,reconcileExecutionBatches} from './nativeTestExecutionEvidence.mjs';
 import {NIGHTLY_SUITE,pythonTestRoute,validatePythonReceipt} from './pythonTestExecutionEvidence.mjs';
@@ -415,8 +415,6 @@ export function changedEvidencePaths(root, base) {
   return [...new Set(evidence)].sort();
 }
 
-export const requiredSmokeExecution = (root, base) => smokeAffected(changedPaths(root, base));
-
 export function executionRequiredFiles(root,base,kind='changed-evidence') {
   if(kind==='changed-evidence') return changedEvidencePaths(root,base);
   if(kind!=='registered-helpers') throw new Error('Unknown execution selection kind');
@@ -814,6 +812,10 @@ export function executionCoverage(files, {root,expected,pilot,execution,native,p
   const rows=files.map(file=> {
     const route=executionRoute(file,root);
     const browserSmoke=smokeFiles.has(file) || (smokeFiles.size>0 && SMOKE_HELPERS.includes(file));
+    const manualSmoke = !browserSmoke && smokeRequired && changes.includes(file)
+      && ((route?.runner==='playwright-smoke' && SMOKE_SPECS.includes(file))
+        || (route?.runner==='playwright-smoke-helper' && SMOKE_HELPERS.includes(file)));
+    if (manualSmoke) return {file,route,status:'NOT RUN (MANUAL)',claim:'manual disposable smoke only; no execution or live acceptance claimed'};
     return {file,route,status:executed.has(file) && registeredSourceContract(file)?'SOURCE QUALIFIED':semanticFiles.has(file) || executed.has(file) || browser.has(file)||browserSmoke||nativeFiles.has(file)||pythonFiles.has(file)?'EXECUTED':route?'NOT RUN':'UNCOVERED',
       ...(registeredSourceContract(file)?{liveExecution:'NOT RUN'}:{}),
       claim:browserSmoke?'disposable stack smoke execution only; no live acceptance':semanticFiles.has(file)?'registered semantic faults only':pythonFiles.has(file)?pythonExecutionClaim(route)
@@ -823,9 +825,10 @@ export function executionCoverage(files, {root,expected,pilot,execution,native,p
           :registeredHelper(file)?'registered source-mapped helper callables executed; not journey acceptance'
           :sqlContract(file)?'actual SQL consumed in PGlite fixture; native database NOT RUN':registeredFixture(file)?'pinned fixture consumed by its executed workflow control; not journey acceptance':'collection and execution only':null};
   });
-  return {scope:'changed tests and fixtures; not a product requirement inventory',
+  return {scope:smokeRequired?'changed automatic tests and fixtures; manual smoke separately reported; not a product requirement inventory':'changed tests and fixtures; not a product requirement inventory',
     pilot:{required,status:proven.size?'EXECUTED':required?'NOT RUN':'NOT APPLICABLE'},
-    status:(required && proven.size!==semantic.length) || (smokeRequired && !smoke) || rows.some(row=>!['EXECUTED','SOURCE QUALIFIED'].includes(row.status))?'INCOMPLETE':'COMPLETE',rows};
+    ...(smokeRequired ? {manualSmoke:{status:smoke?'EXECUTED':'NOT RUN (MANUAL)',workflow:'.github/workflows/j1d-reserved-namespace-smoke.yml'}} : {}),
+    status:(required && proven.size!==semantic.length) || rows.some(row=>!['EXECUTED','SOURCE QUALIFIED','NOT RUN (MANUAL)'].includes(row.status))?'INCOMPLETE':'COMPLETE',rows};
 }
 
 export function readCurrentQuality(file, expected, root=process.cwd(), base=process.env.TEST_EFFICACY_BASE) {

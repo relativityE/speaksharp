@@ -495,9 +495,9 @@ test('manual full evidence receives an exact base on both a feature ref and main
         GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_SHA:head,TEST_EFFICACY_EVENT_BASE:'',TEST_EFFICACY_DEFAULT_BRANCH:'main'};
       const run=(script,env)=>spawnSync(process.execPath,['--input-type=module','-e',script],{cwd:dir,encoding:'utf8',env});
       const values=file=>Object.fromEntries(fs.readFileSync(file,'utf8').trim().split('\n').map(line=>line.split('=')));
-      const scope=run(scriptFor('Bind disposable smoke scope and quality comparison to this checkout'),event);
+      const scope=run(scriptFor('Bind exact quality comparison to this checkout'),event);
       assert.equal(scope.status,0,scope.stderr);
-      assert.deepEqual(values(scopeOutput),{base,head,required:'false'});
+      assert.deepEqual(values(scopeOutput),{base,head});
       assert.equal(fs.readFileSync(path.join(dir,'changed.txt'),'utf8'),`${file}\n`);
       const script=scriptFor('Begin fresh quality evidence attempt')+'\n'+scriptFor('Resolve exact efficacy comparison base');
       const scoped={...event,TEST_EFFICACY_BASE:values(scopeOutput).base,TEST_EFFICACY_HEAD:values(scopeOutput).head};
@@ -517,7 +517,7 @@ test('manual full evidence receives an exact base on both a feature ref and main
   }
 });
 
-test('rendered named artifact glob selects ordinary wildcard artifacts and only this smoke attempt',()=>{
+test('rendered named artifact glob selects ordinary artifacts and no manual smoke attempts',()=>{
   // The downloader uses minimatch; resolve the installed matcher via the declared ESLint dependency.
   const require=createRequire(import.meta.url);
   const matcher=createRequire(require.resolve('eslint/package.json'))('minimatch');
@@ -529,8 +529,8 @@ test('rendered named artifact glob selects ordinary wildcard artifacts and only 
     (_,field)=>field==='run_id'?'9001':'2');
   assert.doesNotMatch(rendered,/\$\{\{/);
   for(const name of ['unit-artifacts','build-artifacts','shard-report-1','shard-report-4','ux-review-screenshots-shard-3',
-    'lighthouse-report','j1d-smoke-evidence-9001-2']) assert.equal(matches(name,rendered),true,name);
-  for(const name of ['j1d-smoke-evidence-9001-1','j1d-smoke-evidence-9002-2','shard-missing','unexpected']) {
+    'lighthouse-report']) assert.equal(matches(name,rendered),true,name);
+  for(const name of ['j1d-smoke-evidence-9001-2','j1d-smoke-evidence-9001-1','j1d-smoke-evidence-9002-2','shard-missing','unexpected']) {
     assert.equal(matches(name,rendered),false,name);
   }
 });
@@ -627,6 +627,26 @@ function withTrackedExecutionFixture(check) {
     return check({...f,base:f.commit()});
   } finally {fs.rmSync(f.dir,{recursive:true,force:true});}
 }
+
+test('manual smoke is reported as not run and cannot qualify any other changed tests',()=>withTrackedExecutionFixture(f=>{
+  const spec='tests/smoke/j1d-reserved-domain.smoke.spec.ts';
+  const helper='tests/smoke/smokePage.ts';
+  for (const file of [spec,helper]) f.write(file,'// isolated manual smoke source');
+  f.git(['add',spec,helper]);f.commit();
+  const options={root:f.dir,expected:executionContext(f.dir,{SOFTWARE_QUALITY_INVOCATION:randomUUID()}),base:f.base};
+  const coverage=executionCoverage([spec,helper],options);
+  assert.equal(coverage.status,'COMPLETE','ordinary engineering scope has no unrun automatic tests');
+  assert.equal(coverage.manualSmoke.status,'NOT RUN (MANUAL)');
+  assert.deepEqual(coverage.rows.map(row=>row.status),['NOT RUN (MANUAL)','NOT RUN (MANUAL)']);
+  assert.ok(coverage.rows.every(row=>row.claim.includes('no execution')));
+  const unknown='tests/smoke/unknown.smoke.spec.ts';
+  f.write(unknown,'// not an approved manual route');
+  f.write(f.file,f.passing+'\n// ordinary change');
+  f.git(['add',unknown,f.file]);f.commit();
+  const missing=executionCoverage([spec,unknown,f.file],{...options,expected:executionContext(f.dir,{SOFTWARE_QUALITY_INVOCATION:randomUUID()})});
+  assert.equal(missing.status,'INCOMPLETE');
+  assert.deepEqual(missing.rows.map(row=>row.status),['NOT RUN (MANUAL)','NOT RUN','NOT RUN']);
+}));
 
 test('deleted ordinary tests remain non-executable across dirty staged and committed snapshots',()=>withTrackedExecutionFixture(f=>{
   fs.rmSync(path.join(f.dir,f.file));

@@ -68,7 +68,6 @@ jobs:
       frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
       edge_changed: ${{ steps.classify.outputs.edge_changed }}
       e2e_required: ${{ steps.classify.outputs.e2e_required }}
-      j1d_smoke_required: ${{ steps.smoke_scope.outputs.required }}
       comparison_base: ${{ steps.smoke_scope.outputs.base }}
       comparison_head: ${{ steps.smoke_scope.outputs.head }}
     steps:
@@ -92,7 +91,7 @@ jobs:
           SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
         run: node scripts/check-docs-currency.mjs --mode=pr
 
-      - name: Bind disposable smoke scope and quality comparison to this checkout
+      - name: Bind exact quality comparison to this checkout
         id: smoke_scope
         env:
           TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
@@ -105,7 +104,6 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, writeFileSync } from 'node:fs';
           import { resolveCiComparison } from './scripts/lib/testExecutionEvidence.mjs';
-          import { smokeAffected } from './scripts/j1d-smoke/smokeEvidence.mjs';
           const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
           const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
           const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
@@ -113,7 +111,7 @@ jobs:
           const changed = git('diff','--no-renames','--name-only','-z',base,head).split('\0').filter(Boolean);
           if (changed.some(file => /[\r\n]/.test(file))) throw new Error('Unsafe CI comparison path');
           writeFileSync(`${process.env.RUNNER_TEMP}/changed.txt`, changed.join('\n') + '\n');
-          appendFileSync(process.env.GITHUB_OUTPUT,`base=${base}\nhead=${head}\nrequired=${smokeAffected(changed)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT,`base=${base}\nhead=${head}\n`);
           NODE
 
       - name: Verify exact prior full evidence for an unchanged-tree base refresh
@@ -754,13 +752,8 @@ jobs:
   # Heavy evidence generation for the FULL lane. It installs dependencies because it genuinely needs
   # them (playwright merge-reports, ci:report:github, aggregate-ci, report-ci-timing). Splitting this
   # out keeps the required `report` gate thin AND keeps evidence inside the acceptance result.
-  j1d-smoke:
-    needs: scope
-    if: (needs.scope.outputs.j1d_smoke_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && needs.scope.outputs.base_only_proof == ''
-    permissions:
-      contents: read
-    uses: ./.github/workflows/j1d-reserved-namespace-smoke.yml
-
+  # The isolated J1.d/J1.e/J1.f smoke remains available by manual workflow dispatch.
+  # Ordinary CI consumes no receipt from that separate disposable run.
   full-evidence:
     permissions:
       actions: read
@@ -772,7 +765,7 @@ jobs:
     # when runners are scarce. Before any upstream evidence is downloaded, "Wait for required upstream results" still
     # verifies those results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head); with needs met it
     # finds them all finished on its first read.
-    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory, j1d-smoke]
+    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory]
     if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # The cloud-test browser baseline is Chrome >=156 with no download/install.
     # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
@@ -886,7 +879,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
           UPSTREAM_PROVE_SUITE: '1'
         run: node scripts/ci-await-upstream-jobs.mjs
 
@@ -894,7 +886,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: artifacts
-          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
+          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report}'
 
       - name: Summarise Downloaded Artifacts
         run: find artifacts -maxdepth 2 -type d -print

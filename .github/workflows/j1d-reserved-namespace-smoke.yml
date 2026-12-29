@@ -6,10 +6,8 @@
 name: J1.d reserved-namespace smoke (disposable stack)
 
 on:
-  # Manual reuse only. On a pull request the smoke runs once, as the j1d-smoke job of the main CI run, whose evidence the gate
-  # credits; this workflow never adds a second PR-triggered run of the same smoke.
+  # Manual disposable smoke only; never triggered automatically by CI or the hosted nightly.
   workflow_dispatch:
-  workflow_call:
 
 permissions:
   contents: read

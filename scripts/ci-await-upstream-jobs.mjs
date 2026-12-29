@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 // results that `needs:` + "Require Upstream Success" required before:
 //
 //   unit-coverage-merge, edge-tests, build, health-check and every e2e shard: success;
-//   j1d-smoke: success when scope says the disposable smoke is required (a skipped fork run is NOT success);
+//   historical CI listings may include j1d-smoke; current CI keeps it as a separate manual workflow;
 //   lighthouse-advisory: finished, any conclusion (advisory, as before; its report is downloaded, so it must be done).
 //
 // FAIL CLOSED. Only this run, this attempt and this head count. A failed, cancelled, skipped, neutral, unknown or
@@ -36,7 +36,7 @@ export const UNIT_SHARDS = Object.freeze([1, 2, 3, 4, 5, 6, 7, 8]);
  * The wait policy for a given matrix. Production uses UPSTREAM_POLICY (the ci.yml matrix); the replay tests build the
  * policy a recorded run actually had, so real job listings from before a matrix resize still replay exactly.
  */
-export function upstreamPolicy({ unitShards, e2eShards }) {
+export function upstreamPolicy({ unitShards, e2eShards, historicalSmoke = true }) {
   const e2eNames = e2eShards.map((n) => `e2e-shard-${n}`);
   const unitNames = unitShards.map((n) => `unit-shard-${n}`);
   return Object.freeze({
@@ -49,7 +49,7 @@ export function upstreamPolicy({ unitShards, e2eShards }) {
       { job: 'e2e', names: e2eNames, family: 'e2e', must: 'success' },
       { job: 'lighthouse-advisory', names: ['lighthouse-advisory'], family: 'lighthouse-advisory', must: 'finished' },
       // A reusable-workflow job is listed as "<caller> / <called job>" when it runs and as the bare caller id when skipped.
-      { job: 'j1d-smoke', names: null, prefix: 'j1d-smoke / ', family: 'j1d-smoke', must: 'success', onlyWhen: 'smokeRequired' },
+      ...(historicalSmoke ? [{ job: 'j1d-smoke', names: null, prefix: 'j1d-smoke / ', family: 'j1d-smoke', must: 'success', onlyWhen: 'smokeRequired' }] : []),
     ].map((entry) => Object.freeze({ ...entry, names: entry.names && Object.freeze(entry.names) }))),
     /** API name -> the API names it `needs` in ci.yml (for the freshness check). Every chain starts at scope. */
     needs: Object.freeze({
@@ -59,14 +59,14 @@ export function upstreamPolicy({ unitShards, e2eShards }) {
       'health-check': Object.freeze(['scope', ...e2eNames]),
       ...Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['scope', 'deps-prep'])])),
       'lighthouse-advisory': Object.freeze(['scope', 'build']),
-      'j1d-smoke': Object.freeze(['scope']),
+      ...(historicalSmoke ? { 'j1d-smoke': Object.freeze(['scope']) } : {}),
     }),
     /** API name -> jobs it waits for in-job instead of through `needs`: a pass must finish after they finish. */
     settledAfter: Object.freeze(Object.fromEntries(e2eNames.map((n) => [n, Object.freeze(['build'])]))),
   });
 }
 
-export const UPSTREAM_POLICY = upstreamPolicy({ unitShards: UNIT_SHARDS, e2eShards: E2E_SHARDS });
+export const UPSTREAM_POLICY = upstreamPolicy({ unitShards: UNIT_SHARDS, e2eShards: E2E_SHARDS, historicalSmoke: false });
 
 /** What each e2e shard waits for before it downloads the build: this attempt's build, success, after this scope. */
 export const BUILD_WAIT_POLICY = Object.freeze({

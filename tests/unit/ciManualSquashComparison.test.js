@@ -109,7 +109,7 @@ it('real CI steps only hand the empty comparison and separate audit receipt to a
                 .split('\n').map(line => line.slice(10)).join('\n');
             return spawnSync(process.execPath, ['--input-type=module', '-e', body], { cwd: root, env: {...env, ...overrides}, encoding: 'utf8' });
         };
-        const scope = 'Bind disposable smoke scope and quality comparison to this checkout';
+        const scope = 'Bind exact quality comparison to this checkout';
         const writer = 'Resolve exact efficacy comparison base';
         const audit = 'Verify owner-approved unchanged-tree history rewrite';
         const denied = run(scope, { SQUASH_TRUST_TOKEN: '' });
@@ -118,7 +118,7 @@ it('real CI steps only hand the empty comparison and separate audit receipt to a
         expect(existsSync(output)).toBe(false);
         const scoped = run(scope);
         expect({status:scoped.status, stderr:scoped.stderr}).toMatchObject({status:0});
-        expect(readFileSync(output, 'utf8')).toBe(`base=${after}\nhead=${after}\nrequired=false\n`);
+        expect(readFileSync(output, 'utf8')).toBe(`base=${after}\nhead=${after}\n`);
         const wrongHandoff = run(writer, { TEST_EFFICACY_HEAD: after, TEST_EFFICACY_BASE: before });
         expect(wrongHandoff.status).toBe(1);
         expect(wrongHandoff.stderr).toContain('Unbound scope/quality comparison');
