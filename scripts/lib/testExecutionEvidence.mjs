@@ -383,6 +383,17 @@ const J4A_SAVE_ROUTE_INPUTS=new Set([
   'tests/live/rwt-save-retry-recovery.live.spec.ts',
   'tests/live/helpers/rwtSaveRetryAttempts.ts',
 ]);
+// Retained Markdown is narrative test evidence, not a runnable test or a raw
+// replay fixture. Select its actual content-reading contract instead. The
+// named documents must still exist and the consumer must actually pass.
+const RETAINED_TEST_DOCUMENTS=Object.freeze([
+  'tests/evidence/retained/release-documents/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md',
+  'tests/evidence/retained/release-documents/coaching-usefulness-protocol-2026-11-11.md',
+  'tests/evidence/retained/release-documents/coaching-usefulness-tally.template.md',
+  'tests/evidence/retained/release-documents/workflow-contracts-README.md',
+]);
+const RETAINED_TEST_DOCUMENT_CONSUMER='tests/release/private-launch-playbook-contract.test.ts';
+
 const isRegisteredEvidenceInput = file => Boolean(registeredFixture(file) || registeredHelper(file)
   || registeredSourceContract(file) || nativeHelper(file) || sqlContract(file)
   || Object.hasOwn(sqlConsumers,file) || (pythonTestRoute(file)?.runner==='python-unittest-input' && !pythonTestRoute(file).removable));
@@ -395,12 +406,13 @@ export function changedEvidencePaths(root, base) {
   // A registered native helper is evidence input by registration, wherever it lives (#1787).
   const changed=changedPaths(root,base);
   for (const file of changed) {
-    if (isRegisteredEvidenceInput(file) && fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})===undefined) {
+    if ((isRegisteredEvidenceInput(file) || RETAINED_TEST_DOCUMENTS.includes(file)) && fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})===undefined) {
       throw new Error(`NOT RUN: required registered test input missing: ${file}`);
     }
   }
-  const evidence=changed.filter(file=>(/^(tests\/|frontend\/tests\/|backend\/supabase\/functions\/.*(?:test|fixture))|\/(?:__tests__|__mocks__|fixtures|mocks)\/|\.(?:test|spec)\.|\.sql$|(?:^|\/)test_[^/]+\.py$/.test(file)
+  const evidence=changed.filter(file=>!RETAINED_TEST_DOCUMENTS.includes(file) && (/^(tests\/|frontend\/tests\/|backend\/supabase\/functions\/.*(?:test|fixture))|\/(?:__tests__|__mocks__|fixtures|mocks)\/|\.(?:test|spec)\.|\.sql$|(?:^|\/)test_[^/]+\.py$/.test(file)
     || nativeHelper(file)!==undefined || pythonTestRoute(file)?.runner==='python-unittest-input') && fs.lstatSync(path.join(root,file),{throwIfNoEntry:false})!==undefined);
+  if(changed.some(file=>RETAINED_TEST_DOCUMENTS.includes(file)))evidence.push(RETAINED_TEST_DOCUMENT_CONSUMER);
   // The actual producer and qualifier both derive this from the Git delta;
   // frontend-only receipts cannot satisfy a change to the Edge authority.
   if(changed.some(coachingEdgeInput))evidence.push(COACHING_EDGE_TEST);

@@ -628,6 +628,22 @@ function withTrackedExecutionFixture(check) {
   } finally {fs.rmSync(f.dir,{recursive:true,force:true});}
 }
 
+test('retained narrative Markdown selects its content-reading contract, and no arbitrary evidence document escapes',()=>withTrackedExecutionFixture(f=>{
+  const dir='tests/evidence/retained/release-documents/';
+  const named=dir+'coaching-usefulness-protocol-2026-11-11.md';
+  const unknown=dir+'unrecognized.md';
+  const consumer='tests/release/private-launch-playbook-contract.test.ts';
+  f.write(named,'# Retained test narrative');f.write(consumer,'// contract consumer');f.git(['add',named,consumer]);f.commit();
+  const files=changedEvidencePaths(f.dir,f.base);
+  assert.ok(files.includes(consumer));assert.ok(!files.includes(named));
+  f.write(unknown,'# New unregistered evidence');f.git(['add',unknown]);f.commit();
+  assert.ok(changedEvidencePaths(f.dir,f.base).includes(unknown));
+  // A registered narrative cannot disappear without a fail-closed evidence update.
+  const documentBase=f.git(['rev-parse','HEAD']);
+  fs.rmSync(path.join(f.dir,named));
+  assert.throws(()=>changedEvidencePaths(f.dir,documentBase),/required registered test input missing/);
+}));
+
 test('manual smoke is reported as not run and cannot qualify any other changed tests',()=>withTrackedExecutionFixture(f=>{
   const spec='tests/smoke/j1d-reserved-domain.smoke.spec.ts';
   const helper='tests/smoke/smokePage.ts';

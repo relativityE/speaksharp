@@ -88,6 +88,20 @@ describe('#1267 Private-only launch support contract', () => {
     expect(rehearsal).toMatch(/does not satisfy the conditional #1254\/product-authority prerequisites/i);
   });
 
+  it('keeps relocated narrative evidence distinct from current release truth', () => {
+    const dir = 'tests/evidence/retained/release-documents/';
+    const protocol = read(dir + 'coaching-usefulness-protocol-2026-11-11.md');
+    const tally = read(dir + 'coaching-usefulness-tally.template.md');
+    const fixtureIndex = read(dir + 'workflow-contracts-README.md');
+    expect(protocol).toMatch(/HISTORICAL EVIDENCE[\s\S]*NOT current release truth/i);
+    expect(tally).toMatch(/HISTORICAL EVIDENCE[\s\S]*NOT current release truth/i);
+    expect(tally).toContain('./coaching-usefulness-protocol-2026-11-11.md');
+    expect(tally).toMatch(/No transcript, advice text, names or session IDs/i);
+    expect(fixtureIndex).toMatch(/inert evidence, not active workflows/i);
+    expect(fixtureIndex).toContain('SHA256SUMS');
+    expect(fixtureIndex).toMatch(/not as verified byte identity to the original archive/i);
+  });
+
   it('preserves truthful human-review metadata while recording source verification separately', () => {
     // #1416 — the DATES are not the contract.
     //
