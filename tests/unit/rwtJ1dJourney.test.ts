@@ -79,7 +79,7 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     ownerBefore: OWNER, ownerAfterReturn: OWNER,
     // The product's history read, newest first; Recent sessions shows its first two rows.
     historyResponse: [TAKE_D, TAKE_C, TAKE_B, TAKE_A],
-    listedAfterReturn: [TAKE_D, TAKE_C], reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true },
+    listedAfterReturn: [TAKE_D, TAKE_C], olderListedAfterReturn: [TAKE_B, TAKE_A], reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true },
     micAfterSignOut: OFF,
     signOut: { logoutCompleted: true, sessionAfter: false },
     deepLink: { requested: '/session/abc?tab=review', landed: '/session/abc?tab=review' },
@@ -225,7 +225,7 @@ describe('j1dVerdicts', () => {
     it('holds every row when nothing was observed', () => {
         const none: J1dObservations = {
             knownTakeDigests: [], knownTakesHold: null, historyResponse: null,
-            ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+            ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, olderListedAfterReturn: null, reopened: null, micAfterSignOut: null,
             signOut: null, deepLink: null, rendered: null, requestedTakeDigest: null, micAtReturnEntry: null, micOnDeepLink: null, writes: null,
             finalSignOut: null, recorder: null,
             // harness author W2-1: the saved-values evidence E-0002 added is unobserved too, so this control also covers those rows.
@@ -346,6 +346,9 @@ describe('history-preserved', () => {
         // The captured pair is not among the visible rows, by design.
         expect(good().listedAfterReturn).not.toContain(TAKE_A);
         expect(good().listedAfterReturn).not.toContain(TAKE_B);
+        expect(good().olderListedAfterReturn).toEqual([TAKE_B, TAKE_A]);
+        expect(historyPreservedVerdict(good({ olderListedAfterReturn: [TAKE_B] })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ olderListedAfterReturn: null })).status).toBe('HOLD');
     });
     it('fails when a known take is missing from the owner\'s history response', () => {
         const v = historyPreservedVerdict(good({ historyResponse: [TAKE_D, TAKE_C, TAKE_B] }));
@@ -357,7 +360,7 @@ describe('history-preserved', () => {
     it('the recent rows follow the product\'s own order, not the journey\'s', () => {
         // If the history read put take 1 first, take 1 must be a visible row.
         expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B] })).status).toBe('FAIL');
-        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B], listedAfterReturn: [TAKE_A, TAKE_D] })).status)
+        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B], listedAfterReturn: [TAKE_A, TAKE_D], olderListedAfterReturn: [TAKE_C, TAKE_B] })).status)
             .toBe('PASS');
     });
     it('fails when a known take does not reopen', () => {

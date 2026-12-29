@@ -30,9 +30,11 @@ vi.mock('../analytics/TrendChart', () => ({ TrendChart: ({ metric }: { metric: s
 const pdfDownloaded = vi.fn();
 // #1258 (RWT run 36955422629): a list PDF reads THIS session's detail row first. Default: no detail row (null).
 const sessionDetailRead = vi.fn((_id: string): Promise<unknown> => Promise.resolve(null));
+const olderHistoryRead = vi.fn((_owner: string, _options: unknown): Promise<unknown> => Promise.resolve([]));
 vi.mock('@/lib/storage', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/storage')>()),
     getSessionById: (id: string) => sessionDetailRead(id),
+    getSessionHistory: (owner: string, options: unknown) => olderHistoryRead(owner, options),
 }));
 const improvementRead = vi.hoisted(() => vi.fn(async (..._args: string[]): Promise<unknown> => ({ status: 'unavailable' })));
 vi.mock('@/services/progress/sessionImprovement', async (original) => {
@@ -1130,6 +1132,44 @@ describe('AnalyticsDashboard', () => {
         // promise). Recording mode still lives on the session detail view.
         expect(screen.queryByTestId('session-engine-badge-cloud-session')).toBeNull();
         expect(screen.queryByTestId('session-engine-badge-native-session')).toBeNull();
+    });
+
+    describe('older saved sessions', () => {
+        const history = Array.from({ length: 20 }, (_, index) => ({ ...mockSessionHistory[0], id: `older-${index}`, created_at: new Date(Date.UTC(2026, 11, 29 - index)).toISOString() }));
+        it('keeps the two most recent by default and exposes older loaded rows and their actual links', async () => {
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 20 } } });
+            const toggle = screen.getByTestId('show-older-sessions');
+            expect(toggle).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByTestId('older-session-history-list')).not.toBeInTheDocument();
+            expect(within(screen.getByTestId(TEST_IDS.SESSION_HISTORY_LIST)).getAllByText('Open')).toHaveLength(2);
+            fireEvent.click(toggle);
+            const olderList = screen.getByTestId('older-session-history-list');
+            expect(within(olderList).getAllByText('Open')).toHaveLength(18);
+            expect(within(olderList).getByTestId('open-session-detail-older-19')).toHaveAttribute('href', '/progress/older-19');
+            expect(olderHistoryRead).not.toHaveBeenCalled();
+            fireEvent.click(toggle);
+            expect(screen.queryByTestId('older-session-history-list')).not.toBeInTheDocument();
+        });
+        it('reads the next bounded owner page only when requested and exposes its linked rows', async () => {
+            olderHistoryRead.mockReset().mockResolvedValue([{ ...history[0], id: 'page-two' }]);
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 21 } } });
+            fireEvent.click(screen.getByTestId('show-older-sessions'));
+            fireEvent.click(screen.getByRole('button', { name: 'More older sessions' }));
+            expect(await screen.findByTestId('open-session-detail-page-two')).toHaveAttribute('href', '/progress/page-two');
+            expect(olderHistoryRead).toHaveBeenCalledWith('test-user', { limit: 20, offset: 20 });
+            expect(screen.queryByRole('button', { name: 'More older sessions' })).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Newer sessions' }));
+            expect(screen.getByTestId('open-session-detail-older-19')).toBeInTheDocument();
+        });
+        it('does not display a foreign row or pretend a failed read is an empty history', async () => {
+            olderHistoryRead.mockReset().mockResolvedValue([{ ...history[0], id: 'foreign', user_id: 'other-owner' }]);
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 21 } } });
+            fireEvent.click(screen.getByTestId('show-older-sessions'));
+            fireEvent.click(screen.getByRole('button', { name: 'More older sessions' }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load older sessions');
+            expect(screen.queryByTestId('open-session-detail-foreign')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+        });
     });
 
     it('shows an explicit open-session link on each history item so testers can verify saved sessions', () => {

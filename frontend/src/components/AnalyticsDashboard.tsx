@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { getSessionById, resolveTranscriptView } from '@/lib/storage';
+import { getSessionById, getSessionHistory, resolveTranscriptView } from '@/lib/storage';
+import { DASHBOARD_PAGINATION_LIMIT } from '@/config/env';
 import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { isValidMetric, formatDurationMinutes, NOT_ENOUGH_DATA } from '@/utils/metricValidity';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
@@ -623,6 +624,54 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
                     {missing.join('. ')}.
                 </p>
             )}
+        </div>
+    );
+};
+
+/** The recent two remain the dashboard default; older saved takes are discoverable on demand.
+ * Page reads are bounded and owner-keyed, and never change the Progress calculation window. */
+const OlderSessionHistory: React.FC<{
+    ownerId: string;
+    history: PracticeSession[];
+    total: number | null;
+    isPro: boolean;
+    profileName: string;
+}> = ({ ownerId, history, total, isPro, profileName }) => {
+    const [expanded, setExpanded] = useState(false);
+    const [page, setPage] = useState(0);
+    const offset = history.length + Math.max(0, page - 1) * DASHBOARD_PAGINATION_LIMIT;
+    const older = useQuery({
+        queryKey: ['olderSessionHistory', ownerId, history[0]?.id ?? null, offset],
+        queryFn: async () => {
+            const rows = await getSessionHistory(ownerId, { limit: DASHBOARD_PAGINATION_LIMIT, offset });
+            if (rows.some(row => row.user_id !== ownerId)) throw new Error('Unable to load older sessions.');
+            return rows;
+        },
+        enabled: expanded && page > 0,
+    });
+    const rows = page === 0 ? history.slice(2) : older.data ?? [];
+    const possiblyMore = page === 0
+        ? (total !== null ? total > history.length : history.length >= DASHBOARD_PAGINATION_LIMIT)
+        : rows.length === DASHBOARD_PAGINATION_LIMIT && (total === null || offset + rows.length < total);
+    if (history.length < 2 || (history.length === 2 && total !== null && total <= 2)) return null;
+    return (
+        <div className="mt-3">
+            <Button variant="outline" data-testid="show-older-sessions" aria-expanded={expanded} aria-controls="older-sessions-panel"
+                onClick={() => { setExpanded(!expanded); setPage(0); }}>
+                {expanded ? 'Hide older sessions' : 'Show older sessions'}
+            </Button>
+            {expanded && <section id="older-sessions-panel" aria-label="Older saved sessions" className="mt-3 space-y-3">
+                {page > 0 && older.isPending ? <p role="status">Loading older sessions…</p>
+                    : page > 0 && older.isError ? <div role="alert">Unable to load older sessions. <Button variant="outline" onClick={() => void older.refetch()}>Retry</Button></div>
+                    : <div className="divide-y divide-neutral-border-soft overflow-hidden rounded-[14px] border border-neutral-border-strong bg-white" data-testid="older-session-history-list">
+                        {rows.length ? rows.map(session => <SessionHistoryItem key={session.id} session={session} sessionHistory={page === 0 ? history : rows}
+                            isPro={isPro} profileName={profileName} />) : <p className="p-4 text-neutral-secondary">No older sessions on this page.</p>}
+                    </div>}
+                <div className="flex flex-wrap gap-2">
+                    {page > 0 && <Button variant="outline" onClick={() => setPage(value => value - 1)}>Newer sessions</Button>}
+                    {possiblyMore && <Button variant="outline" disabled={page > 0 && (older.isPending || older.isError)} onClick={() => setPage(value => value + 1)}>More older sessions</Button>}
+                </div>
+            </section>}
         </div>
     );
 };
@@ -1262,8 +1311,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
                         {/* Session History Section - Moved below carousel */}
                         <div id="session-history-section">
-                            {/* #G4 §5: "Recent sessions" — exactly the 2 most recent (the retention window, not a
-                                truncation). #1258 D9: one white card, rows divided by a hairline. */}
+                            {/* #G4 §5: "Recent sessions" — exactly the 2 most recent (the default recent window; older sessions are available below). #1258 D9: one white card, rows divided by a hairline. */}
                             <div className="mb-3 flex items-start justify-between gap-3">
                                 <h2 className="text-[20px] font-extrabold text-neutral-heading">Recent sessions</h2>
                             </div>
@@ -1285,6 +1333,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     </div>
                                 )}
                             </div>
+                            {improvementOwnerId && <OlderSessionHistory key={`${improvementOwnerId}:${sessionHistory[0]?.id ?? ''}`}
+                                ownerId={improvementOwnerId} history={sessionHistory} total={allTime.status === 'complete' ? allTime.stats.totalSessions : null}
+                                isPro={isProUser} profileName={profile?.email || 'User'} />}
                             <InterruptedTakesSection takes={interruptedTakes} readFailed={interruptedTakesReadFailed} />
                         </div>
 

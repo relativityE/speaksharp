@@ -100,6 +100,8 @@ export interface J1dObservations {
      * known takes reopened to their own detail.
      */
     listedAfterReturn: readonly string[] | null;
+    /** Known older takes discovered by pressing Show older sessions and verifying their detail links. */
+    olderListedAfterReturn: readonly string[] | null;
     reopened: Readonly<Record<string, boolean>> | null;
     /** The mic on the page that signed out, just after sign-out completed. */
     micAfterSignOut: MicState | null;
@@ -361,6 +363,9 @@ export function historyPreservedVerdict(o: J1dObservations): Verdict {
     if (notShown.length > 0) {
         return { status: 'FAIL', detail: `${notShown.length} of the ${recent.length} most recent take(s) not shown in Recent sessions after the return` };
     }
+    const olderKnown = o.knownTakeDigests.filter(t => !recent.includes(t));
+    if (olderKnown.length && o.olderListedAfterReturn === null) return { status: 'HOLD', detail: 'the older saved sessions UI was not observed' };
+    if (olderKnown.some(t => !o.olderListedAfterReturn?.includes(t))) return { status: 'FAIL', detail: 'a known older take was not discoverable through its saved-session link' };
     if (o.reopened === null) return { status: 'HOLD', detail: 'the known takes were not reopened after the return' };
     const unopened = o.knownTakeDigests.filter((t) => o.reopened![t] !== true);
     if (unopened.some((t) => o.reopened![t] === false)) return { status: 'FAIL', detail: 'a known take did not reopen to its own detail' };
@@ -369,7 +374,7 @@ export function historyPreservedVerdict(o: J1dObservations): Verdict {
     const values = savedValuesShownVerdict(o, recent);
     if (values.status !== 'PASS') return values;
     return { status: 'PASS', detail: `all ${o.knownTakeDigests.length} known take(s) are in the owner's history, the ${recent.length} most recent `
-        + 'are shown as Recent sessions with their saved Pace, Fillers and duration, and each reopens to its own detail showing its saved transcript after the return' };
+        + 'are shown as Recent sessions with their saved Pace, Fillers and duration, older known takes have discoverable links, and each reopens to its own detail showing its saved transcript after the return' };
 }
 
 export function returnOwnerPreservedVerdict(o: J1dObservations): Verdict {

@@ -314,7 +314,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
 
     const obs: J1dObservations = {
         knownTakeDigests, knownTakesHold: ctx.knownTakesHold ?? null, historyResponse: null,
-        ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+        ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, olderListedAfterReturn: null, reopened: null, micAfterSignOut: null,
         signOut: null, deepLink: null, rendered: null, requestedTakeDigest: requestedId ? digestOf(requestedId) : null,
         micAtReturnEntry: null, micOnDeepLink: null, writes: null, finalSignOut: null, recorder: null,
         savedTakes: ctx.savedTakes ? Object.fromEntries(Object.entries(ctx.savedTakes).map(([id, f]) => [digestOf(id), f])) : null,
@@ -415,6 +415,25 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             }
             obs.listedAfterReturn = listed;
             obs.recentRowValues = values;
+            const olderIds = historyIds.slice(RECENT_SESSIONS_SHOWN).filter(id => known.includes(id));
+            if (olderIds.length) {
+                const toggle = page.getByTestId('show-older-sessions');
+                const panel = page.getByTestId('older-session-history-list');
+                if (await toggle.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+                    if (await toggle.click({ timeout: 5_000 }).then(() => true, () => false)
+                        && await panel.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+                        const olderLinked: string[] = [];
+                        for (const id of olderIds) {
+                            const link = panel.getByTestId(`open-session-detail-${id}`);
+                            if (await link.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
+                                && await link.getAttribute('href').catch(() => null) === `/progress/${id}`) olderLinked.push(digestOf(id));
+                        }
+                        obs.olderListedAfterReturn = olderLinked;
+                        await toggle.click({ timeout: 5_000 }).catch(() => undefined);
+                    }
+                }
+            } else obs.olderListedAfterReturn = [];
+
             // Elon's UI review Dec 24: what the person reads on this same Progress page (no write, no extra navigation).
             obs.goals = await rankedGoals(page);
             obs.ruleMethod = await ruleMethodAfterTap(page);
