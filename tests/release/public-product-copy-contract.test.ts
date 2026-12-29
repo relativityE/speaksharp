@@ -77,6 +77,7 @@ describe('Private-only public product copy contract (#1254)', () => {
     // a stale name.
     expect(surfaces.legal).toContain('Retention duration and deletion timing for retained records are still being finalized; use Share Feedback for a data-retention request.');
     expect(surfaces.legal).toContain('use Share Feedback for account, privacy, retention, or data questions');
+    expect(surfaces.legal).toContain('Use Account to request account deletion.');
     expect(surfaces.legal).toContain('continued access is $10/month');
     expect(surfaces.legal).toContain('Paid continuation is $10/month, but checkout is not yet enabled');
     expect(surfaces.testerGuide).toContain('Every customer practice session uses Private transcription on your device');

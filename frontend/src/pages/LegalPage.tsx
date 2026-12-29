@@ -23,6 +23,7 @@ const LegalPage = ({ title, updated, sections }: LegalPageProps) => {
             <h1 className="text-3xl font-bold tracking-tight sm:text-4xl">{title}</h1>
             <p className="text-sm text-muted-foreground">Last updated: {updated}</p>
           </div>
+          <Link to="/help" className="text-sm font-semibold underline underline-offset-4">Help with your account</Link>
         </header>
         <div className="space-y-7 text-sm leading-7 text-foreground/90">
           {sections.map((section) => (
@@ -97,7 +98,7 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'Control',
-        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. If you add an email address for follow-up, it is stored with your message and removed if your account is deleted. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
+        body: 'You can choose whether to practice and use Share Feedback for account, privacy, retention, or data questions. Use Account to request account deletion. If you add an email address for follow-up, it is stored with your message and removed if your account is deleted. There is no customer-facing transcription-mode selector; every customer practice session uses Private transcription.',
       },
     ]}
   />

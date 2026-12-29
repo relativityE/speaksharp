@@ -8,6 +8,7 @@ export const LandingFooter = () => {
         © {new Date().getFullYear()} SpeakSharp. All rights reserved.
       </p>
       <nav className="sm:ml-auto flex gap-4 sm:gap-6">
+        <Link to="/help" className="text-xs hover:underline underline-offset-4">Help</Link>
         <Link
           to="/terms"
           className="text-xs hover:underline underline-offset-4"

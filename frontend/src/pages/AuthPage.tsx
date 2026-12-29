@@ -344,6 +344,7 @@ export default function AuthPage() {
           </CardContent>
         </Card>
 
+        <p className="text-center text-sm"><Link to="/help" className="font-semibold underline underline-offset-4">Need help creating an account?</Link></p>
         <p className="text-center text-sm text-muted-foreground px-8">
           {view === 'sign_up' ? 'By clicking “Create Account”' : view === 'sign_in' ? 'By clicking “Sign In”' : 'By continuing'}, you agree to our <Link to="/terms" className="underline underline-offset-4 hover:text-signature-text">Terms of Service</Link> and <Link to="/privacy" className="underline underline-offset-4 hover:text-signature-text">Privacy Policy</Link>.
         </p>

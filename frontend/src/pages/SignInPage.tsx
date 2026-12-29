@@ -1,7 +1,7 @@
 import React, { useState, FormEvent, ChangeEvent } from 'react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useAuthProvider } from '@/contexts/AuthProvider';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { safeDeepLink } from '@/services/postAuthRouting';
 import { PostAuthRedirect } from '@/components/practice/practiceRouting';
 import { Button } from '@/components/ui/button';
@@ -248,6 +248,7 @@ export default function SignInPage() {
                 </Card>
                 <div className="text-center text-sm text-muted-foreground">
                     <p>Don't have an account? <Button variant="link" asChild><a href="/auth/signup">Create an account</a></Button></p>
+                    <p><Link to="/help" className="font-semibold underline underline-offset-4">Need sign-in help?</Link></p>
                 </div>
             </div>
         </div>
