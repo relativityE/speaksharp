@@ -101,16 +101,17 @@ describe('webhook_redelivery checks', () => {
     const step = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).find(s => s.name === 'Forward genuine test-mode Stripe events to the LOCAL webhook')!;
     expect(step.run!.match(/stripe listen --latest /g)).toHaveLength(2);
     const check = `set -euo pipefail\n${step.run!.slice(step.run!.indexOf('want=')).replace('seq 1 30', 'seq 1 1')}`;
-    const run = (log: string) => {
+    const run = (log: string | null) => {
       const dir = mkdtempSync(join(tmpdir(), 'listener-version-'));
-      writeFileSync(join(dir, 'stripe-listen.log'), log);
+      if (log !== null) writeFileSync(join(dir, 'stripe-listen.log'), log);
       return spawnSync('bash', ['-c', check], { env: { PATH: process.env.PATH ?? '', RUNNER_TEMP: dir }, encoding: 'utf8' });
     };
     const ready = (version: string) => `Ready! You are using Stripe API Version [${version}]. Your webhook signing secret is whsec_fixture (^C to quit)\n`;
     expect(run(ready(STRIPE_API_VERSION)).status).toBe(0);
-    for (const log of ['', ready('2025-07-30.basil'), ready('2027-01-01.next')]) {
+    for (const log of [null, '', ready('2025-07-30.basil'), ready('2027-01-01.next')]) {
       const refused = run(log);
       expect(refused.status).toBe(1);
+      expect(refused.stdout).toContain('::error::The Stripe listener sends version'); // the wait ran out; the script did not just stop
       expect(refused.stdout + refused.stderr).not.toContain('whsec_');
     }
   });

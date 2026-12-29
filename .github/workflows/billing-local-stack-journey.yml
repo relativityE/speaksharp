@@ -401,7 +401,7 @@ jobs:
           want="$(sed -nE "s/^export const STRIPE_API_VERSION = '([^']+)';$/\1/p" backend/supabase/functions/_shared/stripeApi.ts)"
           got=''
           for _ in $(seq 1 30); do
-            got="$(sed -nE 's/.*Stripe API Version \[([0-9a-z.-]+)\].*/\1/p' "$RUNNER_TEMP/stripe-listen.log" | head -1)"
+            got="$(sed -nE 's/.*Stripe API Version \[([0-9a-z.-]+)\].*/\1/p' "$RUNNER_TEMP/stripe-listen.log" 2>/dev/null | head -1)" || true # the log may not exist yet
             [ -n "$got" ] && break
             sleep 1
           done
