@@ -66,7 +66,7 @@ const finish = () => act(async () => { worker.emit({ id: worker.last('load').id,
 const openForm = async () => {
     // The router with main.tsx's settings: a page whose code is still loading keeps the old page up, with its form closed.
     render(<QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-        <MemoryRouter initialEntries={['/practice']}><App /></MemoryRouter>
+        <MemoryRouter initialEntries={['/practice']} future={{ v7_startTransition: true, v7_relativeSplatPath: true }}><App /></MemoryRouter>
     </QueryClientProvider>);
     fireEvent.click(await screen.findByTestId('practice-card-objective', {}, { timeout: 10_000 }));
     await screen.findByTestId('save-points');
