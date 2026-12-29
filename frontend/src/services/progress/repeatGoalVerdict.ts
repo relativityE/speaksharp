@@ -4,7 +4,7 @@
  * The cue (`deriveNextActionSignal`) gave the goal: pace inside the target band (the shared `pacePractice` band, 130–150 words
  * a minute). Once the repeat is recorded on the cue's pace goal (`paceGoalForCue`), the repeat take is judged against that
  * same band and nothing else:
- *   - `achieved`: the repeat's pace is inside the band;
+ *   - `achieved`: the repeat's pace is inside the band, or as close to it as the cue itself treats as on track (`paceOnTrack`);
  *   - `not_yet`:  it is outside the band;
  *   - `no_claim`: there is no valid comparison (not completed, not comparable, values unavailable, another metric's
  *                 values), the original take's saved cue gave no pace goal in that direction (a legacy row's derived
@@ -13,7 +13,7 @@
  * Fillers make no claim yet: the cue's goal is fillers a MINUTE, while the stored repeat value is the server's percent of
  * words; judging one against the other would invent a result. A target the cue did not name (clear delivery) makes none.
  */
-import { PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
+import { PACE_MIN_WPM, PACE_MAX_WPM, paceOnTrack } from '@/contracts/pacePractice';
 import type { StructuredTarget } from './progressPresentation';
 import type { RepeatResultView } from './loadSessionProgress';
 
@@ -41,7 +41,7 @@ export function repeatGoalVerdict({ target, lifecycle, outcome, repeatResult, or
     const min = PACE_MIN_WPM;
     const max = PACE_MAX_WPM;
     const value = repeatResult.after;
-    return { kind: value >= min && value <= max ? 'achieved' : 'not_yet', metric: 'pace', min, max, value };
+    return { kind: paceOnTrack(value) ? 'achieved' : 'not_yet', metric: 'pace', min, max, value };
 }
 
 /** What the repeat's page says. Nothing at all for `no_claim`. */
@@ -49,5 +49,6 @@ export function repeatGoalCopy(verdict: RepeatGoalVerdict): string | null {
     if (verdict.kind === 'no_claim') return null;
     // Same units as the cue the take showed (`PACE_PRACTICE` copy: "Slow toward 150 words per minute").
     const goal = `Pace goal of ${verdict.min}–${verdict.max} words per minute`;
-    return verdict.kind === 'achieved' ? `${goal}: achieved on this repeat.` : `${goal}: not yet on this repeat.`;
+    const inBand = verdict.value >= verdict.min && verdict.value <= verdict.max;
+    return verdict.kind === 'achieved' ? `${goal}: ${inBand ? 'achieved' : 'close enough to count'} on this repeat.` : `${goal}: not yet on this repeat.`;
 }

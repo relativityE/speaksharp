@@ -122,7 +122,9 @@ describe('sessionAnalysis metric truth', () => {
     it('never reports low or missing WPM as optimal', () => {
         expect(getWpmLabel(0)).toBe('Not Measured');
         expect(getWpmLabel(20)).toBe('Too Slow');
-        expect(getWpmLabel(129)).toBe('Too Slow');
+        expect(getWpmLabel(124)).toBe('Too Slow');
+        expect(getWpmLabel(128)).toBe('Near Target');
+        expect(getWpmLabel(156)).toBe('Too Fast');
         expect(getWpmLabel(140)).toBe('Optimal Range');
     });
 

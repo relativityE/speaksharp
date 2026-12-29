@@ -4141,7 +4141,7 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
         store.updateTranscript('', '');
         // J3.b: the live-text-incomplete notice belongs to one take; a new recording starts without it.
-        useSessionStore.setState({ liveTextIncomplete: false, focusDetectionTexts: [], focusCut: null });
+        useSessionStore.setState({ liveTextIncomplete: false, liveHeardSeconds: null, focusDetectionTexts: [], focusCut: null });
         /**
          * #1431 P1 — THE THIRD WRITER. A NEW RECORDING MAY NOT REAP A LIVE OWNER'S STATE.
          *
@@ -4320,6 +4320,9 @@ export class SpeechRuntimeController {
         // stopped take, or one arriving before the next take's reset) never set it; only the reset clears it.
         if (data.transcript.liveTextIncomplete === true && this.state === 'RECORDING') {
             if (store.liveTextIncomplete !== true) useSessionStore.setState({ liveTextIncomplete: true });
+        }
+        if (typeof data.transcript.heardSeconds === 'number' && this.state === 'RECORDING') {
+            useSessionStore.setState({ liveHeardSeconds: data.transcript.heardSeconds });
         }
         // J3.b overlap marker pass: the current take's detection texts, for the Focus rail's matcher only. Never
         // merged into the transcript or chunks; outside RECORDING it is dropped; the take reset clears it.

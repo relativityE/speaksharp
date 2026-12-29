@@ -43,6 +43,8 @@ export interface TranscriptUpdate {
        * live updates, latched for the take, absent otherwise.
        */
       liveTextIncomplete?: boolean;
+      /** Seconds of audio the live text up to this update was heard in (live pace only; see modes/types.ts). */
+      heardSeconds?: number;
       /**
        * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
        * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.

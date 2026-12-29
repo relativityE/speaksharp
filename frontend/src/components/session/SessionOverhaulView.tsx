@@ -325,6 +325,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const captureLiveForState = useSessionStore((st) => st.captureLive);
     // J3.b: this take's live text may miss words; latched in the store for the take only.
     const liveTextIncomplete = useSessionStore((st) => st.liveTextIncomplete === true);
+    const liveHeardSeconds = useSessionStore((st) => st.liveHeardSeconds ?? null);
     // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
     const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
     const focusCut = useSessionStore((st) => st.focusCut);
@@ -756,7 +757,10 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     }, [lastKind, readSample, takePrompt]);
 
     // #1222 S12b — one live coaching tip (during), held ≥8s (useHeldTip). Candidate is null when idle.
-    const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
+    // Live text arrives seconds after it is spoken, so pace divides by the audio those words were heard in, never by the take's clock.
+    // An engine that doesn't report it keeps the clock.
+    const livePace = isListening ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
+    const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm: livePace, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
     const heldTip = useHeldTip(tipCandidate);
 
     // Sample the scalar mic level into a rolling buffer while recording; the captured envelope must SURVIVE
@@ -1213,7 +1217,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     : (
                         <ThisRunRail
                             fillerCount={metricsFillerCount}
-                            wordsPerMinute={liveWordsPerMinute(words, elapsedTime)}
+                            wordsPerMinute={livePace}
                             tip={heldTip?.headline ?? null}
                         />
                     )}

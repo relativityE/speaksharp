@@ -75,6 +75,21 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(container.querySelector('[data-testid="session-shell-row"]')!.className).toContain('md:items-start');
     });
 
+    it('live pace divides by the audio the words were heard in, not the clock, so a normal speaker is never told to speed up', () => {
+        const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
+        useSessionStore.setState({ liveHeardSeconds: 16 });
+        const view = render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
+        expect(screen.getByTestId('this-run-pace')).toHaveTextContent('128');
+        expect(screen.queryByText(/pick it up|Ease off/)).toBeNull();
+        view.unmount();
+        // Control: a genuinely slow speaker is still told.
+        useSessionStore.setState({ liveHeardSeconds: 28 });
+        render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
+        expect(screen.getByTestId('this-run-pace')).toHaveTextContent('73');
+        expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
+        useSessionStore.setState({ liveHeardSeconds: null });
+    });
+
     it('listening runtime → during state (recorder bar + live transcript)', () => {
         render(<SessionOverhaulView {...base} isListening transcriptContent="so um hello" elapsedTime={30} />);
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'during');

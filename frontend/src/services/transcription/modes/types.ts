@@ -46,6 +46,11 @@ export interface Transcript {
    */
   liveTextIncomplete?: boolean;
   /**
+   * Seconds of this take's audio that the live text up to this update was heard in. Live text arrives several seconds after it is
+   * spoken, so words divided by the take's clock reads far too slow; words divided by this does not. A number only, for live pace.
+   */
+  heardSeconds?: number;
+  /**
    * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
    * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.
    * Set only by Private's live engine, alone (no partial/final in the same update).

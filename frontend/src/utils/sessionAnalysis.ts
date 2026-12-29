@@ -1,5 +1,5 @@
 import type { PracticeSession } from '@/types/session';
-import { PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
+import { PACE_MIN_WPM, PACE_MAX_WPM, paceOnTrack } from '@/contracts/pacePractice';
 import { countFillerWords, type FillerCounts } from './fillerWordUtils';
 import { countedFillerTotal, countedFillerMap } from './fillerTiers';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -223,6 +223,8 @@ export const getWpmLabel = (wpm: number): string =>
         ? 'Not Measured'
         : wpm >= ANALYTICS_THRESHOLDS.TARGET_WPM_MIN && wpm <= ANALYTICS_THRESHOLDS.TARGET_WPM_MAX
         ? 'Optimal Range'
+        : paceOnTrack(wpm)
+        ? 'Near Target'
         : wpm > ANALYTICS_THRESHOLDS.TARGET_WPM_MAX
             ? 'Too Fast'
             : 'Too Slow';
@@ -232,6 +234,7 @@ export const getWpmExplanation = (wpm: number, wordCount: number): string => {
     if (wpm >= ANALYTICS_THRESHOLDS.TARGET_WPM_MIN && wpm <= ANALYTICS_THRESHOLDS.TARGET_WPM_MAX) {
         return 'Your pace is in the target range for easy listening. Keep using short pauses after important points.';
     }
+    if (paceOnTrack(wpm)) return 'Your pace is close enough to the target range for easy listening. Keep it there.';
     if (wpm > ANALYTICS_THRESHOLDS.FAST_WPM) {
         return 'Your pace is likely hard to follow. Slow down at sentence endings so each idea has room to land.';
     }

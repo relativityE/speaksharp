@@ -788,6 +788,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // cold-start backlog bound). The live text can then miss words; the Stop-time final decode still hears them all.
   // Reset only in start(), so it never carries into the next take.
   private liveTextIncomplete: boolean = false;
+  /** Microphone audio this take has received, and how much of it the live text so far covers. Live pace divides by the second. */
+  private takeSamples = 0;
+  private heardSamples = 0;
   // J3.b overlap marker pass (marker only, see utils/focusDetectionPass.ts): the last committed live piece and whether
   // its cut ended on voiced audio. Reset in start(). The pass's text goes only to `focusDetectionText` updates.
   // `focusDetectPrevPiece` is kept only while the audio after it is still contiguous: any live audio dropped without being
@@ -1017,7 +1020,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       emittedToUi: true,
     });
     this.lastTranscriptEmitAtMs = performance.now();
-    this.onTranscriptUpdate({ transcript: { partial: visiblePartial, ...this.liveIncompleteMark() } });
+    this.onTranscriptUpdate({ transcript: { partial: visiblePartial, ...this.heardMark(), ...this.liveIncompleteMark() } });
     this.markFirstProvisional();
   }
 
@@ -1192,6 +1195,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.coldStartBacklog = false;
     this.coldStartDecodes = 0;
     this.liveTextIncomplete = false;
+    this.takeSamples = 0;
+    this.heardSamples = 0;
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
     this.focusJoinPrevText = null;
@@ -1320,6 +1325,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // confirmation (soft onset, low measured RMS on loud speech, listener-attach delay, gate
       // reset, …). Leading/trailing pure silence is trimmed conservatively at finalize.
       this.appendFrameToUtteranceAudio(clonedFrame, energy);
+      this.takeSamples += clonedFrame.length;
 
       // #891 immediate-start gate: the buffer captured this frame above; now decide whether the
       // mic is warm enough to invite speech. Fires exactly once -> flip "Starting…" to "Speak now".
@@ -1801,6 +1807,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         this.bufferedSampleCount = wordSafeCarry.length;
         this.wordSafeCarrySamples = wordSafeCarry.length;
       }
+      // Everything received so far, except a carry left for the next piece, is what the text up to this piece was heard in.
+      const heardThroughSamples = this.takeSamples - (wordSafeCarry?.length ?? 0);
 
       // Perform transcription using the PrivateSTT facade
       if (isPrivateTranscriptTraceEnabled()) {
@@ -1843,6 +1851,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         });
         return;
       }
+      this.heardSamples = heardThroughSamples;
       if (this.focusDetectEnabled && !force) {
         const stats = this.focusDetectStats;
         stats.mainPasses += 1;
@@ -2288,7 +2297,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
               textLength: textToEmit.length,
             }, '[PRIVATE_TRACE] transcript_callback_emit');
           }
-          this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
+          this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.heardMark(), ...this.liveIncompleteMark() } });
           if (!force) {
             focusPieceTaken = true;
             const before = this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
@@ -2745,6 +2754,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
   private publishFocusDetectStats(): void {
     if (typeof window !== 'undefined') window.__PRIVATE_FOCUS_DETECT__ = { ...this.focusDetectStats };
+  }
+
+  private heardMark(): { heardSeconds?: number } {
+    return this.heardSamples > 0 ? { heardSeconds: samplesToSeconds(this.heardSamples, PRIVATE_STT_SAMPLE_RATE) } : {};
   }
 
   private liveIncompleteMark(): { liveTextIncomplete?: true } {

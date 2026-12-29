@@ -160,7 +160,8 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(mocks.transcribe).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledExactlyOnceWith({
-            transcript: { partial: 'Hello world' },
+            // The text covers only the audio its decode was given. Speech that arrived while it ran is not in it, so it is not counted.
+            transcript: { partial: 'Hello world', heardSeconds: PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES / sampleRate },
         });
         await privateWhisper.stop();
 
@@ -190,7 +191,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(audio[0]).toBe(oldest[0]);
         expect(audio[oldest.length]).toBe(newest[0]);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledExactlyOnceWith({
-            transcript: { partial: 'Keep the opening words' },
+            transcript: expect.objectContaining({ partial: 'Keep the opening words' }),
         });
 
         await privateWhisper.stop();
@@ -851,10 +852,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(mocks.transcribe).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenNthCalledWith(1, {
-            transcript: { partial: 'the stale smell of old beer' },
+            transcript: expect.objectContaining({ partial: 'the stale smell of old beer' }),
         });
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenNthCalledWith(2, {
-            transcript: { final: 'the stale smell of old beer continues' },
+            transcript: expect.objectContaining({ final: 'the stale smell of old beer continues' }),
         });
 
         const tailLongEnoughToForce = new Float32Array(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 100).fill(0.05);
@@ -892,14 +893,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'the stale smell of old beer' },
+            transcript: expect.objectContaining({ partial: 'the stale smell of old beer' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'the stale smell of old beer like lingers' },
+            transcript: expect.objectContaining({ final: 'the stale smell of old beer like lingers' }),
         });
 
         await privateWhisper.stop();
@@ -952,7 +953,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect((mocks.transcribe.mock.calls[3][0] as Float32Array).length).toBeGreaterThanOrEqual(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledWith({
-            transcript: { partial: 'Fresh transcript has enough words' },
+            transcript: expect.objectContaining({ partial: 'Fresh transcript has enough words' }),
         });
 
         await privateWhisper.stop();
@@ -2227,19 +2228,19 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.006));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Um.' },
+            transcript: expect.objectContaining({ partial: 'Um.' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.012));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Um. the stale smell of old beer.' },
+            transcript: expect.objectContaining({ partial: 'Um. the stale smell of old beer.' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.006));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Um. the stale smell of old beer. like lingers.' },
+            transcript: expect.objectContaining({ partial: 'Um. the stale smell of old beer. like lingers.' }),
         });
 
         await privateWhisper.stop();
@@ -2271,14 +2272,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'unconfirmed opener has words' },
+            transcript: expect.objectContaining({ partial: 'unconfirmed opener has words' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.22));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'different opener text continues' },
+            transcript: expect.objectContaining({ partial: 'different opener text continues' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.33));
@@ -2286,7 +2287,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(3);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'different opener text continues here' },
+            transcript: expect.objectContaining({ final: 'different opener text continues here' }),
         });
 
         await privateWhisper.stop();
@@ -2323,7 +2324,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const emitted = mockCallbacks.onTranscriptUpdate.mock.calls.map((call) => JSON.stringify(call[0]));
         expect(emitted.some((payload) => payload.includes('*Spits*'))).toBe(false);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'They, like, told wild tales to frighten him' },
+            transcript: expect.objectContaining({ final: 'They, like, told wild tales to frighten him' }),
         });
 
         await privateWhisper.stop();
@@ -2453,7 +2454,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(engine.wholeUtteranceTranscript).toBe('');
         expect(engine.currentTranscript).toBe('stable visible transcript');
         expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalledWith({
-            transcript: { final: 'Thanks.' },
+            transcript: expect.objectContaining({ final: 'Thanks.' }),
         });
     });
 
@@ -2553,21 +2554,21 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Basically, a dash of peppers foil.' },
+            transcript: expect.objectContaining({ partial: 'Basically, a dash of peppers foil.' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Basically, a dash of peppers foil.' },
+            transcript: expect.objectContaining({ partial: 'Basically, a dash of peppers foil.' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'Basically, a dash of peppers, oil, beef stew.' },
+            transcript: expect.objectContaining({ final: 'Basically, a dash of peppers, oil, beef stew.' }),
         });
 
         await privateWhisper.stop();
@@ -2596,7 +2597,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await engine.processAudio({ force: true });
 
         expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalledWith({
-            transcript: { final: "Y'all are in each other. I'm gonna leave here." },
+            transcript: expect.objectContaining({ final: "Y'all are in each other. I'm gonna leave here." }),
         });
         expect(engine.currentTranscript).toBe('Basically, a dash of peppers, oil, beef stew.');
     });
@@ -2719,7 +2720,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         // state. It still accumulates into currentTranscript (no data loss); the
         // whole-utterance commit is the only authoritative final emitted.
         expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalledWith({
-            transcript: { partial: 'first stable words continue' },
+            transcript: expect.objectContaining({ partial: 'first stable words continue' }),
         });
         expect(mockCallbacks.onStatusChange).toHaveBeenCalledWith(
             expect.objectContaining({ type: 'info', message: 'Processing speech locally…' }),
@@ -2758,14 +2759,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { partial: 'Thanks everyone for joining today' },
+            transcript: expect.objectContaining({ partial: 'Thanks everyone for joining today' }),
         });
 
         frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
-            transcript: { final: 'Thanks everyone for joining today again' },
+            transcript: expect.objectContaining({ final: 'Thanks everyone for joining today again' }),
         });
 
         await privateWhisper.stop();
