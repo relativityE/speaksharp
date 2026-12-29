@@ -10,7 +10,7 @@ import { useTranscriptionState } from './useTranscriptionState';
 import { useFillerWords } from './useFillerWords';
 import { useTranscriptionControl } from './useTranscriptionControl';
 import { useTranscriptionCallbacks } from './useTranscriptionCallbacks';
-import { useVocalAnalysis } from '../useVocalAnalysis';
+import { LOW_VOLUME_WARNING, useVocalAnalysis } from '../useVocalAnalysis';
 import { useUsageLimit } from '../useUsageLimit';
 import type { UseSpeechRecognitionProps, TranscriptStats, TranscriptionPolicy, Chunk } from './types';
 import type { SttStatus } from '@/types/transcription';
@@ -139,7 +139,8 @@ export const useSpeechRecognition_prod = (props: UseSpeechRecognitionProps = {})
     }, [storeIsListening, vocal]);
 
     useEffect(() => {
-        if (vocal.micWarning) {
+        // A quiet microphone has its own in-page notice (utils/micSilence.ts), which allows for ordinary pauses and stays until sound returns.
+        if (vocal.micWarning && vocal.micWarning !== LOW_VOLUME_WARNING) {
             toast.warning(vocal.micWarning, { id: 'mic-warning-toast', duration: 4000 });
         }
     }, [vocal.micWarning]);

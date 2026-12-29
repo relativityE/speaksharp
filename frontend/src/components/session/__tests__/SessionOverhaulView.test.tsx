@@ -75,6 +75,21 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(container.querySelector('[data-testid="session-shell-row"]')!.className).toContain('md:items-start');
     });
 
+    it('a muted microphone is said on screen, in a mounted live region, and clears as soon as sound returns', () => {
+        const at = (elapsedTime: number, hasSpeechActivity = false) =>
+            <SessionOverhaulView {...base} isListening elapsedTime={elapsedTime} hasSpeechActivity={hasSpeechActivity} />;
+        const { rerender } = render(at(0));
+        rerender(at(9));
+        expect(screen.getByTestId('mic-silent-region')).toHaveAttribute('role', 'status');
+        expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
+        rerender(at(10));
+        expect(screen.getByTestId('mic-silent-region')).toHaveTextContent('Check that your microphone is on and not muted');
+        rerender(at(11, true));
+        expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
+        rerender(at(30)); // a 19-second pause after speaking is just a pause
+        expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
+    });
+
     it('live pace divides by the audio the words were heard in, not the clock, so a normal speaker is never told to speed up', () => {
         const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
         useSessionStore.setState({ liveHeardSeconds: 16 });

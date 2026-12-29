@@ -5,6 +5,7 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
+import { advanceHeard, micSilent, nothingHeardYet } from '@/utils/micSilence';
 import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
 
 const LIVE_PACE: ReviewPace = { kind: 'live' };
@@ -119,6 +120,8 @@ export interface SessionOverhaulViewProps {
      *  Points review (coverage pace + per-point timestamps) as 0:00. Defaults to `elapsedTime`. */
     scoringElapsedSeconds?: number;
     micLevel: number;
+    /** Sound at speaking level right now (useVocalAnalysis). */
+    hasSpeechActivity?: boolean;
     transcriptContent: string;
     /**
      * #1416 F-05 — the AFTER-state transcript, resolved from the retained authority.
@@ -263,6 +266,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     elapsedTime,
     scoringElapsedSeconds,
     micLevel,
+    hasSpeechActivity = false,
     transcriptContent,
     reviewTranscript,
     localReviewText,
@@ -782,13 +786,18 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
      * it had one. Entering `during` from any other state is a new attempt — a first take from `before`, or a
      * Retry from `after` — so both observations start empty there, before this render samples or latches.
      */
+    const heardRef = React.useRef(nothingHeardYet);
     const previousMicObservationState = React.useRef(sessionState);
     if (sessionState === 'during' && previousMicObservationState.current !== 'during') {
         levelsRef.current = [];
         stopControlRenderedRef.current = false;
+        heardRef.current = nothingHeardYet;
     }
     previousMicObservationState.current = sessionState;
     if (isListening) stopControlRenderedRef.current = true;
+    if (isListening) {
+        heardRef.current = advanceHeard(heardRef.current, { elapsedSec: elapsedTime, soundActive: hasSpeechActivity, words: `${transcriptContent} ${interimTranscript ?? ''}` });
+    }
     if (isListening) {
         // Keep the FULL recording envelope (capped generously) so the after-state waveform can peak-
         // downsample the WHOLE take to its track — not just the most recent samples (which showed only the tail).
@@ -1211,6 +1220,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     footer: isObjective ? 'Highlighted spans are where a point landed.' : undefined,
                     coverageMode: isObjective ? 'during' : undefined,
                     liveTextIncomplete,
+                    micSilent: isListening && micSilent(heardRef.current, elapsedTime),
                 }}
                 rail={objectiveDuringSlotC || objectiveDuringSlotD
                     ? <>{objectiveDuringSlotC}{objectiveDuringSlotD}</>

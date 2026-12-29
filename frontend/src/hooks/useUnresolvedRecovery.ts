@@ -136,8 +136,7 @@ export function useUnresolvedRecovery({
 
     // An interrupted draft's "not saved" waits until this owner's closed-tab settle has answered: its take may be the
     // one the server is saving. A finalized draft is this device's own exact save and shows at once.
-    const shownDraft = recoveryDraft?.recoveryState === 'active_interrupted' && settledFor !== authUserId
-        ? null
-        : recoveryDraft;
-    return { recoveryDraft: shownDraft, acknowledgeRecoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved };
+    // Until then the page says the take was interrupted and is being checked, so a refresh is never met with silence.
+    const checkingInterrupted = recoveryDraft?.recoveryState === 'active_interrupted' && settledFor !== authUserId;
+    return { recoveryDraft: checkingInterrupted ? null : recoveryDraft, checkingInterrupted, acknowledgeRecoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved };
 }

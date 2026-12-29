@@ -284,6 +284,7 @@ export const SessionPage: React.FC = () => {
         settleReviewLatency,
         sessionFeedbackMessage,
         micLevel,
+        hasSpeechActivity,
         transcriptContent,
         interimTranscript,
         canUsePrivateStt,
@@ -297,7 +298,7 @@ export const SessionPage: React.FC = () => {
     // #1033 Part-2b (A5/A6): all owner-scoped recovery orchestration lives in this hook —
     // owner-scoped read, fail-closed on unresolved auth, same-user rehydrate-once, account-change
     // isolation, and scoped (never destructive no-arg) draft deletion.
-    const { recoveryDraft, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved } = useUnresolvedRecovery({
+    const { recoveryDraft, checkingInterrupted, dismissRecoveryDraft, closedTabSaved, dismissClosedTabSaved } = useUnresolvedRecovery({
         authUserId,
         isListening,
         sessionSaved,
@@ -1007,6 +1008,13 @@ export const SessionPage: React.FC = () => {
                     It is also suppressed while `UnresolvedRecoveryBanner` is showing: that banner owns
                     the retry/discard contract for finalized pending-save work, and a second panel beside
                     it offering a different action for the same session is a contradiction, not a choice. */}
+                {/* Whether a refreshed take was recovered can take a while to answer. Say at once what happened, and that its words are gone. */}
+                {checkingInterrupted && !isListening && !pendingResolutionKind && (
+                    <div className="mt-3 rounded-md border border-neutral-border bg-neutral-band p-3 text-sm font-medium text-foreground/80 shadow-sm"
+                        data-testid="session-interrupted-checking" role="status">
+                        Your last take stopped when the page closed or refreshed. Its words weren’t saved, because we never store them mid-take. We’re checking what else we can recover.
+                    </div>
+                )}
                 {recoveryDraft && !isListening && !pendingResolutionKind && (
                     <div
                         className="mt-3 flex flex-col gap-2 rounded-md border border-neutral-border bg-neutral-band p-3 text-sm shadow-sm sm:flex-row sm:items-center sm:justify-between"
@@ -1087,6 +1095,7 @@ export const SessionPage: React.FC = () => {
                     elapsedTime={elapsedTime}
                     scoringElapsedSeconds={scoringDurationSeconds}
                     micLevel={micLevel}
+                    hasSpeechActivity={hasSpeechActivity}
                     transcriptContent={transcriptContent}
                     finalizedWordCount={finalizedWordCount}
                     transcriptIncomplete={finalizedTranscriptIncomplete}
