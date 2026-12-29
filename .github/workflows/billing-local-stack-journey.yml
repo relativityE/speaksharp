@@ -394,7 +394,7 @@ jobs:
           [[ "$secret" =~ ^whsec_ ]] || { echo '::error::stripe listen did not issue a signing secret.'; exit 1; }
           echo "::add-mask::$secret"
           echo "LOCAL_WEBHOOK_SECRET=$secret" >> "$GITHUB_ENV"
-          nohup stripe listen --latest --skip-update --forward-to "$LOCAL_API_URL/functions/v1/stripe-webhook" \
+          nohup stripe listen --latest --skip-update --all-snapshot --forward-to "$LOCAL_API_URL/functions/v1/stripe-webhook" \
             > "$RUNNER_TEMP/stripe-listen.log" 2>&1 &
           echo $! > "$RUNNER_TEMP/stripe-listen.pid"
           # Before anything is created at Stripe: the listener must say it sends the exact version the app speaks. Its log is never printed.

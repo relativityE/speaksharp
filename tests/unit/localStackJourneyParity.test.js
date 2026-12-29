@@ -138,7 +138,7 @@ function manualView(job, archived) {
             'curl -fsSL "$base/stripe-linux-checksums.txt" -o checksums.txt\ngrep " $archive\\$" checksums.txt | sha256sum -c -\n']]);
         mapBack('LOCAL_WEBHOOK_SECRET=$secret', [
             ['stripe listen --latest --skip-update --print-secret', 'stripe listen --print-secret'],
-            ['stripe listen --latest --skip-update --forward-to', 'stripe listen --forward-to'],
+            ['stripe listen --latest --skip-update --all-snapshot --forward-to', 'stripe listen --forward-to'],
             [String.raw`# Before anything is created at Stripe: the listener must say it sends the exact version the app speaks. Its log is never printed.
 want="$(sed -nE "s/^export const STRIPE_API_VERSION = '([^']+)';$/\1/p" backend/supabase/functions/_shared/stripeApi.ts)"
 got=''
