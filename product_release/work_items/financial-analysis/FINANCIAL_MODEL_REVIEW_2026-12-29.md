@@ -30,7 +30,7 @@ USD list prices, not account invoices or authorization to purchase. Current arch
 | [GitHub Actions](https://docs.github.com/en/actions/concepts/billing-and-usage) | $0 standard hosted runner compute for public repositories | Private repo, larger runners, storage/cache beyond allowance and optional coding tools may cost extra. No new subscriptions assumed. |
 | [Stripe Payments](https://stripe.com/payments/pricing) + [Billing subscriptions](https://stripe.com/billing/subscriptions/pricing) | $0 fixed on pay-as-you-go | Standard US domestic online card: 2.9% + $0.30, plus 0.7% billing volume. $0.66 per successful $10 charge; $9.34 after fees. International cards/FX, disputes, refunds and taxes vary. Actual account fees may differ; reconcile invoice/payout. |
 | [Gemini 3.6 Flash](https://aistudio.google.com/docs/pricing#gemini-3.6-flash) | Published free tier, quotas and data-use terms apply | Standard paid input/output incl. thinking $0.75/$3.75 per million through 31 Dec; **$1.50/$7.50 from 1 Jan 2027**. Use paid price for budgeting customer content. Google distinguishes free-tier content use for product improvement from paid-tier treatment; confirm the actual project tier and privacy fit before relying on free user-content traffic. |
-| [Claude Sonnet 5.5](https://platform.claude.com/docs/en/about-claude/pricing) | No fixed API subscription assumed | $1/$5 per million input/output tokens for standard first-party API. Fallback is conditional and the source has a $5 monthly admission cap; budget actual billed usage, not the cap as a guaranteed spend/invoice. |
+| [Claude Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/overview) | No fixed API subscription assumed | $2/$10 per million input/output tokens for standard first-party API; $1/$5 applies to asynchronous Batch API, not live coaching. This correction was verified against the official model and [pricing tables](https://platform.claude.com/docs/en/about-claude/pricing) on 29 December. Fallback is conditional and the source has a $5 monthly admission cap; budget actual billed usage, not the cap as a guaranteed spend/invoice. |
 | Email, domain and model distribution | $0 incremental assumed for existing SMTP, provider subdomain and public pinned model downloads | No current merchant invoice verified; existing mailbox/domain renewal, delivery limits, hosting/CDN/data transfer and model re-downloads may add cost. The app does not upload raw audio or buy per-minute remote speech inference. |
 | Optional founder coding tools | $0 incremental target until income | [ChatGPT Plus](https://help.openai.com/en/articles/6950777-what-is-chatgpt-plus) or [Claude Pro](https://support.claude.com/en/articles/8325606-what-is-the-pro-plan) each $20/month US; one $20 or both $40 is a sensitivity. Existing commitments are separate; developer plans are not prepaid customer-coaching API usage. |
 
@@ -43,36 +43,36 @@ These are planning inputs, not measured usage. The exact source contract is Gemi
 Illustrative normal request: 2,500 input tokens, 200 answer + 300 thinking tokens; 1.1 billed Gemini attempts and 0.1 billed Claude attempts per uncached generation (1.2 average total). Treat all attempts as billed at list rates to be conservative; the API admission budget is not evidence every failed attempt is billed.
 
 - Gemini from Jan: (2,500 × $1.50 + 500 × $7.50) / 1M = $0.00750 per attempt.
-- Claude: (2,500 × $1 + 500 × $5) / 1M = $0.00500 per attempt.
-- Blended generation: 1.1 × $0.00750 + 0.1 × $0.00500 = **$0.00875**. Using the full Gemini rate for all Gemini attempts conservatively budgets the alternate Gemini path; verify its effective model/rate separately.
-- New trial: 8 uncached coaching requests × $0.00875 = **$0.07**. No payment fee until conversion; user with no coaching has zero provider inference cost.
-- Paid user: 20 requests × $0.00875 = $0.175, plus Stripe $0.66 = **$0.835 marginal monthly cost** (about **$0.84**) within hosting quotas. $9.165 marginal contribution, **91.65% contribution margin**, before trial subsidy, fixed costs, refunds, tax, support, acquisition and founder pay.
+- Claude: (2,500 × $2 + 500 × $10) / 1M = $0.01000 per attempt.
+- Blended generation: 1.1 × $0.00750 + 0.1 × $0.01000 = **$0.00925**. Using the full Gemini rate for all Gemini attempts conservatively budgets the alternate Gemini path; verify its effective model/rate separately.
+- New trial: 8 uncached coaching requests × $0.00925 = **$0.074**. No payment fee until conversion; user with no coaching has zero provider inference cost.
+- Paid user: 20 requests × $0.00925 = $0.185, plus Stripe $0.66 = **$0.845 marginal monthly cost** (about **$0.85**) within hosting quotas. $9.155 marginal contribution, **91.55% contribution margin**, before trial subsidy, fixed costs, refunds, tax, support, acquisition and founder pay.
 - **Minimum direct marginal paid-user cost** is $0.66 standard domestic Stripe fee if no paid coaching or metered service use; theoretical variable cost is $0 with no paid customers and no billed usage. This is not a guarantee of total marginal cost at quota boundaries.
 
 | Paid usage scenario | Model input / output including thinking | Billed attempts per request | Requests/user/month | AI cost | Direct cost incl. Stripe | Contribution margin |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
 | No coaching | none | none | 0 | $0.00 | $0.66 | 93.4% |
-| Base | 2,500 / 500 | 1.1 Gemini + 0.1 Claude | 20 | $0.18 | $0.84 | 91.7% |
-| Heavy / stress | 6,000 / 1,500 | 1.5 Gemini + 0.2 Claude | 60 | $1.98 | $2.64 | 73.6% |
-| Stress at 31-day maximum | same as heavy | same as heavy | 310 | $10.25 | $10.91 | −9.1% |
+| Base | 2,500 / 500 | 1.1 Gemini + 0.1 Claude | 20 | $0.19 | $0.85 | 91.6% |
+| Heavy / stress | 6,000 / 1,500 | 1.5 Gemini + 0.2 Claude | 60 | $2.15 | $2.81 | 71.9% |
+| Stress at 31-day maximum | same as heavy | same as heavy | 310 | $11.09 | $11.75 | −17.5% |
 
 The last row is a deliberately pessimistic rate/mix sensitivity, not a forecast of actual use or of a customer exceeding the daily cap. At aggregate fallback scale the source cap may reduce Claude calls; service availability then becomes a separate risk. Real usage is likely uneven; keep cost and quota monitoring rather than reducing promised access without approval.
 
 ### Break-even and profit margin — realistic invite-first planning
 
-The 500 monthly trial assumption and 60 paying users in the previous forecast are not credible as a starting cohort without evidence. Use **25/50/100 new trial starts/month** as downside/base/upside planning scenarios, not conversion claims. At $10 and before any paid user exists, budget the trial subsidy. With 50 new trials/month, that subsidy is $3.50/month at base coaching usage. This is a forecast of incremental costs, excluding account fees already committed, unmeasured overages, refunds, tax, founder pay and customer acquisition.
+The 500 monthly trial assumption and 60 paying users in the previous forecast are not credible as a starting cohort without evidence. Use **25/50/100 new trial starts/month** as downside/base/upside planning scenarios, not conversion claims. At $10 and before any paid user exists, budget the trial subsidy. With 50 new trials/month, that subsidy is $3.70/month at base coaching usage. This is a forecast of incremental costs, excluding account fees already committed, unmeasured overages, refunds, tax, founder pay and customer acquisition.
 
-Monthly model: gross MRR = $10 × P; variable cost = $0.835 × P + $0.07 × T; operating contribution = $9.165 × P − $0.07 × T − F, where P is paying members, T new trial users and F fixed cost. Pre-tax operating margin = contribution / gross MRR; undefined at zero revenue. Break-even paid count = ceiling((F + $0.07 × T) / $9.165).
+Monthly model: gross MRR = $10 × P; variable cost = $0.845 × P + $0.074 × T; operating contribution = $9.155 × P − $0.074 × T − F, where P is paying members, T new trial users and F fixed cost. Pre-tax operating margin = contribution / gross MRR; undefined at zero revenue. Break-even paid count = ceiling((F + $0.074 × T) / $9.155).
 
 | Fixed-cost scenario (50 new trials/mo) | Fixed | Burn with 0 paid | Break-even paid users | Profit at 10 paid |
 | --- | ---: | ---: | ---: | ---: |
-| Eligible validation-only free plans | $0 | $3.50 | 1 (arithmetic only, not commercial permission) | $88.15 |
-| Commercial minimum, Supabase Free | $20 | $23.50 | 3 | $68.15 |
-| Recommended conservative commercial baseline | $45 | $48.50 | 6 | $43.15 |
-| Same plus one paid coding tool | $65 | $68.50 | 8 | $23.15 |
-| Monitored stack | $71 | $74.50 | 9 | $17.15 |
+| Eligible validation-only free plans | $0 | $3.70 | 1 (arithmetic only, not commercial permission) | $87.85 |
+| Commercial minimum, Supabase Free | $20 | $23.70 | 3 | $67.85 |
+| Recommended conservative commercial baseline | $45 | $48.70 | 6 | $42.85 |
+| Same plus one paid coding tool | $65 | $68.70 | 8 | $22.85 |
+| Monitored stack | $71 | $74.70 | 9 | $16.85 |
 
-At the $45 baseline, 50 new trials/month and 10 paying members, $100 MRR less $11.85 variable and $45 fixed is **$43.15 monthly operating contribution (43.2%)**. At 25 paid: $250 MRR, $24.38 variable, $45 fixed, $180.63 contribution (72.3%); at 50 paid: $500, $45.25 variable, $45 fixed, $409.75 contribution (82.0%). Pre-revenue three-month reserve at base volume, no conversions: $145.50 before unmeasured costs. Marginal unit economics cannot compensate for zero conversion.
+At the $45 baseline, 50 new trials/month and 10 paying members, $100 MRR less $12.15 variable and $45 fixed is **$42.85 monthly operating contribution (42.9%)**. At 25 paid: $250 MRR, $24.83 variable, $45 fixed, $180.18 contribution (72.1%); at 50 paid: $500, $45.95 variable, $45 fixed, $409.05 contribution (81.8%). Pre-revenue three-month reserve at base volume, no conversions: $146.10 before unmeasured costs. Marginal unit economics cannot compensate for zero conversion.
 
 ### Twelve-month cohort scenarios (starting with zero paying members)
 
@@ -80,9 +80,9 @@ Conversion is delayed one month by the native 30-day trial. Assume the same mont
 
 | Scenario | New trials/mo | Trial → paid | Monthly retention | Paid M3 / M6 / M12 | M12 MRR | M12 operating contribution / margin | Year 1 cumulative operating contribution | First positive month / cumulative break-even |
 | --- | ---: | ---: | ---: | --- | ---: | --- | ---: | --- |
-| Cautious | 25 | 2% | 80% | 0.9 / 1.7 / 2.3 | $22.85 | −$25.81 / −112.9% | −$392.74 | none / none |
-| Base | 50 | 5% | 85% | 4.6 / 9.3 / 13.9 | $138.78 | $78.69 / 56.7% | $377.52 | M4 / M7 |
-| Upside | 100 | 10% | 90% | 19.0 / 41.0 / 68.6 | $686.19 | $576.89 / 84.1% | $3,797.47 | M2 / M3 |
+| Cautious | 25 | 2% | 80% | 0.9 / 1.7 / 2.3 | $22.85 | −$25.93 / −113.5% | −$394.12 | none / none |
+| Base | 50 | 5% | 85% | 4.6 / 9.3 / 13.9 | $138.78 | $78.35 / 56.5% | $374.07 | M4 / M7 |
+| Upside | 100 | 10% | 90% | 19.0 / 41.0 / 68.6 | $686.19 | $575.81 / 83.9% | $3,787.84 | M2 / M3 |
 
 **Recommendation:** start with the first 25–50 invited trial users, measure first saved take, return, trial expiry, paid conversion and support/usage costs, then grow only if the product earns repeat use. Do not buy paid acquisition or new optional software based on this hypothetical upside. At the first real paid customer, reconcile Stripe net receipts, hosting/DB usage, provider token/attempt invoices, and actual paid retention. Keep $10 and current trial term; price changes require a separate decision.
 
