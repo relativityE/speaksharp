@@ -443,7 +443,7 @@ test('dry run: plans only, makes no call, never authorizes, and says READY only 
 
 test('every Stripe write in the runner is on the allowlist, and every phase\'s writes are too', () => {
   const writes = new Set<string>();
-  for (const [, , path, method] of SPEC.matchAll(/this\.stripe\((['`])(.+?)\1, '(POST|DELETE)'/g)) {
+  for (const [, , path, method] of SPEC.matchAll(/this\.(?:stripe|askStripe)\((['`])(.+?)\1, '(POST|DELETE)'/g)) {
     const normal = path.split('?')[0].replace(/\$\{[^}]+\}/g, ':id').split('/')
       .map(part => /^(pm|cus|sub|in|cs|ch|clock)_/.test(part) ? ':id' : part).join('/');
     writes.add(`${method} ${normal}`);
@@ -451,6 +451,9 @@ test('every Stripe write in the runner is on the allowlist, and every phase\'s w
   assert.ok(writes.size >= 8, [...writes].join(', '));
   for (const write of writes) assert.ok(STRIPE_WRITE_ALLOWLIST.includes(write), write);
   for (const phase of PHASES) for (const write of phase.stripeWrites) assert.ok(STRIPE_WRITE_ALLOWLIST.includes(write), `${phase.id} ${write}`);
+  // A subscription is asked for directly in one place only, by the one phase that expects Stripe to refuse it.
+  assert.equal(SPEC.match(/this\.(?:stripe|askStripe)\((['`])subscriptions\1, 'POST'/g)?.length, 1);
+  assert.deepEqual(PHASES.filter(phase => phase.stripeWrites.includes('POST subscriptions')).map(phase => phase.id), ['paid_account_deletion']);
   // Never a raw charge, payout, transfer, immediate cancel or deletion of a subscription.
   assert.doesNotMatch(SPEC, /this\.stripe\([`'](charges|payouts|transfers)\b[^)]*'POST'/);
   assert.doesNotMatch(SPEC, /this\.stripe\(`subscriptions\/[^`]*`, 'DELETE'/);

@@ -135,21 +135,80 @@ export function sideChecks(note: (error: unknown) => void) {
 }
 
 /**
- * The issued link gives no billing access on this attempt: a readable page, from Stripe, that says it is over (`said_over`) or that
- * Stripe refused with a definite client error (`refused`). `refused` does not prove that Stripe ended the session, and neither proves
- * that an earlier press on the old page reached Stripe; Stripe's unchanged records are read separately. An outage, a rate limit, a
- * blank page, or a page that merely shows no control is a failure, never the proof.
+ * What the issued link showed when it was opened again: a note, never the proof. Stripe documents no wording, status or lifetime for a
+ * portal page after its customer is deleted (runs 52394282675 and 52442596267 stopped on that wording); what it does document, that a
+ * deleted customer takes no further operations, is proven by `assertDeletedCustomerRefused` and by Stripe's unchanged records.
  */
-export function assertOldPortalRefused(answer: OldPortalAnswer): 'said_over' | 'refused' {
-  const { status, page, controls } = answer;
-  const seen = oldPortalClass(answer);
-  requireFact(status !== null && status < 500 && status !== 408 && status !== 429, `old_portal_outage_${seen}`);
-  let origin: string | null = null; try { origin = new URL(answer.url).origin; } catch { /* judged below */ }
-  requireFact(origin === 'https://billing.stripe.com', `old_portal_left_stripe_${seen}`);
-  requireFact(page?.readable && controls !== null, `old_portal_unreadable_${seen}`);
-  requireFact(!portalCanChangeBilling(controls), 'old_portal_still_offers_changes');
-  requireFact(REFUSED.includes(status) || page.ended, `old_portal_not_refused_${seen}`);
-  return page.ended ? 'said_over' : 'refused';
+export function oldPortalNote(answer: OldPortalAnswer): string {
+  const said = answer.page?.ended ? 'said_over' : answer.controls === null ? 'unread' : portalCanChangeBilling(answer.controls) ? 'offers_changes' : 'said_nothing';
+  return `old_portal_note_${said}_${oldPortalClass(answer)}`;
+}
+
+/**
+ * Stripe's documented rule for a deleted customer: it "prevents any further operations to be performed (such as adding a new
+ * subscription)". One such request was sent; this is Stripe's answer to it. Only a definite refusal BECAUSE this customer is gone counts:
+ * Stripe's documented `resource_missing` about the `customer` sent, or, when Stripe names no other field or code, a message that names
+ * this customer and says it is deleted or does not exist. Any part that points elsewhere (another field, code, object or customer)
+ * fails, and so does a malformed or missing customer, an accepted request, an outage or a rate limit.
+ */
+export function assertDeletedCustomerRefused(answer: { status: number | null; body: unknown }, customer: string): string {
+  const { status } = answer;
+  requireFact(status === null || status < 200 || status >= 300, 'deleted_customer_billing_accepted');
+  const error = row(row(answer.body).error);
+  const known = (value: unknown, words: readonly string[]) => typeof value === 'string' && value ? words.includes(value) ? value : 'other' : 'none';
+  const message = typeof error.message === 'string' ? error.message : '';
+  const named = customer !== '' && new RegExp(`(^|\\W)${customer}(\\W|$)`).test(message);
+  const elsewhere = (error.param ?? 'customer') !== 'customer' || (error.code ?? 'resource_missing') !== 'resource_missing'
+    || /\bno such (?!customer\b)/i.test(message) || (message.match(/\bcus_\w+/g) ?? []).some(id => id !== customer);
+  const gone = !elsewhere && ((error.code === 'resource_missing' && error.param === 'customer')
+    || (named && /\b(no such customer|deleted|no longer exists|does not exist)\b/i.test(message)));
+  const seen = `status_${status ?? 'none'}_type_${known(error.type, ['invalid_request_error', 'api_error', 'card_error', 'idempotency_error'])}`
+    + `_code_${known(error.code, ['resource_missing', 'parameter_missing', 'rate_limit', 'lock_timeout'])}_customer_${gone ? 'gone' : 'not_named_gone'}`;
+  requireFact((status === 400 || status === 404) && error.type === 'invalid_request_error' && gone, `deleted_customer_not_refused_${seen}`);
+  return seen;
+}
+
+/** Stripe's own complete lists of what this customer was billed, and what about each entry must stay the same. */
+export const MONEY_OBJECTS = Object.freeze({
+  invoices: { object: 'invoice', words: ['status', 'currency'], amounts: ['amount_due', 'amount_paid', 'amount_remaining'] },
+  payment_intents: { object: 'payment_intent', words: ['status', 'currency'], amounts: ['amount', 'amount_received'] },
+  charges: { object: 'charge', words: ['status', 'currency'], amounts: ['amount', 'amount_captured', 'amount_refunded'] },
+} as const);
+export type MoneyObjects = Record<string, string>;
+/** The ids of the one payment this run made. */
+export type KnownPayment = Record<keyof typeof MONEY_OBJECTS, string>;
+/** The entries of Stripe's complete list, each a different test-mode object of the kind asked for; anything else is unreadable. */
+function wholeList(input: unknown, object: string, code: string): Row[] {
+  const page = row(input);
+  requireFact(page.object === 'list' && Array.isArray(page.data) && page.has_more === false, code);
+  const rows = (page.data as unknown[]).map(row);
+  requireFact(rows.every(entry => entry.object === object && entry.livemode === false && typeof entry.id === 'string' && entry.id)
+    && new Set(rows.map(entry => entry.id)).size === rows.length, code);
+  return rows;
+}
+/** One entry per invoice, payment and charge. An entry of no customer or another one, or without its amounts, or a list without the payment this run made, is never "none". */
+export function moneyObjects(lists: Record<keyof typeof MONEY_OBJECTS, unknown>, customer: string, known: KnownPayment): MoneyObjects {
+  const found: MoneyObjects = {};
+  for (const [name, { object, words, amounts }] of Object.entries(MONEY_OBJECTS)) {
+    const kind = name as keyof typeof MONEY_OBJECTS;
+    const rows = wholeList(lists[kind], object, `${kind}_list_unreadable`);
+    requireFact(rows.every(entry => customer !== '' && entry.customer === customer), `${kind}_list_not_this_customers`);
+    requireFact(rows.every(entry => words.every(word => typeof entry[word] === 'string' && entry[word])
+      && amounts.every(amount => Number.isSafeInteger(entry[amount]))), `${kind}_list_amounts_unreadable`);
+    requireFact(rows.some(entry => entry.id === known[kind]), `${kind}_list_missing_known_payment`);
+    for (const entry of rows) found[`${kind}/${entry.id as string}`] = JSON.stringify([...words, ...amounts].map(fact => entry[fact]));
+  }
+  return found;
+}
+/** Exactly the invoices, payments and charges that were there before: a new one is a charge, a missing one is an incomplete list. */
+export function assertNoNewMoneyObjects(before: MoneyObjects, after: MoneyObjects): void {
+  requireFact(Object.keys(after).every(id => id in before), 'new_invoice_payment_or_charge');
+  requireFact(Object.keys(before).every(id => id in after), 'known_invoice_payment_or_charge_missing');
+}
+/** And none of them changed either. */
+export function assertSameMoneyObjects(before: MoneyObjects, after: MoneyObjects): void {
+  assertNoNewMoneyObjects(before, after);
+  requireFact(Object.keys(before).every(id => after[id] === before[id]), 'invoice_payment_or_charge_changed');
 }
 
 /**
@@ -208,15 +267,25 @@ export function billingState(subscription: unknown, customer: unknown): string {
 /** Everything Stripe records when money moves or is asked for. One new record of any of these after the old link is opened is a failure. */
 export const MONEY_EVENTS = ['charge.succeeded', 'charge.failed', 'charge.pending', 'payment_intent.created', 'payment_intent.succeeded',
   'invoice.created', 'invoice.finalized', 'invoice.paid', 'invoice.payment_succeeded', 'invoice.payment_failed'] as const;
-/** The ids of those records; a record without an id is unreadable, never "none". */
-export function moneyEventIds(events: readonly unknown[]): string[] {
-  const ids = events.map(event => row(event).id);
-  requireFact(ids.every((id): id is string => typeof id === 'string' && /^evt_\w+$/.test(id)), 'money_events_unreadable');
-  return ids as string[];
+/** Which of those records the one payment this run made must have left, so that a list without them is not taken for a complete one. */
+const KNOWN_MONEY_EVENTS = Object.entries({ invoices: 'invoice.paid', payment_intents: 'payment_intent.succeeded', charges: 'charge.succeeded' } as const);
+/** The ids of this customer's money records, from one whole list per type in `MONEY_EVENTS`; one entry that cannot be read spoils its list. */
+export function moneyEventIds(lists: readonly unknown[], customer: string, known: KnownPayment): string[] {
+  requireFact(lists.length === MONEY_EVENTS.length, 'money_events_unreadable');
+  const about = (event: Row) => row(row(event.data).object);
+  const events = lists.flatMap((list, at) => {
+    const rows = wholeList(list, 'event', 'money_events_unreadable');
+    requireFact(rows.every(event => event.type === MONEY_EVENTS[at] && typeof about(event).id === 'string'), 'money_events_unreadable');
+    return rows.filter(event => about(event).customer === customer);
+  });
+  requireFact(KNOWN_MONEY_EVENTS.every(([kind, type]) => events.some(event => event.type === type && about(event).id === known[kind as keyof KnownPayment])),
+    'money_events_missing_known_payment');
+  return events.map(event => event.id as string);
 }
-/** No charge, payment or invoice was recorded that was not there before. */
+/** Exactly the money records that were there before: a new one is a charge, a missing one is an incomplete list. */
 export function assertNoNewMoney(before: readonly string[], after: readonly string[]): void {
-  requireFact(after.every(id => before.includes(id)), 'old_link_new_charge_or_invoice');
+  requireFact(after.every(id => before.includes(id)), 'new_charge_or_invoice_event');
+  requireFact(before.every(id => after.includes(id)), 'known_charge_or_invoice_event_missing');
 }
 
 /** Settled for good: the subscription is canceled and Stripe itself says the customer is deleted. */

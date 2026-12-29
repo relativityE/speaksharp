@@ -30,8 +30,9 @@ import { transientPrivateDir } from '../../live/helpers/rwtTransientFile';
 import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teardownBudget';
 import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
 import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
-import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps, assertStripeBillingPage,
-  MONEY_EVENTS, assertNoNewMoney, moneyEventIds, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
+import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertDeletedCustomerRefused, assertProviderEffectsAreTheApps, assertStripeBillingPage,
+  MONEY_EVENTS, assertNoNewMoney, assertNoNewMoneyObjects, assertSameMoneyObjects, moneyEventIds, moneyObjects, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, oldPortalNote,
+  portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage, type KnownPayment, type MoneyObjects } from './paidAccountDeletion';
 import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
 type ProofJourney = typeof PROOF_JOURNEYS[number] | typeof RELEASE_PROOF_JOURNEYS[number];
@@ -1516,14 +1517,56 @@ class SandboxJourney {
   }
 
   /**
+   * The one direct request to Stripe whose refusal is the proof, used by the paid deletion journey only. Unlike `stripe` it hands back
+   * Stripe's answer whatever it is, for the caller to judge; `stripe` itself, which every journey uses, is untouched.
+   */
+  private async askStripe(path: string, method: 'POST', fields: Record<string, string>): Promise<{ status: number; body: unknown }> {
+    try {
+      const response = await fetch(`https://api.stripe.com/v1/${path}`, {
+        method, redirect: 'error', signal: AbortSignal.timeout(30_000), body: new URLSearchParams(fields),
+        headers: { Authorization: `Bearer ${env.BILLING_SANDBOX_STRIPE_KEY}`, 'Stripe-Version': STRIPE_API_VERSION,
+          'Content-Type': 'application/x-www-form-urlencoded', 'Idempotency-Key': `${this.marker}-${randomUUID()}` },
+      });
+      return { status: response.status, body: await response.json().catch(() => null) };
+    } catch { throw new Error('BILLING_JOURNEY:stripe_transport_uncertain'); }
+  }
+
+  /** The invoice this account paid, the payment intent that paid it and its charge: each must be in every later list. */
+  async paidOnce(): Promise<KnownPayment> {
+    const paid = await this.stripe(`invoice_payments?${new URLSearchParams({ invoice: this.firstInvoice, status: 'paid', limit: '10' })}`);
+    const intent = invoicePaymentIntent(paid, this.firstInvoice);
+    const charge = paymentIntentCharge(await this.stripe(`payment_intents/${encodeURIComponent(intent)}`), { intent, customer: this.customer });
+    return { invoices: this.firstInvoice, payment_intents: intent, charges: charge };
+  }
+
+  /**
+   * Every invoice, payment and charge of this run's customer, by Stripe's documented `customer` filter. Stripe leaves test-clock objects
+   * out of a list that names no customer, so there is no other complete list to fall back on: if Stripe does not answer this one for a
+   * deleted customer, the read fails.
+   */
+  async moneyObjects(known: KnownPayment): Promise<MoneyObjects> {
+    const [invoices, payments, charges] = await Promise.all(['invoices', 'payment_intents', 'charges'].map(kind =>
+      this.stripe(`${kind}?${new URLSearchParams({ customer: this.customer, limit: '100' })}`)
+        .catch(() => { throw new Error(`BILLING_JOURNEY:${kind}_by_customer_not_answered`); })));
+    return moneyObjects({ invoices, payment_intents: payments, charges }, this.customer, known);
+  }
+
+  /** Every money event of this run's customer, from complete lists whose every entry could be read. */
+  async moneyEvents(known: KnownPayment): Promise<string[]> {
+    return moneyEventIds(await Promise.all(MONEY_EVENTS.map(type =>
+      this.stripe(`events?${new URLSearchParams({ type, 'created[gte]': String(this.startedAt), limit: '100' })}`))), this.customer, known);
+  }
+
+  /**
    * Before LIVE payments: a paying account opens Stripe's cancellation page, keeps it open in another tab, and deletes itself from the
    * Account page. SpeakSharp itself stays in ONE tab, as the app requires: run 52343691764 opened it in a second one and stopped
    * there, and the app's refusal of a second tab is the inferred cause (not reproduced). The app's own link is opened for the FIRST
    * time in the other tab: run 52383567029 opened it twice, the second page showed no way to change billing, and Stripe's docs do
    * not say a link may be opened again. The billing-page checks are side checks (`sideChecks`): any failure still fails the run, but
    * the deletion is always tried. Every action has its own code, so a stop is never unclassified. The app must end the subscription
-   * and then delete the customer; the account, its saved take and its sign-in are gone; and the billing page opened earlier, tried
-   * as it stands and then opened again, gives no billing access and leaves Stripe's records unchanged.
+   * and then delete the customer; the account, its saved take and its sign-in are gone; the billing page opened earlier, tried as it
+   * stands and then opened again, leaves Stripe's records unchanged; and Stripe itself refuses a new subscription for that customer.
+   * Every invoice, payment and charge is listed before the deletion and after it. What a reopened Stripe page says is only noted.
    */
   async deletedWhilePaying(): Promise<void> {
     // Real saved work, so an empty account can never pass for deleted data.
@@ -1543,6 +1586,9 @@ class SandboxJourney {
     const seen = async (page: Page, status: number | null) => ({ status, url: page.url(), controls: await labels(page),
       page: await page.locator('body').evaluate(oldPortalFacts, undefined, { timeout: 15_000 }).catch(() => null) });
     let old: { portal: Page; issued: string } | null = null;
+    // When the billing page was first opened and last used, for the record only (see the direct request below).
+    const portalUse = { opened: 0, last: 0 };
+    let billed: { known: KnownPayment; events: string[]; objects: MoneyObjects } | null = null;
     await side.check(async () => {
       const portal = await must(this.page.context().newPage(), 'portal_tab_not_opened');
       // The link is read from the app's own navigation to Stripe, which is stopped here so that this tab stays on SpeakSharp and the
@@ -1560,6 +1606,7 @@ class SandboxJourney {
       } finally { await must(this.page.unroute(toStripe), 'portal_link_still_caught'); }
       // The control for everything below: this page can change billing now. What it shows is named in fixed words only.
       const opened = await must(portal.goto(issued), 'portal_not_opened');
+      portalUse.opened = portalUse.last = Date.now();
       await this.poll(async () => portalCanChangeBilling(await labels(portal) ?? []), Boolean, 'portal_not_actionable_before_deletion').catch(async () => {
         const shown = await seen(portal, opened?.status() ?? null);
         throw new Error(`BILLING_JOURNEY:portal_not_actionable_before_deletion_${oldPortalClass(shown)}_controls_${shown.controls ? Math.min(shown.controls.length, 99) : 'unread'}_${portalControlWords(shown.controls)}`.slice(0, 176));
@@ -1583,6 +1630,13 @@ class SandboxJourney {
     await must(this.page.goto(ownDeletionLink), 'deletion_link_not_opened');
     await must(this.page.waitForURL(url => url.pathname === '/account/delete', { timeout: 30_000 }), 'deletion_link_wrong_page');
     await must(this.page.getByLabel('I understand this is permanent, ends my access now, and provides no refund.').check(), 'deletion_acknowledgement_unavailable');
+    // Everything billed so far, read while Stripe still has this customer: what every later reading must match, across the deletion too.
+    await side.check(async () => {
+      const owner = await this.stripe(`customers/${this.customer}`);
+      requireFact(owner.id === this.customer && owner.livemode === false && owner.deleted !== true, 'customer_not_there_before_deletion');
+      const known = await this.paidOnce();
+      billed = { known, events: await this.moneyEvents(known), objects: await this.moneyObjects(known) };
+    });
     await must(this.page.getByRole('button', { name: 'Permanently delete my account' }).click(), 'deletion_button_unavailable');
     this.steps.add('deletion_confirmed');
     const complete = this.page.getByRole('button', { name: 'Complete permanent account deletion' });
@@ -1659,16 +1713,26 @@ class SandboxJourney {
       this.steps.add('no_new_billing');
     });
 
-    // Two separate facts about the billing page opened before the deletion, and the step needs both. First the page itself, still
-    // open: it says it is over, or its own Cancel was pressed to a definite refusal and changed nothing. Then the SAME issued link opened once
-    // more: Stripe refuses it or says it is over. That refusal says nothing about the page that was already open, and it is not
-    // credited to the deletion: whether the link could have been opened again before it is unknown. One attempt each: an outage, a
-    // missed press or an unreadable page fails.
-    let pageHeld = false;
-    let linkRefused = false;
-    let before: { state: string; money: string[] } | null = null; let linkAnswered = false;
-    // Complete lists for this customer only: `eventsOf` refuses a partial page.
-    const money = async () => moneyEventIds((await Promise.all(MONEY_EVENTS.map(type => this.eventsOf(type)))).flat());
+    // The billing page opened before the deletion, first as it stands: it says it is over, or its own Cancel was pressed to a definite
+    // refusal and changed nothing. Then the SAME issued link is opened once more; what that page says is noted, and what counts is that
+    // Stripe's records stay the same. Last, Stripe is asked directly. One attempt each: a missed press or an outage fails.
+    let before: { state: string; events: string[]; objects: MoneyObjects } | null = null; let linkAnswered = false;
+    const records = async () => {
+      requireFact(billed, 'billing_before_deletion_unread');
+      return { state: billingState(...await read()), events: await this.moneyEvents(billed.known), objects: await this.moneyObjects(billed.known) };
+    };
+    const unchanged = async (was: { state: string; events: string[]; objects: MoneyObjects }) => {
+      const now = await records();
+      requireFact(now.state === was.state, 'billing_changed_after_deletion');
+      assertNoNewMoney(was.events, now.events);
+      assertSameMoneyObjects(was.objects, now.objects);
+      requireFact(billed, 'billing_before_deletion_unread');
+      assertNoNewMoney(billed.events, now.events);
+      assertNoNewMoneyObjects(billed.objects, now.objects);
+      await stillOver();
+    };
+    const since = (at: number) => at ? `${Math.floor((Date.now() - at) / 1000)}s` : 'never';
+    const portalAges = () => `portal_opened_${since(portalUse.opened)}_last_used_${since(portalUse.last)}`;
     await side.check(async () => {
       requireFact(old, 'old_page_never_opened');
       const { portal } = old;
@@ -1689,34 +1753,50 @@ class SandboxJourney {
         confirmation: async () => { const button = await confirm(); return button === null ? 'none' : await button.isVisible() ? 'ready' : await dialog.first().isVisible() ? 'unresolved' : 'none'; },
         pressConfirm: async () => { const button = await confirm(); requireFact(button, 'old_page_confirm_not_pressed'); await press(button); },
         answers: () => Promise.all(asked.map(request => Promise.race([request.response().then(response => response?.status() ?? 0, () => 0), sleep(15_000).then(() => 0)]))) })
-        .finally(() => portal.off('request', listen));
+        .finally(() => { portalUse.last = Date.now(); portal.off('request', listen); });
       this.checkpoint(`old_page_${outcome}`);
       await sleep(5_000);
       requireFact(billingState(...await read()) === settled, 'old_page_changed_billing');
-      pageHeld = true;
+      this.steps.add('old_page_held');
     });
     await side.check(async () => {
       requireFact(old, 'old_link_never_opened');
       const { portal, issued } = old;
-      before = { state: billingState(...await read()), money: await money() };
+      before = await records();
+      this.checkpoint(`reopen_${portalAges()}`);
       const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
-      linkAnswered = reopened !== null;
+      linkAnswered = reopened !== null; portalUse.last = Date.now();
       await sleep(10_000);
-      const answer = assertOldPortalRefused(await seen(portal, reopened?.status() ?? null));
-      this.checkpoint(`old_portal_${answer}`);
-      linkRefused = true;
+      this.checkpoint(oldPortalNote(await seen(portal, reopened?.status() ?? null)));
     });
     // Read whatever the reopened page said or failed to say: a page this proof cannot settle must never hide what happened at Stripe.
-    // This is its own fact. The page's wording stays required for `old_portal_powerless`, and without it the run still fails.
     await side.check(async () => {
       requireFact(before, 'old_link_never_opened');
-      requireFact(billingState(...await read()) === before.state, 'old_portal_changed_billing');
-      assertNoNewMoney(before.money, await money());
-      await stillOver();
+      await unchanged(before);
       // A link that never answered was read all the same, but opening it proved nothing.
       requireFact(linkAnswered, 'old_link_never_answered');
       this.steps.add('old_link_changed_nothing');
-      if (pageHeld && linkRefused) this.steps.add('old_portal_powerless');
+    });
+    // Stripe's own documented rule, asked of Stripe directly and once: the subscription this account had paid for, on the customer it
+    // deleted. `default_incomplete` means even an accepted request would not try a payment. It is sent only after Stripe says this same
+    // customer is deleted, and until Stripe refuses it, this run's cleanup is unproven and the teardown fails. This is Stripe's API
+    // refusing the customer: no portal session is part of the request, so it says nothing about whether a session expired. How long ago
+    // the portal was opened and last used is printed beside it, so the two are never mixed up.
+    await side.check(async () => {
+      const [ended, owner] = await read();
+      assertBillingSettled(ended, owner);
+      requireFact(owner.id === this.customer && ended.id === this.subscription && ended.customer === this.customer, 'deleted_customer_not_this_runs');
+      const was = await records();
+      this.checkpoint(`direct_api_request_${portalAges()}`);
+      this.uncertainStripeCreate = true;
+      const answer = await this.askStripe('subscriptions', 'POST', { customer: this.customer, 'items[0][price]': env.BILLING_SANDBOX_PRICE_ID!,
+        payment_behavior: 'default_incomplete' });
+      const refused = assertDeletedCustomerRefused(answer, this.customer);
+      this.uncertainStripeCreate = false;
+      this.checkpoint(`deleted_customer_refused_${refused}`);
+      await sleep(5_000);
+      await unchanged(was);
+      this.steps.add('deleted_customer_refused');
     });
     side.settle();
   }

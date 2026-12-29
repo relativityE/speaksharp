@@ -167,7 +167,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // The paid-account deletion proof: what Stripe's records and an old billing page must show. Its browser part runs only in the
   // protected local-stack workflow.
   helperFile:'tests/billing/user-journey/paidAccountDeletion.ts',testFile:'tests/billing/user-journey/paidAccountDeletion.test.ts',
-  callables:['portalCanChangeBilling','issuedPortalLink','oldPortalFacts','oldPortalClass','assertOldPortalRefused','assertBillingSettledBeforeCustomerDeletion',
+  callables:['portalCanChangeBilling','issuedPortalLink','oldPortalFacts','oldPortalClass','oldPortalNote','assertDeletedCustomerRefused','moneyObjects','assertNoNewMoneyObjects','assertSameMoneyObjects','assertBillingSettledBeforeCustomerDeletion',
     'assertProviderEffectsAreTheApps','billingState','assertBillingSettled','assertBillingRefused'],
 }, {
   // J1.f / J7.d scoring: each leg's deletion facts plus the stack's teardown, destruction proof and Stripe residue.
