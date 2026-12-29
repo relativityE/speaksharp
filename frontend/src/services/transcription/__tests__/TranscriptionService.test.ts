@@ -7,7 +7,7 @@ import type { MicStream } from '../utils/types';
 import type { PracticeSession } from '../../../types/session';
 import { setupStrictZero } from '../../../../../tests/setupStrictZero';
 import { STTEngine } from '../../../contracts/STTEngine';
-import { Result, TranscriptionModeOptions } from '../modes/types';
+import { Result, type Transcript, TranscriptionModeOptions } from '../modes/types';
 import { EngineType } from '../../../contracts/IPrivateSTTEngine';
 
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
@@ -449,7 +449,7 @@ describe('TranscriptionService', () => {
             protected async onDestroy() {}
             async transcribe() { return Result.ok('test'); }
             public override getEngineType() { return 'transformers-js' as EngineType; }
-            public triggerTranscript(data: { transcript: { final?: string; partial?: string; focusDetectionText?: string } }) {
+            public triggerTranscript(data: { transcript: Transcript }) {
                 (this.options as TranscriptionModeOptions)?.onTranscriptUpdate?.(data);
             }
         }
@@ -470,6 +470,18 @@ describe('TranscriptionService', () => {
         const calls = mockOnTranscriptUpdate.mock.calls.length;
         mockEngine.triggerTranscript({ transcript: { focusDetectionText: '   ' } });
         expect(mockOnTranscriptUpdate.mock.calls.length).toBe(calls);
+        // A live cut goes the same way, and a request to hear it again reaches the engine only while recording.
+        const focusCut = { id: 3, before: 'with water.', after: 'Before the launch.' };
+        mockEngine.triggerTranscript({ transcript: { focusCut } });
+        expect(mockOnTranscriptUpdate).toHaveBeenLastCalledWith({ transcript: { focusCut } });
+        expect((service as unknown as { currentTranscript: string }).currentTranscript).not.toContain('Before the launch');
+        // In this test's 'mock' mode the strategy is the PrivateSTT wrapper; in 'private' mode it is PrivateWhisper, which has this method.
+        const asked: number[] = [];
+        (service as unknown as { strategy: { requestFocusReread: (id: number) => void } }).strategy.requestFocusReread = (id) => { asked.push(id); };
+        service.requestFocusReread(3);
+        await service.pauseTranscription();
+        service.requestFocusReread(3);
+        expect(asked).toEqual([3]);
     });
 
     it('J3.b: each start tells the engine whether this take runs the marker pass (Focus Points with points only), before it starts', async () => {

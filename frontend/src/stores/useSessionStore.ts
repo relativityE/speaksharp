@@ -1,3 +1,4 @@
+import type { FocusCut } from '@/services/transcription/utils/focusDetectionPass';
 import { create } from 'zustand';
 import { FillerCounts } from '@/utils/fillerWordUtils';
 import type { FinalizedFillerReconciliation } from '@/utils/finalizedSessionAnalysis';
@@ -138,6 +139,8 @@ export interface SessionState {
     /** J3.b overlap marker pass: this take's re-decoded live pieces, read ONLY by the Focus rail's live matcher. Never
      *  transcript text: not shown, saved, quoted, scored or sent to coaching. Cleared with the take, like liveTextIncomplete. */
     focusDetectionTexts?: string[];
+    /** The latest live cut made mid-speech, read ONLY by the live meaning check, on the same terms. */
+    focusCut?: FocusCut | null;
     fillerData: FillerCounts;
     elapsedTime: number;
     startTime: number | null;
@@ -396,6 +399,7 @@ const initialState: SessionState = {
     },
     liveTextIncomplete: false,
     focusDetectionTexts: [],
+    focusCut: null,
     fillerData: {},
     elapsedTime: 0,
     startTime: null,
@@ -623,6 +627,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     transcript: { transcript: '', partial: '' },
                     liveTextIncomplete: false,
                     focusDetectionTexts: [],
+                    focusCut: null,
                     chunks: [],
                     fillerData: {},
                     elapsedTime: 0,
@@ -695,6 +700,7 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             transcript: { transcript: '', partial: '' },
             liveTextIncomplete: false,
             focusDetectionTexts: [],
+            focusCut: null,
             chunks: [],
             fillerData: {},
             elapsedTime: 0,

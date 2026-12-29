@@ -1,3 +1,4 @@
+import type { FocusCut } from '../services/transcription/utils/focusDetectionPass';
 import { TranscriptionMode } from '../services/transcription/TranscriptionPolicy';
 
 // 'warming' = recording has started and the mic is acquiring/warming up, but the pipeline is not
@@ -48,6 +49,11 @@ export interface TranscriptUpdate {
        * Set only by Private's live engine, alone (no partial/final in the same update).
        */
       focusDetectionText?: string;
+      /**
+       * Nightly 52581830652: two consecutive live pieces with a cut made while the speaker was still talking. The meaning check reads
+       * both sides and may ask, by `id`, for that audio to be heard once more. Never transcript text, on the same terms as `focusDetectionText`.
+       */
+      focusCut?: FocusCut;
     };
     chunks?: { timestamp: [number, number]; text: string }[];
 }

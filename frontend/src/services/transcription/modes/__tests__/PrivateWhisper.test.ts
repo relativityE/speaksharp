@@ -1232,6 +1232,107 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             await finish();
         });
 
+        describe('nightly 52581830652: a cut between words is heard again only when the meaning check asks', () => {
+            /** Speech that is cut at the short gap near its end: the piece ends quiet, but the speaker was still talking. */
+            const gapped = () => { const f = batch(); const at = Math.round(1.6 * SR); f.fill(0, at, at + Math.round(0.3 * SR)); return f; };
+            const cuts = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls
+                .map((c) => (c[0] as { transcript: { focusCut?: { id: number; before: string; after: string } } }).transcript.focusCut).filter((c) => c !== undefined);
+            const reread = () => { const { rereadsAsked, rereads } = window.__PRIVATE_FOCUS_DETECT__!; return { rereadsAsked, rereads }; };
+            const twoPieces = async (costMs: number, focusTake = true, wait = 1000) => {
+                await begin(0, undefined, focusTake);
+                const calls = scripted(['On the board.', 'Every task has an owner.', 'On the board, every task has an owner.'], () => costMs);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + costMs);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(wait + costMs);
+                return calls;
+            };
+
+            it('offers both sides of the cut and decodes nothing until asked; asked, it hears both pieces once, apart from the transcript', async () => {
+                const calls = await twoPieces(0);
+                expect(calls).toHaveLength(2);
+                expect(cuts()).toEqual([{ id: expect.any(Number), before: 'On the board.', after: 'Every task has an owner.' }]);
+                privateWhisper.requestFocusReread(cuts()[0]!.id);
+                privateWhisper.requestFocusReread(cuts()[0]!.id);
+                await vi.advanceTimersByTimeAsync(0);
+                expect(calls).toHaveLength(3);
+                expect(calls[2]).toMatchObject({ samples: calls[0].samples + calls[1].samples, final: false });
+                expect(updates().filter((u) => u.focusDetectionText !== undefined)).toEqual([{ focusDetectionText: 'On the board, every task has an owner.' }]);
+                expect(updates().filter((u) => u.final).map((u) => u.final)).toEqual(['On the board.', 'Every task has an owner.']);
+                expect(reread()).toEqual({ rereadsAsked: 1, rereads: 1 });
+                await finish();
+            });
+
+            it('waits for a live decode that is running, and never runs beside one', async () => {
+                const calls = await twoPieces(300);
+                const id = cuts()[0]!.id;
+                frame?.(gapped());
+                for (let i = 0; i < 40 && calls.length < 3; i++) await vi.advanceTimersByTimeAsync(50);
+                expect(calls).toHaveLength(3);
+                privateWhisper.requestFocusReread(id);
+                expect(calls).toHaveLength(3);
+                await vi.advanceTimersByTimeAsync(300);
+                expect(calls).toHaveLength(4);
+                expect(calls[3].samples).toBe(calls[0].samples + calls[1].samples);
+                expect(calls[3].atMs).toBeGreaterThanOrEqual(calls[2].atMs + 300);
+                await finish();
+            });
+
+            it('an unknown cut, a stopped take and the next take hear nothing again', async () => {
+                const calls = await twoPieces(0);
+                const id = cuts()[0]!.id;
+                privateWhisper.requestFocusReread(id + 1);
+                await vi.advanceTimersByTimeAsync(0);
+                expect(calls).toHaveLength(2);
+                await finish();
+                const stopped = calls.length;
+                privateWhisper.requestFocusReread(id);
+                await begin(0);
+                const next = scripted([], () => 0);
+                privateWhisper.requestFocusReread(id);
+                await vi.advanceTimersByTimeAsync(0);
+                expect(calls).toHaveLength(stopped);
+                expect(next).toHaveLength(0);
+                await finish();
+            });
+
+            it('a second listen that ends after Stop sends nothing', async () => {
+                await twoPieces(300);
+                privateWhisper.requestFocusReread(cuts()[0]!.id);
+                const stopping = privateWhisper.stop();
+                await vi.advanceTimersByTimeAsync(10_000); await stopping;
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                nowSpy?.mockRestore(); vi.useRealTimers();
+            });
+
+            it('one that fails leaves the next live decode free to run', async () => {
+                await twoPieces(0);
+                mocks.transcribe.mockRejectedValueOnce(new Error('engine busy'));
+                privateWhisper.requestFocusReread(cuts()[0]!.id);
+                await vi.advanceTimersByTimeAsync(0);
+                const before = mocks.transcribe.mock.calls.length;
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(1000);
+                expect(mocks.transcribe.mock.calls.length).toBe(before + 1);
+                expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
+                await finish();
+            });
+
+            it('never offered: an Open Mic take, a pause at the cut, or a device too slow to hear it again within the limit', async () => {
+                await twoPieces(0, false);
+                expect(cuts()).toEqual([]);
+                await finish();
+                await begin(0);
+                scripted([], () => 0);
+                const paused = () => { const f = batch(); f.fill(0, f.length - Math.round(0.4 * SR)); return f; };
+                frame?.(paused()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(paused()); await vi.advanceTimersByTimeAsync(1000);
+                expect(cuts()).toEqual([]);
+                await finish();
+                await twoPieces(2600);
+                expect(updates().filter((u) => u.final)).toHaveLength(2);
+                expect(cuts()).toEqual([]);
+                await finish();
+            });
+        });
+
         it('circuit breaker: one pass that overruns its budget turns the pass off for the rest of the take, counted', async () => {
             await begin(0);
             const n = batch().length;

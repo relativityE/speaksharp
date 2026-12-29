@@ -1596,6 +1596,11 @@ export default class TranscriptionService {
     }
   }
 
+  /** The live meaning check asks for one cut's audio to be heard again; only while recording. */
+  public requestFocusReread(cutId: number): void {
+    if (this.fsm.is('RECORDING')) this.strategy?.requestFocusReread?.(cutId);
+  }
+
   /**
    * Resume transcription.
    */
@@ -2150,6 +2155,10 @@ export default class TranscriptionService {
         // J3.b overlap marker pass: forwarded alone, after the same guards as text, and never merged into
         // currentTranscript, so neither the service result nor the saved transcript can contain it.
         this.options.onTranscriptUpdate?.({ transcript: { focusDetectionText: transcript.focusDetectionText } });
+        return;
+      }
+      if (transcript.focusCut) {
+        this.options.onTranscriptUpdate?.({ transcript: { focusCut: transcript.focusCut } });
         return;
       }
       if (transcript.liveTextIncomplete === true) {
