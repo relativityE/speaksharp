@@ -120,7 +120,7 @@ jobs:
       # anything that is not {"object":"list","data":[...]} is an error, never zero.
       STRIPE_LIST_COUNT: 'if type == "object" and .object == "list" and (.data | type) == "array" then (.data | length) else error("not a Stripe list") end'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           ref: ${{ github.sha }}
@@ -129,12 +129,12 @@ jobs:
           # only. Never depth 1: the ancestry checks would refuse every leg.
           filter: blob:none
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           name: nightly-authorized-browser-${{ github.run_id }}-1
           path: ${{ runner.temp }}/nightly-additional-admission
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           node-version: '22.23.4'
@@ -224,7 +224,7 @@ jobs:
 
       # Cut (d): a dispatch checks out the exact commit here. The nightly already has it: its first checkout is github.sha
       # (hosted-sandbox-admission-cli proves HEAD == github.sha) and dispatch_check above proves commit_sha == github.sha.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ inputs.nightly_sandbox_scope == '' }}
         with:
           ref: ${{ inputs.commit_sha }}
@@ -280,7 +280,7 @@ jobs:
             console.log(`${journey}: every source prerequisite is in this commit.`);
           '
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -675,7 +675,7 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: billing-local-stack-${{ inputs.journey }}-${{ github.run_id }}
@@ -718,7 +718,7 @@ jobs:
       LOCAL_MAIL_URL: http://127.0.0.1:54324
       STRIPE_LIST_COUNT: 'if type == "object" and .object == "list" and (.data | type) == "array" then (.data | length) else error("not a Stripe list") end'
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           ref: ${{ github.sha }}
@@ -727,12 +727,12 @@ jobs:
           # only. Never depth 1: the ancestry checks would refuse every leg.
           filter: blob:none
           persist-credentials: false
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           name: nightly-authorized-browser-${{ github.run_id }}-1
           path: ${{ runner.temp }}/nightly-additional-admission
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: ${{ inputs.nightly_sandbox_scope != '' }}
         with:
           node-version: '22.23.4'
@@ -814,7 +814,7 @@ jobs:
 
       # Cut (d): a dispatch checks out the exact commit here. The nightly already has it: its first checkout is github.sha
       # (hosted-sandbox-admission-cli proves HEAD == github.sha) and dispatch_check above proves commit_sha == github.sha.
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: ${{ inputs.nightly_sandbox_scope == '' }}
         with:
           ref: ${{ inputs.commit_sha }}
@@ -830,7 +830,7 @@ jobs:
           install-playwright: 'true'
           playwright-cache: 'restore'
 
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -1042,7 +1042,7 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: account-deletion-local-stack-${{ github.run_id }}
@@ -1081,8 +1081,8 @@ jobs:
             exit 1
           fi
 
-      - uses: actions/checkout@v4
-      - uses: denoland/setup-deno@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -1121,7 +1121,7 @@ jobs:
             echo '- No artifact produced — the run failed before writing evidence.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: stripe-commercial-lifecycle-${{ github.run_id }}

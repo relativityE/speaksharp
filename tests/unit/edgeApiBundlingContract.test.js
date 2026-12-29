@@ -78,7 +78,7 @@ describe('reviewed Edge deployment uses server-side bundling without changing pu
     expect(policy).toBeLessThan(t2);
     expect(t2).toBeLessThan(publish);
     expect(deploySteps[t2].run).toContain('assert-db-connectivity-tls.sh');
-    expect(deploySteps.find(step => step.uses === 'supabase/setup-cli@v2').with.version).toBe('2.101.0');
+    expect(deploySteps.find(step => step.uses === 'supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b').with.version).toBe('2.101.0');
   });
   it('requires hosted readback after publication, including when the SQL job is skipped', () => {
     expect(jobs['deploy-production-db'].if).toContain("inputs.operation != 'edge-functions'");

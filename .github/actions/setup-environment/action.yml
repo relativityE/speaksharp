@@ -49,7 +49,7 @@ runs:
   using: 'composite'
   steps:
     - name: Setup Node.js
-      uses: actions/setup-node@v6
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
       with:
         # Receipt producers and collectors compare exact Node runtime identities.
         # A floating major can resolve to different patches on rolling runner images.
@@ -81,7 +81,7 @@ runs:
       # the PM's review of set 1: a job that asked for playwright-cache 'restore' (every credentialed nightly setup) writes no
       # cache at all, so actions/cache (which saves in its post step) is not used there; the restore-only twin below is.
       if: inputs.playwright-cache != 'restore'
-      uses: actions/cache@v4
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ steps.pnpm.outputs.store }}
         # Version IN the key: a store from one pnpm version can never restore into another
@@ -93,7 +93,7 @@ runs:
     - name: Restore pnpm store (restore-only; this job writes no cache)
       id: pnpm-cache-restore
       if: inputs.playwright-cache == 'restore'
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ${{ steps.pnpm.outputs.store }}
         # Same key as above; `pnpm install --frozen-lockfile` still checks every package against the lockfile's integrity.
@@ -106,7 +106,7 @@ runs:
     # modules (canvas) build against the installed libs. Fail-closed on any missing/invalid bundle input.
     - name: Download prefetched apt bundle
       if: runner.os == 'Linux' && inputs.apt-bundle == 'true'
-      uses: actions/download-artifact@v7
+      uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
       with:
         name: ${{ inputs.apt-bundle-artifact }}
         path: apt-bundle
@@ -168,7 +168,7 @@ runs:
     - name: Restore the Playwright apt bundle (exact key, restore-only)
       id: pw-apt-cache
       if: steps.pw-img.outputs.version != ''
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: apt-bundle
         key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
@@ -176,7 +176,7 @@ runs:
     - name: Restore the Chromium download (exact key, restore-only)
       id: pw-browser-cache
       if: steps.pw-img.outputs.version != '' && steps.pw-img.outputs.playwright != ''
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.cache/ms-playwright
         # Provenance: OS, arch, runner image, the pinned playwright-core version (= the Chromium build) and the lockfile.
@@ -255,14 +255,14 @@ runs:
     # credentialed legs restore it and never write.
     - name: Save the Chromium download (warm job only, on a miss)
       if: inputs.playwright-cache == 'warm' && steps.pw-browser-cache.outcome == 'success' && steps.pw-browser-exact.outputs.exact != 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
       with:
         path: ~/.cache/ms-playwright
         key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-img.outputs.version }}-pwcore${{ steps.pw-img.outputs.playwright }}-${{ hashFiles('pnpm-lock.yaml') }}
 
     - name: Setup Supabase CLI
       if: inputs.install-supabase-cli == 'true'
-      uses: supabase/setup-cli@v2
+      uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
       env:
         SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
       with:

@@ -61,12 +61,12 @@ jobs:
       corpus: ${{ steps.lanes.outputs.corpus }}
       worker: ${{ steps.lanes.outputs.worker }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.EVIDENCE_SHA }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Select evidence lanes
@@ -85,11 +85,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EVIDENCE_SHA }}
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
           cache: 'pnpm'
@@ -106,7 +106,7 @@ jobs:
             --release-sha "${{ env.EVIDENCE_SHA }}"
       - name: Upload corpus evidence artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stt-corpus-evidence
           path: stt-evidence-artifacts/corpus.json
@@ -130,11 +130,11 @@ jobs:
       VITE_AUTH_MODE: mock
       VITE_USE_MOCK_AUTH: 'true'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ env.EVIDENCE_SHA }}
-      - uses: pnpm/action-setup@v6
-      - uses: actions/setup-node@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
           cache: pnpm
@@ -156,7 +156,7 @@ jobs:
             --out stt-evidence-artifacts/private-v2-worker.json
       - name: Upload validated unverified diagnostic evidence
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stt-private-v2-worker-evidence-${{ env.EVIDENCE_SHA }}
           path: stt-evidence-artifacts/private-v2-worker.json
@@ -168,7 +168,7 @@ jobs:
       # never stand in for the success artifact above, and it does not mask the job's red status.
       - name: Upload preserved per-fixture diagnostics on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: stt-private-v2-worker-failure-diagnostics-${{ env.EVIDENCE_SHA }}
           path: stt-evidence-artifacts/private-v2-worker.json
@@ -180,7 +180,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout this repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Generate pinned normalizer goldens
         uses: ./.github/actions/generate-normalizer-goldens
         with:

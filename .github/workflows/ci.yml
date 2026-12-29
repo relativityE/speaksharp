@@ -64,7 +64,7 @@ jobs:
       comparison_head: ${{ steps.smoke_scope.outputs.head }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -165,7 +165,7 @@ jobs:
 
       - name: Upload base refresh evidence (not a current execution receipt)
         if: steps.base_only.outputs.proof != ''
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: verified-base-only-evidence
           path: ${{ runner.temp }}/base-only-evidence.json
@@ -194,7 +194,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
         with:
@@ -215,7 +215,7 @@ jobs:
           echo "version=${ImageOS:-unknown}-${ImageVersion}" >> "$GITHUB_OUTPUT"
       - name: Cache prefetched apt bundle
         id: apt-bundle-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: apt-bundle
           # Exact key: OS + arch + RUNTIME IMAGE VERSION + Ubuntu release + lockfile(Playwright version) +
@@ -228,7 +228,7 @@ jobs:
         shell: bash
         run: bash scripts/ci/apt-prefetch.sh apt-bundle
       - name: Upload apt dependency bundle
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: apt-deps-bundle
           path: apt-bundle
@@ -264,7 +264,7 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           # The #1258 currency guard measures the DISTANCE from the recorded baseline commit to HEAD.
           # A depth-1 checkout does not contain the baseline object, so the guard fails on the checkout
@@ -333,7 +333,7 @@ jobs:
 
       - name: Upload Unit Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: unit-artifacts-${{ matrix.shard }}
           path: artifacts/coverage
@@ -352,7 +352,7 @@ jobs:
 
       - name: Upload Shard-3 Diagnostics (#2034)
         if: always() && matrix.shard == 3
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: diagnostics-2034-shard-3
           path: ${{ runner.temp }}/diag-2034
@@ -369,7 +369,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -415,7 +415,7 @@ jobs:
           fi
 
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -424,7 +424,7 @@ jobs:
           install-playwright: 'false'
 
       - name: Download Artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: artifacts/coverage
           pattern: 'unit-artifacts-*'
@@ -453,7 +453,7 @@ jobs:
           echo "::endgroup::"
 
       - name: Upload Refreshed Scheduling Hints
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: unit-duration-hints
           path: ${{ runner.temp }}/ci-unit-durations.json
@@ -465,7 +465,7 @@ jobs:
 
       - name: Upload Merged Coverage Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: unit-artifacts
           path: |
@@ -483,7 +483,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -491,7 +491,7 @@ jobs:
           install-playwright: 'false'
 
       - name: Setup Deno
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -510,7 +510,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -533,7 +533,7 @@ jobs:
       # a receipt from a successful main push or dispatch run (scripts/ci-build-origin.mjs).
       - name: Upload Smart Build Receipt
         if: ${{ steps.smart_build.outputs.receipt_name != '' }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ${{ steps.smart_build.outputs.receipt_name }}
           path: .ci-build-cache/receipt.json
@@ -542,7 +542,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: build-artifacts
           path: frontend/dist
@@ -561,7 +561,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Health Check Report
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: health-check-report
           path: health-report
@@ -601,7 +601,7 @@ jobs:
         shard: [1, 2, 3, 4]
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -626,7 +626,7 @@ jobs:
         run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Build Artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: build-artifacts
           path: frontend/dist
@@ -648,7 +648,7 @@ jobs:
 
       - name: Upload Health Check Report
         if: always() && matrix.shard == 1
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: health-check-report
           path: test-results/playwright-infra
@@ -664,7 +664,7 @@ jobs:
 
       - name: Upload Shard Report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: shard-report-${{ matrix.shard }}
           path: |
@@ -678,7 +678,7 @@ jobs:
       # Reviewers: download "ux-review-screenshots-*".
       - name: Upload UX Review Screenshots
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ux-review-screenshots-shard-${{ matrix.shard }}
           path: |
@@ -706,13 +706,13 @@ jobs:
     continue-on-error: true
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
 
       - name: Download Build Artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: build-artifacts
           path: frontend/dist
@@ -735,7 +735,7 @@ jobs:
 
       - name: Upload Lighthouse Report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: lighthouse-report
           path: lighthouse-results/
@@ -766,7 +766,7 @@ jobs:
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -774,7 +774,7 @@ jobs:
         uses: ./.github/actions/setup-environment
 
       - name: Setup pinned Python execution-evidence runtime
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: '3.12'
 
@@ -794,7 +794,7 @@ jobs:
 
       # D1: named artifacts only (no unfiltered download). D2: no recursive `ls -R`.
       - name: Setup Deno for fresh execution evidence
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -876,7 +876,7 @@ jobs:
         run: node scripts/ci-await-upstream-jobs.mjs
 
       - name: Download Named Artifacts
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           path: artifacts
           pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report}'
@@ -963,7 +963,7 @@ jobs:
 
       - name: Upload HTML Report
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: playwright-report
           path: playwright-report/
@@ -1038,7 +1038,7 @@ jobs:
           fi
 
       - name: Upload CI Metrics
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ci-metrics
           path: |
@@ -1067,8 +1067,8 @@ jobs:
       VITE_SUPABASE_URL: ''
       VITE_SUPABASE_ANON_KEY: ''
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
       - name: Install pinned osv-scanner (verified)
@@ -1091,9 +1091,9 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Scan tracked text and paths
@@ -1123,9 +1123,9 @@ jobs:
       SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Node
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Inspect hosted value without printing it
@@ -1158,7 +1158,7 @@ jobs:
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: needs.scope.outputs.base_only_proof != ''
         with:
           persist-credentials: false
@@ -1239,7 +1239,7 @@ jobs:
     if: ${{ always() && needs.scope.outputs.full_required == 'true' && (needs.full-evidence.result == 'success' || (needs.scope.result == 'success' && needs.scope.outputs.base_only_proof != '')) }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: ${{ github.event_name == 'push' && github.event.forced == true && '0' || '1' }}
       - name: Verify owner-approved unchanged-tree history rewrite
@@ -1261,7 +1261,7 @@ jobs:
           NODE
       - name: Upload manual squash verification (not a PR review receipt)
         if: steps.squash_review.outputs.verified == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: manual-squash-verification-${{ github.sha }}
           path: ${{ runner.temp }}/manual-squash-verification.json
@@ -1281,7 +1281,7 @@ jobs:
         run: node scripts/collect-review-qualification.mjs
       - name: Upload qualified exact-head review receipt
         if: ${{ success() && steps.squash_review.outputs.verified != 'true' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: review-qualification-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/review-qualification.json
@@ -1289,7 +1289,7 @@ jobs:
           if-no-files-found: error
       - name: Upload ineligible review diagnostics
         if: ${{ failure() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: review-qualification-ineligible-${{ github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/review-qualification.json
@@ -1316,7 +1316,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
           persist-credentials: false
@@ -1324,7 +1324,7 @@ jobs:
       # DB/STT still run in their existing path-filtered PR workflows. This
       # bounded read joins their exact result to our already-required gate
       # rather than duplicating any job or altering branch protection.
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.scope.outputs.full_required == 'true' }}
         with:
           node-version: '22'

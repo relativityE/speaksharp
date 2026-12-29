@@ -44,11 +44,11 @@ jobs:
     outputs:
       allowed: ${{ steps.policy.outputs.allowed }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - id: policy
@@ -133,11 +133,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.expected_head_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Recheck exact qualified main immediately before retiring obsolete functions
@@ -162,7 +162,7 @@ jobs:
         run: node scripts/retire-obsolete-edge.mjs "$RUNNER_TEMP/retired-edge-reconciliation.json"
       - name: Keep exact retirement readback
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: retired-edge-reconciliation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/retired-edge-reconciliation.json
@@ -183,14 +183,14 @@ jobs:
       SUPABASE_PROJECT_ID: ${{ vars.SUPABASE_PROJECT_ID }}
       EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.expected_head_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -266,7 +266,7 @@ jobs:
           jq -e '.qualified == true' "$RUNNER_TEMP/coaching-version-reconciliation.json" >/dev/null
       - name: Keep the separate coaching reconciliation
         if: ${{ always() && (steps.deploy_coaching.outcome == 'success' || steps.deploy_coaching.outcome == 'failure') }}
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: coaching-edge-reconciliation-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coaching-version-reconciliation.json
@@ -281,7 +281,7 @@ jobs:
           node scripts/coaching-edge-release-receipt.mjs "$RUNNER_TEMP/coaching-version-reconciliation.json" \
             "$RUNNER_TEMP/coaching-edge-release-receipt.json"
       - name: Keep the separate coaching Edge receipt
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: coaching-edge-release-receipt-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/coaching-edge-release-receipt.json
@@ -298,14 +298,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 7
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.expected_head_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -380,14 +380,14 @@ jobs:
       CLAUDE_TEST_PREVIOUS_EXPERIMENT_ID: claude-j3b-1205
       CLAUDE_TEST_MODEL: claude-sonnet-5-5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.expected_head_sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -493,14 +493,14 @@ jobs:
     # Saving the worker's manifest can restart the 15-minute minimum, which this job then waits out.
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -577,14 +577,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
-      - uses: supabase/setup-cli@v2
+      - uses: supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b # v2
         env:
           SUPABASE_CLI_GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -638,7 +638,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.expected_head_sha }}
           persist-credentials: false
@@ -686,7 +686,7 @@ jobs:
           done
           echo '::error::HOLD — production upload attempted but served identity is unverified; do not repeat deployment blindly.'
           exit 1
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
           name: production-release-receipt

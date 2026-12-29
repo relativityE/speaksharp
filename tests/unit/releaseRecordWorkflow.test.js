@@ -91,8 +91,8 @@ describe('release record workflow', () => {
         expect(write.run).toContain('node scripts/save-release-record.mjs --check="$record"');
         expect(write.run).toContain('--render="$record"');
         expect(write.run).toContain('GITHUB_STEP_SUMMARY');
-        const upload = steps.find((step) => step.uses === 'actions/upload-artifact@v6');
-        expect(upload.uses).toBe('actions/upload-artifact@v6');
+        const upload = steps.find((step) => step.uses === 'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f');
+        expect(upload.uses).toBe('actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f');
         expect(upload.with['if-no-files-found']).toBe('error');
         expect(upload.with['retention-days']).toBe(1);
         expect(read()).toContain('node scripts/save-release-record.mjs --run=<this run id>');
@@ -108,6 +108,6 @@ describe('release record workflow', () => {
         // kept (it says so in its controls), and the job still fails. A non-HOLD record with such a check fails the
         // validator in the write step and is never uploaded.
         expect(steps.at(-1)).toBe(control);
-        expect(steps.indexOf(steps.find((step) => step.uses === 'actions/upload-artifact@v6'))).toBe(steps.length - 2);
+        expect(steps.indexOf(steps.find((step) => step.uses === 'actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f'))).toBe(steps.length - 2);
     });
 });
