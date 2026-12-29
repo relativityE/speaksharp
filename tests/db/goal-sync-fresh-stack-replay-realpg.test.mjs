@@ -179,7 +179,10 @@ test('#29 on a fresh disposable stack: refused unnormalized, applied unchanged o
       for (const role of ['anon', 'authenticated']) {
         assert.deepEqual(SERVICE_ONLY_RPCS.filter(f => !callable(role).includes(f)), [], `${role} before`);
       }
+      const verifyGrants = 'scripts/service-only-rpc-grants-db-verify.sql';
+      assert.notEqual(psql(db, ['-f', resolve(verifyGrants)]).status, 0, 'metadata proof refuses mismatched ACLs');
       for (const f of chain.slice(cut)) assert.equal(refusal(apply(db, `${DIR}/${f}`)), 'applied', f);
+      assert.equal(ok(db, ['-f', resolve(verifyGrants)]), 'service-only-routine-grants=pass');
       assert.deepEqual(SERVICE_ONLY_RPCS.filter(f => !callable('service_role').includes(f)), [], 'service_role keeps every one');
       assert.deepEqual(callable('anon'), SIGNED_OUT_DEFINERS, 'signed out');
       assert.deepEqual(callable('authenticated'), SIGNED_IN_DEFINERS, 'signed in');
