@@ -73,6 +73,19 @@ export function predictedRereadMs(previousSamples: number, pieceSamples: number,
   return Math.max(0, mainDecodeMs) * Math.sqrt((previousSamples + pieceSamples) / Math.max(1, pieceSamples));
 }
 
+/**
+ * Why a second listen that was asked for must not start now, or null. It can't be cancelled, so everything is checked just before:
+ * an earlier extra decode of this take ran too long; more than one live piece has been decoded since the cut; the device is now too
+ * slow; or the speech already waiting plus what is said meanwhile would pass the live window, which drops the oldest words.
+ */
+export function rereadSkipReason(now: { tripped: boolean; newerPasses: number; predictedMs: number; waitingMs: number }):
+  'off_after_overrun' | 'stale' | 'too_slow' | 'backlog' | null {
+  if (now.tripped) return 'off_after_overrun';
+  if (now.newerPasses > 1) return 'stale';
+  if (now.predictedMs > FOCUS_REREAD_MAX_MS) return 'too_slow';
+  return now.waitingMs + now.predictedMs > PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS * 1000 ? 'backlog' : null;
+}
+
 /** The two sides of one cut made mid-speech, for the live meaning check only. */
 export interface FocusCut { id: number; before: string; after: string }
 
@@ -93,15 +106,16 @@ export interface FocusDetectionStats {
   mainMaxMs: number;
   /** When the live speech pass that is running now started (page clock, ms); null when none is. */
   mainRunningSinceMs: number | null;
-  /** Cuts the meaning check asked to hear again: asked for, and heard. */
+  /** Cuts the meaning check asked to hear again: asked for, heard, and not started because it was no longer safe to. */
   rereadsAsked: number;
   rereads: number;
+  rereadsSkipped: number;
   /** The slowest of them. */
   rereadMaxMs: number;
 }
 
 export function emptyFocusDetectionStats(): FocusDetectionStats {
-  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0, extraMaxMs: 0, mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, mainRunningSinceMs: null, rereadsAsked: 0, rereads: 0, rereadMaxMs: 0 };
+  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0, extraMaxMs: 0, mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, mainRunningSinceMs: null, rereadsAsked: 0, rereads: 0, rereadsSkipped: 0, rereadMaxMs: 0 };
 }
 
 /**

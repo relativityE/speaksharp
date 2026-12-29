@@ -1315,6 +1315,35 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            it('a second listen that runs too long turns every extra decode off for the rest of the take, counted once', async () => {
+                await begin(0);
+                const n = gapped().length;
+                const calls = scripted(['On the board.', 'Every task has an owner.'], (audio) => (audio.length > n * 1.5 ? 3100 : 0));
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(gapped()); await vi.advanceTimersByTimeAsync(1000);
+                privateWhisper.requestFocusReread(cuts()[0]!.id);
+                await vi.advanceTimersByTimeAsync(3200);
+                expect(stats()).toMatchObject({ overruns: 1 });
+                const heard = calls.length, offered = cuts().length;
+                for (let k = 0; k < 3; k++) { frame?.(gapped()); await vi.advanceTimersByTimeAsync(1000); }
+                expect(calls.length).toBe(heard + 3);
+                expect(cuts()).toHaveLength(offered);
+                await finish();
+            });
+
+            it('one asked for while the device slowed down is not started', async () => {
+                await twoPieces(0);
+                const id = cuts()[0]!.id;
+                const slow = scripted([], () => 2600);
+                frame?.(gapped());
+                for (let i = 0; i < 40 && slow.length < 1; i++) await vi.advanceTimersByTimeAsync(50);
+                privateWhisper.requestFocusReread(id);
+                await vi.advanceTimersByTimeAsync(2700);
+                expect(slow).toHaveLength(1);
+                expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 1, rereads: 0, rereadsSkipped: 1 });
+                await finish();
+            });
+
             it('never offered: an Open Mic take, a pause at the cut, or a device too slow to hear it again within the limit', async () => {
                 await twoPieces(0, false);
                 expect(cuts()).toEqual([]);

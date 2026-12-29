@@ -47,7 +47,7 @@ import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { wordSafeCutIndex } from '../utils/wordSafeCut';
-import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
+import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -811,8 +811,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private numericLoopRetry: { numbers: readonly string[]; before: string } | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
   /** The latest cut offered to the meaning check, with its audio, and the one it asked to hear again. Both end with the take. */
-  private focusCut: { id: number; audio: Float32Array; predictedMs: number; takeSeq: number | null } | null = null;
-  private focusRereadAsked: { id: number; audio: Float32Array; predictedMs: number; takeSeq: number | null } | null = null;
+  private focusCut: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
+  private focusRereadAsked: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
   // Set by the service before each start(): true only for a Focus Points take with points. Open Mic takes never run the
@@ -2392,6 +2392,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // live emits are suppressed (see emitProvisionalPartial / live-final guard).
     // Only signal when there is actually audio to decode.
     this.isStopping = true;
+    this.focusCut = null;
+    this.focusRereadAsked = null;
     const hasUtteranceToFinalize =
       this.utteranceSampleCount >= MIN_TRANSCRIPTION_SAMPLES || this.audioChunks.length > 0;
     if (hasUtteranceToFinalize) {
@@ -2641,10 +2643,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   /** Nightly 52581830652: a cut made mid-speech that nothing has heard across. Both sides go to the meaning check, which may ask for it. */
   private offerFocusCut(before: string, after: string, previous: Float32Array, piece: Float32Array, mainDecodeMs: number): void {
     if (!this.focusDetectEnabled || this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping || this.status !== 'transcribing') return;
-    const predictedMs = predictedRereadMs(previous.length, piece.length, mainDecodeMs);
-    if (predictedMs > FOCUS_REREAD_MAX_MS) return;
+    if (this.focusDetectTripped || predictedRereadMs(previous.length, piece.length, mainDecodeMs) > FOCUS_REREAD_MAX_MS) return;
     const id = ++focusCutCount;
-    this.focusCut = { id, audio: concatenateFloat32Arrays([previous, piece]), predictedMs, takeSeq: this.finalizeTakeSeq };
+    this.focusCut = { id, audio: concatenateFloat32Arrays([previous, piece]), pieceSamples: piece.length, pass: this.focusDetectStats.mainPasses, takeSeq: this.finalizeTakeSeq };
     this.onTranscriptUpdate({ transcript: { focusCut: { id, before, after } } });
   }
 
@@ -2666,12 +2667,29 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.focusRereadAsked = null;
     const current = () => asked.takeSeq === this.finalizeTakeSeq && this.status === 'transcribing' && !this.isStopping;
     if (!current()) return;
+    // Judged again now, not when the cut was offered: a live decode may have run since, slower than the last, and speech has gathered.
+    const predictedMs = predictedRereadMs(asked.audio.length - asked.pieceSamples, asked.pieceSamples, this.focusDetectStats.mainLastMs);
+    const waitingMs = samplesToSeconds(this.bufferedSampleCount + (this.retryAudioBuffer?.length ?? 0), PRIVATE_STT_SAMPLE_RATE) * 1000;
+    const skip = rereadSkipReason({ tripped: this.focusDetectTripped, newerPasses: this.focusDetectStats.mainPasses - asked.pass, predictedMs, waitingMs });
+    if (skip) {
+      this.focusDetectStats.rereadsSkipped += 1;
+      this.publishFocusDetectStats();
+      pushPrivateTimeline('focus_reread_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: skip, predictedMs: Math.round(predictedMs), waitingMs: Math.round(waitingMs) });
+      return;
+    }
     this.isProcessing = true;
     const startedAtMs = performance.now();
     try {
       const result = await this.privateSTT.transcribe(asked.audio, { final: false });
       const tookMs = Math.round(performance.now() - startedAtMs);
-      pushPrivateTimeline('focus_reread_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk, ms: tookMs, predictedMs: Math.round(asked.predictedMs) });
+      pushPrivateTimeline('focus_reread_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk, ms: tookMs, predictedMs: Math.round(predictedMs) });
+      if (asked.takeSeq !== this.finalizeTakeSeq) return;
+      if (tookMs > FOCUS_REREAD_MAX_MS) {
+        // It can't be cancelled, so this one already held the live words back too long. No extra decode of either kind follows in this take.
+        this.focusDetectTripped = true;
+        this.focusDetectStats.overruns += 1;
+        this.publishFocusDetectStats();
+      }
       if (!current()) return;
       this.focusDetectStats.rereads += 1;
       this.focusDetectStats.rereadMaxMs = Math.max(this.focusDetectStats.rereadMaxMs, tookMs);
