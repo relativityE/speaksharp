@@ -972,8 +972,8 @@ const coachingStripe2026Profiles=coachingTranscriptPointsProfiles.map(item=>({..
 // 2026-12-29 reviewed security-compatible root dependency pins only. Edge source/tests and the Deno import
 // config/lock remain byte-identical; retain historical profiles and the same synthetic-only denial policy.
 const coachingRootHardeningProfiles=coachingStripe2026Profiles.map(item=>({...item,files:{...item.files,
-    'package.json':'729d8eb843b00d403a289b53ea934be287a3bf678216eb5fc97d53d4ec43b14a',
-    'pnpm-lock.yaml':'b331124cb846f90d72e567fb85e195024cd5ce5feb9375bfc08596a67087a162',
+    'package.json':'1d7e26165c4ab1959e2c877dd626a612a396f6b66a0feccc6db88267a52b0e56',
+    'pnpm-lock.yaml':'7288a66810951e3cb7440fdeb13e4f55c0e0d88194ad271b745ffa39f180940f',
 }}));
 const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles];
 /**
