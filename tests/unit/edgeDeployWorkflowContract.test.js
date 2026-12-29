@@ -70,7 +70,8 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     expect(before < deploy && deploy < reconcile && reconcile < keep).toBe(true);
     expect(steps[deploy].id).toBe('deploy_edge');
     // Every function the deploy publishes is captured, in both reads.
-    const published = [...steps[deploy].run.matchAll(/supabase functions deploy ([a-z-]+) /g)].map(m => m[1]);
+    const published = /^node scripts\/publish-edge-functions\.mjs ([a-z -]+)$/.exec(steps[deploy].run)[1].split(' ');
+    expect(new Set(published).size).toBe(10);
     expect(published).toHaveLength(10);
     for (const step of [steps[before], steps[reconcile]]) {
       const names = /--arg names "([a-z -]+)"/.exec(step.run)[1].split(' ');
