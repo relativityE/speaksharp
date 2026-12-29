@@ -84,16 +84,13 @@ test('a no-op after refresh merge, an existing draft, or a stale plan cannot rea
         [{ state: 'PLAN', baseSha: other }, 'HOLD'],
     ]) assert.equal((await evaluate(input, fake({ plan: () => plan }).ports)).state, expected);
 });
-test('workflow keeps candidate read job and opt-in writer separate, with no deployment or merge capability exercised', () => {
+test('weekly workflow is off without a baseline and writes no PR or repo contents', () => {
     const s = readFileSync(new URL('../../.github/workflows/release-docs-draft.yml', import.meta.url), 'utf8');
-    const [read, write] = s.split('\n  publish:\n');
-    assert.match(read, /permissions: \{\}/);
-    assert.match(read, /actions: read\n\s+contents: read\n\s+pull-requests: read/);
-    assert.doesNotMatch(read, /private-key|contents: write|pull-requests: write|--publish/);
-    assert.match(write, /needs\.plan\.outputs\.publish == 'true'/);
-    assert.match(write, /vars\.RELEASE_DOCS_PUBLISHER_ENABLED == 'true'/);
-    assert.match(write, /environment: docs-refresh-publisher/);
-    assert.match(write, /repositories: speaksharp/);
-    assert.match(write, /--publish "\$RECORD_RUN_ID" "\$RECORD_ATTEMPT"/);
-    assert.doesNotMatch(s, /SUPABASE|production-db|gh pr merge|--force|pull_request_target|workflow_dispatch/);
+    assert.match(s, /permissions: \{\}/);
+    assert.match(s, /actions: read\n\s+contents: read/);
+    assert.match(s, /workflow_dispatch:/);
+    assert.match(s, /vars\.WEEKLY_DOCS_BASELINE_SHA != ''/);
+    assert.match(s, /vars\.WEEKLY_DOCS_BASELINE_VERIFIED_AT != ''/);
+    assert.match(s, /steps\.weekly\.outputs\.publish == 'true'/);
+    assert.doesNotMatch(s, /^\s*(workflow_run|schedule|push|pull_request):|create-github-app-token|private-key|contents: write|pull-requests: write|gh pr merge/m);
 });
