@@ -21,11 +21,11 @@ const database = ({ calls, account, accountError = null, owners = [["user_1"], [
 async function run({ key, event, subscription, account = customer, accountError, type = "checkout.session.completed", owners, ownerError, state = "active", priceId = "price_pro" }: Options) {
   const calls: string[] = [];
   const object = type === "checkout.session.completed"
-    ? { id: "cs_1", metadata: { userId: "user_1" }, client_reference_id: "user_1", customer: "cus_1", subscription: "sub_1" } : type.startsWith("invoice.") ? { id: "in_1", subscription: "sub_1" } : { id: "sub_1" };
+    ? { id: "cs_1", metadata: { userId: "user_1" }, client_reference_id: "user_1", customer: "cus_1", subscription: "sub_1" } : type.startsWith("invoice.") ? { id: "in_1", parent: { type: "subscription_details", subscription_details: { subscription: "sub_1" } } } : { id: "sub_1" };
   const stripe = {
     webhooks: { constructEvent: () => ({ id: "evt_1", type, created: 1000, livemode: event, data: { object } }) },
     subscriptions: { retrieve: () => { calls.push("stripe"); return Promise.resolve({ id: "sub_1", livemode: subscription, status: state, customer: "cus_1",
-      current_period_end: 3000, items: { data: [{ price: { ...price, id: priceId } }] } }); } },
+      items: { data: [{ price: { ...price, id: priceId }, current_period_end: 3000 }] } }); } },
   };
   const supabase = database({ calls, account, accountError, owners, ownerError });
   const env: Record<string, string | undefined> = { STRIPE_SECRET_KEY: key, STRIPE_PRO_PRICE_ID: "price_pro" };
@@ -111,11 +111,13 @@ Deno.test("a TEST renewal needs no enrollment", async () => {
 Deno.test("a LIVE refund reaches Stripe only for an enrolled customer; anyone else's leaves an operator signal", async () => {
   const refund = async (account: unknown, owners: string[][] = [["user_1"], ["user_1"]]) => {
     const calls: string[] = [];
-    const invoice = { id: "in_1", customer: "cus_1", livemode: true, subscription: "sub_1", status: "paid", currency: "usd", amount_paid: 1000 };
+    const invoice = { id: "in_1", customer: "cus_1", livemode: true, parent: { type: "subscription_details", subscription_details: { subscription: "sub_1" } }, status: "paid", currency: "usd", amount_paid: 1000 };
     const sub = { id: "sub_1", customer: "cus_1", livemode: true, status: "active", cancel_at_period_end: false, latest_invoice: "in_1", items: { data: [{ price }] } };
     const stripe = {
       webhooks: { constructEvent: () => ({ id: "evt_1", type: "charge.refunded", created: 1000, livemode: true, data: { object: { id: "ch_1", customer: "cus_1",
-        livemode: true, amount: 1000, amount_refunded: 1000, refunded: true, currency: "usd", invoice: "in_1" } } }) },
+        livemode: true, amount: 1000, amount_refunded: 1000, refunded: true, currency: "usd", payment_intent: "pi_1" } } }) },
+      invoicePayments: { list: () => Promise.resolve({ has_more: false, data: [{ object: "invoice_payment", invoice: "in_1", status: "paid", livemode: true,
+        amount_paid: 1000, currency: "usd", payment: { type: "payment_intent", payment_intent: "pi_1" } }] }) },
       invoices: { retrieve: () => Promise.resolve(invoice) },
       subscriptions: { retrieve: () => Promise.resolve(sub), update: () => { calls.push("update"); return Promise.resolve({ ...sub, cancel_at_period_end: true }); } },
     };

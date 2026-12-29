@@ -226,7 +226,7 @@ export const nativeHelper=file=>NATIVE_HELPERS.find(item=>item.file===file);
 export const BILLING_DENO_PROFILE=Object.freeze({
   id:'billing-qualification-1937',
   config:'scripts/billing-qualification/deno.json',configSha256:'f9e269d53f538e5f4377dd463b4acf4baeb11b81bb528a872b831d9e9f791c08',
-  lock:'scripts/billing-qualification/deno.lock',lockSha256:'a9c3c91a7172c2a2852c9ef0a9ec07fdc7fd66b35204865c232a3463b62f3b45',
+  lock:'scripts/billing-qualification/deno.lock',lockSha256:'87df4cd053d94345f6935ad12b70a21907f5dc3394ab92b80f4f4cb8989dfea9',
   sqlReads:Object.freeze([
   'tests/db/webhook-lifecycle-bootstrap.sql',
   'tests/db/trial-lifecycle-bootstrap.sql',

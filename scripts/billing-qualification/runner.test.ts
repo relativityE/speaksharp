@@ -5,7 +5,8 @@
 // livemode comes from Balance (not Account), and the subscription only becomes active again once the failed
 // invoice is genuinely paid.
 import { assert, assertEquals, assertRejects, assertStringIncludes } from "https://deno.land/std@0.224.0/assert/mod.ts";
-import Stripe from "npm:stripe@16";
+import Stripe from "npm:stripe@23.4.0";
+import { STRIPE_API_VERSION } from "../../backend/supabase/functions/_shared/stripeApi.ts";
 import { handler } from "../../backend/supabase/functions/stripe-webhook/index.ts";
 import { runBillingQualification, assertStripeTestMode, applyEvent, REQUIRED_PHASES } from "./runner.ts";
 import { migratedDb, effectiveTier } from "./pglite_supabase.ts";
@@ -13,7 +14,7 @@ import { migratedDb, effectiveTier } from "./pglite_supabase.ts";
 // The REAL Stripe SDK signature verifier (pure crypto, no network). The fake Stripe delegates webhook
 // verification to this, so every event's signature scheme AND ~5-min timestamp tolerance are genuinely
 // enforced — a stale or forged signature is rejected exactly as Stripe would reject it in production.
-const REAL_VERIFIER = new Stripe("sk_test_verifieronly", { apiVersion: "2024-06-20" as Stripe.LatestApiVersion });
+const REAL_VERIFIER = new Stripe("sk_test_verifieronly", { apiVersion: STRIPE_API_VERSION });
 
 const PRICE = "price_test_pro";
 const OK_PM = "pm_card_visa";
@@ -41,7 +42,7 @@ function fakeStripe(opts: { livemode?: boolean; failCleanup?: boolean; badCustom
   };
   const subObj = () => ({
     id: "sub_1", livemode: false, status, customer: opts.badCustomer ? null : "cus_1", cancel_at_period_end: cancelAPE,
-    current_period_end: 4_100_000_000, latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE }] },
+    latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE, current_period_end: 4_100_000_000 }] },
   });
   return {
     calls,
@@ -113,7 +114,10 @@ Deno.test("full lifecycle proves every phase, with a REAL failed-invoice recover
   assertEquals(out.phases, REQUIRED_PHASES);
 
   // SHAPE: subscription created with a real nested items array (the old encoder produced items=[object Object]).
-  assertEquals((stripe.calls.find((c) => c.m === "subscriptions.create")!.a as { items: unknown[] }).items, [{ price: PRICE }]);
+  const created = stripe.calls.find((c) => c.m === "subscriptions.create")!.a as { items: unknown[]; expand: unknown; billing_mode: unknown };
+  assertEquals(created.items, [{ price: PRICE }]);
+  // Stripe 2026 has no invoice.payment_intent to expand, and the plan is billed the way Checkout sets it.
+  assertEquals([created.expand, created.billing_mode], [["latest_invoice"], { type: "classic" }]);
   // SHAPE: the failed invoice is genuinely paid with the good card (not a scripted active state).
   const pay = stripe.calls.find((c) => c.m === "invoices.pay")!;
   assertEquals((pay.a as { id: string }).id, "in_1");

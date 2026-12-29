@@ -1,6 +1,7 @@
 import { serve } from 'https://deno.land/std@0.168.0/http/server.ts';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import Stripe from 'npm:stripe@16';
+import Stripe from 'npm:stripe@23.4.0';
+import { STRIPE_API_VERSION } from '../_shared/stripeApi.ts';
 import { corsGuard, corsHeaders } from '../_shared/cors.ts';
 import { handleClosureRequest, type ClosureRequestDependencies } from '../_shared/accountClosureRequest.ts';
 import { isLocalDisposableTarget } from '../_shared/accountClosureLocalTarget.ts';
@@ -30,7 +31,7 @@ const stripeLive = (env: Env): boolean | null => {
 };
 const completionPolicy: CompletionPolicyFactory = (binding, client, env) => {
   const key = env('STRIPE_SECRET_KEY');
-  const stripe = key ? new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), timeout: 10_000, maxNetworkRetries: 0 }) : null;
+  const stripe = key ? new Stripe(key, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient(), timeout: 10_000, maxNetworkRetries: 0 }) : null;
   // createClient supplies storage in production; a test's narrow client must inject its own policy.
   return createServerCompletionPolicyPorts(binding, client as SupabaseClient, stripe, stripeLive(env));
 };
@@ -246,7 +247,7 @@ export async function handler(req: Request, env: Env = (key) => Deno.env.get(key
   const admin = createClient(verified.url, secret, options);
   const auth = createClient(verified.url, anon, { ...options, global: { headers: { Authorization: authorization } } });
   const stripeKey = env('STRIPE_SECRET_KEY');
-  const stripe = stripeKey ? new Stripe(stripeKey, { httpClient: Stripe.createFetchHttpClient(), timeout: 10_000, maxNetworkRetries: 0 }) : null;
+  const stripe = stripeKey ? new Stripe(stripeKey, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient(), timeout: 10_000, maxNetworkRetries: 0 }) : null;
   const response = await handleClosureRequest(req, buildDependencies(env, admin, auth, stripe, verified));
   for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
   return response;

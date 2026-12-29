@@ -10,6 +10,7 @@
 // fake in tests (asserting exact request shapes + ordering) and by the real SDK on the weekly schedule.
 import { createHmac } from "node:crypto";
 import { migratedDb, effectiveTier } from "./pglite_supabase.ts";
+import { STRIPE_API_VERSION } from "../../backend/supabase/functions/_shared/stripeApi.ts";
 
 export const REQUIRED_PHASES = Object.freeze([
   "checkout", "webhook", "renewal", "payment_failure", "cancellation", "continuation",
@@ -121,7 +122,7 @@ export async function applyEvent(
 ): Promise<void> {
   // Every Stripe event states its mode, and the handler refuses one that doesn't match its own key. Both are TEST here: the
   // preflight proved it before anything was created.
-  const body = JSON.stringify({ livemode: false, ...event });
+  const body = JSON.stringify({ livemode: false, api_version: STRIPE_API_VERSION, ...event });
   // Sign with a FRESH real-wall-clock timestamp at POST time — Stripe's verifier rejects anything outside its
   // ~5-min tolerance, and the test clock's frozen_time (spanning +32/64/96 days) would always be rejected.
   const ts = (deps.signingNowSeconds ?? (() => Math.floor(Date.now() / 1000)))();
@@ -182,7 +183,8 @@ export async function runBillingQualification(deps: RunnerDeps): Promise<{ resul
     const okPm = String(asObj(await deps.stripe.paymentMethods.attach(okToken, { customer: customerId })).id);
     await deps.stripe.customers.update(customerId, { invoice_settings: { default_payment_method: okPm } });
     const subId = String(asObj(await deps.stripe.subscriptions.create({
-      customer: customerId, items: [{ price: deps.priceId }], expand: ["latest_invoice.payment_intent"],
+      customer: customerId, items: [{ price: deps.priceId }], expand: ["latest_invoice"],
+      billing_mode: { type: "classic" }, // as Checkout creates it (stripe-checkout/index.ts)
     })).id);
 
     const tierNow = () => effectiveTier(db, userId);

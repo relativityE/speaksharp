@@ -16,7 +16,7 @@
  * duplicate delivery through the real webhook handler into the migrated ledger is proven offline, with no Stripe call, in
  * scripts/billing-qualification/runner.test.ts ("the same event delivered twice").
  */
-import { requireFact, assertTestPrice } from './contract';
+import { requireFact, assertTestPrice, madeForSubscription } from './contract';
 import { compareSessionRows, type SessionRowFacts } from '../../live/helpers/rwtNavigationRows';
 
 /** Our test price: $10.00 a month (assertTestPrice binds the price itself; this binds the one charge to it). */
@@ -91,22 +91,21 @@ export function assertSingleCharge(listed: { data?: unknown; has_more?: unknown 
 /** An invoice as the journey reads it (test-mode objects only; provider fields are untrusted until checked). */
 export interface InvoiceRow {
   id?: unknown; object?: unknown; livemode?: unknown; status?: unknown; amount_paid?: unknown; currency?: unknown;
-  billing_reason?: unknown; customer?: unknown; subscription?: unknown; charge?: unknown;
+  billing_reason?: unknown; customer?: unknown; parent?: unknown;
 }
 
 /**
  * The charge of the first invoice that hosted Checkout created and the journey already verified (`first_invoice`), read by
- * that invoice's own id. Never the subscription's latest invoice, which a later invoice replaces (Sam on #1937).
+ * that invoice's own id. `charge` is what paid it, found through its one paid invoice payment (contract.ts). Never the subscription's latest invoice, which a later invoice replaces (Sam on #1937).
  */
-export function firstInvoiceCharge(invoice: InvoiceRow | null, f: { firstInvoice: string; customer: string; subscription: string }): string {
+export function firstInvoiceCharge(invoice: InvoiceRow | null, f: { firstInvoice: string; customer: string; subscription: string },
+  charge: string): string {
   requireFact(typeof f.firstInvoice === 'string' && f.firstInvoice.startsWith('in_'), 'first_invoice_unbound');
   requireFact(invoice && invoice.id === f.firstInvoice && invoice.object === 'invoice', 'invoice_not_first_invoice');
   requireFact(invoice.billing_reason === 'subscription_create' && invoice.customer === f.customer
-    && invoice.subscription === f.subscription, 'invoice_not_first_invoice');
+    && madeForSubscription(invoice, f.subscription), 'invoice_not_first_invoice');
   requireFact(invoice.livemode === false && invoice.status === 'paid' && invoice.amount_paid === AMOUNT && invoice.currency === CURRENCY,
     'first_invoice_not_paid_test');
-  const charge = typeof invoice.charge === 'string' ? invoice.charge
-    : invoice.charge && typeof invoice.charge === 'object' ? (invoice.charge as { id?: unknown }).id : null;
   requireFact(typeof charge === 'string' && charge.startsWith('ch_'), 'invoice_charge_missing');
   return charge;
 }

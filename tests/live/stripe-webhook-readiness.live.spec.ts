@@ -53,7 +53,7 @@ test('deployed Stripe webhook accepts a signed no-op Stripe event', async () => 
     const payload = JSON.stringify({
       id: eventId,
       object: 'event',
-      api_version: '2024-06-20',
+      api_version: '2026-12-16.endive',
       type: 'customer.updated', // a signed event the webhook acknowledges and ignores
       created: Math.floor(Date.now() / 1000),
       livemode: true,

@@ -1,7 +1,7 @@
 import { billingCredential } from '../_shared/billingPortalOperation.ts';
 import { assertEquals } from 'https://deno.land/std@0.224.0/assert/mod.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import type Stripe from 'npm:stripe@16';
+import type Stripe from 'npm:stripe@23.4.0';
 import { buildDependencies as compose, handler, ACCOUNT_COMPLETION_STATUS_PATH } from './index.ts';
 import { ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, readAccountClosureCompletionRuntimeBinding } from '../_shared/accountClosureCompletionRuntimeBinding.ts';
 import { handleClosureRequest } from '../_shared/accountClosureRequest.ts';

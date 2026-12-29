@@ -3,7 +3,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
 import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
-import { requireFact, assertTrialCheckoutRefused, assertSandboxConfiguration, assertTestPrice, assertInvoice, isCorrelatedDelivery,
+import { STRIPE_API_VERSION, requireFact, assertTrialCheckoutRefused, assertSandboxConfiguration, assertTestPrice, assertInvoice, isCorrelatedDelivery,
   safeFailureReason, localStackStatus, testClockCreateFields, type BillingEvent, hostedFieldUnavailable, hostedEmailDecision, checkoutSessionFromUrl, assertCheckoutIdentity, type HostedField } from './contract';
 import { runnerPreflight } from './runnerPreflight.mjs';
 import { readShownNext, type ShownNext } from '../../live/helpers/rwtShownNext';
@@ -85,7 +85,7 @@ class PaidValueLoop {
     try {
       response = await fetch(`https://api.stripe.com/v1/${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(30_000),
-        headers: { Authorization: `Bearer ${env.BILLING_SANDBOX_STRIPE_KEY}`, 'Stripe-Version': '2024-06-20',
+        headers: { Authorization: `Bearer ${env.BILLING_SANDBOX_STRIPE_KEY}`, 'Stripe-Version': STRIPE_API_VERSION,
           ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded',
             'Idempotency-Key': `${this.marker}-${randomUUID()}` } : {}) },
         ...(method === 'POST' ? { body: new URLSearchParams(fields) } : {}),

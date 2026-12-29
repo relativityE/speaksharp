@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import Stripe from "npm:stripe@16"
+import Stripe from "npm:stripe@23.4.0"
+import { invoiceSubscription, itemPeriodEnd, STRIPE_API_VERSION } from "../_shared/stripeApi.ts"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
@@ -108,7 +109,7 @@ export async function handler(
     const event = await constructStripeEvent(stripe, body, signature, webhookSecret)
     verifiedEventId = safeLogToken(event?.id)
 
-    console.log(`[Stripe Webhook] Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) request=${requestId}`)
+    console.log(`[Stripe Webhook] Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) version=${safeLogToken(event?.api_version)} request=${requestId}`)
 
     // LIVE and TEST never mix: the event, and below the subscription it leads to, must belong to the configured key's mode.
     // Refused before any database call. An unreadable mode, on either side, is a refusal and not a guess.
@@ -166,7 +167,13 @@ export async function handler(
       }
       case "invoice.payment_succeeded":
       case "invoice.payment_failed": {
-        subscriptionId = normalizeStripeObjectId(event.data.object?.subscription);
+        const invoiced = invoiceSubscription(event.data.object);
+        if (invoiced.kind === "malformed") {
+          // Not a one-off invoice: Stripe's answer about its subscription could not be read. Non-2xx, so it stays visible.
+          console.error(`[Stripe Webhook] invoice subscription is unreadable; refused ${verifiedEventId}`);
+          return createErrorResponse(ErrorCodes.STRIPE_API_ERROR, "Invoice subscription is unreadable", responseHeaders);
+        }
+        subscriptionId = invoiced.kind === "id" ? invoiced.id : null;
         break;
       }
       case "charge.refunded": {
@@ -253,8 +260,8 @@ export async function handler(
         return createErrorResponse(ErrorCodes.AUTHZ_INSUFFICIENT_PERMISSIONS, "This account cannot use live payments.", responseHeaders);
       }
     }
-    const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true;
-    const currentPeriodEnd = typeof subscription?.current_period_end === "number" ? subscription.current_period_end : null;
+    // The paid period belongs to the subscription's item for the configured price.
+    const currentPeriodEnd = itemPeriodEnd(subscription, getEnv("STRIPE_PRO_PRICE_ID")?.trim());
     // Only active/trialing grant paid access; past_due/unpaid/incomplete/incomplete_expired/paused/canceled
     // do not. cancel_at_period_end with an 'active' status keeps access until the period-end 'canceled' snapshot.
     const grantingStatus = status === "active" || status === "trialing";
@@ -274,6 +281,14 @@ export async function handler(
         hasApprovedPrice = true;
       }
     }
+
+    // Access is never granted on an unread period. A snapshot that removes access does not need one, and is never held up by it:
+    // the database refuses a scheduled cancellation without a period end, so that audit flag is left out when the end is unread.
+    if (hasApprovedPrice && currentPeriodEnd === null) {
+      console.error(`[Stripe Webhook] paid period is unreadable for ${safeLogToken(subscriptionId)}`);
+      return createErrorResponse(ErrorCodes.STRIPE_API_ERROR, "Subscription period is unreadable", responseHeaders);
+    }
+    const cancelAtPeriodEnd = subscription?.cancel_at_period_end === true && currentPeriodEnd !== null;
 
     // A LIVE renewal carries no account, so access is granted or extended only when the subscription's own bound profile is an
     // enrolled customer. A state that grants nothing (past due, cancelled, ended, wrong price) is always applied: refusing it
@@ -393,6 +408,7 @@ async function createRuntime() {
     // Reported by the operator probe: the mode of the key this worker was started with, which a warm worker keeps.
     stripeMode: configuredKeyMode(stripeSecretKey),
     stripe: new Stripe(stripeSecretKey, {
+      apiVersion: STRIPE_API_VERSION,
       httpClient: Stripe.createFetchHttpClient(),
     }),
     supabase: createClient(supabaseUrl, supabaseServiceRoleKey),

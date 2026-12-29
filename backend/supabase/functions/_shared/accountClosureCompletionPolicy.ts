@@ -1,7 +1,7 @@
 import type { CompletionGrant, CompletionPorts } from './accountClosureCompletion.ts';
 import type { CompletionBinding } from './accountClosureCompletionAdapter.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import type Stripe from 'npm:stripe@16';
+import type Stripe from 'npm:stripe@23.4.0';
 import { ownsStripeCustomer } from './accountClosureBillingOwnership.ts';
 import { billingAccount } from './billingAccount.ts';
 

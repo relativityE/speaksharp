@@ -14,8 +14,8 @@ const UUID = /request=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 const env = (key: string) => ({ STRIPE_PRO_PRICE_ID: "price_pro", STRIPE_PRICE_CURRENCY: "usd", STRIPE_SECRET_KEY: "sk_test_fixture" } as Record<string, string>)[key];
 const price = { id: "price_pro", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
-const subscription = { id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false, current_period_end: 3000,
-  items: { data: [{ price }] } };
+const subscription = { id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false,
+  items: { data: [{ price, current_period_end: 3000 }] } };
 
 // Shaped like stripe-node's StripeSignatureVerificationError, which keeps the raw payload and signature header.
 class SignatureError extends Error {

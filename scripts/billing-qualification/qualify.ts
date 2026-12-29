@@ -2,7 +2,8 @@
 // test-mode Stripe SDK + an ephemeral migrated PGlite database, then runs the no-live-charge lifecycle
 // qualification. Fails closed on any live/missing/misaligned Stripe configuration before creating anything.
 // Emits only sanitized evidence (no secrets/PII). Run by canary.yml on the weekly schedule.
-import Stripe from "npm:stripe@16";
+import Stripe from "npm:stripe@23.4.0";
+import { STRIPE_API_VERSION } from "../../backend/supabase/functions/_shared/stripeApi.ts";
 import { handler } from "../../backend/supabase/functions/stripe-webhook/index.ts";
 import { runBillingQualification, type StripeLike } from "./runner.ts";
 
@@ -19,7 +20,7 @@ async function main() {
   if (!priceId) throw new Error("billing qualification refused: STRIPE_PRO_PRICE_ID is required");
   if (!webhookSecret) throw new Error("billing qualification refused: STRIPE_WEBHOOK_SECRET is required");
 
-  const stripe = new Stripe(secretKey, { apiVersion: "2024-06-20" as Stripe.LatestApiVersion });
+  const stripe = new Stripe(secretKey, { apiVersion: STRIPE_API_VERSION });
   const out = await runBillingQualification({
     // The runner speaks to a deliberately minimal StripeLike surface (the handful of calls the lifecycle uses);
     // the full SDK is a structural superset, so narrow it to that contract at this single boundary.

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import Stripe from "npm:stripe@16"
+import Stripe from "npm:stripe@23.4.0"
+import { STRIPE_API_VERSION } from "../_shared/stripeApi.ts"
 import { createClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
@@ -14,7 +15,7 @@ if (!STRIPE_SECRET_KEY && import.meta.main) {
 }
 
 const stripe = STRIPE_SECRET_KEY
-  ? new Stripe(STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() })
+  ? new Stripe(STRIPE_SECRET_KEY, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient() })
   : null;
 const STRIPE_CAPTURED_MODE = configuredKeyMode(STRIPE_SECRET_KEY);
 

@@ -2,7 +2,7 @@ import { strict as a } from 'node:assert';
 import { createAccountCompletionPolicy, createServerCompletionPolicyPorts, type CompletionPolicyPorts } from './accountClosureCompletionPolicy.ts';
 import type { CompletionGrant } from './accountClosureCompletion.ts';
 import type { SupabaseClient } from 'npm:@supabase/supabase-js@2';
-import type Stripe from 'npm:stripe@16';
+import type Stripe from 'npm:stripe@23.4.0';
 
 const USER = '10000000-0000-4000-8000-000000000001', REQUEST = '20000000-0000-4000-8000-000000000002';
 function fixture() {

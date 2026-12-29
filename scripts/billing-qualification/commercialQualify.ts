@@ -4,7 +4,8 @@
 // database, then runs the DB-trial → expiry → immediately-billable-checkout → webhook lifecycle
 // qualification. Fails closed on any live/missing/misaligned configuration before creating anything, and
 // emits only sanitized evidence.
-import Stripe from "npm:stripe@16";
+import Stripe from "npm:stripe@23.4.0";
+import { STRIPE_API_VERSION } from "../../backend/supabase/functions/_shared/stripeApi.ts";
 import { handler } from "../../backend/supabase/functions/stripe-webhook/index.ts";
 import { runCommercialQualification, type CommercialDeps } from "./commercialRunner.ts";
 
@@ -21,7 +22,7 @@ async function main() {
   // Never enable payments as a side effect of qualifying them.
   if (env("PAYMENTS_ENABLED") === "true") throw new Error("#1302 refused: PAYMENTS_ENABLED must not be set for a qualification run");
 
-  const stripe = new Stripe(secretKey, { apiVersion: "2024-06-20" as Stripe.LatestApiVersion });
+  const stripe = new Stripe(secretKey, { apiVersion: STRIPE_API_VERSION });
   const out = await runCommercialQualification({
     stripe: stripe as unknown as CommercialDeps["stripe"],
     handler, secretKey, webhookSecret, priceId,

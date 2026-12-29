@@ -380,7 +380,7 @@ test('#1937 billing qualification suite runs under its own pinned Deno profile: 
   assert.equal(pin.configSha256,hash(fs.readFileSync(path.join(root,BILLING_DENO_PROFILE.config))));
   assert.equal(pin.lockSha256,hash(fs.readFileSync(path.join(root,BILLING_DENO_PROFILE.lock))));
   assert.deepEqual(pin.reads.map(item=>item.file),[...BILLING_DENO_PROFILE.sqlReads]);
-  assert.ok(pin.imports.includes('npm:stripe@16')&&pin.imports.every(item=>!item.startsWith('.')));
+  assert.ok(pin.imports.includes('npm:stripe@23.4.0')&&pin.imports.every(item=>!item.startsWith('.')));
   // Edge functions keep their own config and deny every read.
   const edge='backend/supabase/functions/_shared/cors.test.ts';
   const edgeCommand=nativeCommand({testFile:edge,runtime:{runner:'deno',execPath:'/installed/deno'}});
@@ -402,7 +402,7 @@ test('#1937 billing profile refuses a changed config or lock, an unlocked import
       [BILLING_DENO_PROFILE.lock,text=>text.replace('"0.5.5"','"0.5.6"'),/not the pinned profile/],
       [BILLING_DENO_PROFILE.config,text=>text.replace('"./deno.lock"','"./other.lock"'),/not the pinned profile/],
       [BILLING_RUNNER_TEST,text=>`import leftPad from "npm:left-pad@1";\n${text}`,/Unpinned billing qualification import: npm:left-pad@1/],
-      [BILLING_RUNNER_TEST,text=>text.replaceAll('npm:stripe@16','npm:stripe@17'),/Unpinned billing qualification import: npm:stripe@17/],
+      [BILLING_RUNNER_TEST,text=>text.replaceAll('npm:stripe@23.4.0','npm:stripe@17'),/Unpinned billing qualification import: npm:stripe@17/],
       [helper,text=>`export * from "https://deno.land/x/unlocked@1.0.0/mod.ts";\n${text}`,/Unpinned billing qualification import: https:\/\/deno\.land\/x\/unlocked/],
       [helper,text=>`${text}\nconst name="npm:"+"left-pad";\nawait import(name);\n`,/Computed billing qualification import/],
     ]) {

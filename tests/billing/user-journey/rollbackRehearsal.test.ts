@@ -9,9 +9,9 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
-import { ROLLBACK_REHEARSAL_JOURNEYS, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered, assertLedgerUnchanged,
+import { deliveredAtOurVersion, webhookEventVersions, ROLLBACK_REHEARSAL_JOURNEYS, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered, assertLedgerUnchanged,
   assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
-import { FULL_MODE_JOURNEYS, REQUIRED_STEPS, receipt, safeFailureReason, selectRunnerJourneys } from './contract';
+import { STRIPE_API_VERSION, FULL_MODE_JOURNEYS, REQUIRED_STEPS, receipt, safeFailureReason, selectRunnerJourneys } from './contract';
 import { PHASES, STRIPE_WRITE_ALLOWLIST, workflowDispatch, readRepoFile } from './runnerPlan.mjs';
 
 const EVT = 'evt_1Rehearsal0000000001';
@@ -80,6 +80,39 @@ describe('webhook_redelivery checks', () => {
     // The line the check reads is the one the webhook writes.
     expect(readFileSync('backend/supabase/functions/stripe-webhook/index.ts', 'utf8'))
       .toContain('console.log(`[Stripe Webhook] ⏭️ Event ${verifiedEventId} already processed, skipping`);');
+  });
+  it('reads the Stripe version of each event the webhook was really sent, and refuses any other version', () => {
+    const line = (evt: string, version: string) => `[Info] [Stripe Webhook] Received event: customer.created (${evt}) version=${version} request=abc`;
+    expect(webhookEventVersions(null)).toBeNull();
+    expect([...webhookEventVersions([line(EVT, STRIPE_API_VERSION), 'noise'].join('\n'))!]).toEqual([[EVT, STRIPE_API_VERSION]]);
+    expect(deliveredAtOurVersion('noise')).toBe(false);
+    expect(deliveredAtOurVersion(line(OTHER, STRIPE_API_VERSION))).toBe(true);
+    expect(deliveredAtOurVersion(line(OTHER, STRIPE_API_VERSION), EVT)).toBe(false);
+    expect(deliveredAtOurVersion(line(EVT, STRIPE_API_VERSION), EVT)).toBe(true);
+    expect(reason(() => deliveredAtOurVersion(null))).toBe('webhook_log_unreadable');
+    for (const version of ['2025-07-30.basil', '2024-06-20', 'unrecognized'])
+      expect(reason(() => deliveredAtOurVersion([line(EVT, STRIPE_API_VERSION), line(OTHER, version)].join('\n'), EVT))).toBe('webhook_event_version_unexpected');
+    // The line the check reads is the one the webhook writes.
+    expect(readFileSync('backend/supabase/functions/stripe-webhook/index.ts', 'utf8'))
+      .toContain('Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) version=${safeLogToken(event?.api_version)} request=${requestId}`');
+  });
+  it('the workflow stops before anything is created unless the listener sends that same version', () => {
+    const workflow = parse(readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8')) as { jobs: Record<string, { steps?: { name?: string; run?: string }[] }> };
+    const step = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).find(s => s.name === 'Forward genuine test-mode Stripe events to the LOCAL webhook')!;
+    expect(step.run!.match(/stripe listen --latest /g)).toHaveLength(2);
+    const check = `set -euo pipefail\n${step.run!.slice(step.run!.indexOf('want=')).replace('seq 1 30', 'seq 1 1')}`;
+    const run = (log: string) => {
+      const dir = mkdtempSync(join(tmpdir(), 'listener-version-'));
+      writeFileSync(join(dir, 'stripe-listen.log'), log);
+      return spawnSync('bash', ['-c', check], { env: { PATH: process.env.PATH ?? '', RUNNER_TEMP: dir }, encoding: 'utf8' });
+    };
+    const ready = (version: string) => `Ready! You are using Stripe API Version [${version}]. Your webhook signing secret is whsec_fixture (^C to quit)\n`;
+    expect(run(ready(STRIPE_API_VERSION)).status).toBe(0);
+    for (const log of ['', ready('2025-07-30.basil'), ready('2027-01-01.next')]) {
+      const refused = run(log);
+      expect(refused.status).toBe(1);
+      expect(refused.stdout + refused.stderr).not.toContain('whsec_');
+    }
   });
   it('the ledger row must stay the single unchanged row', () => {
     const row = { event_id: EVT, event_type: 'checkout.session.completed', processed_at: '2026-12-04T11:30:01Z' };

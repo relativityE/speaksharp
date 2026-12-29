@@ -190,7 +190,9 @@ with `BILLING_SANDBOX_TARGET=local-disposable-stack`; the hosted `sandbox-target
 Plain `http` is admitted only for that loopback target. Checkout opens in test mode only through
 `stripe-checkout/localSandbox.ts`, whose allowlist names the local stack's own API and app origins, so no
 hosted project can match it. The webhook signing secret is issued per run by `stripe listen` to the local
-`stripe-webhook` function; the spec itself still receives none. A PASS is sandbox-qualified only: it does not
+`stripe-webhook` function; the spec itself still receives none. The listener sends events at the Stripe version the app speaks
+(`STRIPE_API_VERSION`, `backend/supabase/functions/_shared/stripeApi.ts`): the workflow stops before anything is created if it does
+not, and each delivery the spec counts must be logged by the webhook at that version. A PASS is sandbox-qualified only: it does not
 prove the deployed webhook endpoint, production configuration, or a real charge.
 
 ### Runner modes (draft, offline only)

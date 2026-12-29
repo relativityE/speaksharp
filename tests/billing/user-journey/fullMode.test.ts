@@ -323,7 +323,8 @@ test('contract helpers: the portal card is the newly added one; no second charge
 
   const expected = { customer: 'cus_1', subscription: 'sub_1', firstInvoice: 'in_first' };
   const invoice = (id: string, amount: number, change: Record<string, unknown> = {}) =>
-    ({ id, livemode: false, customer: 'cus_1', subscription: 'sub_1', amount_paid: amount, ...change });
+    ({ id, livemode: false, customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } },
+      amount_paid: amount, ...change });
   assertNoSecondCharge(page([invoice('in_first', 1000), invoice('in_zero', 0)]), expected);
   for (const [name, listed, code] of [
     ['empty list', page([]), 'original_invoice_missing'],
@@ -332,7 +333,7 @@ test('contract helpers: the portal card is the newly added one; no second charge
     ['incomplete page', page([invoice('in_first', 1000)], true), 'invoice_page_incomplete'],
     ['unreadable', null, 'invoice_page_incomplete'],
     ['foreign customer', page([invoice('in_first', 1000), invoice('in_x', 0, { customer: 'cus_2' })]), 'invoice_identity'],
-    ['foreign subscription', page([invoice('in_first', 1000), invoice('in_x', 0, { subscription: 'sub_2' })]), 'invoice_identity'],
+    ['foreign subscription', page([invoice('in_first', 1000), invoice('in_x', 0, { parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_2' } } })]), 'invoice_identity'],
     ['live invoice', page([invoice('in_first', 1000, { livemode: true })]), 'invoice_identity'],
     ['second charge', page([invoice('in_first', 1000), invoice('in_renewal', 1000)]), 'second_charge_after_refund'],
   ] as [string, unknown, string][]) {
