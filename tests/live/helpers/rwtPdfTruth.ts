@@ -48,7 +48,7 @@ export function pdfFillerTableOf(text: string): Array<[string, number]> {
     const at = text.indexOf('Filler Word Frequency');
     if (at < 0) return [];
     let seg = text.slice(at + 'Filler Word Frequency'.length);
-    const end = seg.search(/\n|Page \d+ of \d+|SpeakSharp|Transcript|Your Next Action|Comparable Progress/);
+    const end = seg.search(/\n|Page \d+ of \d+|SpeakSharp|Focus Points results|\bTranscript\b|Your Next Action|Comparable Progress/);
     if (end >= 0) seg = seg.slice(0, end);
     const rows: Array<[string, number]> = [];
     for (const m of seg.matchAll(/([A-Za-z_'][A-Za-z_' ]*?)\s+(\d+)(?=\s|$)/g)) rows.push([m[1].trim(), Number(m[2])]);
@@ -97,5 +97,9 @@ export function pdfTruthVerdict(o: { text: string | null | undefined; saved: Pdf
     if (rows.some(([w]) => !counted.has(fillerKey(w)))) return { status: 'FAIL', reason: 'discourse_listed_as_filler', detail: 'the PDF lists a word that is not a counted filler' };
     const tableSum = rows.reduce((n, [, c]) => n + c, 0);
     if (tableSum !== (fillers.kind === 'observed' ? fillers.total : 0)) return { status: 'FAIL', reason: 'table_not_total', detail: 'the PDF\'s filler table does not add up to its saved counted total' };
+    const metricsStart = o.text.indexOf('Session Metrics');
+    if (metricsStart < 0) return { status: 'HOLD', reason: 'value_unread', detail: 'the PDF metric section could not be read' };
+    const metricSection = o.text.slice(metricsStart).split(/Filler Word Frequency|Focus Points results|\bTranscript\b|Your Next Action|SpeakSharp|Page \d+ of/)[0];
+    if (/\b(?:Session ID|Engine Details)\b/.test(metricSection)) return { status: 'FAIL', reason: 'internal_metadata_present', detail: 'the report metric section exposes unnecessary internal metadata' };
     return { status: 'PASS', reason: 'measured_only', detail: 'the PDF prints only measured numbers, "Not measured" for the rest, and only the counted fillers' };
 }

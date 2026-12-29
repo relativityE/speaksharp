@@ -10,9 +10,9 @@ import { PDF_NOT_MEASURED, PDF_SAVED_COLUMNS, PDF_TRUTH_ROW, pdfFillerTableOf, t
  * every saved key (:30-35, :208-216), the watermark and "Page n of m" (:285-305).
  */
 const pdf = (o: { duration?: string; words?: string; wpm?: string; total?: string; silence?: string; short?: string; long?: string; longest?: string; table?: string } = {}) =>
-    ['SpeakSharp Session Report Date: December 24th, 2026', `Duration: ${o.duration ?? '7 seconds'}`, 'Session Metrics Metric Value Session ID take-d',
+    ['SpeakSharp Session Report Date: December 24th, 2026', `Duration: ${o.duration ?? '7 seconds'}`, 'Session Metrics Metric Value',
         `Total Words ${o.words ?? '18'}`, `Speaking Pace (WPM) ${o.wpm ?? '154 (Good)'}`, 'Clear-delivery evidence Recorded — not yet comparable',
-        `Total Filler Words ${o.total ?? '1'}`, 'Transcription Mode Private Engine Details whisper-base.en',
+        `Total Filler Words ${o.total ?? '1'}`, 'Transcription Mode Private',
         `Silence Percentage ${o.silence ?? 'N/A'}`, `Short Pauses (0.5-1.5s) ${o.short ?? '0'}`, `Long Pauses (>1.5s) ${o.long ?? '0'}`,
         `Longest Pause ${o.longest ?? 'N/A'}`, o.table ?? 'Filler Word Frequency um 1 so 2', 'SpeakSharp Page 1 of 2'].join(' ')
         + '\nTranscript Good morning. Today I want to explain a change. SpeakSharp Page 2 of 2';
@@ -22,6 +22,11 @@ const NM = PDF_NOT_MEASURED;
 const FIXED = pdf({ silence: NM, short: NM, long: NM, longest: NM, table: 'Filler Word Frequency um 1' });
 
 describe(`M8: ${PDF_TRUTH_ROW}`, () => {
+    it('rejects unnecessary internal metadata in metric rows, not identical words spoken in a transcript', () => {
+        expect(pdfTruthVerdict({ text: FIXED.replace('Session Metrics Metric Value', 'Session Metrics Metric Value Session ID take-d'), saved: D }).reason).toBe('internal_metadata_present');
+        expect(pdfTruthVerdict({ text: FIXED.replace('Transcription Mode Private', 'Transcription Mode Private Engine Details internal-model'), saved: D }).reason).toBe('internal_metadata_present');
+        expect(pdfTruthVerdict({ text: FIXED.replace('Transcript Good morning', 'Transcript Session ID and Engine Details are terms'), saved: D }).status).toBe('PASS');
+    });
     it('names the row and the v6b2 wording; parses values and the filler table', () => {
         expect(PDF_TRUTH_ROW).toBe('session-pdf-shows-only-measured-values');
         expect(PDF_NOT_MEASURED).toBe('Not measured');
@@ -94,8 +99,8 @@ describe('M8 on v6b2: the PDF says "Not measured" for every unknown and lists on
     // v6b2's text layer, same layout as v5's (no clear-delivery row).
     const v6 = (o: { duration?: string; words?: string; wpm?: string; total?: string; silence?: string; short?: string; long?: string; longest?: string; table?: string } = {}) =>
         ['SpeakSharp Session Report Date: December 21st, 2026', `Duration: ${o.duration ?? '1 minute'}`, 'Session: earlier session 1',
-            'Session Metrics Metric Value Session ID older-1', `Total Words ${o.words ?? '12'}`, `Speaking Pace (WPM) ${o.wpm ?? '12 (Too slow)'}`,
-            `Total Filler Words ${o.total ?? NM}`, 'Transcription Mode Cloud Engine Details Not recorded',
+            'Session Metrics Metric Value', `Total Words ${o.words ?? '12'}`, `Speaking Pace (WPM) ${o.wpm ?? '12 (Too slow)'}`,
+            `Total Filler Words ${o.total ?? NM}`, 'Transcription Mode Cloud',
             `Silence Percentage ${o.silence ?? NM}`, `Short Pauses (0.5-1.5s) ${o.short ?? NM}`, `Long Pauses (>1.5s) ${o.long ?? NM}`,
             `Longest Pause ${o.longest ?? NM}`, o.table ?? '', 'SpeakSharp Page 1 of 1'].join(' ');
     // J9.a's seeded older session (journey.billing.spec.ts OLDER_SESSION / seedHistory): no pause snapshot and no filler map.

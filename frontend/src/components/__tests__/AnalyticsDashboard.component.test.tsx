@@ -36,6 +36,11 @@ vi.mock('@/lib/storage', async (importOriginal) => ({
     getSessionById: (id: string) => sessionDetailRead(id),
     getSessionHistory: (owner: string, options: unknown) => olderHistoryRead(owner, options),
 }));
+const focusPdfRead = vi.hoisted(() => vi.fn(async (_id: string): Promise<unknown> => ({ kind: 'none' })));
+vi.mock('@/services/objective/savedFocusPointsCoverage', async (original) => ({
+    ...(await original<typeof import('@/services/objective/savedFocusPointsCoverage')>()),
+    loadSavedFocusPointsCoverage: (id: string) => focusPdfRead(id),
+}));
 const improvementRead = vi.hoisted(() => vi.fn(async (..._args: string[]): Promise<unknown> => ({ status: 'unavailable' })));
 vi.mock('@/services/progress/sessionImprovement', async (original) => {
     const real = await original<typeof import('@/services/progress/sessionImprovement')>();
@@ -1290,6 +1295,33 @@ describe('AnalyticsDashboard', () => {
                 } finally { errorToast.mockRestore(); }
             });
         }
+
+        it('reads the exact Focus take coverage for the export, including a deliberate not-saved result', async () => {
+            const { generateSessionPdf } = await import('../../lib/pdfGenerator');
+            vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
+            const detail = detailSession({ product: 'focus_points' })[0];
+            sessionDetailRead.mockReset().mockResolvedValue(detail);
+            const coverage = { kind: 'none' };
+            focusPdfRead.mockReset().mockResolvedValue(coverage);
+            renderFor('history_list');
+            press.history_list();
+            await vi.waitFor(() => expect(generateSessionPdf).toHaveBeenCalledTimes(1));
+            expect(focusPdfRead).toHaveBeenCalledWith('sx');
+            expect(vi.mocked(generateSessionPdf).mock.calls[0][5]).toBe(coverage);
+        });
+        it('refuses a Focus export if its saved coverage cannot be read', async () => {
+            const { generateSessionPdf } = await import('../../lib/pdfGenerator');
+            vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
+            sessionDetailRead.mockReset().mockResolvedValue(detailSession({ product: 'focus_points' })[0]);
+            focusPdfRead.mockReset().mockResolvedValue({ kind: 'error' });
+            const errorToast = vi.spyOn(toast, 'error');
+            try {
+                renderFor('history_list');
+                press.history_list();
+                await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith('Unable to load this session report. Please try again.'));
+                expect(generateSessionPdf).not.toHaveBeenCalled();
+            } finally { errorToast.mockRestore(); }
+        });
 
         // #1573 Codex P1 (review 5460913397): a list PDF is bound to the login that started it. Its detail read can finish
         // after a sign-out or account switch; then nothing is generated (no old-account transcript or metrics PDF) and

@@ -28,6 +28,7 @@ import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
 import { SavedFocusPointsCoverage } from './analytics/SavedFocusPointsCoverage';
+import { loadSavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 import { SavedPracticeLoopReview } from './analytics/SavedPracticeLoopReview';
 import { ProgressHeader } from './analytics/ProgressHeader';
 import { RuleCard } from './analytics/RuleCard';
@@ -103,11 +104,17 @@ const downloadSessionPdf = (
         if (stillCurrent()) toast.error('Unable to load this session report. Please try again.');
         return false;
     };
-    void source.then((pdfSession) => {
+    void source.then(async (pdfSession) => {
         if (!stillCurrent()) return false;
         if (!pdfSession || pdfSession.id !== session.id) return reportUnavailable();
         const foreignRow = pdfSession.user_id !== startedOwner;
         if (foreignRow) return false;
+        if (pdfSession.product === 'focus_points') {
+            const coverage = await loadSavedFocusPointsCoverage(pdfSession.id).catch(() => ({ kind: 'error' } as const));
+            if (!stillCurrent()) return false;
+            if (coverage.kind === 'error') return reportUnavailable();
+            return generateSessionPdf(pdfSession, username, isPro, sessionsForDay, stillCurrent, coverage);
+        }
         return generateSessionPdf(pdfSession, username, isPro, sessionsForDay, stillCurrent);
     }, reportUnavailable).then(
         (saved) => { if (saved) trackSessionPdfDownloaded(surface); },

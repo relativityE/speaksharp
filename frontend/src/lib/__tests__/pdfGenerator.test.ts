@@ -174,6 +174,37 @@ describe('generateSessionPdf', () => {
       .toBe('SpeakSharp_session_0_20250924.pdf');
   });
 
+  it('exports saved Focus results and the same missed-point action, not generic maintenance praise', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 280, wpm: 140, countedFillerTotal: 0 });
+    const session = { ...mockSession, product: 'focus_points', next_action_signal } as Session;
+    await generateSessionPdf(session, 'TestUser', false, [], undefined, {
+      kind: 'coverage', total: 3, detected: 2, brief: null, points: [
+        { label: 'Explain the problem', status: 'detected', meaningVerified: true, detectedAtSeconds: 20 },
+        { label: 'Name the owner', status: 'detected', meaningVerified: true, partial: true, detectedAtSeconds: 30 },
+        { label: 'Set the deadline', status: 'not_detected', meaningVerified: true, detectedAtSeconds: null },
+      ],
+    });
+    const { text } = await getSavedPdf();
+    expect(text).toContain('Focus Points results');
+    expect(text).toContain('Detected: Explain the problem');
+    expect(text).toContain('Partly detected: Name the owner');
+    expect(text).toContain('Not detected: Set the deadline');
+    expect(text).toContain('Set the deadline: Say it before you close.');
+    expect(text).not.toContain('Keep it up');
+  });
+
+  it('does not claim a Focus result or generic action with missing meaning evidence', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 280, wpm: 140, countedFillerTotal: 0 });
+    await generateSessionPdf({ ...mockSession, product: 'focus_points', next_action_signal } as Session, 'TestUser', false, [], undefined, {
+      kind: 'coverage', total: 1, detected: 1, brief: null,
+      points: [{ label: 'Name the owner', status: 'detected', meaningVerified: false, detectedAtSeconds: 20 }],
+    });
+    const { text } = await getSavedPdf();
+    expect(text).toContain('Meaning unverified: Name the owner');
+    expect(text).toContain('No verified Focus Points action is available for this take.');
+    expect(text).not.toContain('Keep it up');
+  });
+
   it('formats short session durations in seconds instead of rounding to 0 minutes', async () => {
     await generateSessionPdf({
       ...mockSession,

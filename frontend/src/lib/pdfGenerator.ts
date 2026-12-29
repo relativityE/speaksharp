@@ -9,6 +9,9 @@ import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import { COUNTED_FILLER_KEYS, UH_AH_ESTIMATE_NOTE, namesUhOrAh, readPersistedFillerCounts } from '@/contracts/fillerCounts';
 import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
+import { summarizeSavedMeaning, type SavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
+import { pointsMadeCopy } from '@/services/review/savedNextAction';
+import { savedFocusReview, noFocusActionReason } from '@/services/review/focusMeaningReview';
 
 // A more specific type for the internal, undocumented API
 interface jsPDFInternal {
@@ -125,6 +128,8 @@ export const generateSessionPdf = async (
   sessionsForDay: Session[] = [],
   /** #1573: checked immediately before the file is handed to the browser. False → nothing saved. */
   stillCurrent?: () => boolean,
+  /** Already-read saved results for this exact Focus take, never a re-evaluation or AI call. */
+  focusCoverage?: SavedFocusPointsCoverage,
 ): Promise<boolean> => {
   try {
     toast.info("Generating PDF...", { id: 'pdf-gen' });
@@ -208,6 +213,28 @@ export const generateSessionPdf = async (
       return contentY + 10;
     };
 
+    // The same saved verdict provenance and action rules as the reopened Focus Points review.
+    const isFocus = session.product === 'focus_points';
+    const focus = focusCoverage?.kind === 'coverage' ? focusCoverage : null;
+    const focusReview = isFocus && focus ? savedFocusReview(focus.points) : null;
+    if (isFocus) {
+      contentY = startSection('Focus Points results', 25);
+      doc.setFontSize(10);
+      if (focus) {
+        const { verifiedDetected, verifiedCovered } = summarizeSavedMeaning(focus.points);
+        const made = verifiedCovered ?? 0;
+        contentY = writePaginatedText(doc, verifiedDetected === null ? 'Meaning unverified' : pointsMadeCopy(made, verifiedDetected - made, focus.total, '/'), 14, contentY, 180) + 3;
+        for (const point of focus.points) {
+          const verified = point.meaningVerified === true && point.status !== 'unavailable';
+          const verdict = !verified ? 'Meaning unverified' : point.status === 'not_detected' ? 'Not detected' : point.partial ? 'Partly detected' : 'Detected';
+          contentY = writePaginatedText(doc, `${verdict}: ${point.label}`, 14, contentY, 180) + 2;
+        }
+        contentY = writePaginatedText(doc, 'Detection is best effort. Not detected is not proof that a point was not spoken.', 14, contentY, 180) + 8;
+      } else {
+        contentY = writePaginatedText(doc, focusCoverage?.kind === 'none' ? 'Focus Points results were not saved for this take.' : 'Focus Points results could not be verified for this report.', 14, contentY, 180) + 8;
+      }
+    }
+
     // #1306 Step 3: the transcript page is included ONLY for a session the server states is `available`.
     //
     // The decision comes from resolveTranscriptView on the session's DETAIL row (the opened session, or the one
@@ -231,7 +258,19 @@ export const generateSessionPdf = async (
     // and a clear-delivery comparison the app no longer shows, is not exported.
     const naSignal = session.next_action_signal;
     const naValidated = naSignal ? validateNextActionSignal(naSignal) : null;
-    if (naValidated?.ok) {
+    if (isFocus) {
+      contentY = startSection('Your Next Action', 25);
+      doc.setFontSize(10);
+      const action = focusReview?.action;
+      if (action?.kind === 'focus_coverage') {
+        for (const point of action.missed) {
+          contentY = writePaginatedText(doc, `${point.label}: ${point.tip}`, 14, contentY, 180) + 3;
+        }
+        if (action.partly?.length) writePaginatedText(doc, `Finish the partly detected points: ${action.partly.join('; ')}.`, 14, contentY, 180);
+      } else {
+        writePaginatedText(doc, noFocusActionReason(focusReview, undefined) ?? 'No verified Focus Points action is available for this take.', 14, contentY, 180);
+      }
+    } else if (naValidated?.ok) {
       const copy = renderNextActionCopy(naValidated.value);
       contentY = startSection('Your Next Action', 28);
       doc.setFontSize(12);
