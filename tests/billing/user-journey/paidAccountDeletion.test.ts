@@ -5,7 +5,7 @@ import { parse } from 'yaml';
 import ts from 'typescript';
 import { progressLine, safeFailureReason } from './contract';
 import { assertStripeBillingPage, assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps,
-  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
+  MONEY_EVENTS, assertNoNewMoney, moneyEventIds, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { LOCAL_STACK_JOURNEYS, RELEASE_PROOF_JOURNEYS, REQUIRED_STEPS, RUNNER_JOURNEYS } from './journeySteps.mjs';
 import { MODES, PHASES, planRun } from './runnerPlan.mjs';
 
@@ -224,10 +224,10 @@ test('after the deletion each fact is read on its own: one failure hides no othe
   const from = spec.indexOf("    requireFact(finished === 'deleted'"); const to = spec.indexOf('\n  }\n', from);
   assert.ok(from > 0 && to > from);
   const names = ['requireFact', 'assertBillingSettled', 'assertBillingSettledBeforeCustomerDeletion', 'assertProviderEffectsAreTheApps', 'authPresence', 'signInOutcome', 'assertBillingRefused',
-    'billingState', 'tryStillOpenPage', 'assertOldPortalRefused', 'execFileSync', 'localDbUrl', 'closureJournalSql', 'createClient', 'sleep', 'env', 'finished', 'old', 'side', 'savedTakes', 'seen'];
+    'billingState', 'tryStillOpenPage', 'assertOldPortalRefused', 'execFileSync', 'localDbUrl', 'closureJournalSql', 'createClient', 'sleep', 'env', 'MONEY_EVENTS', 'moneyEventIds', 'assertNoNewMoney', 'finished', 'old', 'side', 'savedTakes', 'seen'];
   const body = ts.transpile(`(async function (this: any) {${spec.slice(from, to)}})`, { target: ts.ScriptTarget.ES2022 });
   const drive = async (fault: string | null, finished = 'deleted') => {
-    const steps: string[] = []; const noted: string[] = []; const fail = (name: string) => { if (fault === name) throw new Error(`BILLING_JOURNEY:${name}`); };
+    const steps: string[] = []; const noted: string[] = []; const read: string[] = []; const fail = (name: string) => { if (fault === name) throw new Error(`BILLING_JOURNEY:${name}`); };
     const side = sideChecks(error => noted.push(safeFailureReason(error)));
     // The page as Stripe may show it: Cancel, then a confirmation on a page of its own whose request Stripe answers.
     let reopened = false; let at = '/p/session/one'; let clicks = 0; let hear: ((request: unknown) => void) | null = null;
@@ -238,23 +238,30 @@ test('after the deletion each fact is read on its own: one failure hides no othe
       if (clicks === 2) hear?.({ method: () => 'POST', url: () => 'https://billing.stripe.com/v1/cancel', response: async () => ({ status: () => status }) });
     } };
     const none = { first: () => none, isVisible: async () => false, getByRole: () => none };
-    const portal = { goto: async () => { if (fault && ['missed press', 'same page', 'cancel accepted'].includes(fault)) steps.push('(link still opened again)'); reopened = true; return fault === 'link unanswered' ? null : { status: () => 200 }; },
+    const portal = { goto: async () => { if (fault && ['missed press', 'same page', 'cancel accepted'].includes(fault)) steps.push('(link still opened again)'); reopened = true; return fault?.startsWith('link unanswered') ? null : { status: () => 200 }; },
       url: () => `https://billing.stripe.com${at}`, getByRole: (role: string) => role === 'dialog' ? none : button,
       on: (_: string, listen: (request: unknown) => void) => { hear = listen; }, off: () => { hear = null; } };
     const shown = async () => ({ status: null, url: portal.url(), controls: ['Cancel subscription'], page: oldPortalFacts({ innerText: 'Your plan with SpeakSharp' }) });
     const stubs = [(value: unknown, name: string) => { if (!value) throw new Error(`BILLING_JOURNEY:${name}`); }, () => fail('customer_not_deleted'), () => { fail('deletion_journal_out_of_order'); return 'closure'; },
       () => fail('subscription_end_unnamed'), () => fault === 'account remains' ? 'present' : 'absent', () => fault === 'signs in' ? 'signed_in' : 'refused', () => fail('deleted_account_portal_not_refused'),
-      () => reopened && fault === 'page unsettled and billing changed' ? 'changed' : 'settled', tryStillOpenPage, () => { fail('old_portal_not_refused'); if (fault === 'page unsettled and billing changed' || fault === 'link unanswered') throw new Error('BILLING_JOURNEY:old_portal_not_refused'); return 'refused'; }, () => { if (fault === 'no journal') throw new Error('psql'); return ''; }, () => '', () => '',
-      () => ({ auth: { signInWithPassword: async () => ({ data: null, error: null }) } }), async () => undefined, {}, finished, fault === 'page never opened' ? null : { portal, issued: 'https://billing.stripe.com/p/session' },
+      () => reopened && fault === 'page unsettled and billing changed' ? 'changed' : 'settled', tryStillOpenPage, () => { fail('old_portal_not_refused'); if (fault === 'page unsettled and billing changed' || fault?.startsWith('link unanswered')) throw new Error('BILLING_JOURNEY:old_portal_not_refused'); return 'refused'; }, () => { if (fault === 'no journal') throw new Error('psql'); return ''; }, () => '', () => '',
+      () => ({ auth: { signInWithPassword: async () => ({ data: null, error: null }) } }), async () => undefined, {}, MONEY_EVENTS, moneyEventIds, assertNoNewMoney, finished, fault === 'page never opened' ? null : { portal, issued: 'https://billing.stripe.com/p/session' },
       side, async () => fault === 'take remains' ? 1 : 0, shown];
     const run = new Function(...names, `return ${body}`)(...stubs) as (this: unknown) => Promise<void>;
-    const error = await run.call({ stripe: async () => ({}), poll: async (read: () => Promise<unknown>) => read(), eventsOf: async () => [{}], checkpoint: () => undefined,
+    const error = await run.call({ stripe: async () => ({}), poll: async (read: () => Promise<unknown>) => read(), eventsOf: async (type: string) => {
+        read.push(type);
+        const charged = reopened && ['link charged', 'link unanswered and charged'].includes(fault ?? '') && type === 'charge.succeeded';
+        return [{ id: `evt_${type.split('.').join('_')}` }, ...(charged ? [{ id: 'evt_new' }] : [])];
+      }, checkpoint: () => undefined,
       steps: { add: (step: string) => steps.push(step) }, admin: { auth: { admin: { getUserById: async () => ({}) } }, rpc: async () => ({ data: true, error: null }) },
       member: { functions: { invoke: async () => ({ error: null, data: {} }) } }, targets: { api: '' } }).then(() => null, (e: Error) => safeFailureReason(e));
-    return { error, steps, noted };
+    return { error, steps, noted, read };
   };
   const all = ['customer_deleted', 'subscription_ended_first', 'account_deleted', 'take_removed', 'sign_in_refused', 'no_new_billing', 'old_link_changed_nothing', 'old_portal_powerless'];
-  assert.deepEqual(await drive(null), { error: null, steps: all, noted: [] });
+  const clean = await drive(null);
+  assert.deepEqual({ ...clean, read: null }, { error: null, steps: all, noted: [], read: null });
+  // Both readings, before and after the link is opened again, cover every kind of money record.
+  for (const type of MONEY_EVENTS) assert.equal(clean.read.filter(seen => seen === type).length, 2, type);
   const without = (...lost: string[]) => all.filter(step => !lost.includes(step));
   for (const [fault, reason, steps] of [
     ['no journal', 'deletion_journal_unreadable', without('subscription_ended_first')], ['deletion_journal_out_of_order', 'deletion_journal_out_of_order', without('subscription_ended_first')],
@@ -265,6 +272,8 @@ test('after the deletion each fact is read on its own: one failure hides no othe
     // The reopened page settles nothing, yet Stripe's records are still read: a change is named, and an unanswered link earns no credit.
     ['page unsettled and billing changed', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
     ['link unanswered', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
+    ['link charged', 'old_link_new_charge_or_invoice', without('old_link_changed_nothing', 'old_portal_powerless')],
+    ['link unanswered and charged', 'old_portal_not_refused', without('old_link_changed_nothing', 'old_portal_powerless')],
     // The link opened again is refused, but the page that was already open was never really tried: no credit.
     ['missed press', 'old_page_cancel_not_pressed', [...without('old_link_changed_nothing', 'old_portal_powerless'), '(link still opened again)', 'old_link_changed_nothing']],
     // The button already pressed, still on its own page, is never taken for a confirmation, and an accepted cancellation is no refusal.
@@ -273,9 +282,11 @@ test('after the deletion each fact is read on its own: one failure hides no othe
     const got = await drive(fault);
     assert.deepEqual({ error: got.error, first: got.noted[0], steps: got.steps }, { error: reason, first: reason, steps }, fault);
     if (fault === 'page unsettled and billing changed') assert.ok(got.noted.includes('old_portal_changed_billing'));
+    if (fault === 'link unanswered') assert.ok(got.noted.includes('old_link_never_answered'));
+    if (fault === 'link unanswered and charged') assert.ok(got.noted.includes('old_link_new_charge_or_invoice'));
   }
   // The server's own answer is still required before any of it.
-  assert.deepEqual(await drive(null, 'stopped'), { error: 'deletion_ended_stopped', steps: [], noted: [] });
+  assert.deepEqual(await drive(null, 'stopped'), { error: 'deletion_ended_stopped', steps: [], noted: [], read: [] });
 });
 
 test('a failed side check never stops what follows, and always fails the run at the end with its first reason', async () => {
@@ -287,6 +298,13 @@ test('a failed side check never stops what follows, and always fails the run at 
   await side.check(async () => { ran.push('after'); throw second; });
   assert.deepEqual({ ran, noted }, { ran: ['ok', 'after'], noted: [first, second] });
   assert.throws(() => side.settle(), error => error === first);
+});
+
+test('one new charge, payment or invoice is seen, and an unreadable record is never "none"', () => {
+  assert.deepEqual(moneyEventIds([{ id: 'evt_1' }, { id: 'evt_2' }]), ['evt_1', 'evt_2']);
+  for (const bad of [[{}], [null], [{ id: 'evt_1' }, { id: 7 }], [{ id: 'ch_1' }]]) assert.throws(() => moneyEventIds(bad), code('money_events_unreadable'));
+  assert.doesNotThrow(() => assertNoNewMoney(['evt_1', 'evt_2'], ['evt_2', 'evt_1']));
+  assert.throws(() => assertNoNewMoney(['evt_1'], ['evt_1', 'evt_2']), code('old_link_new_charge_or_invoice'));
 });
 
 test('billing is settled, and any change made afterwards is seen', () => {

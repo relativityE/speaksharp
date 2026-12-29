@@ -205,6 +205,20 @@ export function billingState(subscription: unknown, customer: unknown): string {
     sub.latest_invoice, owner.id, owner.deleted === true]);
 }
 
+/** Everything Stripe records when money moves or is asked for. One new record of any of these after the old link is opened is a failure. */
+export const MONEY_EVENTS = ['charge.succeeded', 'charge.failed', 'charge.pending', 'payment_intent.created', 'payment_intent.succeeded',
+  'invoice.created', 'invoice.finalized', 'invoice.paid', 'invoice.payment_succeeded', 'invoice.payment_failed'] as const;
+/** The ids of those records; a record without an id is unreadable, never "none". */
+export function moneyEventIds(events: readonly unknown[]): string[] {
+  const ids = events.map(event => row(event).id);
+  requireFact(ids.every((id): id is string => typeof id === 'string' && /^evt_\w+$/.test(id)), 'money_events_unreadable');
+  return ids as string[];
+}
+/** No charge, payment or invoice was recorded that was not there before. */
+export function assertNoNewMoney(before: readonly string[], after: readonly string[]): void {
+  requireFact(after.every(id => before.includes(id)), 'old_link_new_charge_or_invoice');
+}
+
 /** Settled for good: the subscription is canceled and Stripe itself says the customer is deleted. */
 export function assertBillingSettled(subscription: unknown, customer: unknown): void {
   requireFact(row(subscription).status === 'canceled', 'subscription_not_ended');
