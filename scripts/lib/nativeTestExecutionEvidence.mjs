@@ -1,6 +1,5 @@
 // Native runner observations are execution evidence, never native database or live acceptance.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -970,7 +969,13 @@ const coachingStripe2026Profiles=coachingTranscriptPointsProfiles.map(item=>({..
     'backend/supabase/functions/deno.json':'ec35b5da84601188a2cfda3904010de46ec58736c05390fe242f63528b0d7443',
     'backend/supabase/functions/deno.lock':'de0cf3667d5f0132b41688360e94a172b636fc82f93e5a8125dd1774558646c0',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles];
+// 2026-12-29 reviewed security-compatible root dependency pins only. Edge source/tests and the Deno import
+// config/lock remain byte-identical; retain historical profiles and the same synthetic-only denial policy.
+const coachingRootHardeningProfiles=coachingStripe2026Profiles.map(item=>({...item,files:{...item.files,
+    'package.json':'729d8eb843b00d403a289b53ea934be287a3bf678216eb5fc97d53d4ec43b14a',
+    'pnpm-lock.yaml':'b331124cb846f90d72e567fb85e195024cd5ce5feb9375bfc08596a67087a162',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

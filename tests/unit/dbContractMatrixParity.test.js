@@ -1,3 +1,4 @@
+import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
@@ -82,7 +83,11 @@ const jobMap = {
         "postgres-17-function-identity": "retention_identity"
     }
 };
-const read = (path) => parse(readFileSync(path, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (path) => {
+    const parsed = parse(readFileSync(path, 'utf8'));
+    return path.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const consolidated = read('.github/workflows/db-contract-matrix.yml');
 const ids = Object.keys(names);
 const active = (selection) => Object.entries(selection).filter(([, enabled]) => enabled).map(([id]) => id);

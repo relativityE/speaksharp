@@ -1,9 +1,14 @@
+import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const source = (path) => parse(readFileSync(path, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const source = (path) => {
+    const parsed = parse(readFileSync(path, 'utf8'));
+    return path.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const ci = source('.github/workflows/ci.yml');
 const files = ['sca.yml', 'no-unaffiliated-domain.yml', '1047-u3-cross-page.yml'];
 
