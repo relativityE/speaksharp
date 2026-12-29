@@ -147,7 +147,7 @@
     "posthog-js": "^1.298.1",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.30.1",
+    "react-router-dom": "6.30.6",
     "recharts": "^3.5.0",
     "sonner": "^2.0.7",
     "tailwindcss-animate": "^1.0.7",
@@ -242,7 +242,13 @@
       "node-domexception": "^2.0.2",
       "glob": ">=10.5.0",
       "basic-ftp": "^5.2.0",
-      "protobufjs": "^7.5.5",
+      "protobufjs": "7.6.6",
+      "recharts>es-toolkit": "1.53.1",
+      "posthog-js>preact": "10.27.3",
+      "jspdf>dompurify": "3.5.0",
+      "jspdf>fflate": "0.8.3",
+      "posthog-js>fflate": "0.4.9",
+      "ws@8.18.3": "8.23.0",
       "shell-quote": ">=1.11.0"
     },
     "auditConfig": {
