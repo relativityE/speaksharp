@@ -84,8 +84,9 @@ describe('take after switching products is clean', () => {
         const now = { ...clean, heardPoints: plan!.heardPoints, markerSupport: [true, true] };
         it('the shipped recording: points 1 and 3 whole, points 2 and 4 never started', () => {
             expect(plan).toEqual({ heardPoints: [0, 2], seconds: 12.92 });
-            entry.pointAudioWindows.forEach((w, i) => (plan!.heardPoints.includes(i)
-                ? expect(w![1]).toBeLessThan(plan!.seconds) : expect(w![0]).toBeGreaterThan(plan!.seconds + 2)));
+            const whole = entry.pointAudioWindows.map((w) => w![1] < plan!.seconds);
+            const neverStarted = entry.pointAudioWindows.map((w) => w![0] > plan!.seconds + 2);
+            expect({ whole, neverStarted }).toEqual({ whole: [true, false, true, false], neverStarted: [false, true, false, true] });
         });
         it('PASS only when both points it heard are detected and the others are absent', () => {
             expect(switchIsolationVerdict({ ...now, finalStatuses: ['covered', 'missing', 'covered', 'missing'] })).toMatchObject({ verdict: 'PASS' });
