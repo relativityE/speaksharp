@@ -1445,7 +1445,7 @@ class SandboxJourney {
     const invoice = await this.stripe(`invoices/${encodeURIComponent(this.firstInvoice)}`);
     assertSingleCharge(await this.stripe(`charges?${new URLSearchParams({ customer: this.customer, limit: '10' })}`),
       { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
-        subscription: this.subscription }) });
+        subscription: this.subscription }, await this.invoiceCharge(this.firstInvoice)) });
     this.steps.add('single_charge');
     await this.entitlement(true);
     const after = await this.profile();
