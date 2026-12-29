@@ -82,7 +82,7 @@ Rotate per §3. Never commit real values.
 |---|---|---|
 | `SUPABASE_URL` / `SUPABASE_ANON_KEY` / `SUPABASE_SERVICE_ROLE_KEY` | C (auto) | all edge fns / create-user & admin paths |
 | `ACCOUNT_CLOSURE_RUNTIME_BINDING` | Private authorized operator environment only | Read only by the manual recovery command `scripts/account-closure-recover.ts`. The deployed `account-closure` worker no longer reads it. |
-| `ACCOUNT_COMPLETION_RUNTIME_BINDING` | C — written by `enable-account-deletion` in `production-release.yml`, never by hand | `account-closure`: version1 manifest with `deploymentId`, `context` (candidate SHA, configuration digest, completion schema digest, project, environment) and `scopeDigest`. Prepared only from independently agreeing identity evidence (Management API pin plus the worker's own nonce-bound report) by `scripts/lib/accountCompletionBinding.mjs`; never guessed. Missing, mismatched or stale (after any redeploy) makes deletion unavailable; presence does not enable deletion. |
+| `ACCOUNT_COMPLETION_RUNTIME_BINDING` | C — written by `enable-account-deletion` in `production-release.yml`, never by hand | `account-closure`: version1 manifest with `deploymentId`, `context` (candidate SHA, configuration digest, completion schema digest, project, environment) and `scopeDigest`. Prepared only from independently agreeing identity evidence (Management API pin plus the worker's own nonce-bound report) by `scripts/lib/accountCompletionBinding.mjs`; read back from the live worker before anything is enabled. Missing, mismatched or stale makes deletion unavailable, and every redeploy **or saved Edge secret** makes it stale, because Supabase then renews every function's version; presence does not enable deletion. |
 | `DENO_DEPLOYMENT_ID` | C — platform-provided, read-only | `account-closure` checks the actual executing worker against the manifest before constructing clients or forwarding bearer authentication. Never invent this value for a local operator command. |
 | `ACCOUNT_CLOSURE_RECOVERY_USER_ID` / `ACCOUNT_CLOSURE_RECOVERY_REQUEST_ID` | Private authorized operator environment only | Exact-request inputs for `scripts/account-closure-recover.ts`; never frontend variables, public artifacts or broad account enumeration. Its runtime manifest, `SUPABASE_URL`, service-role credential and read-only Management API access must identify the same verified target. |
 | `PAYMENTS_ENABLED` | C | `stripe-checkout` — backend payments kill-switch (P0.1), default OFF; returns `403 payments_disabled` before any Stripe call unless === `"true"` AND `STRIPE_SECRET_KEY` is live. Checkout is closed by the switch being OFF, NOT by the key being absent. |
@@ -209,16 +209,24 @@ Any account can be deleted, including a paying one. Deletion cancels the subscri
 the account goes. It is **off** until `enable-account-deletion` in `production-release.yml` succeeds, and that needs its own
 Product Owner approval.
 
-**Order.** Verify exact green main and the isolated paid-account deletion TEST proof with cleanup; verify `20261222160000` applied. Apply and read back the five reviewed migrations sequentially: `20261223020000`, `20261227180000`, `20261227181000`, `20261227190000`, then `20261112130000`; the first and last use reviewed isolated --include-all. Publish the approved full `edge-functions` release with payments OFF, including built-in account-closure authority invalidation; never enable LIVE against old unclassified functions. Verify exact deployed identities, mark reusable QA accounts, then run the read-only LIVE preflight. Only then may the PO configure LIVE key, price, webhook secret and enabled-payment settings; verify all four workers' effective mode, price and site. Release the exact app commit. After at least 15 minutes from Edge publication and verified old-admission cutoff/roster, use separately authorized `enable-account-deletion`. A version change or failed readback stops activation; no automatic retry or republish.
+**Order.** Verify exact green main and the isolated paid-account deletion TEST proof with cleanup; verify `20261222160000` applied. Apply and read back the five reviewed migrations sequentially: `20261223020000`, `20261227180000`, `20261227181000`, `20261227190000`, then `20261112130000`; the first and last use reviewed isolated --include-all. Publish the approved full `edge-functions` release with payments OFF, including built-in account-closure authority invalidation; never enable LIVE against old unclassified functions. Verify exact deployed identities, mark reusable QA accounts, then run the read-only LIVE preflight. Only then may the PO configure LIVE key, price, webhook secret and enabled-payment settings. Saving them renews every function's version, so publish one more approved `edge-functions` release of the exact commit afterwards; verify all four workers' effective mode, price and site. Release the exact app commit. After at least 15 minutes from Edge publication and verified old-admission cutoff/roster, use separately authorized `enable-account-deletion`. Changed code, an unexplained version change or a failed readback stops activation; no automatic retry or republish.
 
 **What the enable step checks.** Any mismatch refuses and deletion stays off:
 
-- the Edge release receipt is for exactly this `main` commit, and the four workers that can touch billing or deletion
-  (`account-closure`, `stripe-billing-portal`, `stripe-checkout`, `stripe-webhook`) are live at its versions;
+- the Edge release record is for exactly this `main` commit, and all ten reviewed functions still have the ids, versions,
+  source fingerprints and sign-in setting it published. Saving any Edge secret raises every version, so save every setting
+  **before** that Edge release and none between it and this step;
 - no unreviewed function is deployed. Obsolete functions must be removed first;
-- each of those four workers itself reports a LIVE key, payments on, and the same price and site address;
-- the deletion worker receives the manifest naming itself, and confirms the one-time
-  proposal within 10 minutes.
+- each of the four workers that can touch billing or deletion (`account-closure`, `stripe-billing-portal`, `stripe-checkout`,
+  `stripe-webhook`) itself reports a LIVE key, payments on, the production address, and the approved price. The operator gives
+  that price as `approved_price_sha256`, the SHA-256 of its Stripe price id;
+- the deletion worker receives the manifest naming itself. That is one secret write: every function must then be exactly one
+  version on with the same code. If it renewed their deployment times, the job waits out the 15 minutes. Everything is
+  checked again right before the proposal;
+- the deletion worker confirms the one-time proposal within 10 minutes.
+
+After deletion is on, saving any Edge secret makes it unavailable again, safely. To bring it
+back, run `disable-account-deletion`, then `enable-account-deletion`.
 
 The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
 per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A

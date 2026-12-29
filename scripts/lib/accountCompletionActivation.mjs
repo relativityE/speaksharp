@@ -30,6 +30,7 @@ async function readState(ports) {
   if (state.enabled !== (state.scopeDigest !== null)) return null;
   return { enabled: state.enabled, scopeDigest: state.scopeDigest, open };
 }
+const usable = evidence => Boolean(evidence) && HEX64.test(String(evidence.scope)) && evidence.workers !== null && typeof evidence.workers === 'object';
 const dormant = state => !state.enabled && state.open === null;
 
 /**
@@ -50,24 +51,37 @@ async function deactivateExact(ports, releaseRef, activationId) {
   return done('failed', 'deactivated_exact_activation');
 }
 
-export async function enableAccountDeletion(ports, { releaseRef }) {
-  if (!RELEASE_REF.test(String(releaseRef))) return done('refused', 'release_ref_invalid');
-  // 1. Exact green main. A throw is a refusal: nothing has been read or written yet.
-  try { await ports.authorize(); } catch { return done('refused', 'not_authorized'); }
+/** Why a proposal may not be made now, or null. Reads only. */
+async function ready(ports) {
+  // 1. Exact green main. A throw is a refusal.
+  try { await ports.authorize(); } catch { return 'not_authorized'; }
   // 2. Dormant, pinned install. Any open activation (another operation, a prior attempt) refuses before a proposal exists.
-  const before = await readState(ports);
-  if (before === null) return done('refused', 'state_unreadable');
-  if (!dormant(before)) return done('refused', 'not_dormant');
+  const state = await readState(ports);
+  if (state === null) return 'state_unreadable';
+  if (!dormant(state)) return 'not_dormant';
   let pinned;
   try { pinned = await ports.postflight(); } catch { pinned = false; }
-  if (pinned !== true) return done('refused', 'postflight_failed');
+  return pinned === true ? null : 'postflight_failed';
+}
+
+export async function enableAccountDeletion(ports, { releaseRef }) {
+  if (!RELEASE_REF.test(String(releaseRef))) return done('refused', 'release_ref_invalid');
+  const blocked = await ready(ports);
+  if (blocked) return done('refused', blocked);
   // 3. Fresh evidence that all four workers run this one released commit, and the scope of the deployed worker's own identity.
   let evidence;
   try { evidence = await ports.workerEvidence(); } catch { return done('refused', 'worker_evidence_unavailable'); }
-  if (!evidence || !HEX64.test(String(evidence.scope)) || evidence.workers === null || typeof evidence.workers !== 'object') return done('refused', 'worker_evidence_unavailable');
-  const { scope, workers } = evidence;
-  // 4. The worker is given the manifest naming itself. The database is still disabled, so this alone switches nothing on.
-  try { await ports.bindWorker(evidence); } catch { return done('refused', 'worker_binding_unavailable'); }
+  if (!usable(evidence)) return done('refused', 'worker_evidence_unavailable');
+  // 4. The worker is given the manifest naming itself. The database is still disabled, so this alone switches nothing on. Saving it
+  //    moves every worker's version, so what is proposed is the evidence read afterwards, never the evidence from before.
+  let bound;
+  try { bound = await ports.bindWorker(evidence); } catch { return done('refused', 'worker_binding_unavailable'); }
+  if (!usable(bound)) return done('refused', 'worker_binding_unavailable');
+  // Settling can take a while. Everything step 1 and 2 established must still hold before anything is proposed.
+  const changed = await ready(ports);
+  if (changed) return done('refused', changed);
+  try { await ports.recheckWorkers(bound); } catch { return done('refused', 'worker_evidence_changed'); }
+  const { scope, workers } = bound;
   // 5. One in-memory challenge; only its hash reaches the database.
   const challenge = ports.challenge();
   if (!HEX64.test(String(challenge))) return done('refused', 'challenge_unavailable');

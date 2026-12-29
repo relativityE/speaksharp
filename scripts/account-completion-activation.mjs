@@ -4,8 +4,8 @@
  *
  *   node scripts/account-completion-activation.mjs enable|disable
  *
- * `enable` needs a complete Edge release of the current main commit, at least 15 minutes old. It gives the deletion worker the
- * manifest naming itself and lets that worker confirm. `disable` is the emergency path and needs none of that.
+ * `enable` needs a complete Edge release of the current main commit. It gives the deletion worker the manifest naming itself, waits
+ * until all four workers have been unchanged for 15 minutes, and lets that worker confirm. `disable` is the emergency path and needs none of that.
  *
  * Environment (the protected job supplies these; nothing is read from arguments or printed):
  *   RELEASE_REF                 <run id>-<attempt>
@@ -15,6 +15,8 @@
  *   SUPABASE_SERVICE_ROLE_KEY   enable only, sent to the deletion worker alone
  *   SUPABASE_ACCESS_TOKEN       enable only, sent to the provider's management API alone
  *   EDGE_RECONCILIATION_FILE    enable only, the version record kept by that commit's Edge release
+ *   EDGE_RELEASE_RUN            enable only, <run id>-<attempt> of the release that record was kept by
+ *   APPROVED_PRICE_SHA256       enable only, SHA-256 of the approved LIVE price id
  * Output: one JSON line { operation, outcome, reason } plus non-secret ids. Exit 0 success, 3 held, 1 otherwise.
  */
 import { spawnSync } from 'node:child_process';
@@ -57,6 +59,10 @@ export async function runAccountCompletionActivationCommand(args, dependencies =
     ports = createAccountCompletionActivationPorts({
       sql: dependencies.sql ?? createPsql(env),
       fetcher: dependencies.fetcher ?? fetch,
+      releaseRun: env.EDGE_RELEASE_RUN,
+      approvedPrice: env.APPROVED_PRICE_SHA256,
+      now: dependencies.now,
+      pause: dependencies.pause,
       receipt: operation === 'enable' ? dependencies.receipt ?? JSON.parse(readFileSync(String(env.EDGE_RECONCILIATION_FILE), 'utf8')) : undefined,
       authorize: dependencies.authorize ?? (() => {
         const result = spawnSync(process.execPath, ['scripts/production-release-policy.mjs', 'authorize'], { env, stdio: 'ignore', timeout: 60_000 });

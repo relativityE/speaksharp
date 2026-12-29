@@ -34,32 +34,41 @@ function oneJson(output) {
  * sql(text, { readOnly, vars }) -> stdout. Values reach SQL only as psql variables, never by string building.
  * fetcher                         — fetch.
  * authorize()                     — exact green main, throws otherwise.
- * receipt                         — the Edge release's version reconciliation for exactly candidateSha.
+ * receipt                         — the Edge release's version reconciliation and publication record for exactly candidateSha.
+ * releaseRun, approvedPrice       — the run and attempt that record must come from, and the approved LIVE price id's SHA-256.
  * target { url, projectId }       — the one production target. serviceKey is sent only to its deletion worker, and accessToken
  *                                   only to the provider's management API; both exist for enable alone.
  */
-export function createAccountCompletionActivationPorts({ sql, fetcher, authorize, receipt, random = () => randomBytes(32).toString('hex'),
-  target, candidateSha, serviceKey, accessToken }) {
+export function createAccountCompletionActivationPorts({ sql, fetcher, authorize, receipt, releaseRun, approvedPrice, random = () => randomBytes(32).toString('hex'),
+  target, candidateSha, serviceKey, accessToken, now, pause }) {
   if (!target || !PROJECT.test(String(target.projectId)) || target.url !== `https://${target.projectId}.supabase.co`) stop('TARGET_INVALID');
   if (typeof sql !== 'function') stop('SQL_UNAVAILABLE');
   const read = async text => { try { return (await sql(text, { readOnly: true })) !== undefined; } catch { return false; } };
 
-  const released = createWorkerEvidence({ receipt, fetcher, target, candidateSha, accessToken, serviceKey });
-  async function workerEvidence() {
-    const seen = await released.read();
+  const released = createWorkerEvidence({ receipt, releaseRun, approvedPrice, fetcher, target, candidateSha, accessToken, serviceKey, now, pause });
+  const describe = seen => {
     const prepared = prepareAccountCompletionBinding({ candidateSha, configDigest: seen.configDigest,
       migrationDigest: ACCOUNT_COMPLETION_RUNTIME_SCHEMA_SHA256, projectId: target.projectId, targetUrl: `${target.url}/`,
       evidence: { pin: seen.pin, observed: { function: FUNCTION, projectId: target.projectId, deploymentId: seen.deploymentId } } });
-    return { scope: prepared.scopeDigest, manifestJson: prepared.manifestJson, workers: seen.workers, configDigest: seen.configDigest };
-  }
+    return { scope: prepared.scopeDigest, manifestJson: prepared.manifestJson, workers: seen.workers, configDigest: seen.configDigest, pin: seen.pin, functions: seen.functions };
+  };
 
   return {
     authorize: async () => { await authorize(); },
     readState: async () => oneJson(await sql(STATE_SQL, { readOnly: true })),
     postflight: () => read(buildPreEnablePostflightSql()),
     postflightActive: ({ activationId, scopeDigest }) => read(buildActivePostflightSql({ activationId, scopeDigest })),
-    workerEvidence,
-    bindWorker: async seen => { await released.publish(seen.manifestJson, seen); },
+    workerEvidence: async () => describe(await released.read(0)),
+    // The evidence that counts from here on is what was read AFTER the manifest was saved, and it must be what the manifest says.
+    bindWorker: async seen => {
+      let saved;
+      const manifestFor = version => (saved = describe({ ...seen, pin: { ...seen.pin, version }, deploymentId: `${target.projectId}_${seen.pin.id}_${version}` }).manifestJson);
+      const bound = describe(await released.publish(manifestFor, seen));
+      if (bound.manifestJson !== saved) stop('BINDING_DIFFERS');
+      return bound;
+    },
+    // Read last, right before the proposal: every function and all four workers must still be exactly what was bound.
+    recheckWorkers: async bound => { if (JSON.stringify(describe(await released.read(1))) !== JSON.stringify(bound)) stop('WORKERS_CHANGED'); },
     challenge: random,
     propose: async ({ releaseRef, scope, challengeHash, workers }) => oneJson(await sql(PROPOSE_SQL, { readOnly: false, vars: {
       release_ref: releaseRef, scope, challenge_hash: challengeHash, workers: JSON.stringify(workers) } })),

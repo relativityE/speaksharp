@@ -21,7 +21,8 @@ function world(overrides = {}) {
     authorize: async () => { calls.push('authorize'); if (fault.authorize) throw new Error('red'); },
     postflight: async () => { calls.push('postflight'); return fault.postflight ? false : true; },
     workerEvidence: async () => { calls.push('workerEvidence'); if (fault.workerEvidence) throw new Error('unavailable'); return EVIDENCE; },
-    bindWorker: async seen => { calls.push('bindWorker'); expect(seen).toBe(EVIDENCE); if (fault.bindWorker) throw new Error('not read'); },
+    bindWorker: async seen => { calls.push('bindWorker'); expect(seen).toBe(EVIDENCE); if (fault.bindWorker) throw new Error('not read'); return EVIDENCE; },
+    recheckWorkers: async bound => { calls.push('recheckWorkers'); expect(bound).toMatchObject({ scope: expect.any(String), workers: expect.anything() }); if (fault.recheckWorkers) throw new Error('drifted'); },
     challenge: () => CHALLENGE,
     readState: async () => {
       calls.push('readState');
@@ -81,7 +82,7 @@ describe('enable', () => {
     const w = world();
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'activated', reason: 'confirmed', activationId: ID, scopeDigest: SCOPE });
-    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker', 'propose', 'confirm', 'readState', 'postflightActive']);
+    expect(w.calls).toEqual(['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker', 'authorize', 'readState', 'postflight', 'recheckWorkers', 'propose', 'confirm', 'readState', 'postflightActive']);
     expect(view(w)).toEqual({ enabled: true, scopeDigest: SCOPE, open: { activationId: ID, confirmed: true, scopeDigest: SCOPE } });
     expect(exitCodeFor(result)).toBe(0);
   });
@@ -91,6 +92,7 @@ describe('enable', () => {
     ['postflight', 'postflight_failed', ['authorize', 'readState', 'postflight']],
     ['workerEvidence', 'worker_evidence_unavailable', ['authorize', 'readState', 'postflight', 'workerEvidence']],
     ['bindWorker', 'worker_binding_unavailable', ['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker']],
+    ['recheckWorkers', 'worker_evidence_changed', ['authorize', 'readState', 'postflight', 'workerEvidence', 'bindWorker', 'authorize', 'readState', 'postflight', 'recheckWorkers']],
   ])('refuses at the %s gate before any proposal exists', async (gate, reason, calls) => {
     const w = world(); w.fault[gate] = true;
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
@@ -98,6 +100,24 @@ describe('enable', () => {
     expect(w.calls).toEqual(calls);
     expect(view(w)).toEqual(DORMANT);
     expect(exitCodeFor(result)).toBe(1);
+  });
+
+  it.each([
+    ['main moved', 'not_authorized', w => ({ authorize: async () => { w.calls.push('authorize'); if (w.calls.includes('bindWorker')) throw new Error('moved'); } })],
+    ['another operation opened an activation', 'not_dormant', w => ({ bindWorker: async () => { w.calls.push('bindWorker'); w.db.open = { activationId: OTHER, confirmed: false, scopeDigest: SCOPE }; return EVIDENCE; } })],
+    ['the install drifted', 'postflight_failed', w => ({ postflight: async () => { w.calls.push('postflight'); return !w.calls.includes('bindWorker'); } })],
+    ['the evidence read after the write is malformed', 'worker_binding_unavailable', () => ({ bindWorker: async () => undefined })],
+  ])('while the workers settled, %s: refuses without proposing', async (_name, reason, change) => {
+    const w = world(); Object.assign(w.ports, change(w));
+    expect(await enableAccountDeletion(w.ports, { releaseRef: REF })).toEqual({ outcome: 'refused', reason });
+    expect(w.calls).not.toContain('propose');
+  });
+
+  it('proposes the evidence read after the write, never the evidence from before', async () => {
+    const seen = [], later = { ...EVIDENCE, scope: 'f'.repeat(64), workers: { later: true } };
+    const w = world({ bindWorker: async () => later, propose: async value => { seen.push(value); return { outcome: 'refused', reason: 'stop_here' }; } });
+    await enableAccountDeletion(w.ports, { releaseRef: REF });
+    expect(seen).toEqual([expect.objectContaining({ scope: later.scope, workers: later.workers })]);
   });
 
   it('refuses a malformed release reference, worker evidence or challenge without proposing', async () => {
@@ -178,13 +198,13 @@ describe('enable', () => {
     });
 
   it('failed readback after a reported success is held: no success, no deactivation, no cleanup claim', async () => {
-    const w = world(); w.fault.readState = unreadableFrom(2);
+    const w = world(); w.fault.readState = unreadableFrom(3);
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'held', reason: 'readback_failed', activationId: ID });
     expect(w.calls).not.toContain('deactivate');
     expect(exitCodeFor(result)).toBe(3);
     // And an unreadable state after an ambiguous confirmation is held the same way.
-    const a = world(); a.fault.confirm = 'throw-after'; a.fault.readState = unreadableFrom(2);
+    const a = world(); a.fault.confirm = 'throw-after'; a.fault.readState = unreadableFrom(3);
     expect(await enableAccountDeletion(a.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'confirmation_unreadable', activationId: ID });
     expect(a.calls).not.toContain('deactivate');
   });
@@ -193,14 +213,14 @@ describe('enable', () => {
     // The worker says activated, but the configuration reads back bound to another scope.
     const w = world();
     const read = w.ports.readState; let n = 0;
-    w.ports.readState = async () => { const s = await read(); return ++n === 2 ? { ...s, scopeDigest: 'e'.repeat(64) } : s; };
+    w.ports.readState = async () => { const s = await read(); return ++n === 3 ? { ...s, scopeDigest: 'e'.repeat(64) } : s; };
     const result = await enableAccountDeletion(w.ports, { releaseRef: REF });
     expect(result).toEqual({ outcome: 'failed', reason: 'deactivated_exact_activation', activationId: ID });
     expect(view(w)).toEqual(DORMANT);
   });
 
   it('rollback readback failure is held, as is an unreadable or unverified deactivation', async () => {
-    const r = world(); r.fault.confirm = 'throw-after'; r.fault.readState = unreadableFrom(3);
+    const r = world(); r.fault.confirm = 'throw-after'; r.fault.readState = unreadableFrom(4);
     expect(await enableAccountDeletion(r.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'rollback_readback_failed', activationId: ID });
     const t = world(); t.fault.confirm = 'throw-after'; t.fault.deactivate = 'throw';
     expect(await enableAccountDeletion(t.ports, { releaseRef: REF })).toEqual({ outcome: 'held', reason: 'deactivation_unreadable', activationId: ID });
