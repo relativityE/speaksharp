@@ -12,7 +12,7 @@ import {
     CLOSE_OBSERVATIONS, SLOT_ANSWER_OBSERVATIONS, lastSlotAnswerObservation,
     enforcementVerdict, readRpc, REQUEST_FAILED, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
-    bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
+    bodyTimedOut, openLedger, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
     G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave, type AdmissionScreen, otherDeviceEntersAfterClose,
 } from '../live/helpers/rwtOneInstance';
 import { admittedInstance, observeOwnedExpiryRefusals } from '../live/helpers/rwtTrialRefusalBrowser';
@@ -234,6 +234,10 @@ describe('G2 another device refused at the app boundary', () => {
     });
     it.each<[string, Partial<RefusalObservation>, 'FAIL' | 'HOLD']>([
         ['one open admitted (true) among refusals', { opens: [ok(false), ok(true)] }, 'FAIL'],
+        ['admitted after a lost answer', { opens: [lost, ok(true)] }, 'FAIL'],
+        ['admitted before a lost answer', { opens: [ok(true), lost] }, 'FAIL'],
+        ['admitted after an OFF answer', { opens: [ok(null), ok(true)] }, 'FAIL'],
+        ['admitted before an OFF answer', { opens: [ok(true), ok(null)] }, 'FAIL'],
         ['no open observed', { opens: [] }, 'HOLD'],
         ['an open answered OFF (null)', { opens: [ok(null)] }, 'HOLD'],
         ['an open unobserved', { opens: [ok(false), lost] }, 'HOLD'],
@@ -275,6 +279,43 @@ describe('a refusal row that does not pass says why, and a lost answer is never 
         const at = ['const rpcB = recordInstanceRpc(deviceB);', 'await owner.signInOn(deviceB);', 'getByText(OCCUPIED_COPY, { exact: true }).waitFor(', 'await rpcB.settle();', "await deviceB.goto('/session'"].map((t) => step.indexOf(t));
         expect(at.every((x) => x > 0)).toBe(true);
         expect([...at].sort((x, y) => x - y)).toEqual(at);
+    });
+});
+
+// Sam, 12-29: the two phases are told apart by the request each one sent, not by when an answer arrives.
+describe('each refusal phase is judged by its own requests', () => {
+    const RETRY = 100;
+    const verdict = (ledger: ReturnType<typeof openLedger>, from: number) => refusedAtBoundaryVerdict('Try again', refused({ opens: ledger.reads(from) }));
+    it('a late answer to the first load is not a fresh Try again refusal', () => {
+        const ledger = openLedger(); const first = {}; const retry = {};
+        ledger.sent(first, 10); ledger.sent(retry, 101);
+        ledger.answered(first, ok(false, 150));
+        expect(ledger.complete(RETRY)).toBe(false);
+        expect(verdict(ledger, RETRY)).toMatchObject({ status: 'HOLD', reason: 'no_answer_seen' });
+        ledger.answered(retry, ok(false, 160));
+        expect(ledger.complete(RETRY)).toBe(true);
+        expect(verdict(ledger, RETRY).status).toBe('PASS');
+    });
+    it('a Try again that sent nothing holds, even with an earlier refusal arriving late', () => {
+        const ledger = openLedger(); const first = {};
+        ledger.sent(first, 10); ledger.answered(first, ok(false, 150));
+        expect(ledger.complete(RETRY)).toBe(false);
+        expect(verdict(ledger, RETRY)).toMatchObject({ status: 'HOLD', reason: 'no_answer_seen' });
+    });
+    it('a first request that failed belongs to the first phase only, and an admission in either phase fails it', () => {
+        const ledger = openLedger(); const first = {}; const retry = {};
+        ledger.sent(first, 10); ledger.answered(first, { state: 'unobserved', reason: REQUEST_FAILED });
+        expect(verdict(ledger, 0)).toMatchObject({ status: 'HOLD', reason: 'request_failed' });
+        ledger.sent(retry, 101); ledger.answered(retry, ok(true, 160));
+        expect(verdict(ledger, RETRY)).toMatchObject({ status: 'FAIL', reason: 'admitted' });
+        expect(verdict(ledger, 0)).toMatchObject({ status: 'FAIL', reason: 'admitted' });
+    });
+    it('the live check records each request as it is sent and reads the phase from that record', () => {
+        const spec = read('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
+        expect(spec).toContain('if (into === log.opens) openRequests.sent(request, Date.now());');
+        expect(spec).toContain('openRequests.answered(response.request(), read);');
+        expect(spec).toContain('openRequests.answered(request, read);');
+        expect(spec).toContain('opens: rpc.openRequests.reads(from),');
     });
 });
 

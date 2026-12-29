@@ -98,15 +98,33 @@ export type RefusalReason = 'no_answer_seen' | 'request_failed' | 'answer_body_u
     | 'first_browser_stopped';
 type ReasonedVerdict = Verdict & { reason?: RefusalReason };
 export const REQUEST_FAILED = 'the request failed without an answer';
-const unreadReason = (read: RpcRead): RefusalReason => (read.state === 'observed' ? 'answer_not_boolean'
+const UNANSWERED = 'the request has no answer yet';
+const unreadReason = (read: RpcRead): RefusalReason => (read.state === 'observed' ? 'answer_not_boolean' : read.reason === UNANSWERED ? 'no_answer_seen'
     : read.reason === REQUEST_FAILED ? 'request_failed' : read.reason === BODY_LATE ? 'answer_body_late' : 'answer_body_unread');
 
-/** Every open a refused page sent must have been answered `false`; one `true` is an admission, anything else is unknown. */
+/**
+ * Every open one page SENT, each bound to its own answer. A phase (first load, Try again) is judged by the requests it sent, not
+ * by when answers arrive: a late answer to an earlier request is never a fresh refusal, and a request without an answer is unknown.
+ */
+export function openLedger<K extends object>() {
+    const sent: Array<{ at: number; read?: RpcRead }> = [];
+    const byRequest = new WeakMap<K, { at: number; read?: RpcRead }>();
+    const since = (from: number) => sent.filter((o) => o.at >= from);
+    return {
+        sent: (request: K, at: number): void => { const open = { at }; sent.push(open); byRequest.set(request, open); },
+        answered: (request: K, read: RpcRead): void => { const open = byRequest.get(request); if (open) open.read = read; },
+        /** At least one open was sent from then on, and each of them has its answer. */
+        complete: (from: number): boolean => since(from).length > 0 && since(from).every((o) => o.read !== undefined),
+        reads: (from: number): RpcRead[] => since(from).map((o) => o.read ?? { state: 'unobserved', reason: UNANSWERED }),
+    };
+}
+
+/** Every open a refused page sent must have been answered `false`; one `true` is an admission whatever else is unknown, in any order. */
 function opensRefused(opens: readonly RpcRead[]): ReasonedVerdict | null {
     if (opens.length === 0) return { status: 'HOLD', reason: 'no_answer_seen', detail: 'no open answer was observed on the refused page' };
+    if (opens.some((read) => enforcementOf(read) === 'STRICT_ENFORCED')) return { status: 'FAIL', reason: 'admitted', detail: 'the server admitted the second place while the first held the account' };
     for (const read of opens) {
         const mode = enforcementOf(read);
-        if (mode === 'STRICT_ENFORCED') return { status: 'FAIL', reason: 'admitted', detail: 'the server admitted the second place while the first held the account' };
         if (mode === 'OFF') return { status: 'HOLD', reason: 'enforcement_off', detail: 'the server answered the second place that enforcement is OFF' };
         if (mode === 'UNVERIFIED') return { status: 'HOLD', reason: unreadReason(read), detail: 'an open answer on the refused page was not observed or not an exact boolean' };
     }
@@ -151,7 +169,7 @@ export function sameBrowserTabVerdict(o: SameBrowserObservation): Verdict {
 }
 
 export interface RefusalObservation extends StartedObservation {
-    /** Every `open_app_instance` answer this page received in the window (initial load, or after Try again). */
+    /** The answer to every `open_app_instance` this page sent in the phase (first load, or after Try again); see openLedger. */
     opens: readonly RpcRead[];
     admissionShown: boolean | null;
     occupiedCopyShown: boolean | null;
