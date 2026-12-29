@@ -281,9 +281,10 @@ const Navigation = () => {
                   <span key={i} style={{ width: 3, height: h, background: 'var(--brand-signature)', borderRadius: 1 }} />
                 ))}
               </span>
-              {/* #1475: the site uses the device's system font, so below 360px the signed-out wordmark text cannot be
-                  guaranteed to fit beside Sign In + Get Started; the brand mark and the link's accessible name remain. */}
-              <span className={session ? "text-lg font-bold text-foreground tracking-tight" : "hidden min-[360px]:inline text-base sm:text-lg font-bold text-foreground tracking-tight"}>SpeakSharp</span>
+              {/* #1475: the site uses the device's system font, so below 360px the wordmark text cannot be guaranteed to fit
+                  beside Sign In + Get Started; the brand mark and the link's accessible name remain. Signed in, the actions
+                  and the TRIAL / ACTIVE badge need that room on every phone width (measured to 390px), so it returns at `sm`. */}
+              <span className={session ? "hidden sm:inline text-lg font-bold text-foreground tracking-tight" : "hidden min-[360px]:inline text-base sm:text-lg font-bold text-foreground tracking-tight"}>SpeakSharp</span>
             </Link>
 
             {/* Navigation Items */}
@@ -324,7 +325,7 @@ const Navigation = () => {
             )}
 
             {/* User Actions */}
-            <div className="flex min-w-0 items-center gap-2 sm:gap-4">
+            <div className="flex min-w-0 items-center gap-1 sm:gap-4">
               {session ? (
                 <>
                   {/* Header-actions order (PO 2026-08-09): Report issue · FAQ · subscription badge · avatar.
@@ -378,7 +379,7 @@ const Navigation = () => {
                       <DropdownMenuTrigger asChild>
                         <button
                           type="button"
-                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-2 text-sm font-semibold text-foreground lg:hidden"
+                          className="inline-flex min-h-11 items-center gap-1 rounded-md px-1 text-sm font-semibold text-foreground sm:px-2 lg:hidden"
                           data-testid="nav-mobile-products-button"
                           aria-label="Products"
                           aria-current={isProductActive ? 'page' : undefined}
@@ -429,7 +430,7 @@ const Navigation = () => {
                   {session && membershipBadge && (
                     <Badge
                       variant="secondary"
-                      className={`shrink-0 px-2 py-1 ${membershipBadge === 'ACTIVE' || showTrialNudge ? 'bg-signature-ground text-signature-text border border-signature-border shadow-none' : 'border border-border text-muted-foreground'}`}
+                      className={`shrink-0 px-1.5 py-1 sm:px-2 ${membershipBadge === 'ACTIVE' || showTrialNudge ? 'bg-signature-ground text-signature-text border border-signature-border shadow-none' : 'border border-border text-muted-foreground'}`}
                       data-testid={TEST_IDS.PRO_BADGE}
                     >
                       <Link to="/account" aria-label={showTrialNudge ? `Trial · ${trialDaysLabel} · Account` : `${membershipBadge === 'ACTIVE' ? 'Active membership' : 'Trial'} · Account`}>

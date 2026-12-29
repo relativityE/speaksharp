@@ -124,6 +124,8 @@ export interface ReviewFillerSnapshot {
     counts: FillerCounts | null;
     /** The displayed total, DERIVED from `counts` (sum of the chip keys) so it can never disagree with the chips. */
     total: number;
+    /** Whether the SOURCE map proves a count ran (`fillerCountRan`). Read before `counts`, which keeps no zeros and so cannot tell. */
+    countRan: boolean;
 }
 
 /**
@@ -145,14 +147,14 @@ export const selectReviewFillerSnapshot = (args: {
     userWords?: string[];
 }): ReviewFillerSnapshot => {
     const selected = args.inAfter ? args.finalizedFillerData : args.liveFillerData;
-    if (selected === null || selected === undefined) return { available: false, counts: null, total: 0 };
+    if (selected === null || selected === undefined) return { available: false, counts: null, total: 0, countRan: false };
     // ONE validated chip map = the counting tier (true fillers + user words; discourse excluded unless
     // opted in). Chips render from it and the total is its sum, so they can never disagree.
     const counts = countedFillerMap(selected, {
         includeDiscourseMarkers: args.includeDiscourseMarkers ?? false,
         userWords: args.userWords ?? [],
     }) ?? ({} as FillerCounts);
-    return { available: true, counts, total: sumFillerCounts(counts) };
+    return { available: true, counts, total: sumFillerCounts(counts), countRan: fillerCountRan(selected) };
 };
 
 export const getFillerTotal = (fillerWords?: Record<string, number> | FillerCounts | null): number =>

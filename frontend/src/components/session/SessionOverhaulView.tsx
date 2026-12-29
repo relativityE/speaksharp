@@ -44,7 +44,7 @@ import type { ObjectiveCoverageDetection } from '@/stores/useSessionStore';
 import { useFocusNudge } from '@/hooks/useFocusNudge';
 import { useLiveFocusMeaning, useMeaningReady } from '@/hooks/useLiveFocusMeaning';
 import { FocusDeliveryStrip } from './FocusDeliveryStrip';
-import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { fillerCountClaimable, fillerEvidenceKind, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { applyFinalizedCoverageAuthority, deriveFocusCoverage, latchDetectionCoverage, markCoveredTokens, mergeDetectionLatch, summarizeVerifiedFocus, type FocusCoverage, type FocusCoverageRow } from '@/utils/focusCoverage';
 import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
@@ -686,7 +686,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // "0 detected (best effort)"; no sign that a count ran → unobservable; an unknown word count or an unavailable snapshot → withheld, never a zero claim. Before/during keep
     // the live count, a running tally rather than a verdict.
     const reviewFillerEvidence: FillerEvidenceKind = inAfter
-        ? fillerEvidenceKind({ available: reviewFillerSnapshot.available, total: reviewFillerSnapshot.total, words: shownReviewWords, countRan: fillerCountRan(reviewFillerSnapshot.counts) })
+        ? fillerEvidenceKind({ available: reviewFillerSnapshot.available, total: reviewFillerSnapshot.total, words: shownReviewWords, countRan: reviewFillerSnapshot.countRan })
         : (reviewFillerSnapshot.available ? 'observed' : 'unavailable');
     const reviewFillerCountClaimable = fillerCountClaimable(reviewFillerEvidence) || (!inAfter && reviewFillerSnapshot.available);
     const reviewFillerCount = reviewFillerSnapshot.available && reviewFillerCountClaimable ? reviewFillerSnapshot.total : null;
