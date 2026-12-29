@@ -3,6 +3,7 @@ import { NavigateFunction } from 'react-router-dom';
 // Unused import removed
 import { SttStatus } from '../../../types/transcription';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
+import type { FocusCut } from '../utils/focusDetectionPass';
 import { STTStrategy } from '../STTStrategy';
 import { TranscriptionError } from '../errors';
 import type { ModelAssetCheckpoint } from '../privateModelStartupMilestones';
@@ -50,6 +51,11 @@ export interface Transcript {
    * Set only by Private's live engine, alone (no partial/final in the same update).
    */
   focusDetectionText?: string;
+  /**
+   * Nightly 52581830652: two consecutive live pieces with a cut made while the speaker was still talking. The meaning check reads
+   * both sides and may ask, by `id`, for that audio to be heard once more. Never transcript text, on the same terms as `focusDetectionText`.
+   */
+  focusCut?: FocusCut;
 }
 
 // TranscriptionError definition removed (Moved to consolidated errors.ts)

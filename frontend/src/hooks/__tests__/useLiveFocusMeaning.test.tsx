@@ -97,6 +97,44 @@ describe('useLiveFocusMeaning', () => {
         }
     });
 
+    describe('a cut in the live speech (nightly 52581830652)', () => {
+        const at = (cut: { id: number; before: string; after: string }, hearAgain: (id: number) => void, over = {}) =>
+            ({ recording: true, points: POINTS, transcript: 'Nobody will pay. More next year.', elapsedSeconds: 12, detectionTexts: [] as string[], cut, hearAgain, ...over });
+        const split = { id: 7, before: 'Hello everyone. Nobody will', after: 'pay more next year. Thanks.' };
+
+        it('asks once to hear it again when an open point may lie across it, and marks nothing on that alone', async () => {
+            await matcher();
+            const hearAgain = vi.fn();
+            const { result, rerender } = start({ transcript: 'Hello everyone.' });
+            await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+            await rested();
+            rerender(at(split, hearAgain));
+            await waitFor(() => expect(hearAgain).toHaveBeenCalledTimes(1));
+            expect(hearAgain).toHaveBeenCalledWith(7);
+            await rested();
+            rerender(at(split, hearAgain, { transcript: 'Nobody will pay. More next year. And so on.' }));
+            await rested();
+            expect(hearAgain).toHaveBeenCalledTimes(1);
+            expect(statuses(result)).toEqual(['missing', 'missing']);
+            rerender(at(split, hearAgain, { detectionTexts: [SAME_PRICE] }));
+            await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+            expect(result.current![0]).toMatchObject({ quote: null, coveredAtSec: null });
+        });
+
+        it('asks for nothing when no point lies across it, or the point it would show is already made', async () => {
+            await matcher();
+            const hearAgain = vi.fn();
+            const { result, rerender } = start({ transcript: SAME_PRICE });
+            await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
+            await rested();
+            rerender(at(split, hearAgain, { transcript: `${SAME_PRICE} And more.` }));
+            await rested();
+            rerender(at({ id: 8, before: 'We had lunch.', after: 'It was good.' }, hearAgain, { transcript: `${SAME_PRICE} And more. Lunch.` }));
+            await rested();
+            expect(hearAgain).not.toHaveBeenCalled();
+        });
+    });
+
     it('text already judged is not asked about twice', async () => {
         await matcher();
         const { result, rerender } = start({ transcript: 'Hello everyone.' });

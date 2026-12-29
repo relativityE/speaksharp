@@ -167,6 +167,18 @@ export function toHypothesis(claim: string): string {
     return (IMPERATIVE.has(first) ? 'We will ' + c[0].toLowerCase() + c.slice(1) : c) + '.';
 }
 
+/**
+ * Whether a point may have been made across a cut in the speech, read by the model from up to two sentences on each side together. This only
+ * decides that the audio is worth hearing again: it never marks a point, and what is heard then passes every rule below.
+ */
+export async function mayCrossCut(points: string[], before: string, after: string, nli: NliFn): Promise<boolean> {
+    const near = judgedClauses([{ text: before, startSec: 0 }]).slice(-2).reverse();
+    const next = judgedClauses([{ text: after, startSec: 0 }]).slice(0, 2);
+    const across = near.flatMap((_, i) => next.map((__, k) => [...near.slice(0, i + 1).reverse(), ...next.slice(0, k + 1)].join(' ')));
+    for (const text of across) for (const point of points) if ((await nli(text, toHypothesis(point))).entail >= WEAK_THRESHOLD) return true;
+    return false;
+}
+
 interface ClaimSearch {
     /** The best allowed window that entails the hypothesis, if any. */
     hit?: { win: Window; e: number };

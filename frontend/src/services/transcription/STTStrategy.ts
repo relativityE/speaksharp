@@ -42,6 +42,9 @@ export interface STTStrategy {
    */
   setFocusDetection?(enabled: boolean): void;
 
+  /** The live meaning check asks for the audio across one cut (`focusCut.id`) to be heard once more. An older cut, or a take that is over, is ignored. */
+  requestFocusReread?(cutId: number): void;
+
   /**
    * Stops the transcription stream and performs necessary cleanup.
    */

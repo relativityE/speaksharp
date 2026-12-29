@@ -55,12 +55,26 @@ export function planFocusDetection(input: {
 }): FocusDetectionPlan {
   if (!input.previousSamples || input.pieceSamples <= 0) return { run: false, reason: 'no_previous_piece' };
   if (!input.previousVoiced) return { run: false, reason: 'previous_cut_quiet' };
-  const ratio = (input.previousSamples + input.pieceSamples) / input.pieceSamples;
-  const predictedMs = Math.max(0, input.mainDecodeMs) * Math.sqrt(ratio) * (input.safety ?? 1);
+  const predictedMs = predictedRereadMs(input.previousSamples, input.pieceSamples, input.mainDecodeMs) * (input.safety ?? 1);
   const budgetMs = earliestNextLiveDecodeMs(Math.max(0, input.mainDecodeMs));
   if (predictedMs > budgetMs) return { run: false, reason: 'would_delay_live_decode', predictedMs, budgetMs };
   return { run: true, predictedMs, budgetMs };
 }
+
+/**
+ * Nightly 52581830652: a word-safe cut leaves a quiet end, so the pass above never hears across it, and Whisper closes each piece
+ * with a full stop: "On the board." + "Every task has an owner." is one sentence read as two. Text alone can't tell that from two real
+ * sentences, so the page's meaning check says when a point still open may lie across the cut, and only then is that audio heard once more.
+ * Unlike the pass above, this one may hold the next live words back, so one predicted to take longer than this is not started.
+ */
+export const FOCUS_REREAD_MAX_MS = 3000;
+
+export function predictedRereadMs(previousSamples: number, pieceSamples: number, mainDecodeMs: number): number {
+  return Math.max(0, mainDecodeMs) * Math.sqrt((previousSamples + pieceSamples) / Math.max(1, pieceSamples));
+}
+
+/** The two sides of one cut made mid-speech, for the live meaning check only. */
+export interface FocusCut { id: number; before: string; after: string }
 
 /** Numbers only (never text). Read by the J3.b journey receipt to record "marker fell back to Stop". */
 export interface FocusDetectionStats {
@@ -79,10 +93,15 @@ export interface FocusDetectionStats {
   mainMaxMs: number;
   /** When the live speech pass that is running now started (page clock, ms); null when none is. */
   mainRunningSinceMs: number | null;
+  /** Cuts the meaning check asked to hear again: asked for, and heard. */
+  rereadsAsked: number;
+  rereads: number;
+  /** The slowest of them. */
+  rereadMaxMs: number;
 }
 
 export function emptyFocusDetectionStats(): FocusDetectionStats {
-  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0, extraMaxMs: 0, mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, mainRunningSinceMs: null };
+  return { runs: 0, skipped: 0, skippedWouldDelay: 0, overruns: 0, skippedAfterOverrun: 0, extraMaxMs: 0, mainPasses: 0, mainLastMs: 0, mainMaxMs: 0, mainRunningSinceMs: null, rereadsAsked: 0, rereads: 0, rereadMaxMs: 0 };
 }
 
 /**

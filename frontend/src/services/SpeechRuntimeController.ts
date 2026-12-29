@@ -3022,6 +3022,11 @@ export class SpeechRuntimeController {
         return next;
     }
 
+    /** The live meaning check may lie across this cut: hear its audio once more. */
+    public requestFocusReread(cutId: number): void {
+        if (this.state === 'RECORDING') this.service?.requestFocusReread?.(cutId);
+    }
+
     public getState(): RuntimeState {
         return this.state;
     }
@@ -3783,7 +3788,7 @@ export class SpeechRuntimeController {
         if (!data.transcript.final && !data.transcript.partial && data.transcript.liveTextIncomplete === true) return;
         // J3.b overlap marker pass: the store keeps it apart for the Focus rail; subscribers, the pulse and every
         // transcript consumer never see it.
-        if (!data.transcript.final && !data.transcript.partial && typeof data.transcript.focusDetectionText === 'string') return;
+        if (!data.transcript.final && !data.transcript.partial && (typeof data.transcript.focusDetectionText === 'string' || data.transcript.focusCut)) return;
 
         if (this.isSubscriberReady) {
             this.subscriberCallbacks.onTranscriptUpdate?.(data);
@@ -4136,7 +4141,7 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
         store.updateTranscript('', '');
         // J3.b: the live-text-incomplete notice belongs to one take; a new recording starts without it.
-        useSessionStore.setState({ liveTextIncomplete: false, focusDetectionTexts: [] });
+        useSessionStore.setState({ liveTextIncomplete: false, focusDetectionTexts: [], focusCut: null });
         /**
          * #1431 P1 — THE THIRD WRITER. A NEW RECORDING MAY NOT REAP A LIVE OWNER'S STATE.
          *
@@ -4324,6 +4329,12 @@ export class SpeechRuntimeController {
                 useSessionStore.setState({ focusDetectionTexts: [...(store.focusDetectionTexts ?? []), text] });
             }
             pushNativeStoreTrace('store_focus_detection', { detectionLength: text.length });
+            return;
+        }
+
+        // The latest cut made mid-speech, for the live meaning check only, on the same terms as the texts above.
+        if (!data.transcript.final && !data.transcript.partial && data.transcript.focusCut) {
+            if (this.state === 'RECORDING') useSessionStore.setState({ focusCut: data.transcript.focusCut });
             return;
         }
 
