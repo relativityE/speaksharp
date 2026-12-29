@@ -783,9 +783,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                             const speakMs = Math.round((fixture.entry.speechSeconds + 4) * 1000);
                             const midMs = Math.round(speakMs * 0.6);
                             await page.waitForTimeout(midMs);
-                            const mid = await page.evaluate(liveReadInPage).catch(() => null);
+                            const mid = await page.evaluate(liveReadInPage, undefined).catch(() => null);
                             await page.waitForTimeout(speakMs - midMs);
-                            const end = await page.evaluate(liveReadInPage).catch(() => null);
+                            const end = await page.evaluate(liveReadInPage, undefined).catch(() => null);
                             if (mid && end) liveReads = { midPace: mid.pace, endPace: end.pace, silentNotice: mid.silentNotice || end.silentNotice };
                             diag.mark('row4_speech_wait_done');
                             for (const text of await page.getByTestId('live-filler').allInnerTexts()) {
