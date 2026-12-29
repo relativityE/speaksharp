@@ -211,7 +211,7 @@ test('the workflow reads the claim in its own step: the token never reaches the 
     assert.ok(lines.some((line) => line.includes('playwright test "$DIAGNOSTIC_DAST_SPEC"')));
     // The Gate 3 checkout persists no git credential for the inventory, and keeps the default for every other path.
     const jobAt = wf.indexOf('    name: Gate 3 - DAST / Running App\n');
-    const checkout = wf.slice(wf.indexOf('      - uses: actions/checkout@v6\n', jobAt), wf.indexOf('\n      - ', wf.indexOf('      - uses: actions/checkout@v6\n', jobAt) + 1));
+    const checkout = wf.slice(wf.indexOf('      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n', jobAt), wf.indexOf('\n      - ', wf.indexOf('      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n', jobAt) + 1));
     assert.ok(checkout.includes("          persist-credentials: ${{ github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-run-inventory.live.spec.ts' && " +
         "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1e-recovery.live.spec.ts' && " +
         "github.event.inputs.diagnostic_dast_spec != 'tests/live/nightly-j1-recovery.live.spec.ts' }}"));

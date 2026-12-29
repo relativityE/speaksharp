@@ -22,7 +22,7 @@ function checkouts(text) {
     for (let i = 0; i < lines.length; i++) {
         const j = /^  ([a-z0-9][\w-]*):\s*$/.exec(lines[i]);
         if (j) { job = j[1]; continue; }
-        if (!/^      - uses: actions\/checkout@v\d+\s*$/.test(lines[i])) continue;
+        if (!['      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4', '      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6'].includes(lines[i])) continue;
         const body = [];
         for (let k = i + 1; k < lines.length && /^        \S|^          /.test(lines[k]); k++) body.push(lines[k]);
         out.push({ job, body: body.join('\n') });
@@ -70,13 +70,13 @@ test('local stack: the exact-commit checkout is dispatch-only, after the check t
         const body = rest.slice(0, rest.search(/\n  [a-z0-9][\w-]*:\n/) + 1 || undefined);
         const second = body.indexOf("        with:\n          ref: ${{ inputs.commit_sha }}\n");
         assert.ok(second > 0, job);
-        assert.ok(body.slice(0, second).endsWith("      - uses: actions/checkout@v6\n        if: ${{ inputs.nightly_sandbox_scope == '' }}\n"), job);
+        assert.ok(body.slice(0, second).endsWith("      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        if: ${{ inputs.nightly_sandbox_scope == '' }}\n"), job);
         const check = body.indexOf('        id: dispatch_check\n');
         assert.ok(check > 0 && check < second, `${job}: dispatch_check runs first`);
         assert.ok(body.slice(check, second).includes('[ "$REQUESTED_SHA" = "$DISPATCHED_SHA" ]'), job);
         assert.ok(body.slice(check, second).includes('DISPATCHED_SHA: ${{ github.sha }}'), job);
         // The nightly's own first checkout is github.sha, nightly scope only.
-        assert.ok(body.indexOf("      - uses: actions/checkout@v6\n        if: ${{ inputs.nightly_sandbox_scope != '' }}\n        with:\n          ref: ${{ github.sha }}\n") > 0, job);
+        assert.ok(body.indexOf("      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6\n        if: ${{ inputs.nightly_sandbox_scope != '' }}\n        with:\n          ref: ${{ github.sha }}\n") > 0, job);
     }
     assert.equal(text.match(/^          ref: \$\{\{ inputs\.commit_sha \}\}$/gm).length, 2);
 });
