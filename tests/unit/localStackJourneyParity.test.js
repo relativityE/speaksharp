@@ -119,6 +119,37 @@ function manualView(job, archived) {
     const priced = view.steps.filter(s => s.id === 'grant' && s.env?.STRIPE_PRO_PRICE_ID !== undefined);
     expect(priced.map(s => s.env.STRIPE_PRO_PRICE_ID)).toEqual(archived.steps.some(s => s.id === 'grant') ? ['${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}'] : []);
     for (const step of priced) delete step.env.STRIPE_PRO_PRICE_ID;
+    // Stripe 2026-12-16.endive: a newer Stripe CLI pinned by its own checksum, a listener that sends that version, and a stop
+    // before anything is created at Stripe if it does not. Exactly these lines; everything else must still equal the contract.
+    if (archived.env.STRIPE_CLI_VERSION !== undefined) {
+        expect([view.env.STRIPE_CLI_VERSION, view.env.STRIPE_CLI_SHA256])
+            .toEqual(['1.57.0', '6928521fa1cdffa49948c4aafc56283642b0d8b822ce75db1023686dc6a22458']);
+        view.env.STRIPE_CLI_VERSION = '1.21.8';
+        delete view.env.STRIPE_CLI_SHA256;
+        const mapBack = (find, pairs) => {
+            const found = view.steps.filter(s => s.run?.includes(find));
+            expect(found).toHaveLength(1);
+            for (const [now, then] of pairs) {
+                once(found[0].run, now);
+                found[0].run = found[0].run.replace(now, () => then);
+            }
+        };
+        mapBack('tar -xzf "$archive" stripe', [['echo "$STRIPE_CLI_SHA256  $archive" | sha256sum -c -\n',
+            'curl -fsSL "$base/stripe-linux-checksums.txt" -o checksums.txt\ngrep " $archive\\$" checksums.txt | sha256sum -c -\n']]);
+        mapBack('LOCAL_WEBHOOK_SECRET=$secret', [
+            ['stripe listen --latest --skip-update --print-secret', 'stripe listen --print-secret'],
+            ['stripe listen --latest --skip-update --forward-to', 'stripe listen --forward-to'],
+            [String.raw`# Before anything is created at Stripe: the listener must say it sends the exact version the app speaks. Its log is never printed.
+want="$(sed -nE "s/^export const STRIPE_API_VERSION = '([^']+)';$/\1/p" backend/supabase/functions/_shared/stripeApi.ts)"
+got=''
+for _ in $(seq 1 30); do
+  got="$(sed -nE 's/.*Stripe API Version \[([0-9a-z.-]+)\].*/\1/p' "$RUNNER_TEMP/stripe-listen.log" 2>/dev/null | head -1)" || true # the log may not exist yet
+  [ -n "$got" ] && break
+  sleep 1
+done
+[ -n "$want" ] && [ "$got" = "$want" ] || { echo "::error::The Stripe listener sends version '${"$"}{got:-none}', not '${"$"}{want:-unread}'."; exit 1; }
+`, '']]);
+    }
     for (const [index, step] of view.steps.entries()) {
         const previous = archived.steps[index];
         if ('continue-on-error' in step) {
