@@ -25,7 +25,7 @@ async function run({ key, event, subscription, account = customer, accountError,
   const stripe = {
     webhooks: { constructEvent: () => ({ id: "evt_1", type, created: 1000, livemode: event, data: { object } }) },
     subscriptions: { retrieve: () => { calls.push("stripe"); return Promise.resolve({ id: "sub_1", livemode: subscription, status: state, customer: "cus_1",
-      items: { data: [{ price: { ...price, id: priceId }, current_period_end: 3000 }] } }); } },
+      items: { data: [{ price: { ...price, id: priceId }, current_period_end: 3000 }], has_more: false } }); } },
   };
   const supabase = database({ calls, account, accountError, owners, ownerError });
   const env: Record<string, string | undefined> = { STRIPE_SECRET_KEY: key, STRIPE_PRO_PRICE_ID: "price_pro" };
@@ -116,7 +116,7 @@ Deno.test("a LIVE refund reaches Stripe only for an enrolled customer; anyone el
     const stripe = {
       webhooks: { constructEvent: () => ({ id: "evt_1", type: "charge.refunded", created: 1000, livemode: true, data: { object: { id: "ch_1", customer: "cus_1",
         livemode: true, amount: 1000, amount_refunded: 1000, refunded: true, currency: "usd", payment_intent: "pi_1" } } }) },
-      invoicePayments: { list: () => Promise.resolve({ has_more: false, data: [{ object: "invoice_payment", invoice: "in_1", status: "paid", livemode: true,
+      invoicePayments: { list: () => Promise.resolve({ object: "list", has_more: false, data: [{ object: "invoice_payment", invoice: "in_1", status: "paid", livemode: true,
         amount_paid: 1000, currency: "usd", payment: { type: "payment_intent", payment_intent: "pi_1" } }] }) },
       invoices: { retrieve: () => Promise.resolve(invoice) },
       subscriptions: { retrieve: () => Promise.resolve(sub), update: () => { calls.push("update"); return Promise.resolve({ ...sub, cancel_at_period_end: true }); } },

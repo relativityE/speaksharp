@@ -136,6 +136,12 @@ const boundaryProblem = (problem: BoundaryProblem): Boundary => ({ problem, coll
 /** A Stripe timestamp: whole seconds since the epoch. */
 const isTimestamp = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 
+/** An id of exactly this kind; a readable id of any other kind is never followed. */
+const idOf = (kind: "pi" | "in" | "sub", value: unknown): string | null => {
+  const found = reference(value);
+  return found.kind === "id" && found.id.startsWith(`${kind}_`) ? found.id : null;
+};
+
 const isSubscription = (invoice: unknown, id: string): boolean => {
   const made = invoiceSubscription(invoice);
   return made.kind === "id" && made.id === id;
@@ -223,25 +229,23 @@ export async function scheduleCancellationAfterRefund(
 
   // A charge no longer names its invoice. Its payment intent leads to it through Stripe's invoice payments, and only one complete
   // answer counts: a single paid row for exactly this payment. None, several or more pages is unverified and an operator decides.
-  const intentRef = reference(charge.payment_intent);
-  if (intentRef.kind !== "id") return unverified("refund_unreadable", "charge payment intent unreadable");
+  const intentId = idOf("pi", charge.payment_intent);
+  if (!intentId) return unverified("refund_unreadable", "charge payment intent unreadable");
   let payments: any;
   try {
-    payments = await stripe.invoicePayments.list({ payment: { type: "payment_intent", payment_intent: intentRef.id }, limit: 10 });
+    payments = await stripe.invoicePayments.list({ payment: { type: "payment_intent", payment_intent: intentId }, limit: 10 });
   } catch { return unverified("stripe_read_failed", "invoice payment retrieval failed"); }
-  if (!Array.isArray(payments?.data) || payments.has_more !== false || payments.data.length !== 1) {
+  if (payments?.object !== "list" || !Array.isArray(payments.data) || payments.has_more !== false || payments.data.length !== 1) {
     return unverified("refund_unreadable", "refunded payment does not have exactly one invoice payment");
   }
   const payment = payments.data[0];
-  const paidWith = reference(payment?.payment?.payment_intent);
   if (payment?.object !== "invoice_payment" || payment.status !== "paid" || payment.livemode !== charge.livemode
     || payment.currency !== charge.currency || payment.amount_paid !== charge.amount
-    || payment.payment?.type !== "payment_intent" || paidWith.kind !== "id" || paidWith.id !== intentRef.id) {
+    || payment.payment?.type !== "payment_intent" || idOf("pi", payment.payment.payment_intent) !== intentId) {
     return unverified("ownership_mismatch", "invoice payment is not the refunded payment");
   }
-  const invoiceRef = reference(payment.invoice);
-  if (invoiceRef.kind !== "id") return unverified("refund_unreadable", "invoice payment names no invoice");
-  const invoiceId = invoiceRef.id;
+  const invoiceId = idOf("in", payment.invoice);
+  if (!invoiceId) return unverified("refund_unreadable", "invoice payment names no invoice");
 
   let invoice: any;
   try { invoice = await stripe.invoices.retrieve(invoiceId); }
@@ -256,8 +260,8 @@ export async function scheduleCancellationAfterRefund(
   }
   const subscriptionRef = invoiceSubscription(invoice);
   if (subscriptionRef.kind === "absent") return { outcome: "not_subscription_charge" };
-  if (subscriptionRef.kind === "malformed") return unverified("refund_unreadable", "invoice subscription reference malformed");
-  const subscriptionId = subscriptionRef.id;
+  const subscriptionId = subscriptionRef.kind === "id" ? idOf("sub", subscriptionRef.id) : null;
+  if (!subscriptionId) return unverified("refund_unreadable", "invoice subscription reference malformed");
 
   let subscription: any;
   try { subscription = await stripe.subscriptions.retrieve(subscriptionId); }

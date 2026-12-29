@@ -42,7 +42,7 @@ function fakeStripe(opts: { livemode?: boolean; failCleanup?: boolean; badCustom
   };
   const subObj = () => ({
     id: "sub_1", livemode: false, status, customer: opts.badCustomer ? null : "cus_1", cancel_at_period_end: cancelAPE,
-    latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE, current_period_end: 4_100_000_000 }] },
+    latest_invoice: "in_1", items: { data: [{ price: TEST_PRICE, current_period_end: 4_100_000_000 }], has_more: false },
   });
   return {
     calls,

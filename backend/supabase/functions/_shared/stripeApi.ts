@@ -26,11 +26,16 @@ export function invoiceSubscription(invoice: unknown): StripeReference {
   return subscription.kind === 'id' ? subscription : { kind: 'malformed' };
 }
 
-/** When the paid period of the item with this price ends, in Stripe seconds; null when Stripe's answer does not say. */
+/**
+ * When the paid period of the item with this price ends, in Stripe seconds. Null unless Stripe's answer settles it: the complete list
+ * of items, every price readable, and exactly one item with this price.
+ */
 export function itemPeriodEnd(subscription: unknown, priceId: string | undefined): number | null {
-  const items = (subscription as { items?: { data?: unknown } } | null | undefined)?.items?.data;
-  if (!priceId || !Array.isArray(items)) return null;
-  const item = items.find((entry) => { const price = stripeReference(entry?.price); return price.kind === 'id' && price.id === priceId; });
-  const end = item?.current_period_end;
+  const items = (subscription as { items?: { data?: unknown; has_more?: unknown } } | null | undefined)?.items;
+  if (!priceId || !Array.isArray(items?.data) || items.has_more !== false) return null;
+  const prices = items.data.map((entry) => stripeReference(entry?.price));
+  if (prices.some((price) => price.kind !== 'id')) return null;
+  const matching = items.data.filter((_, index) => (prices[index] as { id: string }).id === priceId);
+  const end = matching.length === 1 ? matching[0].current_period_end : null;
   return Number.isSafeInteger(end) && end > 0 ? end : null;
 }

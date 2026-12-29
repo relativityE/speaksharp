@@ -85,13 +85,18 @@ describe('webhook_redelivery checks', () => {
     const line = (evt: string, version: string) => `[Info] [Stripe Webhook] Received event: customer.created (${evt}) version=${version} request=abc`;
     expect(webhookEventVersions(null)).toBeNull();
     expect([...webhookEventVersions([line(EVT, STRIPE_API_VERSION), 'noise'].join('\n'))!]).toEqual([[EVT, STRIPE_API_VERSION]]);
-    expect(deliveredAtOurVersion('noise')).toBe(false);
-    expect(deliveredAtOurVersion(line(OTHER, STRIPE_API_VERSION))).toBe(true);
+    expect(deliveredAtOurVersion('noise', EVT)).toBe(false);
     expect(deliveredAtOurVersion(line(OTHER, STRIPE_API_VERSION), EVT)).toBe(false);
     expect(deliveredAtOurVersion(line(EVT, STRIPE_API_VERSION), EVT)).toBe(true);
-    expect(reason(() => deliveredAtOurVersion(null))).toBe('webhook_log_unreadable');
+    expect(reason(() => deliveredAtOurVersion(null, EVT))).toBe('webhook_log_unreadable');
     for (const version of ['2025-07-30.basil', '2024-06-20', 'unrecognized'])
       expect(reason(() => deliveredAtOurVersion([line(EVT, STRIPE_API_VERSION), line(OTHER, version)].join('\n'), EVT))).toBe('webhook_event_version_unexpected');
+    // The same event seen at two versions is a conflict in either order; the later line never replaces the earlier one.
+    for (const pair of [[STRIPE_API_VERSION, '2025-07-30.basil'], ['2025-07-30.basil', STRIPE_API_VERSION]])
+      expect(reason(() => deliveredAtOurVersion(pair.map(version => line(EVT, version)).join('\n'), EVT))).toBe('webhook_event_version_unexpected');
+    // The early stop is about this run's own customer event, never whichever event the shared sandbox sent first.
+    expect(SPEC).toContain("const [created, ...others] = await this.poll(() => this.eventsOf('customer.created'), events => events.length > 0, 'customer_event_missing') as BillingEvent[];");
+    expect(SPEC).toContain("await this.poll(async () => deliveredAtOurVersion(this.runLog('functions.log'), created.id), Boolean, 'webhook_event_not_received');");
     // The line the check reads is the one the webhook writes.
     expect(readFileSync('backend/supabase/functions/stripe-webhook/index.ts', 'utf8'))
       .toContain('Received event: ${safeLogToken(event?.type)} (${verifiedEventId}) version=${safeLogToken(event?.api_version)} request=${requestId}`');

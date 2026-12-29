@@ -431,9 +431,11 @@ class SandboxJourney {
     requireFact(customer.livemode === false && typeof customer.id === 'string', 'customer_identity_missing');
     this.customer = customer.id;
     this.uncertainStripeCreate = false;
-    // Before any browser payment: this run's webhook is really being sent our Stripe version, or the run stops here.
+    // Before any browser payment: this run's webhook was really sent this run's own customer event at our Stripe version, or it stops.
     if (useLocalStack) {
-      await this.poll(async () => deliveredAtOurVersion(this.runLog('functions.log')), Boolean, 'webhook_event_not_received');
+      const [created, ...others] = await this.poll(() => this.eventsOf('customer.created'), events => events.length > 0, 'customer_event_missing') as BillingEvent[];
+      requireFact(others.length === 0 && created.data?.object?.id === this.customer, 'customer_event_ambiguous');
+      await this.poll(async () => deliveredAtOurVersion(this.runLog('functions.log'), created.id), Boolean, 'webhook_event_not_received');
       this.checkpoint('webhook_event_version_confirmed');
     }
     if (this.journey === 'conversion') this.checkpoint('existing_customer_fixture');
@@ -1663,6 +1665,8 @@ class SandboxJourney {
     // credited to the deletion: whether the link could have been opened again before it is unknown. One attempt each: an outage, a
     // missed press or an unreadable page fails.
     let pageHeld = false;
+    let linkRefused = false;
+    let beforeReopening = ''; let linkAnswered = false;
     await side.check(async () => {
       requireFact(old, 'old_page_never_opened');
       const { portal } = old;
@@ -1692,14 +1696,22 @@ class SandboxJourney {
     await side.check(async () => {
       requireFact(old, 'old_link_never_opened');
       const { portal, issued } = old;
-      const settled = billingState(...await read());
+      beforeReopening = billingState(...await read());
       const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
+      linkAnswered = reopened !== null;
       await sleep(10_000);
       const answer = assertOldPortalRefused(await seen(portal, reopened?.status() ?? null));
       this.checkpoint(`old_portal_${answer}`);
-      requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
+      linkRefused = true;
+    });
+    // Read whatever the reopened page said or failed to say: a page this proof cannot settle must never hide what happened at Stripe.
+    // This is its own fact. The page's wording stays required for `old_portal_powerless`, and without it the run still fails.
+    await side.check(async () => {
+      requireFact(beforeReopening && linkAnswered, 'old_link_never_answered');
+      requireFact(billingState(...await read()) === beforeReopening, 'old_portal_changed_billing');
       await stillOver();
-      if (pageHeld) this.steps.add('old_portal_powerless');
+      this.steps.add('old_link_changed_nothing');
+      if (pageHeld && linkRefused) this.steps.add('old_portal_powerless');
     });
     side.settle();
   }

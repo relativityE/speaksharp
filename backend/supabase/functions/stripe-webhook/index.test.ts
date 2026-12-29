@@ -16,7 +16,7 @@ const validPrice = { id: "price_pro_1282", active: true, unit_amount: 1000, curr
 // A subscription object as Stripe.subscriptions.retrieve returns it (price expanded on the item).
 const sub = (over: Record<string, unknown> = {}) => ({
   id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false,
-  items: { data: [{ price: validPrice, current_period_end: 3000 }] }, ...over,
+  items: { data: [{ price: validPrice, current_period_end: 3000 }], has_more: false }, ...over,
 });
 
 const mkStripe = (opts: { retrieveSub?: any; retrieveErr?: boolean; priceRetrieve?: any; priceErr?: boolean } = {}) => ({
@@ -296,14 +296,27 @@ Deno.test("stripe-webhook — canonical snapshot flow", async (t) => {
       const sb = mkSupabase();
       // The old top-level field is there and must not be used instead.
       const res = await handler(req({ id: "e13", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
-        mkStripe({ retrieveSub: sub({ current_period_end: 3000, items: { data: [item] } }) }), sb.supabase, "secret", env);
+        mkStripe({ retrieveSub: sub({ current_period_end: 3000, items: { data: [item], has_more: false } }) }), sb.supabase, "secret", env);
       assertEquals([res.status, sb.calls()], [502, null], JSON.stringify(item));
+    }
+  });
+
+  await t.step("two items at the approved price, or an incomplete item list: no access is granted, and a removal still applies", async () => {
+    const item = { price: validPrice, current_period_end: 3000 };
+    for (const items of [{ data: [item, { ...item, current_period_end: 9000 }], has_more: false }, { data: [item], has_more: true }, { data: [item] }]) {
+      for (const [status, expected] of [["active", 502], ["trialing", 502], ["past_due", 200], ["canceled", 200]] as const) {
+        const sb = mkSupabase({ data: { success: true, entitlement: "free" }, error: null });
+        const res = await handler(req({ id: "e16", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
+          mkStripe({ retrieveSub: sub({ status, items }) }), sb.supabase, "secret", env);
+        assertEquals([res.status, sb.calls()?.p_status ?? null, sb.calls()?.p_has_approved_price ?? null],
+          expected === 502 ? [502, null, null] : [200, status, false], `${status} ${JSON.stringify(items).slice(-20)}`);
+      }
     }
   });
 
   await t.step("the period end is the approved price's item, not another item's", async () => {
     const sb = mkSupabase();
-    const items = { data: [{ price: { ...validPrice, id: "price_other" }, current_period_end: 9000 }, { price: validPrice, current_period_end: 3000 }] };
+    const items = { data: [{ price: { ...validPrice, id: "price_other" }, current_period_end: 9000 }, { price: validPrice, current_period_end: 3000 }], has_more: false };
     const res = await handler(req({ id: "e14", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
       mkStripe({ retrieveSub: sub({ items }) }), sb.supabase, "secret", env);
     assertEquals([res.status, sb.calls().p_current_period_end], [200, 3000]);

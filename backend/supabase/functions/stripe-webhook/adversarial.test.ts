@@ -15,7 +15,7 @@ const env = (key: string) => {
 };
 
 const validPrice = { id: "price_pro_1282", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
-const activeSub = { id: "sub_123", livemode: false, status: "active", customer: "cus_123", cancel_at_period_end: false, items: { data: [{ price: validPrice, current_period_end: 3000 }] } };
+const activeSub = { id: "sub_123", livemode: false, status: "active", customer: "cus_123", cancel_at_period_end: false, items: { data: [{ price: validPrice, current_period_end: 3000 }], has_more: false } };
 
 const stripe = {
     webhooks: { constructEvent: (body: string) => ({ livemode: false, ...JSON.parse(body) }) },

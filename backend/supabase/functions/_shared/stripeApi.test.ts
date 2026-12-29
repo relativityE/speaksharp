@@ -39,7 +39,13 @@ Deno.test("an invoice's subscription is read only from a readable parent", () =>
 });
 
 Deno.test("a period end is read only from the asked price's own item", () => {
-  const items = { items: { data: [{ price: { id: 'price_a' }, current_period_end: 5 }, { price: 'price_b', current_period_end: 7 }] } };
+  const items = { items: { data: [{ price: { id: 'price_a' }, current_period_end: 5 }, { price: 'price_b', current_period_end: 7 }], has_more: false } };
   assertEquals([itemPeriodEnd(items, 'price_a'), itemPeriodEnd(items, 'price_b'), itemPeriodEnd(items, 'price_c'), itemPeriodEnd(items, undefined),
     itemPeriodEnd({ current_period_end: 5 }, 'price_a'), itemPeriodEnd(null, 'price_a')], [5, 7, null, null, null, null]);
+  const [a, b] = items.items.data;
+  for (const [name, list] of [['same price twice', { data: [a, b, a], has_more: false }], ['same price twice, one without an end', { data: [a, { price: 'price_a' }], has_more: false }],
+    ['more pages', { data: [a], has_more: true }], ['page end unread', { data: [a] }], ['another price unread', { data: [a, { price: null }], has_more: false }],
+    ['null item', { data: [a, null], has_more: false }], ['no list', { data: null, has_more: false }]] as const) {
+    assertEquals(itemPeriodEnd({ items: list }, 'price_a'), null, name);
+  }
 });

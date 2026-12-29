@@ -73,8 +73,8 @@ test('an invoice is this subscription\'s only through its parent; an older shape
 });
 
 test('the paid period is read from this price\'s item, never the old top-level field', () => {
-  assert.equal(paidPeriodEnd({ items: { data: [{ price: { id: 'price_x' }, current_period_end: 9 }, { price: { id: 'price_1' }, current_period_end: 5 }] } }, 'price_1'), 5);
-  for (const bad of [{ current_period_end: 5 }, { items: { data: [{ price: { id: 'price_1' } }] } }, null])
+  assert.equal(paidPeriodEnd({ items: { data: [{ price: { id: 'price_x' }, current_period_end: 9 }, { price: { id: 'price_1' }, current_period_end: 5 }], has_more: false } }, 'price_1'), 5);
+  for (const bad of [{ current_period_end: 5 }, { items: { data: [{ price: { id: 'price_1' } }], has_more: false } }, { items: { data: [{ price: { id: 'price_1' }, current_period_end: 5 }], has_more: true } }, null])
     assert.throws(() => paidPeriodEnd(bad, 'price_1'), /subscription_period_unread/);
 });
 

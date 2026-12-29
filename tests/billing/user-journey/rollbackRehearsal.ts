@@ -41,25 +41,25 @@ export function listenAnswers(log: string | null, eventId: string): { ok: number
 }
 
 /**
- * The Stripe version of every event the webhook was sent, by event id, from its own log (stripe-webhook/index.ts logs
+ * Every [event id, Stripe version] the webhook was sent, one per delivery, from its own log (stripe-webhook/index.ts logs
  * `Received event: <type> (<id>) version=<version> request=<uuid>` after the signature verifies). Null when the log is unreadable.
  */
-export function webhookEventVersions(log: string | null): Map<string, string> | null {
+export function webhookEventVersions(log: string | null): [event: string, version: string][] | null {
   if (typeof log !== 'string') return null;
-  const versions = new Map<string, string>();
+  const versions: [string, string][] = [];
   for (const raw of log.split('\n')) {
     const match = /Received event: \S+ \((evt_[A-Za-z0-9]+)\) version=(\S+) request=/.exec(raw.replace(ANSI, ''));
-    if (match) versions.set(match[1], match[2]);
+    if (match) versions.push([match[1], match[2]]);
   }
   return versions;
 }
 
-/** True once the webhook has been sent this event (or, with no id, any event) at our Stripe version; any other version fails at once. */
-export function deliveredAtOurVersion(log: string | null, eventId?: string): boolean {
+/** True once the webhook has been sent this exact event at our Stripe version. Any delivery at another version, a repeat of the same event included, fails at once. */
+export function deliveredAtOurVersion(log: string | null, eventId: string): boolean {
   const versions = webhookEventVersions(log);
   requireFact(versions !== null, 'webhook_log_unreadable');
-  requireFact([...versions.values()].every(version => version === STRIPE_API_VERSION), 'webhook_event_version_unexpected');
-  return eventId === undefined ? versions.size > 0 : versions.has(eventId);
+  requireFact(versions.every(([, version]) => version === STRIPE_API_VERSION), 'webhook_event_version_unexpected');
+  return versions.some(([event]) => event === eventId);
 }
 
 /** The webhook's own duplicate skip for this event id (stripe-webhook/index.ts logs it before answering `skipped: true`). */
