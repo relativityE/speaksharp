@@ -77,7 +77,7 @@ describe('product-switch isolation distinguishes prior witnessed expiry from ove
     const clean: SwitchIsolationObservation = {
         railPendingBefore: true, openMicId: identity(1).sessionId, focusId: identity(2).sessionId, ownerId: USER,
         savedProduct: 'focus_points', finalStatuses: ['covered', 'missing', 'missing', 'missing'],
-        staleCoachingBeforeStart: false, markerSupport: [true, true, true],
+        staleCoachingBeforeStart: false, markerSupport: [true, true, true], heardPoints: [0],
         openMicBefore: { product: 'open_mic', digest: 'saved-digest', state: 'available', sessionId: identity(1).sessionId, userId: USER },
         openMicAfter: { product: 'open_mic', digest: null, state: 'expired', sessionId: identity(1).sessionId, userId: USER },
     };

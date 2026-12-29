@@ -21,7 +21,7 @@ import {
 import { MODEL_COMPARISON_AUTH_KEY } from './practiceLoopJourney';
 import { MODEL_REUSE_DETAIL, trackModelReuse, shippedModelSite } from './modelReuseWitness';
 import { DOWNLOAD_BAR_ROW, startBarRecorder, type BarRecorder } from './rwtDownloadBar';
-import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
+import { bindReadbackJourneys, takeStartedAfter, practiceArrivalVerdict, feedbackOutcomeVerdict, detectedCountExpected, expectsLiveChange, focusPointMeetsExpectation, liveChangeFailures, persistedVerdictMismatches, newSetSourcePoints, newSetEditVerdicts, setupIsBlank, switchIsolationVerdict, shortSwitchTake, SENTENCE_HEARD_SHARE, switchSaveOffVerdicts, switchSavedFocusProduct, completingPageMarkersInPage, SWITCH_METRICS_ONLY_ROW, SWITCH_CARRY_OVER_TESTED_ROW, switchSourceState, railShowsExactFourPoints, labelHeardIn, focusBackReloadVerdict, focusIdentityObservation, firstTakeSavedExactlyOnceVerdict, type SwitchSourceSnapshot } from './rwtOracles';
 import { cleanupRunOwnedAccount } from './runOwnedCleanup';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, armWatchdog, watchProfileFor, type JourneyFinalizer } from './rwtWatchdog';
 import { meaningDecidedEveryPoint, savedFocusIdentityVerdict, withDecidedBy } from './rwtSavedFocusIdentity';
@@ -1800,11 +1800,16 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 // content-free booleans from the Open Mic take's own bound completing page (the transcript never leaves the
                 // page, and nothing is saved or logged). No reading leaves them empty, and isolation HOLDs.
                 const switchSavingOff = Boolean(consent.choice && !consent.choice.transcriptSave);
+                // The short take hears the first two points spoken; the other points are the markers, looked for by the sentence spoken.
+                const switchPlan = shortSwitchTake(fixture.entry.pointAudioWindows ?? []);
+                const heardPoints = switchPlan?.heardPoints ?? [];
+                const spokenPoints = recordedPoints.map((label, i) => fixture.entry.pointSentences?.[i] ?? label);
+                const markerSentences = spokenPoints.filter((_, i) => !heardPoints.includes(i));
                 const pageMarkers = switchSavingOff && savedOpenMicId
-                    ? await page.evaluate(completingPageMarkersInPage, { sessionId: savedOpenMicId, labels: recordedPoints.slice(1) }).catch(() => null) : null;
-                const markerSupport = switchSavingOff ? (pageMarkers ?? []) : recordedPoints.slice(1).map((label) => labelHeardIn(label, openMicBefore.transcript));
+                    ? await page.evaluate(completingPageMarkersInPage, { sessionId: savedOpenMicId, labels: markerSentences, minShare: SENTENCE_HEARD_SHARE }).catch(() => null) : null;
+                const markerSupport = switchSavingOff ? (pageMarkers ?? []) : markerSentences.map((sentence) => labelHeardIn(sentence, openMicBefore.transcript, SENTENCE_HEARD_SHARE));
 
-                // 2. Products → Focus Points, the fixture's four points, then a short take that hears only point 1.
+                // 2. Products → Focus Points, the fixture's four points, then a short take that hears only the first two points spoken.
                 // Leaving /session aborts this take's own coaching request, so let every sent request reach its bounded end first
                 // (nightly 50645721442). Nothing is sent or retried.
                 await generations.settle();
@@ -1825,9 +1830,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const switchHoldArmed = meaningReadyAfterSwitch && await armMeaningHold(page, true);
                 // Pre-Start boundary: no Focus review can exist yet, so any coaching pair here is the Open Mic take's.
                 const staleCoachingBeforeStart = (await page.getByTestId('ai-suggestions-pair').count()) > 0;
-                const windows = fixture.entry.pointAudioWindows ?? [];
-                // Past the first point spoken, which is point 3 (focus_points_tts: [2.87,7.27]), short of point 2's start at 17.89.
-                const shortTakeSeconds = windows[1] ? Math.max(8, Math.min(9, windows[1][0] - 2)) : 9;
+                // Past the second point spoken (focus_points_tts: point 1, ends 11.92), short of the third (point 2, starts 17.89).
+                const shortTakeSeconds = switchPlan?.seconds ?? 9;
                 // #1882 diagnostic: was the rail on screen before Start, and what did the controller decide for this take?
                 const railBeforeStart = await readRailRows(page, points);
                 const switchTraceFrom = await page.evaluate(() => {
@@ -1880,14 +1884,14 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const openMicAfter = openMicId && openMicId !== before ? await sessionRow(openMicId) : unavailable('missing');
                 const iso = switchIsolationVerdict({
                     railPendingBefore, openMicId: openMicId !== before ? openMicId : null, focusId: focusId !== openMicId ? focusId : null,
-                    savedProduct, finalStatuses, railRowCount, staleCoachingBeforeStart, markerSupport,
+                    savedProduct, finalStatuses, railRowCount, staleCoachingBeforeStart, markerSupport, heardPoints,
                     openMicBefore, openMicAfter, ownerId: owner.uid,
                     // #1835: saving off replaces the transcript assertions with metrics-only checks; a pre-#1835 build always saved.
                     transcriptSaving: consent.choice && !consent.choice.transcriptSave ? 'off' : 'on',
                 });
                 // #1897 review 5 (Sam): saving off keeps "stayed metrics-only" and "carry-over tested" as separate verdicts.
                 if (switchSavingOff) {
-                    const parts = switchSaveOffVerdicts({ openMicBefore, openMicAfter, markerSupport });
+                    const parts = switchSaveOffVerdicts({ openMicBefore, openMicAfter, markerSupport, heardPoints });
                     receipt.row(SWITCH_METRICS_ONLY_ROW, parts.metricsOnly.verdict, parts.metricsOnly.detail,
                         { openMicStateBefore: openMicBefore.state ?? 'unknown', openMicStateAfter: openMicAfter.state ?? 'unknown' });
                     receipt.row(SWITCH_CARRY_OVER_TESTED_ROW, parts.carryOverTested.verdict, parts.carryOverTested.detail,
@@ -1903,6 +1907,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     meaningFirstBytes: reuse?.evidence.meaning.first.networkBytes ?? null, meaningAgainRequests: reuse?.evidence.meaning.reuse.requests ?? null, meaningAgainBytes: reuse?.evidence.meaning.reuse.networkBytes ?? null, meaningFromCache: reuse?.evidence.meaning.reuse.answeredFromCache ?? null,
                 });
                 receipt.row('take after switching products is clean', iso.verdict, iso.detail, {
+                    ...(iso.reason ? { reason: iso.reason } : {}), heardPoints: heardPoints.map((p) => p + 1).join(','),
                     railPendingBefore, shortTakeSeconds, pressToLiveMs: switchTake.timing.pressToLiveMs, liveSecondsAtStop: switchTake.timing.liveSecondsAtStop,
                     liveTiming: switchTake.timing.reason, holdEnded: switchHold.ended, stopPressed: switchStop.pressed, switchOutcome: switchOutcome.kind,
                     railRowCount, final: finalStatuses.join(','), staleCoachingBeforeStart, markerSupport: markerSupport.join(','),

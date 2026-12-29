@@ -10,7 +10,7 @@ import {
     ADMISSION_TEST_ID, CLOSE_RPC, OCCUPIED_COPY, SAME_BROWSER_COPY, OPEN_RPC, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, STRICT_ENFORCED,
     type RefusalObservation, type RpcRead, type SameBrowserObservation, LAPSE_MARGIN_MS, SLOT_DEADLINE_MS, admittedAfterCloseVerdict, enforcementOf,
     CLOSE_OBSERVATIONS, SLOT_ANSWER_OBSERVATIONS, lastSlotAnswerObservation,
-    enforcementVerdict, readRpc, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
+    enforcementVerdict, readRpc, REQUEST_FAILED, refusedAtBoundaryVerdict, requestInstance, revokedCodeOf, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict,
     type G0View, type G0ViewFacts, type InstanceCall, G0_REFUSAL_KINDS, classifyG0View, INSTANCE_TRACE_CAP, encodeInstanceTrace, g0Evidence, g0HandoffAdmitted, g0RefusalKind, g0UiReady,
     bodyTimedOut, captureG0Decision, g0Looks, type G0Wait, g0Verdict, newestOpen, settleG0Trace, settleWithin, instanceTrace, requestLogin,
     G0_PAGE_KINDS, g0PageKind, g0UnansweredLeave, type AdmissionScreen, otherDeviceEntersAfterClose,
@@ -249,6 +249,32 @@ describe('G2 another device refused at the app boundary', () => {
         ['A unreadable', { a: { recording: null, liveTracks: null } }, 'HOLD'],
     ])('negative control: %s', (_label, over, status) => {
         expect(refusedAtBoundaryVerdict('another device', refused(over)).status).toBe(status);
+    });
+});
+
+// Nightly 52581830652: both second-device rows held and the published result named no cause.
+describe('a refusal row that does not pass says why, and a lost answer is never a refusal', () => {
+    const gone = (reason: string): RpcRead => ({ state: 'unobserved', reason });
+    it.each<[string, Partial<RefusalObservation>, 'FAIL' | 'HOLD', string]>([
+        ['request cut off', { opens: [gone(REQUEST_FAILED), ok(false)] }, 'HOLD', 'request_failed'],
+        ['body unreadable', { opens: [ok(false), gone('the response body could not be read')] }, 'HOLD', 'answer_body_unread'],
+        ['body late', { opens: [gone('the response body did not arrive in time')] }, 'HOLD', 'answer_body_late'],
+        ['no answer at all', { opens: [] }, 'HOLD', 'no_answer_seen'],
+        ['server error body', { opens: [{ state: 'observed', status: 500, body: { message: 'x' }, at: 1 }] }, 'HOLD', 'answer_not_boolean'],
+        ['enforcement off', { opens: [ok(null)] }, 'HOLD', 'enforcement_off'],
+        ['admitted', { opens: [ok(true)] }, 'FAIL', 'admitted'],
+        ['screen missing', { admissionShown: false }, 'FAIL', 'refusal_screen_missing'],
+        ['first browser stopped', { a: { recording: false, liveTracks: 0 } }, 'FAIL', 'first_browser_stopped'],
+    ])('%s', (_label, over, status, reason) => {
+        expect(refusedAtBoundaryVerdict('another device', refused(over))).toMatchObject({ status, reason });
+    });
+    it('a pass names no reason', () => expect(refusedAtBoundaryVerdict('another device', refused())).not.toHaveProperty('reason'));
+    it('the second device sees its first answer before it is sent to another page', () => {
+        const spec = readFileSync(path.resolve(__dirname, '../live/rwt-abandon-and-two-tabs.live.spec.ts'), 'utf8');
+        const step = spec.slice(spec.indexOf('// G2: another device, signed in normally'), spec.indexOf("const g2 = refusedAtBoundaryVerdict('another device'"));
+        const at = ['const rpcB = recordInstanceRpc(deviceB);', 'await owner.signInOn(deviceB);', 'getByText(OCCUPIED_COPY, { exact: true }).waitFor(', 'await rpcB.settle();', "await deviceB.goto('/session'"].map((t) => step.indexOf(t));
+        expect(at.every((x) => x > 0)).toBe(true);
+        expect([...at].sort((x, y) => x - y)).toEqual(at);
     });
 });
 

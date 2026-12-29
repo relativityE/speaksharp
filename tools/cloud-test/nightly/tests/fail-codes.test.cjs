@@ -109,6 +109,22 @@ test('nightly 51804393186: J1.d\'s repeat page publishes why it failed or held, 
     assert.equal(publishedFailCodes(id, ['focus_not_default']), null);
 });
 
+test('nightly 52581830652: the rows that named no cause publish exactly their producer\'s reasons', () => {
+    const codes = require('../fail-codes.cjs');
+    const union = (file, name) => new Set([...new RegExp(`export type ${name} = ([\\s\\S]*?);`).exec(src(file))[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
+    assert.deepEqual([...codes.SWITCH_REASONS].sort(), [...union('tests/live/helpers/rwtOracles.ts', 'SwitchIsolationReason')].sort());
+    assert.deepEqual([...codes.REFUSAL_REASONS].sort(), [...union('tests/live/helpers/rwtOneInstance.ts', 'RefusalReason')].sort());
+    for (const [suite, step, id, reason] of [['focus-points-session', 'take after switching products is clean', 'take-after-switching-products-is-clean', 'heard_point_not_detected'],
+        ['one-instance-strict', 'another device is refused at the app boundary', 'other-device-refused', 'request_failed'],
+        ['one-instance-strict', 'Try again while the first browser records is still refused', 'try-again-still-refused', 'admitted']]) {
+        const seen = (r, s = suite) => observedFailCodes({ step, verdict: 'HOLD' }, [{ step, verdict: 'HOLD', evidence: { reason: r } }], s);
+        assert.deepEqual(seen(reason), [reason]);
+        assert.deepEqual(seen('a private sentence'), [UNLISTED]);
+        assert.equal(seen(reason, 'returning-signout-j1d'), null, 'another suite');
+        assert.deepEqual(publishedFailCodes(id, [reason], suite), [reason]);
+    }
+});
+
 test('the switch, short-Stop and J3.b coaching vocabularies are exactly their producers\' literals', () => {
     const { REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES } = require('../fail-codes.cjs');
     const reuse = src('tests/live/helpers/modelReuseWitness.ts');

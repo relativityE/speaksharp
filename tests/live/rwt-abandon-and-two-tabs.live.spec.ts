@@ -59,7 +59,7 @@ import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displa
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
-    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
+    REQUEST_FAILED, REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict, otherDeviceEntersAfterClose,
     type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
     type G0PageKind, g0PageKind, g0UnansweredLeave,
@@ -651,7 +651,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         unanswered.delete(request);
         sentOnDocument.delete(request);
         closeTransport.delete(request);
-        const read: RpcRead = { state: 'unobserved', reason: 'the request failed without an answer', instance: instanceOf(into, request.postData()) };
+        const read: RpcRead = { state: 'unobserved', reason: REQUEST_FAILED, instance: instanceOf(into, request.postData()) };
         into.push(read);
         if (into === log.opens) failedOpens.push(read);
         order({ op: opOf(into), login: requestLogin(request.headers()['authorization']), read });
@@ -1551,14 +1551,18 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const modelsB = countModelRequests(deviceB);
             if (!owner.signInOn) throw new Error('the run-owned account cannot sign in on another device');
             await owner.signInOn(deviceB);
+            // The page that sign-in lands on asks the server as well. Leaving it before that answer arrives loses the answer, and
+            // both reads below then rightly HOLD (nightly 52581830652's likely cause). So its refusal is waited for first.
+            await deviceB.getByTestId(ADMISSION_TEST_ID).getByText(OCCUPIED_COPY, { exact: true }).waitFor({ timeout: 30_000 }).catch(() => undefined);
+            await rpcB.settle();
             await deviceB.goto('/session', { waitUntil: 'domcontentloaded', timeout: 45_000 });
             const g2 = refusedAtBoundaryVerdict('another device', await refusalObservation(deviceB, rpcB, modelsB, 0, tabA));
-            receipt.row('another device is refused at the app boundary', g2.status, g2.detail);
+            receipt.row('another device is refused at the app boundary', g2.status, g2.detail, g2.reason ? { reason: g2.reason } : undefined);
             const retryAt = Date.now();
             await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
             await deviceB.waitForTimeout(3_000);
             const g2b = refusedAtBoundaryVerdict('Try again while the first records', await refusalObservation(deviceB, rpcB, modelsB, retryAt, tabA));
-            receipt.row('Try again while the first browser records is still refused', g2b.status, g2b.detail);
+            receipt.row('Try again while the first browser records is still refused', g2b.status, g2b.detail, g2b.reason ? { reason: g2b.reason } : undefined);
             watch.setPage(tabA);
 
             // G3: A stops; its take saves once and reopens by id.

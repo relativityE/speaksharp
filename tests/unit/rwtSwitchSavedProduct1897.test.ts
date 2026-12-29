@@ -18,7 +18,7 @@ const openMic = (over: Partial<SwitchSourceSnapshot> = {}): SwitchSourceSnapshot
 });
 const saveOff = (savedProduct: string | null): SwitchIsolationObservation => ({
     railPendingBefore: true, openMicId: 'om', focusId: 'fp', savedProduct, railRowCount: 4,
-    finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true],
+    finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true], heardPoints: [0],
     openMicBefore: openMic(), openMicAfter: openMic(), ownerId: 'owner', transcriptSaving: 'off',
 });
 const product = (saved: SwitchSourceSnapshot, transcriptSaving: 'on' | 'off', over: { focusId?: string | null; ownerId?: string | null } = {}) =>

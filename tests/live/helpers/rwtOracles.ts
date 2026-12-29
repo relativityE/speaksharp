@@ -499,19 +499,39 @@ export function setupIsBlank(o: { goal: string; topic: string | null; pointValue
         && o.pointValues.every((v) => v.trim() === '') && !carriesOld;
 }
 
-/** Every content word of a point label appears in the transcript (case and punctuation ignored). Compared in Node only. */
-export function labelHeardIn(label: string, transcript: string): boolean {
+/**
+ * Enough of a spoken point's own sentence for "the earlier take heard it": one misheard word in a sentence is still that sentence.
+ * The switch recording says every point in other words than its label (PO 2026-12-27), so its labels are never in a transcript.
+ */
+export const SENTENCE_HEARD_SHARE = 0.75;
+
+/** `minShare` of a label's content words (default: every one) appear in the transcript (case and punctuation ignored). Compared in Node only. */
+export function labelHeardIn(label: string, transcript: string, minShare = 1): boolean {
     const STOP = new Set(['the', 'and', 'for', 'you', 'your', 'our', 'with', 'that', 'this', 'are', 'will']);
     const words = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s']/g, ' ').split(/\s+/).filter(Boolean);
     const heard = new Set(words(transcript));
     const content = words(label).filter((w) => w.length >= 3 && !STOP.has(w));
-    return content.length > 0 && content.every((w) => heard.has(w));
+    return content.length > 0 && content.filter((w) => heard.has(w)).length >= content.length * minShare;
+}
+
+/**
+ * The short take after the switch, from the recording's own point windows: which points it hears WHOLE, and how long to record.
+ * It hears the first two points SPOKEN, in whatever order the script says them (focus_points_tts: 3, 1, 2, 4), stops one second
+ * after the second ends, and must stop at least two seconds before the next one starts, so no point is ever cut part-way. Null when
+ * the recording leaves no such stop.
+ */
+export function shortSwitchTake(windows: readonly (readonly number[] | null)[]): { heardPoints: number[]; seconds: number } | null {
+    const spoken = windows.map((w, point) => ({ point, start: w?.[0] ?? NaN, end: w?.[1] ?? NaN }))
+        .filter((w) => Number.isFinite(w.start) && Number.isFinite(w.end)).sort((a, b) => a.start - b.start);
+    if (spoken.length < 3) return null;
+    const seconds = spoken[1].end + 1;
+    return spoken[2].start - seconds < 2 ? null : { heardPoints: [spoken[0].point, spoken[1].point].sort((a, b) => a - b), seconds };
 }
 
 /**
  * #1258 (Browser PM 6089889070, 6090552875) — a Focus take recorded right after an Open Mic take is clean. The fake microphone
  * replays the Focus fixture from the start at each acquisition (the existing marker-timing row relies on this), so a short
- * take hears only point 1. Points 2–4 are markers only when the earlier Open Mic take actually RECOGNISED them
+ * take hears only the points spoken first (`heardPoints`). The others are markers only when the earlier Open Mic take actually RECOGNISED them
  * (`markerSupport`); then any of them detected (or partial) in the new take is carry-over, partial or whole. The proof needs
  * exactly four readable statuses and a real `open_mic` source row; a marker the source never heard makes the row HOLD.
  * Stale coaching is observed at the Focus pre-Start boundary, where no current Focus review can exist yet.
@@ -551,7 +571,9 @@ export interface SwitchIsolationObservation {
     /** #1882: actual rows the rail showed after the take. When given, anything but exactly four FAILs (an empty rail included). */
     railRowCount?: number | null;
     staleCoachingBeforeStart: boolean;
-    /** Points 2–4: did the earlier Open Mic take's saved transcript contain each label? */
+    /** The points (0-based) the short take's own audio says whole; every other point is a marker. */
+    heardPoints: readonly number[];
+    /** Every point the short take does not hear, in order: did the earlier Open Mic take's saved transcript contain it? */
     markerSupport: readonly boolean[];
     openMicBefore: SwitchSourceSnapshot;
     openMicAfter: SwitchSourceSnapshot;
@@ -597,10 +619,10 @@ export function switchSavedFocusProduct(o: {
  *   - `metricsOnly`: both reads of the Open Mic row are a completed metrics-only row (positive duration, no transcript) of
  *     the same session and product. A transcript saved while off FAILs.
  *   - `carryOverTested`: the earlier Open Mic take recognised every marker point (2–4), read as three content-free booleans
- *     from THAT take's bound completing page (`completingPageMarkersInPage`). Without all three, the Focus take's "points
- *     2–4 absent" cannot prove isolation: HOLD, never PASS. The rail's own carry-over check is unchanged and still FAILs.
+ *     from THAT take's bound completing page (`completingPageMarkersInPage`). Without all three, the Focus take's "other points
+ *     absent" cannot prove isolation: HOLD, never PASS. The rail's own carry-over check is unchanged and still FAILs.
  */
-export function switchSaveOffVerdicts(o: Pick<SwitchIsolationObservation, 'openMicBefore' | 'openMicAfter' | 'markerSupport'>): {
+export function switchSaveOffVerdicts(o: Pick<SwitchIsolationObservation, 'openMicBefore' | 'openMicAfter' | 'markerSupport' | 'heardPoints'>): {
     metricsOnly: { verdict: 'PASS' | 'FAIL'; detail: string }; carryOverTested: { verdict: 'PASS' | 'HOLD'; detail: string };
 } {
     let metricsOnly: { verdict: 'PASS' | 'FAIL'; detail: string } = { verdict: 'PASS', detail: 'saving off: the Open Mic take stayed a metrics-only row with no saved transcript, same session and product, before and after' };
@@ -609,10 +631,11 @@ export function switchSaveOffVerdicts(o: Pick<SwitchIsolationObservation, 'openM
         if (source.state !== 'metrics_only') { metricsOnly = { verdict: 'FAIL', detail: 'saving off: the Open Mic take is not a completed metrics-only row' }; break; }
         if (source.product !== 'open_mic') { metricsOnly = { verdict: 'FAIL', detail: 'no saved Open Mic source take to switch from' }; break; }
     }
-    const heard = o.markerSupport.length === 3 && o.markerSupport.every((m) => m === true);
+    const markers = 4 - o.heardPoints.length;
+    const heard = o.markerSupport.length === markers && o.markerSupport.every((m) => m === true);
     const carryOverTested = heard
-        ? { verdict: 'PASS' as const, detail: 'the Open Mic take\'s own completing page heard every marker point (2–4), so their absence in the Focus take tests carry-over' }
-        : { verdict: 'HOLD' as const, detail: o.markerSupport.length === 3
+        ? { verdict: 'PASS' as const, detail: 'the Open Mic take\'s own completing page heard every marker point, so their absence in the Focus take tests carry-over' }
+        : { verdict: 'HOLD' as const, detail: o.markerSupport.length === markers
             ? 'the Open Mic take\'s completing page did not hear every marker point, so their absence cannot prove isolation'
             : 'no marker reading from the Open Mic take\'s bound completing page, so carry-over was not tested' };
     return { metricsOnly, carryOverTested };
@@ -624,7 +647,7 @@ export function switchSaveOffVerdicts(o: Pick<SwitchIsolationObservation, 'openM
  * heard in it, as `labelHeardIn` judges; null when the page is not that take's bound completing page or shows no text.
  * Self-contained (it is serialised into the page); the transcript never leaves the page.
  */
-export function completingPageMarkersInPage(arg: { sessionId: string; labels: readonly string[] }): boolean[] | null {
+export function completingPageMarkersInPage(arg: { sessionId: string; labels: readonly string[]; minShare?: number }): boolean[] | null {
     const root = document.documentElement;
     if (root.getAttribute('data-session-persisted') !== 'true' || root.getAttribute('data-session-persisted-id') !== arg.sessionId) return null;
     // Rendered only by #1835's saving-off completing page (not yet on main); reached only on a saving-off run.
@@ -638,60 +661,67 @@ export function completingPageMarkersInPage(arg: { sessionId: string; labels: re
     const heard = new Set(words(text));
     return arg.labels.map((label) => {
         const content = words(label).filter((w) => w.length >= 3 && !STOP.has(w));
-        return content.length > 0 && content.every((w) => heard.has(w));
+        return content.length > 0 && content.filter((w) => heard.has(w)).length >= content.length * (arg.minShare ?? 1);
     });
 }
 
-export function switchIsolationVerdict(o: SwitchIsolationObservation): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string } {
-    const fail = (detail: string) => ({ verdict: 'FAIL' as const, detail });
-    const hold = (detail: string) => ({ verdict: 'HOLD' as const, detail });
-    if (!o.railPendingBefore) return fail('the Focus rail was not all-pending before the take (state carried over from Open Mic)');
-    if (!o.openMicId) return fail('no saved Open Mic source take to switch from');
+/** Why the switch row did not pass, as one fixed code (nightly 52581830652: it failed with no published reason). */
+export type SwitchIsolationReason = 'rail_not_pending_before' | 'no_open_mic_take' | 'stale_coaching' | 'focus_take_not_saved' | 'saved_as_other_product'
+    | 'rail_incomplete' | 'heard_point_not_detected' | 'unheard_point_detected' | 'open_mic_contradictory' | 'open_mic_changed' | 'open_mic_unread'
+    | 'marker_not_heard_before' | 'saving_state_wrong' | 'expiry_unproven' | 'plan_invalid';
+
+export function switchIsolationVerdict(o: SwitchIsolationObservation): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; reason?: SwitchIsolationReason } {
+    const fail = (reason: SwitchIsolationReason, detail: string) => ({ verdict: 'FAIL' as const, detail, reason });
+    const hold = (reason: SwitchIsolationReason, detail: string) => ({ verdict: 'HOLD' as const, detail, reason });
+    if (o.heardPoints.length < 1 || o.heardPoints.length > 3 || new Set(o.heardPoints).size !== o.heardPoints.length
+        || o.heardPoints.some((p) => ![0, 1, 2, 3].includes(p))) return hold('plan_invalid', 'the short take has no valid list of points it hears, so nothing can be judged');
+    if (!o.railPendingBefore) return fail('rail_not_pending_before', 'the Focus rail was not all-pending before the take (state carried over from Open Mic)');
+    if (!o.openMicId) return fail('no_open_mic_take', 'no saved Open Mic source take to switch from');
     // Missing source proof cannot mask an independently observed identity, product or carry-over failure.
-    if (o.staleCoachingBeforeStart) return fail('the Open Mic take\'s coaching was shown on Focus Points before the new take started');
-    if (!o.focusId || o.focusId === o.openMicId) return fail('the take after the switch did not save as its own session');
-    if (o.savedProduct !== 'focus_points') return fail('the take after the switch was not saved as Focus Points');
-    if (o.railRowCount !== undefined && o.railRowCount !== 4) return fail(`incomplete marker observation: the rail showed ${o.railRowCount ?? 'unreadable'} point rows, not exactly four`);
-    if (o.finalStatuses.length !== 4 || o.finalStatuses.some((s) => s === null)) return fail('incomplete marker observation: the rail did not show exactly four readable point verdicts');
-    if (o.finalStatuses[0] !== 'covered') return fail('no current-take recognition: point 1, the only point this take heard, was not detected');
-    if (o.finalStatuses.slice(1).some((s) => s !== 'missing')) return fail('old-take carry-over: a point spoken only in the earlier Open Mic take was detected in the new take');
+    if (o.staleCoachingBeforeStart) return fail('stale_coaching', 'the Open Mic take\'s coaching was shown on Focus Points before the new take started');
+    if (!o.focusId || o.focusId === o.openMicId) return fail('focus_take_not_saved', 'the take after the switch did not save as its own session');
+    if (o.savedProduct !== 'focus_points') return fail('saved_as_other_product', 'the take after the switch was not saved as Focus Points');
+    if (o.railRowCount !== undefined && o.railRowCount !== 4) return fail('rail_incomplete', `incomplete marker observation: the rail showed ${o.railRowCount ?? 'unreadable'} point rows, not exactly four`);
+    if (o.finalStatuses.length !== 4 || o.finalStatuses.some((s) => s === null)) return fail('rail_incomplete', 'incomplete marker observation: the rail did not show exactly four readable point verdicts');
+    if (o.heardPoints.some((p) => o.finalStatuses[p] !== 'covered')) return fail('heard_point_not_detected', 'no current-take recognition: a point this take heard was not detected');
+    if (o.finalStatuses.some((s, p) => !o.heardPoints.includes(p) && s !== 'missing')) return fail('unheard_point_detected', 'old-take carry-over: a point spoken only in the earlier Open Mic take was detected in the new take');
     for (const source of [o.openMicBefore, o.openMicAfter]) {
-        if (source.state === 'malformed') return fail('the Open Mic source has contradictory transcript state');
-        if (source.state === 'expired' && source.digest !== null) return fail('the expired Open Mic source still has transcript content');
-        if (source.state && ((source.sessionId && source.sessionId !== o.openMicId) || (o.ownerId && source.userId && source.userId !== o.ownerId))) return fail('the Open Mic source identity changed');
-        if (source.product !== null && source.product !== 'open_mic') return fail('the earlier Open Mic session changed product');
+        if (source.state === 'malformed') return fail('open_mic_contradictory', 'the Open Mic source has contradictory transcript state');
+        if (source.state === 'expired' && source.digest !== null) return fail('open_mic_contradictory', 'the expired Open Mic source still has transcript content');
+        if (source.state && ((source.sessionId && source.sessionId !== o.openMicId) || (o.ownerId && source.userId && source.userId !== o.ownerId))) return fail('open_mic_changed', 'the Open Mic source identity changed');
+        if (source.product !== null && source.product !== 'open_mic') return fail('open_mic_changed', 'the earlier Open Mic session changed product');
     }
     for (const source of [o.openMicBefore, o.openMicAfter]) {
-        if (source.state === 'missing' || source.state === 'query_error') return hold('the Open Mic source row could not be read; retention and isolation are unproven');
-        if (source.state && (!o.ownerId || !source.sessionId || !source.userId)) return hold('the Open Mic source identity is incomplete');
+        if (source.state === 'missing' || source.state === 'query_error') return hold('open_mic_unread', 'the Open Mic source row could not be read; retention and isolation are unproven');
+        if (source.state && (!o.ownerId || !source.sessionId || !source.userId)) return hold('open_mic_unread', 'the Open Mic source identity is incomplete');
     }
     if (o.transcriptSaving === 'off') {
         // #1835 saving OFF: no transcript exists to compare, so the digest is replaced by the metrics-only check, and marker
         // support comes from the bound completing page (switchSaveOffVerdicts). #1897 review 5 (Sam): the two are separate
         // verdicts; staying metrics-only never stands in for a carry-over test, and absent markers HOLD, never PASS.
         const parts = switchSaveOffVerdicts(o);
-        if (parts.metricsOnly.verdict !== 'PASS') return parts.metricsOnly;
-        if (parts.carryOverTested.verdict !== 'PASS') return parts.carryOverTested;
-        return { verdict: 'PASS', detail: 'saving off: the Open Mic take heard every marker point on its own completing page, the Focus take after it detected only point 1 (points 2–4 absent) and saved as Focus Points, and the Open Mic take stayed a metrics-only row with no saved transcript, same session and product, before and after' };
+        if (parts.metricsOnly.verdict !== 'PASS') return { ...parts.metricsOnly, reason: 'saving_state_wrong' };
+        if (parts.carryOverTested.verdict !== 'PASS') return { ...parts.carryOverTested, reason: 'marker_not_heard_before' };
+        return { verdict: 'PASS', detail: 'saving off: the Open Mic take heard every marker point on its own completing page, the Focus take after it detected only the points it heard (the others absent) and saved as Focus Points, and the Open Mic take stayed a metrics-only row with no saved transcript, same session and product, before and after' };
     }
     for (const source of [o.openMicBefore, o.openMicAfter]) {
-        if (source.state === 'metrics_only') return fail('saving on: the Open Mic take saved no transcript');
+        if (source.state === 'metrics_only') return fail('saving_state_wrong', 'saving on: the Open Mic take saved no transcript');
     }
     if (o.openMicAfter.state === 'expired' && (o.openMicBefore.state !== 'available' || !o.openMicBefore.digest)) {
-        return hold('expiry without a prior positive saved transcript does not prove an unchanged source take');
+        return hold('expiry_unproven', 'expiry without a prior positive saved transcript does not prove an unchanged source take');
     }
-    if (o.openMicBefore.product !== 'open_mic' || !o.openMicBefore.digest) return fail('no saved Open Mic source take to switch from');
+    if (o.openMicBefore.product !== 'open_mic' || !o.openMicBefore.digest) return fail('no_open_mic_take', 'no saved Open Mic source take to switch from');
     const expiredAfterWitness = o.openMicBefore.state === 'available' && o.openMicAfter.state === 'expired'
         && o.openMicAfter.digest === null && o.openMicAfter.product === 'open_mic';
     if (!expiredAfterWitness && (o.openMicBefore.product !== o.openMicAfter.product || o.openMicBefore.digest !== o.openMicAfter.digest)) {
-        return fail('the earlier Open Mic session changed (product or transcript)');
+        return fail('open_mic_changed', 'the earlier Open Mic session changed (product or transcript)');
     }
-    if (o.markerSupport.length !== 3 || o.markerSupport.some((heard) => !heard)) {
-        return { verdict: 'HOLD', detail: 'the earlier Open Mic take did not recognise every marker point, so their absence cannot prove isolation' };
+    if (o.markerSupport.length !== 4 - o.heardPoints.length || o.markerSupport.some((heard) => !heard)) {
+        return { verdict: 'HOLD', reason: 'marker_not_heard_before', detail: 'the earlier Open Mic take did not recognise every marker point, so their absence cannot prove isolation' };
     }
     return { verdict: 'PASS', detail: expiredAfterWitness
         ? 'the Focus take heard only its own audio, saved as Focus Points, and the previously witnessed Open Mic transcript lawfully expired without changing its identity'
-        : 'the Focus take after Open Mic heard only its own audio (point 1 detected; the three points the Open Mic take recognised were absent), saved as Focus Points, and left the Open Mic take unchanged' };
+        : 'the Focus take after Open Mic heard only its own audio (the points it heard were detected; the others, which the Open Mic take recognised, were absent), saved as Focus Points, and left the Open Mic take unchanged' };
 }
 
 /**

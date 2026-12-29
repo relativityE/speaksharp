@@ -46,7 +46,7 @@ describe('#1882 — the rail settles only with four actual rows', () => {
 describe('#1882 — the switch verdict needs four actual rail rows', () => {
     const clean: SwitchIsolationObservation = {
         railPendingBefore: true, openMicId: 'om', focusId: 'fp', savedProduct: 'focus_points',
-        finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true],
+        finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true], heardPoints: [0],
         openMicBefore: { product: 'open_mic', digest: 'd1' }, openMicAfter: { product: 'open_mic', digest: 'd1' },
     };
 

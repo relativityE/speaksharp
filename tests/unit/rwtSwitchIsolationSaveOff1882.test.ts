@@ -16,7 +16,7 @@ const saveOff: SwitchIsolationObservation = {
     railPendingBefore: true, openMicId: 'om', focusId: 'fp', savedProduct: 'focus_points', railRowCount: 4,
     finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false,
     // #1897 review 5: read from the Open Mic take's bound completing page (three content-free booleans), not a saved transcript.
-    markerSupport: [true, true, true],
+    markerSupport: [true, true, true], heardPoints: [0],
     openMicBefore: source(), openMicAfter: source(), ownerId: 'owner', transcriptSaving: 'off',
 };
 const v = (o: Partial<SwitchIsolationObservation>) => switchIsolationVerdict({ ...saveOff, ...o });
