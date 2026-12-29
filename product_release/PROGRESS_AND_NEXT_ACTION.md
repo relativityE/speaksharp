@@ -118,8 +118,7 @@ zero is valid" rule above applies only once an affirmative filler-completeness s
 is persisted and read by the server. An eligible clear-delivery value of zero is a separate case: it cannot be used as the
 denominator of a relative change (§5). Lineage: #1472 was closed as a transfer, not
 a fix, into the register retained on #1548. #1548 later merged, but its approved release was frontend-only and did not
-ship database persistence. The remaining persistence work is not assigned. This note records dated behaviour; it does
-not change the requirement.
+ship database persistence. The remaining persistence work is not assigned. This note records dated behaviour of the historical server evaluator, not the current client assessment. The follow-up candidate reads an explicit valid count for every counted filler key over real spoken words as a best-effort zero; missing or partial maps never manufacture a zero. This does not alter the historical server evaluator or assert deployment.
 
 **Comparable cohort** = exact `engine` × exact `engine_version` × exact `model_name` × formula version. `model_name` is included because `engine_version` is **not proven** to uniquely and durably identify the producing model for every engine — `sessions` stores the two independently (`engine_version`, `model_name`), so version alone could silently mix two models. A user who changes engine, version or model **starts a new cohort**; no cross-cohort difference is ever computed or displayed, and the interface says the comparison restarted rather than showing a false jump.
 
