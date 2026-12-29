@@ -6,7 +6,8 @@
  *   ThisRunCard.tsx  `this-run-card-pace`     "Pace (wpm) 92"         Math.round(the saved wpm) once the save is confirmed
  *                                                                     (savedTakeMetrics.ts resolveReviewPace / savedTakeDisplayedWpm)
  *                    `this-run-card-fillers`  "Fillers (at least) 7"  the counted fillers (#38: um, uh, ah, you know) of the saved map,
- *                                                                     only when claimable (> 0, contracts/fillerEvidence.ts); absent else
+ *                                                                     when claimable (contracts/fillerEvidence.ts: > 0, or a 0
+ *                                                                     the count itself wrote for every counted word); absent else
  *   RunShape.tsx     `run-shape-duration`     "00:49"                 formatTimer(the saved duration) (utils/sessionFormat.ts: floor, MM:SS)
  * Before the page confirms the save (html `data-session-persisted` = 'true' and `data-session-persisted-id` = this take) the card may
  * still show page-timer values, so nothing is judged then (HOLD). The PO's #8 case (92 saved, 81 shown) FAILs here.
@@ -66,9 +67,11 @@ export function expectedReviewNumbers(row: { wpm?: unknown; duration?: unknown; 
     if (map !== null && typeof map === 'object' && !Array.isArray(map)
         && Object.entries(map as Record<string, unknown>).every(([k, v]) => APPROVED.has(k) && isCount(v))) {
         counted = COUNTED.reduce((n, k) => n + (((map as Record<string, number>)[k]) ?? 0), 0);
+        // A 0 is shown only when the count ran: every counted word carries its own 0.
+        if (counted === 0 && !COUNTED.every((k) => k in map)) counted = null;
     }
     const duration = typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration >= 0 ? formatTimerOf(row.duration) : null;
-    return { pace, fillers: counted !== null && counted > 0 ? String(counted) : null, duration };
+    return { pace, fillers: counted === null ? null : String(counted), duration };
 }
 
 export type ReviewNumbersVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string };

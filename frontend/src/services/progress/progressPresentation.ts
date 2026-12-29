@@ -199,7 +199,7 @@ export function buildTakeaways(
     } else {
         // No valid positive: a neutral MEASURED observation — a fact about this session's delivery, not
         // praise, not improvement, and never "you finished / you showed up".
-        whatWorked = current.fillerCount !== null
+        whatWorked = current.fillerCount === 0 ? '0 fillers detected (best effort)' : current.fillerCount !== null
             ? `At least ${current.fillerCount} filler words`
             : 'Pace measured this session';
     }

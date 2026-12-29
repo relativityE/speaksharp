@@ -1,6 +1,6 @@
 import React from 'react';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
-import type { FillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { ZERO_FILLERS_COPY, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { UH_AH_ESTIMATE_NOTE, namesUhOrAh } from '@/contracts/fillerCounts';
 import { unconfirmedFillerReason } from './fillerReasonCopy';
 
@@ -24,8 +24,8 @@ export interface FillerBreakdownProps {
     /** Max words shown before "+N more". */
     maxWords?: number;
     /**
-     * #1472 — what the empty state may claim. Only a `verified_zero` says "no filler words detected"; an absent kind is
-     * treated as unverified, so a caller that never learned completeness can never render a clean result.
+     * #1472 — what the empty state may claim. Only a `zero_detected` says "0 detected (best effort)"; an absent kind is
+     * treated as unverified, so a caller that never learned whether a count ran can never render a zero.
      */
     evidence?: FillerEvidenceKind;
     /**
@@ -37,9 +37,9 @@ export interface FillerBreakdownProps {
     ownWords?: Readonly<Record<string, number>> | null;
 }
 
-/** #1472: the empty-state sentence for each evidence kind. Anything short of a verified zero makes no clean claim. */
+/** #1472: the empty-state sentence for each evidence kind. Anything short of a count that ran makes no zero claim. */
 function emptyStateCopy(evidence: FillerEvidenceKind | undefined, engine: string | null | undefined): string {
-    if (evidence === 'verified_zero') return 'No filler words detected this session.';
+    if (evidence === 'zero_detected') return `Filler words: ${ZERO_FILLERS_COPY}.`;
     if (evidence === 'no_speech') return 'No speech was transcribed, so filler words could not be measured.';
     if (evidence === 'unavailable') return 'Filler words could not be measured for this take.';
     return unconfirmedFillerReason(engine);

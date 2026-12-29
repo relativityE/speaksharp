@@ -95,7 +95,7 @@ export interface FinalTakeMetrics {
      * counted as fillers, so a reopened take has none.
      */
     ownWordCounts?: Readonly<Record<string, number>>;
-    fillerEvidenceKind: 'observed' | 'verified_zero' | 'unobservable' | 'no_speech' | 'unavailable';
+    fillerEvidenceKind: 'observed' | 'zero_detected' | 'unobservable' | 'no_speech' | 'unavailable';
     clarityScore: number | null;
     /** The pause numbers exactly as sent; read them only when `pauseEvidence` is `measured`. */
     pauseMetrics: Record<string, number>;

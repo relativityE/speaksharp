@@ -8,6 +8,7 @@ import logger from './logger';
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import { COUNTED_FILLER_KEYS, UH_AH_ESTIMATE_NOTE, namesUhOrAh, readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { ZERO_FILLERS_COPY } from '@/contracts/fillerEvidence';
 import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
 import { summarizeSavedMeaning, type SavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 import { pointsMadeCopy } from '@/services/review/savedNextAction';
@@ -143,7 +144,7 @@ export const generateSessionPdf = async (
     // `clarity_score` is a legacy diagnostic shown only under the Custom focus, so the PDF does not mention it.
     // A saved snapshot that is missing, partial or all zero proves nothing about this take's pauses (pauseEvidence.ts).
     const pauses = hasValidPauseEvidence(session.pause_metrics) ? session.pause_metrics : undefined;
-    const fillerCell = derivedCell(metrics.fillerCount !== null, () => `${metrics.fillerCount}`);
+    const fillerCell = derivedCell(metrics.fillerCount !== null, () => metrics.fillerCount === 0 ? ZERO_FILLERS_COPY : `${metrics.fillerCount}`);
 
     // --- Header ---
     doc.setFontSize(20);

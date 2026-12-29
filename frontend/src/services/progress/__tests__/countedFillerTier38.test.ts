@@ -59,8 +59,9 @@ describe('#38 one counted-filler rule', () => {
         expect(plain).not.toBeNull();
         expect(assessDelivery(evaluation, session({ um: 2, so: 5, like: 3 }))).toEqual(plain);
         expect(assessDelivery(evaluation, session({ um: 4 }))?.filler).toBeLessThan(plain?.filler ?? 0);
-        // PO 2026-12-27: a saved count with no counted filler gets full filler marks; a refused map still gives no score.
-        expect(assessDelivery(evaluation, session({ so: 5 }))?.filler).toBe(100);
+        // PO 2026-12-27: a count that ran and found none gets full filler marks; a map with no such zeros, or a refused one, gives no score.
+        expect(assessDelivery(evaluation, session({ um: 0, uh: 0, ah: 0, you_know: 0, so: 5 }))?.filler).toBe(100);
+        expect(assessDelivery(evaluation, session({ so: 5 }))).toBeNull();
         expect(assessDelivery(evaluation, session({ um: 2, so: '5' }))).toBeNull();
     });
 });

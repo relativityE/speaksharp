@@ -2,7 +2,7 @@ import React from 'react';
 import { FillerBreakdown } from './FillerBreakdown';
 import { unconfirmedFillerReason } from './fillerReasonCopy';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
-import type { FillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { ZERO_FILLERS_COPY, type FillerEvidenceKind } from '@/contracts/fillerEvidence';
 
 /**
  * #1046 Focus Points — the after-only delivery strip (spec §5).
@@ -22,8 +22,8 @@ export interface FocusDeliveryStripProps {
     /** True when at least one point went uncovered — lets us honestly hint at the recall gap. */
     hasMissedPoint: boolean;
     /**
-     * #1472 — what this run's filler measurement may claim. Only a `verified_zero` is "clean delivery"; an absent kind is
-     * treated as unverified, so a zero the product cannot verify is never praised.
+     * #1472 — what this run's filler measurement may claim. A `zero_detected` reads "0 detected (best effort)"; an absent kind is
+     * treated as unverified, so a zero nothing measured is never shown.
      */
     evidence?: FillerEvidenceKind;
     /** PO 2026-12-23 option A: the take's STT mode, so an unconfirmed zero states why (see FillerBreakdown). */
@@ -37,13 +37,13 @@ export interface FocusDeliveryStripProps {
 export const FocusDeliveryStrip: React.FC<FocusDeliveryStripProps> = ({ fillerCount, fillerData, hasMissedPoint, evidence, engine, ownWords, signals = null }) => {
     const [showDetail, setShowDetail] = React.useState(false);
     const plural = fillerCount === 1 ? 'filler' : 'fillers';
-    const countClaimable = fillerCount > 0 || evidence === 'verified_zero';
+    const countClaimable = fillerCount > 0 || evidence === 'zero_detected';
     const line = fillerCount > 0
         ? (hasMissedPoint
             ? `Also worth noting: ${fillerCount} ${plural} — some may mark where a point slipped.`
             : `Also worth noting: ${fillerCount} ${plural}.`)
-        : evidence === 'verified_zero'
-            ? 'Also worth noting: no fillers this run — clean delivery.'
+        : evidence === 'zero_detected'
+            ? `Fillers this run: ${ZERO_FILLERS_COPY}.`
             : evidence === 'no_speech'
                 ? 'Also worth noting: no speech was transcribed, so fillers were not measured.'
                 : `Also worth noting: ${unconfirmedFillerReason(engine)}`;

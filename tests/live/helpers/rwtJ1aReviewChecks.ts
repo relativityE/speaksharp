@@ -93,14 +93,16 @@ export function reviewHighlightsVerdict(o: { marks: readonly string[] | null; sa
 
 /**
  * #5: the coachable headline. `read` is null when the breakdown was not read (absent or timed out): the existing row FAILs that.
- * `headline` is only the after-stats number ("N fillers"), never derived from the empty state.
+ * `headline` is only the after-stats number ("N fillers"), never derived from the empty state. `countRan`: the saved map holds its own
+ * number for every counted word, so a saved 0 is a best-effort zero the review must show; without it no zero may be shown.
  */
 export function fillerHeadlineVerdict(o: {
     read: { headline: number | null; emptyShown: boolean; emptyEvidence: string | null } | null;
     coachable: number;
+    countRan: boolean;
 }): CheckVerdict {
     const r = o.read;
-    const evidence = { headline: r?.headline ?? null, emptyShown: r?.emptyShown ?? null, emptyEvidence: r?.emptyEvidence ?? null, coachable: o.coachable };
+    const evidence = { headline: r?.headline ?? null, emptyShown: r?.emptyShown ?? null, emptyEvidence: r?.emptyEvidence ?? null, coachable: o.coachable, countRan: o.countRan };
     if (!r) return { verdict: 'FAIL', reason: 'breakdown-not-read', detail: 'the filler breakdown was not shown after Stop', evidence };
     if (o.coachable > 0) {
         if (r.emptyShown) {
@@ -110,10 +112,16 @@ export function fillerHeadlineVerdict(o: {
         if (r.headline === o.coachable) return { verdict: 'PASS', reason: 'headline-matches', detail: 'the headline equals the saved counted-filler total', evidence };
         return { verdict: 'FAIL', reason: 'headline-differs', detail: 'the headline differs from the saved counted-filler total', evidence };
     }
-    // Saved coachable 0: a zero is unobservable over saved words, never a claim the review may make.
-    if (r.headline !== null) return { verdict: 'FAIL', reason: 'zero-claimed', detail: 'the review claims a filler count for a take whose zero cannot be verified', evidence };
-    if (!r.emptyShown) return { verdict: 'FAIL', reason: 'empty-state-missing', detail: 'the review shows neither a filler count nor its empty state', evidence };
-    if (r.emptyEvidence === 'verified_zero') return { verdict: 'FAIL', reason: 'verified-zero-claimed', detail: 'the review claims a verified zero, which no evidence produces', evidence };
+    if (!r.emptyShown) return { verdict: 'FAIL', reason: 'empty-state-missing', detail: 'the review does not show its empty filler state for a take with no counted filler', evidence };
+    if (o.countRan) {
+        if (r.headline !== 0 || r.emptyEvidence !== 'zero_detected') {
+            return { verdict: 'FAIL', reason: 'zero-not-shown', detail: 'the count ran and found none, but the review does not show 0 detected (best effort)', evidence };
+        }
+        return { verdict: 'PASS', reason: 'zero-detected-shown', detail: 'the count ran and found none, and the review shows 0 detected (best effort)', evidence };
+    }
+    if (r.headline !== null || r.emptyEvidence === 'zero_detected') {
+        return { verdict: 'FAIL', reason: 'zero-claimed', detail: 'the review claims a zero for a take whose saved map shows no count ran', evidence };
+    }
     return { verdict: 'PASS', reason: 'zero-withheld', detail: 'no coachable filler was saved and the review withholds a zero claim', evidence };
 }
 

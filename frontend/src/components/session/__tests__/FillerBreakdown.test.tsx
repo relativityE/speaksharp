@@ -98,9 +98,10 @@ describe('FillerBreakdown (#1231 R2)', () => {
         expect(empty).not.toHaveTextContent(/No filler words|Private mode/);
     });
 
-    it('a verified zero states there were no filler words', () => {
-        render(<FillerBreakdown fillerData={fillers({})} evidence="verified_zero" />);
-        expect(screen.getByTestId('filler-breakdown-empty')).toHaveTextContent(/No filler words detected this session/i);
+    it('a count that ran and found none says 0 detected (best effort), never "no fillers"', () => {
+        render(<FillerBreakdown fillerData={fillers({})} evidence="zero_detected" />);
+        expect(screen.getByTestId('filler-breakdown-empty')).toHaveTextContent('Filler words: 0 detected (best effort).');
+        expect(screen.getByTestId('filler-breakdown-empty')).not.toHaveTextContent(/No filler words|clean/i);
     });
 
     it('no speech is its own state, distinct from an unverified zero', () => {

@@ -7,6 +7,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import { ProgressIndicator } from './ProgressIndicator';
+import { ZERO_FILLERS_COPY } from '@/contracts/fillerEvidence';
 import { FILLER_METHOD_DIFFERS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
@@ -108,7 +109,7 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                                 </div>
                                 <div>
                                     <span className="text-sm text-muted-foreground">Fillers (/min):</span>
-                                    <span className="ml-2 font-medium">{session.fillers_per_min === null && session.fillers_none_detected ? 'None detected' : rate(session.fillers_per_min)}</span>
+                                    <span className="ml-2 font-medium">{session.fillers_none_detected ? ZERO_FILLERS_COPY : rate(session.fillers_per_min)}</span>
                                 </div>
                             </CardContent>
                         </Card>

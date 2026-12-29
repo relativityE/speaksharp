@@ -8,10 +8,10 @@ export interface CountedFillerTake { fillerCounts: unknown; words: number | null
 /** Nothing measured on fillers is compared between takes that counted them in different ways (#1818). */
 export const FILLER_METHOD_DIFFERS = { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true } as const satisfies RepeatResultView;
 
-/** Counted fillers per 100 words, or null when none was measured (an unverified zero is never a value). */
+/** Counted fillers per 100 words, or null when not measured. A best-effort zero is a value: 3 fillers, then none, is a change worth showing. */
 const percentOfWords = ({ fillerCounts, words }: CountedFillerTake): number | null => {
     const counted = measuredFillerTotal(countedFillerEvidence({ filler_counts: fillerCounts, total_words: words }));
-    return counted === null || counted <= 0 || typeof words !== 'number' || words <= 0 ? null : (counted / words) * 100;
+    return counted === null || typeof words !== 'number' || words <= 0 ? null : (counted / words) * 100;
 };
 
 /** Both takes' counted fillers, or null when either has none measured or they were counted in different ways (#1818). */

@@ -84,9 +84,9 @@ describe('Session improvement, v1', () => {
         expect(a.pace).toBeCloseTo(66.7, 1);
         expect(b.pace).toBeCloseTo(a.pace, 8);
         expect(Object.keys(a)).toEqual(['filler', 'pace', 'pause']);
-        // PO 2026-12-27: a saved count that found none gets full marks; NC: a missing or malformed count still gives no score.
-        expect(assessDelivery(evalFor(1, null), { ...s, filler_counts: {} })?.filler).toBe(100);
-        for (const filler_counts of [null, { um: '2' }, { erm: 1 }]) expect(assessDelivery(evalFor(1, null), { ...s, filler_counts })).toBeNull();
+        // PO 2026-12-27: a count that ran and found none gets full marks; NC: a missing, empty or malformed count gives no score.
+        expect(assessDelivery(evalFor(1, null), { ...s, filler_counts: { um: 0, uh: 0, ah: 0, you_know: 0 } })?.filler).toBe(100);
+        for (const filler_counts of [null, {}, { um: '2' }, { erm: 1 }]) expect(assessDelivery(evalFor(1, null), { ...s, filler_counts })).toBeNull();
         expect(b.filler).toBeLessThan(a.filler);
     });
     it('a take without all three signals gets no score: its pace and pauses are set beside the earlier averages', () => {

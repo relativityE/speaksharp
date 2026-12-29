@@ -3,7 +3,7 @@ import { PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
 import { countFillerWords, type FillerCounts } from './fillerWordUtils';
 import { countedFillerTotal, countedFillerMap } from './fillerTiers';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
-import { fillerEvidenceKind, validWordCount } from '@/contracts/fillerEvidence';
+import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind, validWordCount } from '@/contracts/fillerEvidence';
 
 export interface CoreSessionMetrics {
     wordCount: number;
@@ -370,7 +370,7 @@ export const getFillerExplanation = (fillerCount: number | null, wordCount: numb
     if (fillerCount === null) return 'Filler words could not be verified for this session.';
     if (wordCount <= 0) return 'No transcript was captured, so filler words cannot be verified yet.';
     if (wordCount < MIN_RELIABLE_SCORING_WORDS) return 'There is too little captured speech to verify filler words reliably.';
-    if (fillerCount === 0) return `No filler words were detected. Keep using silence as your reset instead of filling the space. ${FILLER_TRANSCRIPT_DISCLOSURE}`;
+    if (fillerCount === 0) return `No filler words were detected (best effort). Keep using silence as your reset instead of filling the space. ${FILLER_TRANSCRIPT_DISCLOSURE}`;
     const rate = (fillerCount / Math.max(1, wordCount)) * 100;
     if (rate >= ANALYTICS_THRESHOLDS.HIGH_FILLER_RATE_PERCENT) {
         return `${fillerCount} filler ${fillerCount === 1 ? 'word' : 'words'} detected, about ${rate.toFixed(1)}% of captured words. This is likely noticeable; pause before restarting a thought. ${FILLER_TRANSCRIPT_DISCLOSURE}`;
@@ -463,17 +463,17 @@ export const getSessionAnalysisMetrics = (
     // N = measured true fillers. This is DISTINCT from the aggregate avgFillerWordsPerMin, which sums all
     // approved keys. Never collapse unavailable/invalid into 0 (that would fabricate "zero fillers").
     // #1472 (Browser PM 6102096434 / 6102458581): a saved headline is a number ONLY for observed evidence IN THE TIER IT
-    // COUNTS — the same input the live review gates on (its snapshot is tier-filtered before `fillerEvidenceKind`). A
-    // discourse-only map (`{ like: 2 }`) with the default true-filler tier is a ZERO in that tier, so like an empty map it
-    // is unobservable over saved words: observing an excluded discourse marker never authorizes a "no filler words"
-    // claim. With discourse markers opted in, the same map is an observed positive count. Zero words is no speech and a
-    // missing word count is unavailable — none of them may become a "0 fillers" headline, a clean sentence or a PDF zero.
+    // COUNTS, or for a best-effort zero: the count ran and wrote its own 0 for every counted word. A map without those zeros
+    // (`{}`, `{ like: 2 }`) shows no count of them, so it stays unobservable. With discourse markers opted in, `{ like: 2 }` is
+    // an observed positive count. Zero words is no speech and a missing word count is unavailable — neither becomes a "0
+    // fillers" headline, a clean sentence or a PDF zero.
     const headlineEvidence = fillerEvidenceKind({
         available: fillerData !== null,
         total: fillerData === null ? 0 : metrics.fillerCount,
         words: validWordCount(session.total_words),
+        countRan: fillerCountRan(fillerData),
     });
-    const fillerHeadline = headlineEvidence === 'observed' ? metrics.fillerCount : null;
+    const fillerHeadline = fillerCountClaimable(headlineEvidence) ? metrics.fillerCount : null;
     const wordCount = Math.max(metrics.wordCount, session.total_words ?? 0);
     const wpm = session.wpm ?? calculateWpm(wordCount, session.duration || 0);
     // #1131 (preserved): the PERSISTED clarity score is authoritative when present — an expired session

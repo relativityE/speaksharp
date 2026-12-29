@@ -78,7 +78,7 @@ export const COMPARE_LABELS: Readonly<Record<DeliveryKey, string>> = Object.free
 /** SessionComparisonDialog.tsx:52-54 (v4): an unmeasured value. */
 export const COMPARE_NOT_MEASURED = 'Not measured';
 /** PO Dec 27: a saved count that found no filler; the row shows no rate for it either. */
-export const COMPARE_NONE_DETECTED = 'None detected';
+export const COMPARE_NONE_DETECTED = '0 detected (best effort)';
 
 /** The open dialog, as flags and per-session values (null = that session card shows no such label). */
 export interface CompareDialogRead {
@@ -142,7 +142,11 @@ export function compareMeasuresVerdict(obs: CompareObservation | null | undefine
             const row = rows[i]?.[k];
             if (row === undefined) return pv('HOLD', `progress_row_unread_${k}`, 'a compared take\'s Progress row was not read');
             const rowMeasured = row !== null && row.state === 'measured' && row.value !== null && NUMBER_ONLY.test(row.value.trim());
-            if (shown === COMPARE_NOT_MEASURED || (k === 'fillers' && shown === COMPARE_NONE_DETECTED)) {
+            if (k === 'fillers' && shown === COMPARE_NONE_DETECTED) {
+                if (!rowMeasured || Number(row!.value) !== 0) return pv('FAIL', 'fillers_zero_differs', `Compare says 0 fillers for session ${i + 1}, but its Progress row does not show a counted 0`);
+                continue;
+            }
+            if (shown === COMPARE_NOT_MEASURED) {
                 if (rowMeasured) return pv('FAIL', `${k}_hidden`, `Compare says ${k} was not measured for session ${i + 1}, but its Progress row shows it`);
                 continue;
             }

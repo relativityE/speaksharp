@@ -67,7 +67,7 @@ export const ThisRunCard: React.FC<ThisRunCardProps> = ({
 
         <div className="grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-3 [font-variant-numeric:tabular-nums]">
             {fillers !== null && (
-                <Row label="Fillers (at least)" testid="this-run-card-fillers" valueClassName="text-signature-text">{fillers}</Row>
+                <Row label={fillers === 0 ? 'Fillers (best effort)' : 'Fillers (at least)'} testid="this-run-card-fillers" valueClassName="text-signature-text">{fillers}</Row>
             )}
             {fillers !== null && fillersPerMinute !== null && (
                 <Row label="Fillers (/min)" testid="this-run-card-filler-rate" valueClassName="text-signature-text">{fillersPerMinute.toFixed(1)}</Row>

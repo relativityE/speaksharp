@@ -826,13 +826,18 @@ describe('AnalyticsDashboard', () => {
 
     it('PO 2026-12-27: a finished count that found none says so as best effort; NC: a missing count claims neither', () => {
         const [base] = mockSessionHistory;
-        const view = renderComponent({ sessionHistory: [{ ...base, filler_counts: {} }] });
-        const missing = screen.getByTestId('session-row-missing-session-1');
-        expect(missing).toHaveTextContent('0 fillers detected, best effort');
+        const view = renderComponent({ sessionHistory: [{ ...base, filler_counts: { um: 0, uh: 0, ah: 0, you_know: 0 } }] });
+        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('0 fillers detected, best effort');
+        expect(screen.getByTestId('session-row-fillers-session-1')).toHaveAttribute('data-state', 'measured');
+        expect(Number(screen.getByTestId('session-row-fillers-session-1').getAttribute('data-value'))).toBe(0);
         view.unmount();
-        renderComponent({ sessionHistory: [{ ...base, filler_counts: null }] });
-        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Filler count not verified for this take');
-        expect(screen.getByTestId('session-row-missing-session-1')).not.toHaveTextContent(/0 fillers|fillers weren’t measured/i);
+        for (const filler_counts of [null, {}]) {
+            const missing = renderComponent({ sessionHistory: [{ ...base, filler_counts }] });
+            expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Filler count not verified for this take');
+            expect(screen.getByTestId('session-row-missing-session-1')).not.toHaveTextContent(/0 fillers|fillers weren’t measured/i);
+            expect(screen.getByTestId('session-row-fillers-session-1')).toHaveAttribute('data-state', 'unavailable');
+            missing.unmount();
+        }
     });
 
     it('does not double-count synthetic total filler rows in session detail metrics', () => {

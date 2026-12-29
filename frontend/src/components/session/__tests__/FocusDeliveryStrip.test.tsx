@@ -1,6 +1,6 @@
 /**
  * PO 2026-12-23 option A — the Focus Points delivery strip states WHY a zero cannot be confirmed, and never makes a clean
- * claim (#1472: `verified_zero` stays reserved). A counted filler is still stated as a count.
+ * claim (#1472: only `zero_detected` may show a 0, as best effort). A counted filler is still stated as a count.
  */
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';

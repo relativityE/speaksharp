@@ -541,8 +541,8 @@ const takeRates = (session: PracticeSession) => {
     };
 };
 
-/** A count was saved over this take's words and found no filler (it can miss some, so it is never called a measured zero). */
-const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'unobservable';
+/** A count ran over this take's words and found no filler. Its 0.0 is shown with "best effort", because a count can miss some. */
+const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'zero_detected';
 
 /** PO 2026-12-27: Compare was a small tick box nobody would find. It is now the first thing under Recent sessions, with its answer started. */
 const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionComparisonDialog>['sessions']; onCompare: () => void }> = ({ sessions: [before, after], onCompare }) => {
@@ -580,7 +580,8 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
         wpm === null ? missingReason('Pace', 'was') : null,
         pausesPerMin === null ? pauseReason : null,
         // PO 2026-12-27: a saved count that found none says that, and that it can miss some; a missing count claims neither.
-        fillersPerMin === null ? (!hasLength ? missingReason('Fillers', 'were') : noneDetected(session) ? '0 fillers detected, best effort' : 'Filler count not verified for this take') : null,
+        fillersPerMin === null ? (!hasLength ? missingReason('Fillers', 'were') : 'Filler count not verified for this take')
+            : noneDetected(session) ? '0 fillers detected, best effort' : null,
     ].filter((r): r is string => r !== null);
     const product = session.product ?? null;
     const when = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
@@ -782,7 +783,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             product: s.product ?? null, wpm, measurements: s.pause_metrics,
             pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
             silencePercent: hasValidPauseEvidence(s.pause_metrics) ? s.pause_metrics?.silencePercentage ?? null : null,
-            fillersPerMin: fillersPerMin !== null ? Number(fillersPerMin) : noneDetected(s) ? 0 : null,
+            fillersPerMin: fillersPerMin === null ? null : Number(fillersPerMin),
         };
     }), [sessionHistory]);
     /** PO 2026-12-27: the newest session against the one before it in the same product, or simply the one before it. Older first. */

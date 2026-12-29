@@ -60,7 +60,7 @@ import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore, type FinalTakeMetrics, type SavedTakeSnapshot } from '@/stores/useSessionStore';
 import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/contracts/pauseEvidence';
 import { countedFillerTotal } from '@/utils/fillerTiers';
-import { fillerEvidenceKind } from '@/contracts/fillerEvidence';
+import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
 import { FILLER_PASS_KEY, FILLER_PASS_VERSION, savedFromFillerPass } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '../lib/supabaseClient';
@@ -6870,12 +6870,13 @@ export class SpeechRuntimeController {
                             // A6 (#2/#8/#17) — the numbers this save sends, frozen once, so the review, the receipt and a Retry
                             // Save can only ever show what the row holds: never the live counters, never a later take's.
                             // The filler claim uses the review's rule (`fillerEvidenceKind`) on the headline tier; the count is a
-                            // number only for observed evidence. `wpm` is the canonical value sent to the server, never recomputed.
+                            // number for observed evidence or a best-effort zero. `wpm` is the canonical value sent to the server, never recomputed.
                             const savedFillerMap = readPersistedFillerCounts(finalFillerCounts);
                             const savedFillerKind = fillerEvidenceKind({
                                 available: savedFillerMap !== null,
                                 total: savedFillerCount,
                                 words: wordCount,
+                                countRan: fillerCountRan(savedFillerMap),
                             });
                             const finite = (n: number) => (Number.isFinite(n) ? n : null);
                             // The account this take was recorded by and the one saving it must agree where both are known.
@@ -6888,7 +6889,7 @@ export class SpeechRuntimeController {
                                         durationSeconds: Math.round(duration),
                                         wordCount,
                                         wpm: finite(wpm),
-                                        fillerCount: savedFillerKind === 'observed' ? savedFillerCount : null,
+                                        fillerCount: fillerCountClaimable(savedFillerKind) ? savedFillerCount : null,
                                         fillerCounts: savedFillerMap === null ? null : Object.freeze({ ...savedFillerMap }) as Readonly<Record<string, number>>,
                                         ownWordCounts: Object.freeze(ownWordCounts(fillerWords, this.userWords)),
                                         fillerEvidenceKind: savedFillerKind,

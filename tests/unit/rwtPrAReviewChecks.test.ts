@@ -44,7 +44,9 @@ describe('markers: #2300\'s names, exactly as main renders them', () => {
 describe('countedFillerTotal: the caller\'s keys from the saved per-word map; unavailable is never zero', () => {
     it('sums the given keys only', () => {
         expect(countedFillerTotal({ um: 4, uh: 0, ah: 3, you_know: 1, like: 2, so: 1 }, KEYS)).toBe(8);
-        expect(countedFillerTotal({}, KEYS)).toBe(0);
+        // A 0 only when the count ran and wrote its own zeros; an empty or partial map is not a zero.
+        expect(countedFillerTotal({ um: 0, uh: 0, ah: 0, you_know: 0, so: 2 }, KEYS)).toBe(0);
+        for (const none of [{}, { so: 2 }, { um: 0 }]) expect(countedFillerTotal(none, KEYS)).toBeNull();
     });
     it('missing, malformed, total-only, legacy or unknown-key → null (the whole map)', () => {
         for (const bad of [null, undefined, [], { total: 7 }, { um: '4' }, { um: -1 }, { um: 1.5 }, { um: 2, total: 2 }, { Um: 2 },
@@ -144,15 +146,16 @@ describe('#6 runShapeLegendVerdict: filler count = saved counted total, one mark
     it('equal counts → PASS; no counts when the saved map is unavailable → PASS', () => {
         expect(v('8', '8', 8, '8 fillers').verdict).toBe('PASS');
         expect(v(null, null, null).verdict).toBe('PASS');
-        // A counted 0 is unobservable, never a claim: the legend carries no counts (RunShape gets fillerCount null).
-        expect(v(null, null, 0).verdict).toBe('PASS');
+        // A counted 0 is shown as 0 with no marks.
+        expect(v('0', '0', 0).verdict).toBe('PASS');
     });
     it('a filler count ≠ saved, marks invented or missing, counts for an unavailable map, missing counts, or a visible mismatch → FAIL', () => {
         expect(v('7', '7', 8).reason).toBe('legend-fillers-differ-from-saved');
         expect(v('8', '9', 8).reason).toBe('marks-invented');
         expect(v('8', '7', 8).reason).toBe('marks-missing');
         expect(v('0', '0', null).reason).toBe('counts-shown-when-unavailable');
-        expect(v('0', '0', 0).reason).toBe('counts-shown-when-unavailable');
+        expect(v(null, null, 0).reason).toBe('legend-counts-missing');
+        expect(v('0', '1', 0).reason).toBe('marks-invented');
         expect(v(null, '8', 8).reason).toBe('legend-counts-missing');
         expect(v('8', '8', 8, '7 fillers').reason).toBe('visible-differs-from-legend');
     });
@@ -180,7 +183,7 @@ describe('wiring: J1 writes both rows from one marker read and the saved row, an
         expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')");
         expect(spec).toContain('const savedCounted = countedFillerTotal(row?.filler_counts ?? null, COACHABLE_KEYS);');
         // #2300's markers through series 54's API: the rate only for a claimable count, pauses = transition + extended per minute.
-        expect(spec).toContain('const savedRate = savedCounted !== null && savedCounted > 0 ? savedRatePerMinute(savedCounted, row?.duration) : null;');
+        expect(spec).toContain('const savedRate = savedRatePerMinute(savedCounted, row?.duration);');
         expect(spec).toContain('const pauses = savedPauseCount(row?.pause_metrics ?? null);');
         expect(spec).toContain('fillerRateVerdict({ cardRead: mk !== null, marker: mk?.fillerRate ?? null, saved: savedRate }),');
         expect(spec).not.toContain('totalPauses');

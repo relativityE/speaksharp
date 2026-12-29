@@ -1102,6 +1102,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const headline = fillerHeadlineVerdict({
                     read: read?.state === 'read' ? { headline: read.headline, emptyShown: read.emptyShown, emptyEvidence: read.emptyEvidence } : null,
                     coachable,
+                    countRan: COACHABLE_KEYS.every((k) => k in counts),
                 });
                 // #2300's diagnostic, kept as evidence: the headline left out "you know", which is counted.
                 const omitsYouKnow = read?.state === 'read' && (counts.you_know ?? 0) > 0 && read.headline === coachable - (counts.you_know ?? 0);
@@ -1149,9 +1150,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 {
                     const mk = prAMarkers as typeof prAMarkers;
                     const savedCounted = countedFillerTotal(row?.filler_counts ?? null, COACHABLE_KEYS);
-                    // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a counted 0 is no claim),
+                    // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a 0 only when the count ran),
                     // over the SAVED duration (calculateRatePerMinute, one decimal).
-                    const savedRate = savedCounted !== null && savedCounted > 0 ? savedRatePerMinute(savedCounted, row?.duration) : null;
+                    const savedRate = savedRatePerMinute(savedCounted, row?.duration);
                     // #2300 (resolveReviewPauses): transition + extended pauses from a complete snapshot, per minute of the saved duration.
                     const pauses = savedPauseCount(row?.pause_metrics ?? null);
                     const savedPauses = pauses.kind === 'all_zero' ? 'all_zero' as const

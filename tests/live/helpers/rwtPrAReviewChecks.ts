@@ -32,13 +32,15 @@ export const COUNTED_FILLER_KEYS = Object.freeze(['um', 'uh', 'ah', 'you_know'] 
 /**
  * The saved counted-filler total from the per-word map for the caller's counted keys, or null (unavailable) for a missing,
  * malformed, legacy, total-only or unknown-key map — the whole map, never a partial sum and never a zero for missing evidence.
+ * A 0 is returned only when the count ran: every counted key is in the map with its own 0 (contracts/fillerEvidence.ts).
  */
 export function countedFillerTotal(raw: unknown, keys: readonly string[] = COUNTED_FILLER_KEYS): number | null {
     if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const entries = Object.entries(raw as Record<string, unknown>);
     if (!entries.every(([k, v]) => APPROVED_FILLER_KEYS.has(k) && typeof v === 'number' && Number.isInteger(v) && v >= 0)) return null;
     const map = raw as Record<string, number>;
-    return keys.reduce((n, k) => n + (map[k] ?? 0), 0);
+    const total = keys.reduce((n, k) => n + (map[k] ?? 0), 0);
+    return total === 0 && !keys.every((k) => k in map) ? null : total;
 }
 
 /** A per-minute rate as the review computes it (sessionAnalysis.ts calculateRatePerMinute, one decimal), or null when unknown. */
@@ -139,7 +141,7 @@ export function thisRunPausesVerdict(o: { measured: MarkerRead | null; unavailab
 /**
  * #6: the run-shape legend. Its data-filler-count equals the saved counted total, its data-mark-count equals that count (one
  * mark per counted filler; "you know" is one highlighted phrase, highlightUtils.ts), and its visible number agrees. Saved
- * unavailable, or a counted 0 (unobservable, never a claim, fillerEvidence.ts) → no counts at all. Unread → HOLD.
+ * unavailable → no counts at all; a counted 0 → 0 and no marks. Unread → HOLD.
  */
 export function runShapeLegendVerdict(o: { read: boolean; fillerCount: string | null; markCount: string | null; text: string | null;
     savedCounted: number | null }): DraftVerdict {
@@ -148,7 +150,7 @@ export function runShapeLegendVerdict(o: { read: boolean; fillerCount: string | 
     const marks = asCount(o.markCount);
     const evidence = { fillerCount: fillers, markCount: marks, savedCounted: o.savedCounted };
     if (!o.read) return { verdict: 'HOLD', reason: 'legend-unread', evidence };
-    if (o.savedCounted === null || o.savedCounted <= 0) {
+    if (o.savedCounted === null) {
         return fillers === null && marks === null ? { verdict: 'PASS', reason: 'no-counts-when-unavailable', evidence }
             : { verdict: 'FAIL', reason: 'counts-shown-when-unavailable', evidence };
     }

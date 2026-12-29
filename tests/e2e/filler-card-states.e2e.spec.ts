@@ -53,7 +53,7 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await expect(page.getByText(/cannot be verified yet/i)).toHaveCount(0);
   });
 
-  test('completed with ZERO fillers: after-state says the zero could not be confirmed, never "no fillers"', async ({ page }) => {
+  test('completed with ZERO fillers: after-state says 0 detected (best effort), never "no fillers"', async ({ page }) => {
     await programmaticLoginWithRoutes(page, { userType: 'pro' });
     await navigateToRoute(page, '/session');
 
@@ -61,11 +61,11 @@ test.describe('#1047/#1231 filler breakdown states', () => {
     await recordAndStop(page, MOCK_TRANSCRIPTS);
 
     await expect(page.getByTestId('filler-breakdown')).toBeVisible({ timeout: 15000 });
-    // #1472 (PM 5682359616): a transcript with words and no filler token cannot tell a fluent speaker from a recognizer
-    // that dropped disfluencies, so the zero is UNOBSERVABLE. The empty breakdown says so and makes no clean claim.
-    await expect(page.getByTestId('filler-breakdown-empty')).toContainText('couldn’t be confirmed for this take');
+    // The count ran over this transcript and found none: a best-effort zero, because a recognizer can drop an "um". It is never
+    // called "no fillers" or clean delivery.
+    await expect(page.getByTestId('filler-breakdown-empty')).toContainText('0 detected (best effort)');
     await expect(page.getByTestId('filler-breakdown-empty')).not.toContainText('No filler words detected');
-    await expect(page.getByTestId('filler-breakdown-empty')).toHaveAttribute('data-evidence', 'unobservable');
+    await expect(page.getByTestId('filler-breakdown-empty')).toHaveAttribute('data-evidence', 'zero_detected');
 
     // The ranked list stays absent: there is no evidence to show.
     await expect(page.getByTestId('filler-breakdown-list')).toHaveCount(0);
