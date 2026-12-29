@@ -39,7 +39,7 @@ describe('Playwright-dependent jobs run on a runner image the pinned Playwright 
     it('ci.yml: every environment-setup job is on ubuntu-24.04, except full-evidence on ubuntu-26.04', () => {
         const { jobs } = load('.github/workflows/ci.yml');
         expect(Object.keys(jobs).filter((name) => setsUpEnvironment(jobs[name])).sort()).toEqual(
-            ['build', 'cross-page-evidence', 'deps-prep', 'docs-evidence', 'draft-checks', 'e2e', 'edge-tests', 'full-evidence', 'lighthouse-advisory', 'quality', 'scope',
+            ['build', 'cross-page-evidence', 'deps-prep', 'e2e', 'edge-tests', 'full-evidence', 'lighthouse-advisory', 'quality',
                 'u3-deps-prep', 'unit-coverage-merge', 'unit-shard']);
         expect(offPin(jobs, setsUpEnvironment)).toEqual([]);
     });

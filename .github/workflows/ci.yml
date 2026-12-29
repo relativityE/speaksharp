@@ -50,7 +50,7 @@ jobs:
   # Replaces the ~79s serial `prepare` barrier. Runs no install (node is preinstalled on the runner)
   # and only classifies the change. scripts/ci-change-scope.mjs is unit-tested and FAILS SAFE: any
   # control path (CI, deps, build/test config, migrations) or unrecognised path selects the full lane,
-  # as does any push, any force_full dispatch, any non-draft PR, and any unresolvable diff.
+  # the sole core lane is full engineering, with exact verified reuse only.
   scope:
     if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
     name: scope
@@ -64,7 +64,6 @@ jobs:
     outputs:
       full_required: ${{ steps.classify.outputs.full_required }}
       base_only_proof: ${{ steps.base_only.outputs.proof }}
-      docs_lane: ${{ steps.classify.outputs.docs_lane }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
       edge_changed: ${{ steps.classify.outputs.edge_changed }}
@@ -182,172 +181,15 @@ jobs:
           path: ${{ runner.temp }}/base-only-evidence.json
           if-no-files-found: error
 
-      # #1837 docs lane (drafts only): a DRAFT PR that changes only docs-lane Markdown is a CANDIDATE. It takes
-      # the docs lane only if the guard below shows, on this checkout, that no job the docs lane skips reads a
-      # changed file. A candidate the guard does not confirm (including any guard error) stays on the affected
-      # draft lane. A non-draft PR is a merge candidate and always takes the full lane, docs-only or not.
-      - name: Detect Docs Lane Candidate
-        id: candidate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
-        run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-
-      - name: Setup Environment (docs-lane guard)
-        if: steps.candidate.outputs.docs_lane_candidate == 'true'
-        uses: ./.github/actions/setup-environment
-        with:
-          install-native-deps: 'false'
-          install-playwright: 'false'
-
-      - name: Check No Skipped Job Names The Changed Files (Static)
-        id: docs_guard
-        if: steps.candidate.outputs.docs_lane_candidate == 'true'
-        shell: bash
-        run: |
-          set -uo pipefail
-          if node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"; then
-            echo "confirmed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::docs-lane guard did not confirm this change; taking the affected draft lane"
-            echo "confirmed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Classify Change
         id: classify
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
-          DOCS_LANE_CONFIRMED: ${{ steps.docs_guard.outputs.confirmed == 'true' }}
+          # One engineering lane for all core CI events, including draft PRs.
+          FORCE_FULL: 'true'
         run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-
-  # ---- Affected draft lane (NEW, non-required names; drafts cannot merge) ------------------------
-  draft-checks:
-    name: draft-checks
-    needs: scope
-    if: needs.scope.outputs.full_required != 'true' && needs.scope.outputs.docs_lane != 'true'
-    permissions:
-      actions: read # earlier runs' per-test receipts (Affected Unit Tests)
-      contents: read
-    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
-    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          # Every draft runs the affected unit tests, docs-only included, and some of them load canvas/sharp.
-          install-native-deps: 'true'
-          install-playwright: ${{ needs.scope.outputs.e2e_required }}
-
-      - name: Validate Environment Variables
-        run: node scripts/validate-env.mjs
-
-      - name: Diff Check
-        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
-
-      - name: Typecheck
-        if: needs.scope.outputs.docs_only != 'true'
-        run: pnpm typecheck
-
-      - name: Collect Changed Files
-        shell: bash
-        run: |
-          set -euo pipefail
-          git diff --name-only --diff-filter=ACMR ${{ github.event.pull_request.base.sha }}...HEAD \
-            | grep -E '\.(js|jsx|ts|tsx)$' > "$RUNNER_TEMP/changed-code.txt" || true
-          echo "changed code=$(wc -l < "$RUNNER_TEMP/changed-code.txt")"
-
-      - name: Lint Changed Files
-        if: needs.scope.outputs.docs_only != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -s "$RUNNER_TEMP/changed-code.txt" ]]; then
-            xargs pnpm exec eslint --max-warnings 0 < "$RUNNER_TEMP/changed-code.txt"
-          else
-            echo "No JS/TS files changed."
-          fi
-
-      - name: Documentation Contracts
-        if: needs.scope.outputs.docs_only == 'true'
-        run: |
-          pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false \
-            tests/config/documentationContract.test.ts tests/deps/docs-integrity.test.js \
-            tests/release/tester-instructions.test.ts
-
-      # Draft feedback only (merge candidates run the complete suite in the full lane). `vitest related` saw only
-      # tests that IMPORT a changed file, and a docs-only draft ran only the three documentation contracts; tests
-      # that read changed files at run time (workflow, doc, migration and cloud-test contracts, repository scans,
-      # scripts run with spawn) were skipped. scripts/ci-draft-affected-tests.mjs also selects those, for every
-      # draft, and writes FULL (whole suite) when a file every test loads changes or when it cannot decide.
-      #
-      # #8 pilot: a few named tests may be covered by their own pass in an earlier successful draft run of this pull
-      # request, only while nothing they depend on changed (receiptRefusal). Everything else runs as before.
-      - name: Affected Unit Tests
-        shell: bash
-        env:
-          VITEST_MAX_FORKS: '2'
-          GH_TOKEN: ${{ github.token }}
-          PILOT_PR: ${{ github.event.pull_request.number }}
-          PILOT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          token="$GH_TOKEN"; unset GH_TOKEN # for the receipt lookup only, never the tests
-          git diff --no-renames --name-only ${{ github.event.pull_request.base.sha }}...HEAD > "$RUNNER_TEMP/changed-all.txt"
-          node scripts/ci-draft-affected-tests.mjs "$RUNNER_TEMP/changed-all.txt" "$RUNNER_TEMP/affected-tests.txt"
-          if [[ "$(head -n 1 "$RUNNER_TEMP/affected-tests.txt")" == "FULL" ]]; then
-            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false
-          elif [[ -s "$RUNNER_TEMP/affected-tests.txt" ]]; then
-            GH_TOKEN="$token" bash scripts/ci/draft-test-reuse.sh ci.yml "$RUNNER_TEMP/affected-tests.txt"
-            [[ -s "$RUNNER_TEMP/affected-tests.txt" ]] || { echo "Every affected test was handled above."; exit 0; }
-            mapfile -t files < "$RUNNER_TEMP/affected-tests.txt"
-            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false --passWithNoTests "${files[@]}"
-          else
-            echo "No unit test can be affected by this change."
-          fi
-
-      - name: Keep this run's per-test receipts
-        uses: actions/upload-artifact@v6
-        with:
-          name: draft-test-receipts-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/draft-receipts-fresh/*.json
-          if-no-files-found: ignore
-          retention-days: 3
-
-      - name: Build (frontend/e2e-affecting changes only)
-        if: needs.scope.outputs.frontend_changed == 'true' || needs.scope.outputs.e2e_required == 'true'
-        run: pnpm ci:build
-
-      - name: Setup Deno (Edge and billing qualification)
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Edge Tests
-        if: needs.scope.outputs.edge_changed == 'true'
-        run: pnpm test:edge
-
-      # #1294 — the weekly billing qualification's executable proof: the REAL stripe-webhook handler driven
-      # against an ephemeral migrated PGlite DB with a fake Stripe (asserts lifecycle entitlement + request
-      # shapes/ordering + fail-closed). Runs every CI so the canary-critical logic is proven at exact head.
-      - name: Billing Qualification Contract (Deno + PGlite)
-        run: pnpm test:billing-qualification
-
-      - name: Browser Infrastructure Probe
-        if: needs.scope.outputs.e2e_required == 'true'
-        env:
-          STT_ENGINE: mock
-        run: pnpm exec playwright test --config=playwright.config.ts --project=infra-probe
 
   # #1311 prefetch experiment: download the COMPLETE Canvas/Sharp + Playwright apt dependency bundle ONCE
   # (from the standard Ubuntu archive, not the degraded Azure primary), so every unit/e2e shard installs
@@ -355,8 +197,7 @@ jobs:
   deps-prep:
     name: deps-prep
     needs: scope
-    # #1837: the docs lane runs the complete unit suite too, so it needs the shards' apt bundle.
-    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -410,7 +251,7 @@ jobs:
     # installs its prebuilt binary (bundled cairo/pango, libc-only links), as the build and quality jobs already show
     # by installing the same lockfile with no apt step. Waiting on the bundle cost every PR run ~35 s plus the install.
     needs: [scope]
-    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -532,7 +373,7 @@ jobs:
   quality:
     name: quality
     needs: scope
-    if: (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true') && needs.scope.outputs.base_only_proof == ''
+    if: (needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -556,7 +397,7 @@ jobs:
   unit-coverage-merge:
     name: unit-coverage-merge
     needs: [scope, unit-shard, quality]
-    if: (always() && !cancelled() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && !cancelled() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -642,67 +483,6 @@ jobs:
             unit-metrics.json
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           if-no-files-found: warn
-
-  # #1837 — THE DOCS LANE'S OWN EVIDENCE. Runs beside the unit shards. It re-derives the lane on its own
-  # checkout instead of trusting `scope`'s outputs, re-proves that no skipped job reads a changed file, runs the
-  # draft docs lane's remaining checks so the docs lane is never weaker than it, and uploads a receipt.
-  docs-evidence:
-    name: docs-evidence
-    needs: scope
-    if: needs.scope.outputs.docs_lane == 'true'
-    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
-    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          install-native-deps: 'false'
-          install-playwright: 'false'
-
-      - name: Re-derive The Docs Lane On This Checkout
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          DOCS_LANE_CONFIRMED: 'true'
-          REQUIRE_DOCS_LANE: 'true'
-          DOCS_LANE_RECEIPT: ${{ runner.temp }}/docs-lane-evidence.json
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no pull request base; refusing docs-lane evidence"; exit 1; }
-          git diff --no-renames --name-only "$BASE_SHA"...HEAD > "$RUNNER_TEMP/changed.txt"
-          node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-          node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"
-
-      - name: Validate Environment Variables
-        run: node scripts/validate-env.mjs
-
-      - name: Diff Check
-        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
-
-      - name: Setup Deno (billing qualification)
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Billing Qualification Contract (Deno + PGlite)
-        run: pnpm test:billing-qualification
-
-      - name: Upload Docs Lane Evidence
-        uses: actions/upload-artifact@v6
-        with:
-          name: docs-lane-evidence
-          path: ${{ runner.temp }}/docs-lane-evidence.json
-          retention-days: 7
-          if-no-files-found: error
 
   edge-tests:
     name: edge-tests
@@ -1563,7 +1343,7 @@ jobs:
     env:
       VITE_SUPABASE_URL: ''
       VITE_SUPABASE_ANON_KEY: ''
-    needs: [scope, draft-checks, quality, unit-coverage-merge, docs-evidence, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config, u3-deps-prep, cross-page-evidence]
+    needs: [scope, quality, unit-coverage-merge, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config, u3-deps-prep, cross-page-evidence]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
@@ -1581,10 +1361,7 @@ jobs:
           PR_BEFORE_SHA: ${{ github.event.before }}
           PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
-          DOCS_LANE: ${{ needs.scope.outputs.docs_lane }}
-          DOCS_RESULT: ${{ needs.docs-evidence.result }}
           SCOPE_RESULT: ${{ needs.scope.result }}
-          DRAFT_RESULT: ${{ needs.draft-checks.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           UNIT_RESULT: ${{ needs.unit-coverage-merge.result }}
           EDGE_RESULT: ${{ needs.edge-tests.result }}
@@ -1635,18 +1412,9 @@ jobs:
               [[ "$r" == "success" ]] || { echo "::error::full lane failed"; exit 1; }
             done
             echo "Full merge-candidate lane passed."
-          elif [[ "$DOCS_LANE" == "true" ]]; then
-            # #1837: complete unit suite + coverage + quality + partition proof (unit-coverage-merge), and the
-            # docs lane's own re-derivation, reader guard and receipt (docs-evidence). Both must pass.
-            echo "Docs lane: quality=$QUALITY_RESULT unit=$UNIT_RESULT docs-evidence=$DOCS_RESULT"
-            for r in "$QUALITY_RESULT" "$UNIT_RESULT" "$DOCS_RESULT"; do
-              [[ "$r" == "success" ]] || { echo "::error::docs lane failed"; exit 1; }
-            done
-            echo "Docs lane passed."
           else
-            echo "Affected draft lane: draft-checks=$DRAFT_RESULT"
-            [[ "$DRAFT_RESULT" == "success" ]] || { echo "::error::draft lane failed"; exit 1; }
-            echo "Affected draft lane passed."
+            echo "::error::core CI requires its full engineering lane; refusing partial evidence."
+            exit 1
           fi
 
   # On a verified reuse the in-CI review still runs. The separate default-branch
@@ -1725,16 +1493,9 @@ jobs:
           if-no-files-found: warn
 
   # ---- CI-GATE (#1328): fail-closed merge qualification ------------------------------------------
-  # `report` above enforces whichever lane was SELECTED, which is why a draft lane can conclude the
-  # workflow as success: the draft lane passing is a legitimate result for that lane. That is exactly
-  # the ambiguity that merged #1306 at d89213f4 on run 32686056839 — workflow success, every
-  # substantive job skipped, no test executed, main red on merge.
-  #
-  # This job answers a different and narrower question: did the work required to MERGE actually run
-  # and pass? It never reports success for a partial lane, so a draft run can still give diagnostic
-  # feedback without ever looking merge-qualified. The decision itself lives in a pure module so all
-  # seven rejection paths are falsified in tests/unit/ciMergeQualification.test.js without burning a
-  # CI cycle per case.
+  # The full engineering report remains distinct from merge authority.
+  # Even a fully tested draft cannot merge: exact current review and the protected
+  # candidate qualification are required. Historical partial lanes never qualify.
   merge-qualification:
     name: merge-qualification
     permissions:

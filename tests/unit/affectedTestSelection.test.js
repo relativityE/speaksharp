@@ -1,8 +1,6 @@
-// Draft-lane affected-test selection: tests that read changed files at run time must be selected, not only
+// Affected-test proof pilot: tests that read changed files at run time must be selected, not only
 // tests that import them (`vitest related` saw imports only).
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseTrace } from '../../scripts/ci-build-trace.mjs';
@@ -21,7 +19,7 @@ function pick(files, tests, changed, wholeSuiteTriggers) {
     return result.full ? result : { full: false, tests: [...result.selected.keys()].sort(), selected: result.selected };
 }
 
-describe('draft-lane affected-test selection', () => {
+describe('affected-test selection', () => {
     it('selects a test that imports the changed file, as vitest related did', () => {
         const r = pick({ 'tests/a.test.js': '', 'src/lib.ts': '' }, [{ file: 'tests/a.test.js', deps: ['src/lib.ts'] }, { file: 'tests/b.test.js', deps: [] }], ['src/lib.ts']);
         expect(r.tests).toEqual(['tests/a.test.js']);
@@ -145,13 +143,7 @@ describe('draft-lane affected-test selection', () => {
         expect(referenceTokens('frontend/src/lib/x.ts').names).toEqual(expect.arrayContaining(['lib/x', 'src/lib/x']));
     });
 
-    it('the CLI selects the whole suite when it cannot run, instead of skipping tests', () => {
-        const dir = mkdtempSync(join(tmpdir(), 'affected-'));
-        const out = join(dir, 'out.txt');
-        writeFileSync(out, 'stale\n');
-        execFileSync(process.execPath, ['scripts/ci-draft-affected-tests.mjs', join(dir, 'missing-changed-list.txt'), out], { cwd: ROOT, stdio: 'pipe' });
-        expect(readFileSync(out, 'utf8')).toBe('FULL\n');
-    });
+
 });
 
 describe('proof traces are only reused while their sources are unchanged', () => {
