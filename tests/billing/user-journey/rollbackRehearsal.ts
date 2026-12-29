@@ -9,7 +9,7 @@
  *    it off again, the paying subscriber keeps access, the portal opens and a renewal's webhook still applies.
  * Every failure is a fixed code (safeFailureReason keeps it); no log text, id or provider text is ever reported.
  */
-import { requireFact } from './contract';
+import { requireFact, STRIPE_API_VERSION } from './contract';
 
 /** The two rehearsal journeys run only on the disposable local stack, where the listener log and the Edge switch exist. */
 export const ROLLBACK_REHEARSAL_JOURNEYS = Object.freeze(['webhook_redelivery', 'enrollment_stop'] as const);
@@ -38,6 +38,28 @@ export function listenAnswers(log: string | null, eventId: string): { ok: number
     if (/^2\d\d$/.test(match[1])) ok += 1; else other += 1;
   }
   return { ok, other };
+}
+
+/**
+ * Every [event id, Stripe version] the webhook was sent, one per delivery, from its own log (stripe-webhook/index.ts logs
+ * `Received event: <type> (<id>) version=<version> request=<uuid>` after the signature verifies). Null when the log is unreadable.
+ */
+export function webhookEventVersions(log: string | null): [event: string, version: string][] | null {
+  if (typeof log !== 'string') return null;
+  const versions: [string, string][] = [];
+  for (const raw of log.split('\n')) {
+    const match = /Received event: \S+ \((evt_[A-Za-z0-9]+)\) version=(\S+) request=/.exec(raw.replace(ANSI, ''));
+    if (match) versions.push([match[1], match[2]]);
+  }
+  return versions;
+}
+
+/** True once the webhook has been sent this exact event at our Stripe version. Any delivery at another version, a repeat of the same event included, fails at once. */
+export function deliveredAtOurVersion(log: string | null, eventId: string): boolean {
+  const versions = webhookEventVersions(log);
+  requireFact(versions !== null, 'webhook_log_unreadable');
+  requireFact(versions.every(([, version]) => version === STRIPE_API_VERSION), 'webhook_event_version_unexpected');
+  return versions.some(([event]) => event === eventId);
 }
 
 /** The webhook's own duplicate skip for this event id (stripe-webhook/index.ts logs it before answering `skipped: true`). */

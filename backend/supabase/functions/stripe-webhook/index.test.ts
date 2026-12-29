@@ -15,8 +15,8 @@ const env = (key: string) => {
 const validPrice = { id: "price_pro_1282", active: true, unit_amount: 1000, currency: "usd", recurring: { interval: "month", interval_count: 1 } };
 // A subscription object as Stripe.subscriptions.retrieve returns it (price expanded on the item).
 const sub = (over: Record<string, unknown> = {}) => ({
-  id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false, current_period_end: 3000,
-  items: { data: [{ price: validPrice }] }, ...over,
+  id: "sub_1", livemode: false, status: "active", customer: "cus_1", cancel_at_period_end: false,
+  items: { data: [{ price: validPrice, current_period_end: 3000 }], has_more: false }, ...over,
 });
 
 const mkStripe = (opts: { retrieveSub?: any; retrieveErr?: boolean; priceRetrieve?: any; priceErr?: boolean } = {}) => ({
@@ -176,7 +176,7 @@ Deno.test("stripe-webhook — canonical snapshot flow", async (t) => {
   });
 
   await t.step("active sub with a 3-month interval_count → non-2xx (not monthly)", async () => {
-    const bad = sub({ items: { data: [{ price: { ...validPrice, recurring: { interval: "month", interval_count: 3 } } }] } });
+    const bad = sub({ items: { data: [{ price: { ...validPrice, recurring: { interval: "month", interval_count: 3 } }, current_period_end: 3000 }] } });
     const res = await handler(req({ id: "e4b", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
       mkStripe({ retrieveSub: bad }), mkSupabase().supabase, "secret", env);
     assertEquals(res.status, 500);
@@ -252,5 +252,84 @@ Deno.test("stripe-webhook — canonical snapshot flow", async (t) => {
     assertEquals(res.status, 200);
     assertEquals(sb.calls().p_status, "active");
     assertEquals(sb.calls().p_cancel_at_period_end, true);
+    assertEquals(sb.calls().p_current_period_end, 3000);
+  });
+
+  // ── Stripe 2026-12-16.endive shapes ──
+  const invoiceEvent = (type: string, object: Record<string, unknown>) => req({ id: "e_inv", type, created: 2000, data: { object: { id: "in_1", ...object } } });
+  const madeBy = (subscription: unknown) => ({ parent: { type: "subscription_details", subscription_details: { subscription } } });
+
+  await t.step("an invoice event is applied to the subscription its parent names", async () => {
+    for (const type of ["invoice.payment_succeeded", "invoice.payment_failed"]) {
+      for (const subscription of ["sub_1", { id: "sub_1" }]) {
+        const sb = mkSupabase(); const asked: string[] = [];
+        const stripe = mkStripe();
+        stripe.subscriptions.retrieve = (id: string) => { asked.push(id); return Promise.resolve(sub()); };
+        assertEquals((await handler(invoiceEvent(type, madeBy(subscription)), stripe, sb.supabase, "secret", env)).status, 200);
+        assertEquals([asked, sb.calls().p_subscription_id, sb.calls().p_current_period_end], [["sub_1"], "sub_1", 3000]);
+      }
+    }
+  });
+
+  await t.step("an invoice in an older shape, or with an unreadable parent, is refused and never read as a one-off invoice", async () => {
+    const refused: Record<string, unknown>[] = [{ subscription: "sub_1" }, {}, { parent: "sub_1" }, { parent: {} },
+      { parent: { type: "subscription_details" } }, { parent: { type: "subscription_details", subscription_details: null } },
+      { parent: { type: "something_new", subscription_details: { subscription: "sub_1" } } }, madeBy(null), madeBy(undefined), madeBy(""), madeBy(42)];
+    for (const object of refused) {
+      const sb = mkSupabase();
+      const res = await handler(invoiceEvent("invoice.payment_failed", object), mkStripe(), sb.supabase, "secret", env);
+      assertEquals([res.status, sb.calls()], [502, null], JSON.stringify(object));
+    }
+  });
+
+  await t.step("an invoice Stripe says has no subscription is acknowledged and changes nothing", async () => {
+    for (const parent of [null, { type: "quote_details", quote_details: { quote: "qt_1" }, subscription_details: null }]) {
+      const sb = mkSupabase();
+      const res = await handler(invoiceEvent("invoice.payment_succeeded", { parent }), mkStripe(), sb.supabase, "secret", env);
+      assertEquals([res.status, sb.calls()], [200, null], JSON.stringify(parent));
+    }
+  });
+
+  await t.step("access is never granted without the paid item's own period end", async () => {
+    for (const item of [{ price: validPrice }, { price: validPrice, current_period_end: null }, { price: validPrice, current_period_end: 0 },
+      { price: validPrice, current_period_end: "3000" }]) {
+      const sb = mkSupabase();
+      // The old top-level field is there and must not be used instead.
+      const res = await handler(req({ id: "e13", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
+        mkStripe({ retrieveSub: sub({ current_period_end: 3000, items: { data: [item], has_more: false } }) }), sb.supabase, "secret", env);
+      assertEquals([res.status, sb.calls()], [502, null], JSON.stringify(item));
+    }
+  });
+
+  await t.step("two items at the approved price, or an incomplete item list: no access is granted, and a removal still applies", async () => {
+    const item = { price: validPrice, current_period_end: 3000 };
+    for (const items of [{ data: [item, { ...item, current_period_end: 9000 }], has_more: false }, { data: [item], has_more: true }, { data: [item] }]) {
+      for (const [status, expected] of [["active", 502], ["trialing", 502], ["past_due", 200], ["canceled", 200]] as const) {
+        const sb = mkSupabase({ data: { success: true, entitlement: "free" }, error: null });
+        const res = await handler(req({ id: "e16", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
+          mkStripe({ retrieveSub: sub({ status, items }) }), sb.supabase, "secret", env);
+        assertEquals([res.status, sb.calls()?.p_status ?? null, sb.calls()?.p_has_approved_price ?? null],
+          expected === 502 ? [502, null, null] : [200, status, false], `${status} ${JSON.stringify(items).slice(-20)}`);
+      }
+    }
+  });
+
+  await t.step("the period end is the approved price's item, not another item's", async () => {
+    const sb = mkSupabase();
+    const items = { data: [{ price: { ...validPrice, id: "price_other" }, current_period_end: 9000 }, { price: validPrice, current_period_end: 3000 }], has_more: false };
+    const res = await handler(req({ id: "e14", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
+      mkStripe({ retrieveSub: sub({ items }) }), sb.supabase, "secret", env);
+    assertEquals([res.status, sb.calls().p_current_period_end], [200, 3000]);
+  });
+
+  await t.step("a state that removes access is applied even when its period end is unreadable", async () => {
+    for (const status of ["past_due", "unpaid", "canceled"]) {
+      const sb = mkSupabase({ data: { success: true, entitlement: "free" }, error: null });
+      const res = await handler(req({ id: "e15", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } }),
+        mkStripe({ retrieveSub: sub({ status, cancel_at_period_end: true, items: { data: [] } }) }), sb.supabase, "secret", env);
+      // The database refuses a scheduled cancellation without a period end, so the flag must not hold the removal up.
+      assertEquals([res.status, sb.calls().p_status, sb.calls().p_has_approved_price, sb.calls().p_cancel_at_period_end, sb.calls().p_current_period_end],
+        [200, status, false, false, null]);
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts"
-import Stripe from "npm:stripe@16"
+import Stripe from "npm:stripe@23.4.0"
+import { STRIPE_API_VERSION } from "../_shared/stripeApi.ts"
 import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2"
 import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shared/errors.ts"
 import { corsGuard, corsHeaders as buildCorsHeaders } from "../_shared/cors.ts"
@@ -18,7 +19,7 @@ if (!STRIPE_SECRET_KEY && import.meta.main) {
 }
 
 const stripe = STRIPE_SECRET_KEY
-  ? new Stripe(STRIPE_SECRET_KEY, { httpClient: Stripe.createFetchHttpClient() })
+  ? new Stripe(STRIPE_SECRET_KEY, { apiVersion: STRIPE_API_VERSION, httpClient: Stripe.createFetchHttpClient() })
   : null;
 
 type CheckoutPlan = "pro";
@@ -417,7 +418,7 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
       try {
         session = await stripeClient.checkout.sessions.create({
         ...customerParams,
-        payment_method_types: ["card"],
+        allowed_payment_method_types: ["card"],
         client_reference_id: user.id,
         line_items: [
           {
@@ -438,6 +439,8 @@ export async function handler(req: Request, deps: HandlerDeps = {}): Promise<Res
           utmCampaign,
         },
         subscription_data: {
+          // Newer Stripe versions default to 'flexible'. The renewal, cancellation and refund rules here are proven on 'classic'.
+          billing_mode: { type: "classic" },
           metadata: {
             userId: user.id,
             plan,

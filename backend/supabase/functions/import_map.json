@@ -1,7 +1,7 @@
 {
     "imports": {
         "std/http/server": "https://deno.land/std@0.168.0/http/server.ts",
-        "stripe": "npm:stripe@16",
+        "stripe": "npm:stripe@23.4.0",
         "@supabase/supabase-js": "npm:@supabase/supabase-js@2"
     }
 }

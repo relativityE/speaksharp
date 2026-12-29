@@ -13,6 +13,7 @@ import {
   assertFirstPaidInvoice, assertTestObjectsCleaned, assertAllCommercialPhasesProven, isProofOfAbsence,
   type CommercialPhase,
 } from "./commercialLifecycle.ts";
+import { STRIPE_API_VERSION } from "../../backend/supabase/functions/_shared/stripeApi.ts";
 import { assertStripeTestMode, type StripeLike, type HandlerFn, type SupabaseLike } from "./runner.ts";
 
 type Obj = Record<string, unknown>;
@@ -38,7 +39,7 @@ async function deliver(
   deps: CommercialDeps, supabase: SupabaseLike, event: Obj, opts: { forgeSignature?: boolean } = {},
 ): Promise<number> {
   // As Stripe sends it: the event states its mode, and the handler refuses one that doesn't match its own TEST key.
-  const body = JSON.stringify({ livemode: false, ...event });
+  const body = JSON.stringify({ livemode: false, api_version: STRIPE_API_VERSION, ...event });
   const ts = Math.floor(Date.now() / 1000);
   const sig = opts.forgeSignature
     ? `t=${ts},v1=${"0".repeat(64)}`
@@ -165,7 +166,8 @@ export async function runCommercialQualification(deps: CommercialDeps): Promise<
     await deps.stripe.customers.update(customerId, { invoice_settings: { default_payment_method: goodPm } });
     // NO trial_period_days — the DB trial was the only free period.
     const sub = asObj(await deps.stripe.subscriptions.create({
-      customer: customerId, items: [{ price: deps.priceId }], expand: ["latest_invoice.payment_intent"],
+      customer: customerId, items: [{ price: deps.priceId }], expand: ["latest_invoice"],
+      billing_mode: { type: "classic" }, // as Checkout creates it (stripe-checkout/index.ts)
     }));
     const subId = String(sub.id);
     created.push(subId);

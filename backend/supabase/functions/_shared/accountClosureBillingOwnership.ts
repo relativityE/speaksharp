@@ -1,4 +1,4 @@
-import type Stripe from 'npm:stripe@16';
+import type Stripe from 'npm:stripe@23.4.0';
 import { portalDefinitelyRefused, portalSessionOptions, portalSessionParams, readPortalRequest } from './billingPortalOperation.ts';
 
 // Proves, from Stripe's own records, that a customer belongs to one SpeakSharp account in the mode of the configured key.

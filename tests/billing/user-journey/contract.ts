@@ -1,4 +1,6 @@
 /** Billing acceptance is separate from the fixed 15 practice journeys. No network or secrets here. */
+import { invoiceSubscription, itemPeriodEnd, STRIPE_API_VERSION } from '../../../backend/supabase/functions/_shared/stripeApi';
+export { STRIPE_API_VERSION };
 import { BILLING_JOURNEYS, FULL_MODE_JOURNEYS, RUNNER_JOURNEYS, RUNNER_MODES, REQUIRED_STEPS, PENDING_POLICY,
   POLICY_PENDING_STEPS, LOCAL_STACK_JOURNEYS, PROOF_JOURNEYS, type BillingJourney, type RunnerJourney, type RunnerMode,
   type LocalStackJourney } from './journeySteps.mjs';
@@ -574,10 +576,46 @@ export function assertTestPrice(input: unknown): void {
 
 export function assertInvoice(input: unknown, customer: string, subscription: string, reason: string): void {
   const invoice = (input ?? {}) as { livemode?: unknown; status?: unknown; amount_paid?: unknown;
-    currency?: unknown; billing_reason?: unknown; customer?: unknown; subscription?: unknown };
+    currency?: unknown; billing_reason?: unknown; customer?: unknown };
   requireFact(invoice.livemode === false && invoice.status === 'paid' && invoice.amount_paid === 1000
     && invoice.currency === 'usd' && invoice.billing_reason === reason, 'invoice_not_paid_contract');
-  requireFact(invoice.customer === customer && invoice.subscription === subscription, 'invoice_identity');
+  requireFact(invoice.customer === customer && madeForSubscription(input, subscription), 'invoice_identity');
+}
+
+/** Whether Stripe says this invoice was made for exactly this subscription (the invoice's parent; an older shape is a no). */
+export function madeForSubscription(invoice: unknown, subscription: string): boolean {
+  const made = invoiceSubscription(invoice);
+  return made.kind === 'id' && made.id === subscription;
+}
+
+/** The end of the paid period, from the subscription's item for this run's price. */
+export function paidPeriodEnd(subscription: unknown, price: string | undefined): number {
+  const end = itemPeriodEnd(subscription, price);
+  requireFact(end !== null, 'subscription_period_unread');
+  return end;
+}
+
+/** The payment intent that paid this $10 invoice: Stripe's complete list of its paid invoice payments holds exactly one. */
+export function invoicePaymentIntent(listed: unknown, invoice: string): string {
+  const page = (listed ?? {}) as { data?: unknown; has_more?: unknown };
+  requireFact(Array.isArray(page.data) && page.has_more === false, 'invoice_payment_list_unreadable');
+  requireFact(page.data.length === 1, 'invoice_payment_count_not_one');
+  const paid = (page.data[0] ?? {}) as { object?: unknown; livemode?: unknown; status?: unknown; invoice?: unknown; amount_paid?: unknown;
+    currency?: unknown; payment?: { type?: unknown; payment_intent?: unknown } | null };
+  requireFact(paid.object === 'invoice_payment' && paid.livemode === false && paid.status === 'paid' && paid.invoice === invoice
+    && paid.amount_paid === 1000 && paid.currency === 'usd', 'invoice_payment_not_this_invoice');
+  const intent = paid.payment?.payment_intent;
+  requireFact(paid.payment?.type === 'payment_intent' && typeof intent === 'string' && intent.startsWith('pi_'), 'invoice_payment_intent_missing');
+  return intent;
+}
+
+/** The charge that settled that payment intent, for this customer, in test mode. */
+export function paymentIntentCharge(input: unknown, expected: { intent: string; customer: string }): string {
+  const intent = (input ?? {}) as { id?: unknown; livemode?: unknown; status?: unknown; customer?: unknown; latest_charge?: unknown };
+  requireFact(intent.id === expected.intent && intent.livemode === false && intent.status === 'succeeded'
+    && intent.customer === expected.customer, 'payment_intent_not_this_payment');
+  requireFact(typeof intent.latest_charge === 'string' && intent.latest_charge.startsWith('ch_'), 'invoice_charge_missing');
+  return intent.latest_charge;
 }
 
 /** A real provider event plus the deployed processing ledger, never an unchanged tier alone. */
@@ -659,8 +697,9 @@ export function newlyAddedCard(listed: unknown, before: readonly string[], exclu
 export function assertNoSecondCharge(listed: unknown, expected: { customer: string; subscription: string; firstInvoice: string }): void {
   const page = (listed ?? {}) as { data?: unknown; has_more?: unknown };
   requireFact(Array.isArray(page.data) && page.has_more === false, 'invoice_page_incomplete');
-  const invoices = page.data as { id?: unknown; livemode?: unknown; customer?: unknown; subscription?: unknown; amount_paid?: unknown }[];
-  requireFact(invoices.every(i => i?.livemode === false && i.customer === expected.customer && i.subscription === expected.subscription),
+  const invoices = page.data as { id?: unknown; livemode?: unknown; customer?: unknown; amount_paid?: unknown }[];
+  requireFact(invoices.every(i => i?.livemode === false && i.customer === expected.customer
+    && madeForSubscription(i, expected.subscription)),
     'invoice_identity');
   const first = invoices.filter(i => i.id === expected.firstInvoice);
   requireFact(first.length === 1 && first[0].amount_paid === 1000, 'original_invoice_missing');
@@ -669,7 +708,8 @@ export function assertNoSecondCharge(listed: unknown, expected: { customer: stri
 
 /** A declined or abandoned Checkout grants nothing: no subscription, no payment, the session not complete. */
 /**
- * J2 after a DECLINED card. In the Stripe sandbox events for run 44937743744, the decline created an `incomplete` subscription
+ * J2 after a DECLINED card. From Stripe 2025-03-31.basil Checkout creates the subscription only once payment succeeds, so nothing is
+ * expected to be attached; the rule below for an attached one stays, and is no looser than before. In the Stripe sandbox events for run 44937743744, the decline created an `incomplete` subscription
  * whose first invoice failed; that run's receipt did not establish that this exact session was the one it attached to, so this
  * rule allows such a subscription only when the session itself references it. The declined session grants nothing only when:
  * test mode, the expected session status, unpaid, every charge row for the customer `failed`; and, if a
@@ -779,7 +819,8 @@ export function assertCheckoutGrantedNothing(input: unknown, expectedStatus: 'op
  * `Stripe-Version` header on the read does not re-render it. This sandbox account's events carry `2025-07-30.basil` (the owner's
  * `customer.created` list for run 44203911253, an event the journey caused while sending `2024-06-20`), so an exact `2024-06-20`
  * check could never accept a genuine delivery. The correlation reads only id, type, livemode, data.object.id and
- * data.object.customer, which both versions render the same; the version must still be a real Stripe version string.
+ * data.object.customer, which both versions render the same; the version must still be a real Stripe version string. The version the
+ * webhook itself was sent is separate, and is read from its own log (`webhookEventVersion`, rollbackRehearsal.ts).
  */
 export const STRIPE_EVENT_API_VERSION = /^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])(\.[a-z]+)?$/;
 

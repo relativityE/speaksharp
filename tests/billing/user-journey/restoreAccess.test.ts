@@ -147,27 +147,26 @@ describe('exactly one successful test-mode charge', () => {
 
 describe('the one charge belongs to the first invoice already verified', () => {
   const invoice = { id: 'in_first', object: 'invoice', livemode: false, status: 'paid', amount_paid: 1000, currency: 'usd',
-    billing_reason: 'subscription_create', customer: 'cus_1', subscription: 'sub_1', charge: 'ch_1' };
+    billing_reason: 'subscription_create', customer: 'cus_1', parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_1' } } };
   const f = { firstInvoice: 'in_first', customer: 'cus_1', subscription: 'sub_1' };
-  it('returns that invoice\'s own charge, as a string or an expanded object', () => {
-    expect(firstInvoiceCharge(invoice, f)).toBe('ch_1');
-    expect(firstInvoiceCharge({ ...invoice, charge: { id: 'ch_1' } }, f)).toBe('ch_1');
+  it('returns the charge that paid that invoice', () => {
+    expect(firstInvoiceCharge(invoice, f, 'ch_1')).toBe('ch_1');
   });
   it('refuses a later or different invoice, even a paid $10 one for this subscription', () => {
-    expect(reason(() => firstInvoiceCharge({ ...invoice, id: 'in_later' }, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge({ ...invoice, billing_reason: 'subscription_cycle' }, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge({ ...invoice, subscription: 'sub_2' }, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge({ ...invoice, customer: 'cus_2' }, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge({ ...invoice, object: 'subscription' }, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge(null, f))).toBe('invoice_not_first_invoice');
-    expect(reason(() => firstInvoiceCharge(invoice, { ...f, firstInvoice: '' }))).toBe('first_invoice_unbound');
+    expect(reason(() => firstInvoiceCharge({ ...invoice, id: 'in_later' }, f, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge({ ...invoice, billing_reason: 'subscription_cycle' }, f, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge(invoice, { ...f, subscription: 'sub_2' }, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge({ ...invoice, customer: 'cus_2' }, f, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge({ ...invoice, object: 'subscription' }, f, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge(null, f, 'ch_1'))).toBe('invoice_not_first_invoice');
+    expect(reason(() => firstInvoiceCharge(invoice, { ...f, firstInvoice: '' }, 'ch_1'))).toBe('first_invoice_unbound');
   });
   it('refuses a live, unpaid or wrong-amount first invoice, or one without a charge', () => {
     for (const bad of [{ livemode: true }, { status: 'open' }, { amount_paid: 0 }, { amount_paid: 2000 }, { currency: 'eur' }]) {
-      expect({ bad, code: reason(() => firstInvoiceCharge({ ...invoice, ...bad }, f)) }).toEqual({ bad, code: 'first_invoice_not_paid_test' });
+      expect({ bad, code: reason(() => firstInvoiceCharge({ ...invoice, ...bad }, f, 'ch_1')) }).toEqual({ bad, code: 'first_invoice_not_paid_test' });
     }
-    for (const charge of [null, '', 'pi_1', { id: 'py_1' }]) {
-      expect({ charge, code: reason(() => firstInvoiceCharge({ ...invoice, charge }, f)) }).toEqual({ charge, code: 'invoice_charge_missing' });
+    for (const charge of [null, '', 'pi_1', { id: 'ch_1' }]) {
+      expect({ charge, code: reason(() => firstInvoiceCharge(invoice, f, charge as string)) }).toEqual({ charge, code: 'invoice_charge_missing' });
     }
   });
 });

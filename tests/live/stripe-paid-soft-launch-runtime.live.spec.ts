@@ -495,7 +495,7 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
       const webhookPayload = JSON.stringify({
         id: `evt_paid_runtime_${RUN_ID}`,
         object: 'event',
-        api_version: '2024-06-20',
+        api_version: '2026-12-16.endive',
         type: 'checkout.session.completed',
         created: Math.floor(Date.now() / 1000),
         livemode: IS_LIVE_MODE,
@@ -570,7 +570,7 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
       const downgradePayload = JSON.stringify({
         id: `evt_paid_runtime_downgrade_${RUN_ID}`,
         object: 'event',
-        api_version: '2024-06-20',
+        api_version: '2026-12-16.endive',
         type: 'customer.subscription.deleted',
         created: Math.floor(Date.now() / 1000),
         livemode: IS_LIVE_MODE,

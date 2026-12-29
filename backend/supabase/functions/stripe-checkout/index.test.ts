@@ -8,7 +8,7 @@ const handler = (req: Request, deps: any = {}) => checkout(req, deps.createAdmin
   return { ...admin, rpc: (name: string, args: unknown) => name === 'account_has_product_access'
     ? Promise.resolve({ data: false, error: null }) : admin.rpc(name, args) };
 } } : deps);
-import Stripe from "npm:stripe@16";
+import Stripe from "npm:stripe@23.4.0";
 
 function request(plan?: string) {
   return new Request("http://localhost/stripe-checkout", {
@@ -370,6 +370,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
     let receivedPrice: string | undefined;
     let receivedCustomerEmail: unknown;
     let receivedClientReferenceId: unknown;
+    let received: Record<string, unknown> = {};
     const res = await handler(request("pro"), {
       getEnv: env,
       createAdmin,
@@ -377,6 +378,7 @@ Deno.test("stripe-checkout edge function", async (t) => {
       stripeClient: stripeWith({
         sessions: {
           create: async (params) => {
+            received = params;
             const lineItems = params.line_items as Array<{ price?: string }>;
             receivedPrice = lineItems[0]?.price;
             receivedCustomerEmail = params.customer_email;
@@ -393,6 +395,9 @@ Deno.test("stripe-checkout edge function", async (t) => {
     assertEquals(receivedPrice, "price_1TbnH175Lp2WYe28RTatJout");
     assertEquals(receivedCustomerEmail, "user@customer-mail.com");
     assertEquals(receivedClientReferenceId, "user-123");
+    // Stripe 2026-12-16.endive refuses payment_method_types here, and defaults new subscriptions to flexible billing.
+    assertEquals([received.allowed_payment_method_types, "payment_method_types" in received], [["card"], false]);
+    assertEquals((received.subscription_data as { billing_mode?: unknown }).billing_mode, { type: "classic" });
   });
 
   await t.step("reuses a stored Stripe customer instead of creating a duplicate customer", async () => {

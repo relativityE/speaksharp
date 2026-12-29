@@ -9,6 +9,7 @@ import sandboxTarget from './sandbox-target.json' with { type: 'json' };
 import localStackTarget from './sandbox-target.local.json' with { type: 'json' };
 import { runnerPreflight } from './runnerPreflight.mjs';
 import { assertTrialCheckoutRefused, BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selectRunnerJourneys, receipt, requireFact, assertSandboxConfiguration, PENDING_POLICY,
+  STRIPE_API_VERSION, paidPeriodEnd, invoicePaymentIntent, paymentIntentCharge,
   assertTestPrice, assertInvoice, isCorrelatedDelivery, safeFailureReason, testClockCreateFields, localStackStatus,
   assertFullRefund, isRefundCancellation, assertCheckoutGrantedNothing, assertDeclinedCheckoutGrantedNothing, assertNoAppAccess, assertSubscriptionsAllowed, declinedSubscriptionStatuses, assertOnePaidRetrySubscription,
   checkoutSessionFromUrl, assertCheckoutIdentity, newlyAddedCard, assertNoSecondCharge,
@@ -18,7 +19,7 @@ import { assertTrialCheckoutRefused, BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selec
   type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
 import { fillHostedEmail } from './hostedEmail';
-import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
+import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, deliveredAtOurVersion, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
   assertLedgerUnchanged, assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { readWall } from '../../live/helpers/paymentWallRead';
@@ -30,7 +31,7 @@ import { withStripeTeardown, onceOnly, TEARDOWN_PROOF_TIMEOUT_MS } from './teard
 import type { PROOF_JOURNEYS, RELEASE_PROOF_JOURNEYS } from './journeySteps.mjs';
 import { authPresence, deletionLink, deletionLoopStep, signInOutcome, terminalMessage } from './accountDeletionJourney';
 import { assertBillingRefused, assertBillingSettled, assertBillingSettledBeforeCustomerDeletion, assertOldPortalRefused, assertProviderEffectsAreTheApps, assertStripeBillingPage,
-  billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
+  MONEY_EVENTS, assertNoNewMoney, moneyEventIds, billingState, issuedPortalLink, oldPortalClass, oldPortalFacts, portalCanChangeBilling, portalControlWords, sideChecks, tryStillOpenPage } from './paidAccountDeletion';
 import { closureJournalSql, localDbUrl } from './accountDeletionLocalStack.mjs';
 
 type ProofJourney = typeof PROOF_JOURNEYS[number] | typeof RELEASE_PROOF_JOURNEYS[number];
@@ -50,12 +51,12 @@ type Obj = {
   id: string; livemode: boolean; status: string; customer: string; subscription: string | { id: string };
   data: unknown; has_more: boolean; deleted: boolean; metadata: Record<string, string>; mode: string;
   client_reference_id: string; success_url: string; payment_status: string; trial_start: number | null;
-  trial_end: number | null; latest_invoice: string | { id: string }; current_period_end: number;
-  cancel_at_period_end: boolean; canceled_at: number | null; items: { data: { price: Obj }[] };
+  trial_end: number | null; latest_invoice: string | { id: string };
+  cancel_at_period_end: boolean; canceled_at: number | null; items: { data: { price: Obj; current_period_end: number }[] };
   trial_started_at: string; trial_expires_at: string; commercial_trial_granted_at: string;
   stripe_customer_id: string; stripe_subscription_id: string; subscription_id: string;
   subscription_status: string; can_start: boolean; is_pro: boolean; trial_active: boolean;
-  charge: string | { id: string } | null; amount_paid: number; card: { last4?: string } | null;
+  amount_paid: number; card: { last4?: string } | null;
   paid: boolean; payment_method: string | null;
 };
 const env = process.env;
@@ -122,7 +123,7 @@ class SandboxJourney {
     try {
       response = await fetch(`https://api.stripe.com/v1/${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(30_000),
-        headers: { Authorization: `Bearer ${env.BILLING_SANDBOX_STRIPE_KEY}`, 'Stripe-Version': '2024-06-20',
+        headers: { Authorization: `Bearer ${env.BILLING_SANDBOX_STRIPE_KEY}`, 'Stripe-Version': STRIPE_API_VERSION,
           ...(method === 'POST' ? { 'Content-Type': 'application/x-www-form-urlencoded',
             'Idempotency-Key': `${this.marker}-${randomUUID()}` } : {}) },
         ...(method === 'POST' ? { body: new URLSearchParams(fields) } : {}),
@@ -175,13 +176,25 @@ class SandboxJourney {
         const { data, error } = await this.admin.from('processed_webhook_events')
           .select('event_id,event_type,processed_at').eq('event_id', event.id).maybeSingle();
         requireFact(!error, 'event_ledger_read_failed');
-        if (isCorrelatedDelivery(event, { type, objectId, customer: this.customer }, data) && extra(event)) {
+        if (isCorrelatedDelivery(event, { type, objectId, customer: this.customer }, data) && extra(event)
+          && (!useLocalStack || deliveredAtOurVersion(this.runLog('functions.log'), event.id))) {
           this.eventIds.add(event.id);
           return true;
         }
       }
       return false;
     }, Boolean, 'genuine_delivery_not_proven');
+  }
+
+  /** One of this run's own logs on the disposable stack; null when it cannot be read. Its text is never reported. */
+  runLog(name: string): string | null {
+    try { return readFileSync(resolve(env.RUNNER_TEMP!, name), 'utf8'); } catch { return null; }
+  }
+
+  /** The charge that paid this invoice: invoice, then its one paid invoice payment, then that payment intent. */
+  async invoiceCharge(invoice: string): Promise<string> {
+    const intent = invoicePaymentIntent(await this.stripe(`invoice_payments?${new URLSearchParams({ invoice, status: 'paid', limit: '10' })}`), invoice);
+    return paymentIntentCharge(await this.stripe(`payment_intents/${encodeURIComponent(intent)}`), { intent, customer: this.customer });
   }
 
   async login(): Promise<void> {
@@ -418,6 +431,13 @@ class SandboxJourney {
     requireFact(customer.livemode === false && typeof customer.id === 'string', 'customer_identity_missing');
     this.customer = customer.id;
     this.uncertainStripeCreate = false;
+    // Before any browser payment: this run's webhook was really sent this run's own customer event at our Stripe version, or it stops.
+    if (useLocalStack) {
+      const [created, ...others] = await this.poll(() => this.eventsOf('customer.created'), events => events.length > 0, 'customer_event_missing') as BillingEvent[];
+      requireFact(others.length === 0 && created.data?.object?.id === this.customer, 'customer_event_ambiguous');
+      await this.poll(async () => deliveredAtOurVersion(this.runLog('functions.log'), created.id), Boolean, 'webhook_event_not_received');
+      this.checkpoint('webhook_event_version_confirmed');
+    }
     if (this.journey === 'conversion') this.checkpoint('existing_customer_fixture');
     const seeded = await this.admin.from('user_profiles').update({ stripe_customer_id: this.customer }).eq('id', this.uid);
     requireFact(!seeded.error, 'fixture_customer_binding_failed');
@@ -1188,7 +1208,7 @@ class SandboxJourney {
     } else if (this.journey === 'renewal_recovery') {
       let sub = await this.stripe(`subscriptions/${this.subscription}`);
       const firstInvoice = id(sub.latest_invoice);
-      await this.advance(sub.current_period_end + 3600);
+      await this.advance(paidPeriodEnd(sub, env.BILLING_SANDBOX_PRICE_ID) + 3600);
       sub = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
         s => id(s.latest_invoice) !== firstInvoice && s.status === 'active', 'renewal_not_created');
       const renewal = await this.poll(() => this.stripe(`invoices/${id(sub.latest_invoice)}`), i => i.status === 'paid', 'renewal_not_paid');
@@ -1209,7 +1229,7 @@ class SandboxJourney {
       const invoice = await this.stripe(`invoices/${encodeURIComponent(this.firstInvoice)}`);
       assertSingleCharge(await this.stripe(`charges?${new URLSearchParams({ customer: this.customer, limit: '10' })}`),
         { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
-          subscription: this.subscription }) });
+          subscription: this.subscription }, await this.invoiceCharge(this.firstInvoice)) });
       this.steps.add('single_charge');
       await this.account(/Pro · Active/); this.steps.add('paid_ui');
       // The same take, unchanged, back in the member's own read and on Progress (read before the next take adds a row).
@@ -1255,7 +1275,7 @@ class SandboxJourney {
       if (await confirm.isVisible()) await confirm.click();
       const paid = await this.poll(() => this.stripe(`invoices/${failedInvoice}`), i => i.status === 'paid', 'portal_recovery_not_paid');
       // The past-due invoice was paid with the card the member just added, not the one already on file.
-      const recoveryCharge = await this.stripe(`charges/${id(paid.charge)}`);
+      const recoveryCharge = await this.stripe(`charges/${await this.invoiceCharge(failedInvoice)}`);
       requireFact(recoveryCharge.livemode === false && recoveryCharge.paid === true
         && recoveryCharge.payment_method === newCard, 'portal_recovery_not_new_card');
       await this.recovered(paid, failedInvoice);
@@ -1279,7 +1299,7 @@ class SandboxJourney {
       await this.record();
       const first = await this.stripe(`subscriptions/${this.subscription}`);
       const firstInvoice = id(first.latest_invoice);
-      const charge = id((await this.stripe(`invoices/${firstInvoice}`)).charge);
+      const charge = await this.invoiceCharge(firstInvoice);
       requireFact(charge.startsWith('ch_'), 'first_charge_missing');
       // No amount: a refund is always the whole charge.
       const refund = await this.stripe('refunds', 'POST', { charge, 'metadata[speaksharp_test]': this.marker });
@@ -1312,7 +1332,7 @@ class SandboxJourney {
     const previous = id(before.latest_invoice);
     const bad = await this.stripe('payment_methods/pm_card_chargeCustomerFail/attach', 'POST', { customer: this.customer });
     await this.stripe(`subscriptions/${this.subscription}`, 'POST', { default_payment_method: bad.id });
-    await this.advance(before.current_period_end + 3600);
+    await this.advance(paidPeriodEnd(before, env.BILLING_SANDBOX_PRICE_ID) + 3600);
     const sub = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`), s => s.status === 'past_due', 'failure_not_observed');
     const failedInvoice = id(sub.latest_invoice);
     requireFact(failedInvoice !== previous, 'failure_invoice_not_new');
@@ -1345,7 +1365,7 @@ class SandboxJourney {
    * (#1863); this branch does not pay again.
    */
   async periodEnd(ending: Obj): Promise<void> {
-    await this.advance(ending.current_period_end + 3600);
+    await this.advance(paidPeriodEnd(ending, env.BILLING_SANDBOX_PRICE_ID) + 3600);
     const cancelled = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`), s => s.status === 'canceled', 'subscription_not_expired');
     requireFact(cancelled.cancel_at_period_end === true || cancelled.canceled_at != null, 'cancellation_unconfirmed');
     await this.delivery('customer.subscription.deleted', this.subscription); this.steps.add('expiry_delivery');
@@ -1401,7 +1421,7 @@ class SandboxJourney {
     requireFact(this.eventIds.size === 1, 'redelivery_event_unbound');
     const [event] = [...this.eventIds];
     assertEventId(event);
-    const read = (name: string): string | null => { try { return readFileSync(resolve(env.RUNNER_TEMP!, name), 'utf8'); } catch { return null; } };
+    const read = (name: string): string | null => this.runLog(name);
     const ledger = async () => {
       const { data, error } = await this.admin.from('processed_webhook_events').select('event_id,event_type,processed_at').eq('event_id', event);
       requireFact(!error, 'event_ledger_read_failed');
@@ -1427,7 +1447,7 @@ class SandboxJourney {
     const invoice = await this.stripe(`invoices/${encodeURIComponent(this.firstInvoice)}`);
     assertSingleCharge(await this.stripe(`charges?${new URLSearchParams({ customer: this.customer, limit: '10' })}`),
       { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
-        subscription: this.subscription }) });
+        subscription: this.subscription }, await this.invoiceCharge(this.firstInvoice)) });
     this.steps.add('single_charge');
     await this.entitlement(true);
     const after = await this.profile();
@@ -1455,7 +1475,7 @@ class SandboxJourney {
     this.steps.add('portal_still_opens');
     let sub = await this.stripe(`subscriptions/${this.subscription}`);
     const firstInvoice = id(sub.latest_invoice);
-    await this.advance(sub.current_period_end + 3600);
+    await this.advance(paidPeriodEnd(sub, env.BILLING_SANDBOX_PRICE_ID) + 3600);
     sub = await this.poll(() => this.stripe(`subscriptions/${this.subscription}`),
       s => id(s.latest_invoice) !== firstInvoice && s.status === 'active', 'renewal_not_created');
     // While enrollment is stopped: the renewal is paid at Stripe and its webhook still applies.
@@ -1645,6 +1665,10 @@ class SandboxJourney {
     // credited to the deletion: whether the link could have been opened again before it is unknown. One attempt each: an outage, a
     // missed press or an unreadable page fails.
     let pageHeld = false;
+    let linkRefused = false;
+    let before: { state: string; money: string[] } | null = null; let linkAnswered = false;
+    // Complete lists for this customer only: `eventsOf` refuses a partial page.
+    const money = async () => moneyEventIds((await Promise.all(MONEY_EVENTS.map(type => this.eventsOf(type)))).flat());
     await side.check(async () => {
       requireFact(old, 'old_page_never_opened');
       const { portal } = old;
@@ -1674,14 +1698,25 @@ class SandboxJourney {
     await side.check(async () => {
       requireFact(old, 'old_link_never_opened');
       const { portal, issued } = old;
-      const settled = billingState(...await read());
+      before = { state: billingState(...await read()), money: await money() };
       const reopened = await portal.goto(issued, { timeout: 60_000 }).catch(() => null);
+      linkAnswered = reopened !== null;
       await sleep(10_000);
       const answer = assertOldPortalRefused(await seen(portal, reopened?.status() ?? null));
       this.checkpoint(`old_portal_${answer}`);
-      requireFact(billingState(...await read()) === settled, 'old_portal_changed_billing');
+      linkRefused = true;
+    });
+    // Read whatever the reopened page said or failed to say: a page this proof cannot settle must never hide what happened at Stripe.
+    // This is its own fact. The page's wording stays required for `old_portal_powerless`, and without it the run still fails.
+    await side.check(async () => {
+      requireFact(before, 'old_link_never_opened');
+      requireFact(billingState(...await read()) === before.state, 'old_portal_changed_billing');
+      assertNoNewMoney(before.money, await money());
       await stillOver();
-      if (pageHeld) this.steps.add('old_portal_powerless');
+      // A link that never answered was read all the same, but opening it proved nothing.
+      requireFact(linkAnswered, 'old_link_never_answered');
+      this.steps.add('old_link_changed_nothing');
+      if (pageHeld && linkRefused) this.steps.add('old_portal_powerless');
     });
     side.settle();
   }

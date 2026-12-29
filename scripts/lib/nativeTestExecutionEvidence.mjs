@@ -226,7 +226,7 @@ export const nativeHelper=file=>NATIVE_HELPERS.find(item=>item.file===file);
 export const BILLING_DENO_PROFILE=Object.freeze({
   id:'billing-qualification-1937',
   config:'scripts/billing-qualification/deno.json',configSha256:'f9e269d53f538e5f4377dd463b4acf4baeb11b81bb528a872b831d9e9f791c08',
-  lock:'scripts/billing-qualification/deno.lock',lockSha256:'a9c3c91a7172c2a2852c9ef0a9ec07fdc7fd66b35204865c232a3463b62f3b45',
+  lock:'scripts/billing-qualification/deno.lock',lockSha256:'87df4cd053d94345f6935ad12b70a21907f5dc3394ab92b80f4f4cb8989dfea9',
   sqlReads:Object.freeze([
   'tests/db/webhook-lifecycle-bootstrap.sql',
   'tests/db/trial-lifecycle-bootstrap.sql',
@@ -963,7 +963,14 @@ const coachingTranscriptPointsProfiles=coachingUnusedPackagesProfiles.map(item=>
     'backend/supabase/functions/get-ai-suggestions/evaluation/prompt.ts':'ce607803dd9ac0d61f9c8154198d4c8787b5a6ab08eccb16e62dfcecb8e97173',
     'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'681150ff8d4130c4f8127e4f589ad329907a6066c7f1a076dd70324b80d6508a',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles];
+// PO 2026-12-28: billing moves to stripe 23.4.0. The shared Edge config and lock change for stripe and its dropped dependencies only;
+// no coaching source, test, provider, prompt or package it imports changes. Retain every historical profile, the selected model and
+// synthetic-only permissions.
+const coachingStripe2026Profiles=coachingTranscriptPointsProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/deno.json':'ec35b5da84601188a2cfda3904010de46ec58736c05390fe242f63528b0d7443',
+    'backend/supabase/functions/deno.lock':'de0cf3667d5f0132b41688360e94a172b636fc82f93e5a8125dd1774558646c0',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

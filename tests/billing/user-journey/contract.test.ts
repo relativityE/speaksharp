@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { test } from 'vitest';
-import { assertTrialCheckoutRefused, RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
+import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntentCharge, STRIPE_API_VERSION,
+  assertTrialCheckoutRefused, RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
   isCorrelatedDelivery, assertSandboxConfiguration, safeFailureReason, testClockCreateFields, localStackStatus,
   hostedFieldUnavailable, hostedEmailDecision, assertCheckoutIdentity, type HostedField, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, hostedEmailFieldAction,
   HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken ,
@@ -15,9 +16,10 @@ import { stackIdentitySha256 } from './localStackResources.mjs';
 const price = { livemode: false, active: true, unit_amount: 1000, currency: 'usd',
   recurring: { interval: 'month', interval_count: 1 } };
 const invoice = { livemode: false, status: 'paid', amount_paid: 1000, currency: 'usd',
-  billing_reason: 'subscription_create', customer: 'cus_control', subscription: 'sub_control' };
+  billing_reason: 'subscription_create', customer: 'cus_control',
+  parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_control' } } };
 const expected = { type: 'checkout.session.completed', objectId: 'cs_test_control', customer: 'cus_control' };
-const event = { id: 'evt_control', livemode: false, type: expected.type, api_version: '2024-06-20',
+const event = { id: 'evt_control', livemode: false, type: expected.type, api_version: STRIPE_API_VERSION,
   data: { object: { id: expected.objectId, customer: expected.customer } } };
 const ledger = { event_id: event.id, event_type: 'subscription.snapshot', processed_at: '2026-01-01T00:00:00Z' };
 const env = { BILLING_SANDBOX_APP_URL: 'https://billing-sandbox.example.com',
@@ -50,7 +52,7 @@ for (const journey of RUNNER_JOURNEYS) {
 test('real-event correlation rejects wrong object/customer/type/ledger and missing delivery', () => {
   assert.equal(isCorrelatedDelivery(event, expected, ledger), true);
   // The account's own event version (run 44203911253's events: 2025-07-30.basil) and the pinned one both correlate.
-  for (const api_version of ['2025-07-30.basil', '2024-06-20']) assert.equal(isCorrelatedDelivery({ ...event, api_version }, expected, ledger), true, api_version);
+  for (const api_version of [STRIPE_API_VERSION, '2025-07-30.basil', '2024-06-20']) assert.equal(isCorrelatedDelivery({ ...event, api_version }, expected, ledger), true, api_version);
   for (const api_version of ['unknown', '', 'latest', '2025-13-01', '2025-07-30.', '2025-07-30.Basil', ' 2024-06-20', null, undefined, 20240620])
     assert.equal(isCorrelatedDelivery({ ...event, api_version }, expected, ledger), false, String(api_version));
   for (const wrong of [{ ...event, livemode: true }, { ...event, id: 'evt_synthetic_local' },
@@ -61,10 +63,43 @@ test('real-event correlation rejects wrong object/customer/type/ledger and missi
   for (const wrong of [null, { ...ledger, event_id: 'evt_other' }, { ...ledger, event_type: 'ignored' },
     { ...ledger, processed_at: 'invalid' }]) assert.equal(isCorrelatedDelivery(event, expected, wrong), false);
 });
+test('an invoice is this subscription\'s only through its parent; an older shape never counts', () => {
+  assert.equal(madeForSubscription(invoice, 'sub_control'), true);
+  for (const bad of [{ ...invoice, parent: null }, { ...invoice, parent: undefined, subscription: 'sub_control' }, null,
+    { ...invoice, parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_other' } } }]) {
+    assert.equal(madeForSubscription(bad, 'sub_control'), false);
+    assert.throws(() => assertInvoice(bad, 'cus_control', 'sub_control', 'subscription_create'));
+  }
+});
+
+test('the paid period is read from this price\'s item, never the old top-level field', () => {
+  assert.equal(paidPeriodEnd({ items: { data: [{ price: { id: 'price_x' }, current_period_end: 9 }, { price: { id: 'price_1' }, current_period_end: 5 }], has_more: false } }, 'price_1'), 5);
+  for (const bad of [{ current_period_end: 5 }, { items: { data: [{ price: { id: 'price_1' } }], has_more: false } }, { items: { data: [{ price: { id: 'price_1' }, current_period_end: 5 }], has_more: true } }, null])
+    assert.throws(() => paidPeriodEnd(bad, 'price_1'), /subscription_period_unread/);
+});
+
+test('an invoice\'s charge is found through exactly one paid invoice payment and its payment intent', () => {
+  const row = { object: 'invoice_payment', livemode: false, status: 'paid', invoice: 'in_1', amount_paid: 1000, currency: 'usd',
+    payment: { type: 'payment_intent', payment_intent: 'pi_1' } };
+  const list = (...data: unknown[]) => ({ data, has_more: false });
+  assert.equal(invoicePaymentIntent(list(row), 'in_1'), 'pi_1');
+  for (const [listed, code] of [[null, 'list_unreadable'], [{ data: [row], has_more: true }, 'list_unreadable'], [list(), 'count_not_one'],
+    [list(row, row), 'count_not_one'], [list({ ...row, status: 'open' }), 'not_this_invoice'], [list({ ...row, livemode: true }), 'not_this_invoice'],
+    [list({ ...row, invoice: 'in_2' }), 'not_this_invoice'], [list({ ...row, amount_paid: 1 }), 'not_this_invoice'],
+    [list({ ...row, currency: 'eur' }), 'not_this_invoice'], [list({ ...row, payment: { type: 'charge', charge: 'ch_1' } }), 'intent_missing']] as const)
+    assert.throws(() => invoicePaymentIntent(listed, 'in_1'), new RegExp(`invoice_payment_${code}`));
+  const intent = { id: 'pi_1', livemode: false, status: 'succeeded', customer: 'cus_1', latest_charge: 'ch_1' };
+  const wanted = { intent: 'pi_1', customer: 'cus_1' };
+  assert.equal(paymentIntentCharge(intent, wanted), 'ch_1');
+  for (const bad of [null, { ...intent, id: 'pi_2' }, { ...intent, livemode: true }, { ...intent, status: 'processing' }, { ...intent, customer: 'cus_2' }])
+    assert.throws(() => paymentIntentCharge(bad, wanted), /payment_intent_not_this_payment/);
+  for (const latest_charge of [null, 'py_1', { id: 'ch_1' }]) assert.throws(() => paymentIntentCharge({ ...intent, latest_charge }, wanted), /invoice_charge_missing/);
+});
+
 test('paid invoice is exact first charge and identity, not a renewal, zero charge or live object', () => {
   assertInvoice(invoice, 'cus_control', 'sub_control', 'subscription_create');
   for (const delta of [{ livemode: true }, { status: 'open' }, { amount_paid: 0 }, { currency: 'eur' },
-    { billing_reason: 'subscription_cycle' }, { customer: 'cus_other' }, { subscription: 'sub_other' }]) {
+    { billing_reason: 'subscription_cycle' }, { customer: 'cus_other' }, { parent: { type: 'subscription_details', subscription_details: { subscription: 'sub_other' } } }]) {
     assert.throws(() => assertInvoice({ ...invoice, ...delta }, 'cus_control', 'sub_control', 'subscription_create'));
   }
 });

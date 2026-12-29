@@ -19,7 +19,7 @@ const change = (slug, over) => rows => rows.map(item => (item.slug === slug ? { 
 const FILES = {
   ...Object.fromEntries(EDGE_FUNCTIONS.map(name => [`supabase/functions/${name}/index.ts`, 'Deno.serve(() => new Response());'])),
   'supabase/functions/import_map.json': '{"imports":{}}',
-  [`supabase/functions/${FIRST}/deno.json`]: '{"imports":{"stripe":"npm:stripe@16"}}',
+  [`supabase/functions/${FIRST}/deno.json`]: '{"imports":{"stripe":"npm:stripe@23.4.0"}}',
   [`supabase/functions/${FIRST}/index.ts`]: 'import Stripe from "stripe";\nimport {\n  a,\n} from "./a.ts";\nimport "../_shared/effect.ts";\nconst later = () => import("../_shared/later.ts");',
   [`supabase/functions/${FIRST}/a.ts`]: 'export { b } from "../_shared/b.ts";',
   'supabase/functions/_shared/b.ts': `import type { A } from "../${FIRST}/a.ts"; export const b = 1;`,

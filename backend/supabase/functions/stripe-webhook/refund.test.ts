@@ -6,8 +6,9 @@
  */
 import { assertEquals } from "https://deno.land/std@0.224.0/assert/mod.ts";
 import { handler } from "./index.ts";
-import { ENDED_STATES, SCHEDULABLE_STATES, followupOperationKey, recordRefundFollowup, reference,
+import { ENDED_STATES, SCHEDULABLE_STATES, followupOperationKey, recordRefundFollowup,
   refundAmount, scheduleCancellationAfterRefund } from "./refund.ts";
+import { stripeReference as reference } from "../_shared/stripeApi.ts";
 
 const PRO = "price_pro_1282";
 const env = (key: string) => ({ STRIPE_PRO_PRICE_ID: PRO, STRIPE_PRICE_CURRENCY: "usd", STRIPE_SECRET_KEY: "sk_test_fixture" } as Record<string, string>)[key];
@@ -15,12 +16,19 @@ const env = (key: string) => ({ STRIPE_PRO_PRICE_ID: PRO, STRIPE_PRICE_CURRENCY:
 type Call = [string, ...unknown[]];
 
 const proSub = (over: Record<string, unknown> = {}) => ({ id: "sub_1", customer: "cus_1", livemode: false, status: "active",
-  cancel_at_period_end: false, current_period_end: 3000, latest_invoice: "in_1", items: { data: [{ price: { id: PRO } }] }, ...over });
+  cancel_at_period_end: false, latest_invoice: "in_1", items: { data: [{ price: { id: PRO }, current_period_end: 3000 }], has_more: false }, ...over });
 const PAID_BEFORE_REFUND = 1000, REFUNDED_AT = 2000, PAID_AFTER_REFUND = 2500;
-const invoiceFor = (over: Record<string, unknown> = {}) => ({ id: "in_1", customer: "cus_1", livemode: false, subscription: "sub_1", status: "paid", currency: "usd",
+/** An invoice made for `subscription`, in Stripe's 2026 shape: the subscription is named by the invoice's parent. */
+const invoiceFor = ({ subscription = "sub_1", ...over }: Record<string, unknown> = {}) => ({ id: "in_1", customer: "cus_1", livemode: false,
+  parent: { type: "subscription_details", quote_details: null, subscription_details: { subscription } }, status: "paid", currency: "usd",
   amount_paid: 1000, status_transitions: { paid_at: PAID_BEFORE_REFUND }, ...over });
 
+/** Stripe's record that payment `pi_1` paid invoice `in_1`: the only way from a charge to its invoice. */
+const paymentFor = (over: Record<string, unknown> = {}) => ({ id: "inpay_1", object: "invoice_payment", invoice: "in_1", status: "paid", livemode: false,
+  amount_paid: 1000, currency: "usd", payment: { type: "payment_intent", payment_intent: "pi_1" }, ...over });
+
 function fakeStripe(opts: {
+  payments?: any; paymentsErr?: boolean;
   invoice?: any; invoices?: Record<string, any>; invoiceErr?: boolean; sub?: any; subErr?: boolean; updateErr?: boolean; updated?: any;
 } = {}) {
   const calls: Call[] = [];
@@ -34,6 +42,11 @@ function fakeStripe(opts: {
           return opts.invoices[id] instanceof Error ? Promise.reject(opts.invoices[id]) : Promise.resolve(opts.invoices[id]);
         }
         return Promise.resolve("invoice" in opts ? opts.invoice : invoiceFor({ id })); },
+    },
+    invoicePayments: {
+      list: (params: unknown) => { calls.push(["invoicePayments.list", params]);
+        return opts.paymentsErr ? Promise.reject(new Error("down"))
+          : Promise.resolve("payments" in opts ? opts.payments : { object: "list", data: [paymentFor()], has_more: false }); },
     },
     subscriptions: {
       retrieve: (id: string) => { calls.push(["subscriptions.retrieve", id]);
@@ -63,7 +76,7 @@ function fakeStripe(opts: {
 
 const fullCharge = (over: Record<string, unknown> = {}) =>
   ({ id: "ch_1", customer: "cus_1", livemode: false, amount: 1000, amount_refunded: 1000, refunded: true, currency: "usd",
-    invoice: "in_1", ...over });
+    payment_intent: "pi_1", ...over });
 
 type Followup = { operation_key: string; livemode: boolean | null; status: "unresolved" | "reconciled"; reason: string;
   first_event_id: string; last_event_id: string; deliveries: number; reconciliation: string | null };
@@ -111,6 +124,8 @@ const refundEvent = (charge = fullCharge(), id = "evt_refund_1", created: unknow
 const refundOf = (stripe: any, charge: any, eventId: string, price: string | undefined, at?: unknown) =>
   scheduleCancellationAfterRefund(stripe, charge, eventId, price, at, () => Promise.resolve(true));
 
+/** Everything asked of Stripe that is not a plain read. */
+const writes = (calls: Call[]) => calls.filter(([method]) => !method.endsWith(".retrieve") && method !== "invoicePayments.list");
 const updates = (calls: Call[]) => calls.filter(c => c[0] === "subscriptions.update");
 
 Deno.test("refund → cancel at period end", async (t) => {
@@ -236,12 +251,7 @@ Deno.test("refund → cancel at period end", async (t) => {
   });
 
   await t.step("a charge that is not a subscription invoice's does nothing", async () => {
-    const noInvoice = fakeStripe();
-    const first = await handler(refundEvent(fullCharge({ invoice: null })), noInvoice.stripe, db().supabase, "secret", env);
-    assertEquals(first.status, 200);
-    assertEquals((await first.json()).refund, "not_subscription_charge");
-    assertEquals(noInvoice.calls, []);
-    const { stripe, calls } = fakeStripe({ invoice: invoiceFor({ subscription: null }) });
+    const { stripe, calls } = fakeStripe({ invoice: invoiceFor({ parent: null }) });
     const res = await handler(refundEvent(), stripe, db().supabase, "secret", env);
     assertEquals((await res.json()).refund, "not_subscription_charge");
     assertEquals(updates(calls), []);
@@ -286,28 +296,54 @@ Deno.test("refund → cancel at period end", async (t) => {
     }
   });
 
-  await t.step("v5 return: an explicit null is 'no invoice'; a missing or malformed reference is unverified", async () => {
+  await t.step("v5 return: a null parent is 'no subscription'; a missing or malformed reference is unverified", async () => {
     assertEquals(reference(null), { kind: "absent" });
     assertEquals(reference("in_1"), { kind: "id", id: "in_1" });
     assertEquals(reference({ id: "in_1" }), { kind: "id", id: "in_1" });
     for (const value of [undefined, "", "  ", 42, {}, { id: 7 }, { id: "" }, "in 1", "not-an-id", [], true]) {
       assertEquals(reference(value), { kind: "malformed" }, JSON.stringify(value));
     }
-    for (const invoice of [undefined, "", 42, {}, { id: "" }, "not-an-id"]) {
+    for (const payment_intent of [undefined, null, "", 42, {}, { id: "" }, "not-an-id"]) {
       const { stripe, calls } = fakeStripe();
-      const charge = fullCharge({ invoice });
-      if (invoice === undefined) delete (charge as Record<string, unknown>).invoice;
-      const res = await handler(refundEvent(charge), stripe, db().supabase, "secret", env);
-      assertEquals(res.status >= 500, true, `charge.invoice ${JSON.stringify(invoice)}`);
-      assertEquals(updates(calls), []);
+      // The old shape's own invoice reference is there and must not be used instead.
+      const res = await handler(refundEvent(fullCharge({ payment_intent, invoice: "in_1" })), stripe, db().supabase, "secret", env);
+      assertEquals([res.status >= 500, calls], [true, []], `charge.payment_intent ${JSON.stringify(payment_intent)}`);
     }
-    for (const subscription of [undefined, "", 42, {}, { id: null }, "not-an-id"]) {
-      const invoice = invoiceFor({ subscription });
-      if (subscription === undefined) delete (invoice as Record<string, unknown>).subscription;
-      const { stripe, calls } = fakeStripe({ invoice });
+    for (const parent of [undefined, "", 42, {}, { type: "subscription_details" }, { type: "something_new", subscription_details: { subscription: "sub_1" } },
+      ...[undefined, null, "", 42, {}, { id: null }, "not-an-id"].map((subscription) => ({ type: "subscription_details", subscription_details: { subscription } }))]) {
+      // As above: the old shape's top-level subscription never stands in for the parent.
+      const { stripe, calls } = fakeStripe({ invoice: { ...invoiceFor({ parent }), subscription: "sub_1" } });
       const res = await handler(refundEvent(), stripe, db().supabase, "secret", env);
-      assertEquals(res.status >= 500, true, `invoice.subscription ${JSON.stringify(subscription)}`);
-      assertEquals(updates(calls), []);
+      assertEquals([res.status >= 500, updates(calls)], [true, []], `invoice.parent ${JSON.stringify(parent)}`);
+    }
+  });
+
+  await t.step("the refunded payment must lead to exactly one paid invoice, or nothing is scheduled", async () => {
+    const one = fakeStripe();
+    assertEquals((await handler(refundEvent(), one.stripe, db().supabase, "secret", env)).status, 200);
+    assertEquals(one.calls[0], ["invoicePayments.list", { payment: { type: "payment_intent", payment_intent: "pi_1" }, limit: 10 }]);
+    const listed = (data: unknown, has_more: unknown = false) => ({ payments: { object: "list", data, has_more } });
+    const wrong: Record<string, unknown>[] = [{ status: "open" }, { status: "canceled" }, { status: undefined }, { livemode: true }, { livemode: undefined },
+      { currency: "eur" }, { currency: undefined }, { amount_paid: 999 }, { amount_paid: null }, { object: "charge" }, { payment: null },
+      { payment: { type: "payment_intent", payment_intent: "pi_other" } }, { payment: { type: "payment_record", payment_record: "prec_1" } },
+      { payment: { type: "charge", charge: "ch_1" } }];
+    const cases: [string, Parameters<typeof fakeStripe>[0], string][] = [
+      ["read fails", { paymentsErr: true }, "stripe_read_failed"],
+      ["none", listed([]), "refund_unreadable"], ["two", listed([paymentFor(), paymentFor({ id: "inpay_2", invoice: "in_2" })]), "refund_unreadable"],
+      ["more pages", listed([paymentFor()], true), "refund_unreadable"], ["page end unread", listed([paymentFor()], null), "refund_unreadable"],
+      ["no list", { payments: null }, "refund_unreadable"], ["null row", listed([null]), "ownership_mismatch"],
+      ["no invoice", listed([paymentFor({ invoice: null })]), "refund_unreadable"],
+      ["not an invoice id", listed([paymentFor({ invoice: "sub_1" })]), "refund_unreadable"],
+      ["not a list", { payments: { data: [paymentFor()], has_more: false } }, "refund_unreadable"],
+      ["a search result", { payments: { object: "search_result", data: [paymentFor()], has_more: false } }, "refund_unreadable"],
+      ["not a subscription id", { invoice: invoiceFor({ subscription: "cus_1" }) }, "refund_unreadable"],
+      ...wrong.map((over): [string, Parameters<typeof fakeStripe>[0], string] => [JSON.stringify(over), listed([paymentFor(over)]), "ownership_mismatch"]),
+    ];
+    for (const [name, opts, code] of cases) {
+      const { stripe, calls } = fakeStripe(opts); const store = db();
+      const res = await handler(refundEvent(), stripe, store.supabase, "secret", env);
+      // Non-2xx so Stripe sends it again, nothing written to Stripe, and the operator's signal names why.
+      assertEquals([res.status >= 500, writes(calls), [...store.followups.values()].map(f => f.reason)], [true, [], [code]], name);
     }
   });
 
@@ -415,7 +451,7 @@ Deno.test("refund → cancel at period end", async (t) => {
       // false) and nothing else is written, in Stripe or the database, so the issued renewal is not stopped here.
       // The fake records every Stripe method, defined or not, so a new write call would show up in calls.
       assertEquals(updates(calls).map(call => call[2]), [{ cancel_at_period_end: true }], String(status));
-      assertEquals(calls.filter(call => !String(call[0]).endsWith(".retrieve") && call[0] !== "subscriptions.update"), [], String(status));
+      assertEquals(writes(calls).filter(call => call[0] !== "subscriptions.update"), [], String(status));
       // The only database write is the operator signal, and it is the closed after-update reason.
       assertEquals(database.rpcs, ["record_stripe_refund_followup"], String(status));
       assertEquals(database.followups.get("charge:ch_1")?.reason, status === "draft" || status === "open" || status === "uncollectible"
@@ -480,7 +516,7 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
       reason: "renewal_outstanding_after_update", first_event_id: "evt_refund_1", last_event_id: "evt_refund_1",
       deliveries: 1, reconciliation: null }]);
     // Recording is not acting: one cancel_at_period_end update, nothing else written in Stripe.
-    assertEquals(calls.filter(call => !String(call[0]).endsWith(".retrieve")).map(call => call[0]), ["subscriptions.update"]);
+    assertEquals(writes(calls).map(call => call[0]), ["subscriptions.update"]);
   });
 
   await t.step("repeat delivery keeps one row and counts it; a clean-looking redelivery never resolves it", async () => {
@@ -625,7 +661,7 @@ Deno.test("refund follow-up → durable operator signal (Sam's 2026-11-12 decisi
       assertEquals(database.followups.get("charge:ch_1")?.reason, reason, name);
       assertEquals(database.followups.get("charge:ch_1")?.status, "unresolved", name);
       assertEquals(updates(calls), [], name);
-      assertEquals(calls.filter(([method]) => !method.endsWith(".retrieve")), [], name);
+      assertEquals(writes(calls), [], name);
     }
     // The loss case: the first delivery saw the collected renewal but its signal write failed; the subscription
     // then ended and the redelivery cannot read the renewal. Still non-2xx, so Stripe keeps redelivering, and the
