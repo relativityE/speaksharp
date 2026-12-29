@@ -81,8 +81,8 @@ beforeEach(() => {
 
 describe('the repeat is recorded on the pace goal the person was shown', () => {
     it.each([
-        ['told to slow down at 151 wpm; the evaluation reads 149', 151, 149, 'pace', 'decrease', 150, 'Slow toward 150 words per minute'],
-        ['told to speed up at 129 wpm; the evaluation reads 131', 129, 131, 'pace', 'increase', 130, 'Lift pace toward 130 words per minute'],
+        ['told to slow down at 157 wpm; the evaluation reads 149', 157, 149, 'pace', 'decrease', 150, 'Slow toward 150 words per minute'],
+        ['told to speed up at 123 wpm; the evaluation reads 131', 123, 131, 'pace', 'increase', 130, 'Lift pace toward 130 words per minute'],
     ] as const)('%s', async (_label, cueWpm, evalWpm, metric, direction, value, copy) => {
         evaluation = evaluationAt(evalWpm);
         sessionRow = { next_action_signal: cueAt(cueWpm) };
@@ -96,6 +96,11 @@ describe('the repeat is recorded on the pace goal the person was shown', () => {
         });
     });
 
+    it.each([[124, 'SPEED_UP'], [125, 'MAINTAIN'], [129, 'MAINTAIN'], [151, 'MAINTAIN'], [155, 'MAINTAIN'], [156, 'SLOW_DOWN']] as const)(
+        'a take at %i wpm is told %s: advice starts more than 5 wpm outside 130 to 150', (wpm, action) => {
+            expect(cueAt(wpm).actionCode).toBe(action);
+        });
+
     it('no pace goal the person was not given: an on-track cue at 150 wpm, evaluation 152', async () => {
         expect(cueAt(150).reasonCode).toBe('ON_TRACK');
         evaluation = evaluationAt(152);
@@ -106,7 +111,7 @@ describe('the repeat is recorded on the pace goal the person was shown', () => {
 
     it('the cue is read on the evaluation read itself: no extra request, and the embed is hinted', async () => {
         evaluation = evaluationAt(149);
-        sessionRow = { next_action_signal: cueAt(151) };
+        sessionRow = { next_action_signal: cueAt(157) };
         await reconcileProgressRecommendationDetailed('take-A');
         expect(reads.map((r) => r.table)).toEqual(['progress_recommendations', 'session_progress_evaluations', 'progress_recommendations']);
         expect(reads[1].select).toContain('sessions!session_id(next_action_signal)');
