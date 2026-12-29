@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { projectReviewedActionPins } from './githubActionPins.mjs';
 
 const benchmark = 'tests/STT_BENCHMARKS.json';
 const http = 'tests/http/share-feedback-postgrest.http.ts';
@@ -10,6 +11,8 @@ const normArchive = 'product_release/evidence/retained/workflow-contracts/genera
 const normAction = '.github/actions/generate-normalizer-goldens/action.yml';
 const normCarrier = '.github/workflows/stt-evidence.yml';
 const normPython = 'scripts/generate-normalizer-goldens.py';
+const pinMap = '.github/action-pins.json';
+const pinProjection = 'scripts/lib/githubActionPins.mjs';
 const archives = 'product_release/evidence/retained/workflow-contracts/';
 const posthog = archives + 'posthog-gate-b.yml';
 const retainedScript = 'product_release/evidence/stt/retained-contracts/posthog-stt-ab-authenticated-user-targeting-proof.mjs';
@@ -33,7 +36,7 @@ const deps = Object.freeze({
     [http]: [matrix, httpConfig, bootstrap],
     [soak]: [stress, 'package.json', 'product_release/OPERATIONS_AND_SECURITY.md', 'product_release/QUALITY.md',
         'tests/soak/backend-api-stress-test.ts', 'tests/soak/verify-users.ts', 'playwright.soak.config.ts'],
-    [vectors]: [normArchive, normAction, normCarrier, normPython],
+    [vectors]: [normArchive, normAction, normCarrier, normPython, pinMap, pinProjection],
 });
 const helper = 'scripts/lib/workflowConsolidationSourceEvidence.mjs';
 export const WORKFLOW_CONSOLIDATION_INPUTS = Object.freeze(Object.keys(deps));
@@ -112,7 +115,7 @@ function check(root, file, source, read) {
             && protectedNames.every(name => carrier.jobs[name]?.if?.includes("inputs.suite != 'normalize'"))
             && action.runs?.using === 'composite'
             && action.runs.steps.some(step => step.with?.repository === 'openai/whisper')
-            && JSON.stringify(action.runs.steps.at(-1)) === JSON.stringify(old.jobs.generate.steps.at(-1))
+            && JSON.stringify(action.runs.steps.at(-1)) === JSON.stringify(projectReviewedActionPins(old.jobs.generate.steps.at(-1), JSON.parse(read(pinMap))))
             && read(normPython).includes(normAction)
             && !/secrets[.]/.test(read(normCarrier) + read(normAction)),
         'normalizer is not bound to the credentialless exact-path producer');

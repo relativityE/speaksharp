@@ -1,3 +1,4 @@
+import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,7 +8,11 @@ import { describe, expect, it } from 'vitest';
 import { createHash } from 'node:crypto';
 import { CANDIDATES } from '../../frontend/src/services/transcription/candidateRegistry';
 
-const read = (path) => parse(readFileSync(path, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (path) => {
+    const parsed = parse(readFileSync(path, 'utf8'));
+    return path.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const rc = read('.github/workflows/specialized-release-proofs.yml');
 const admission = rc.jobs['specialized-proof-admission'];
 const sha = 'a'.repeat(40);

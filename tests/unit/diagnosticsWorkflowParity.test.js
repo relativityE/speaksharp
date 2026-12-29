@@ -1,9 +1,14 @@
+import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const read = (file) => parse(readFileSync(file, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (file) => {
+    const parsed = parse(readFileSync(file, 'utf8'));
+    return file.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const active = read('.github/workflows/diagnostics.yml');
 const checks = ['db-grant-check', 'read-authority-preflight', 'sentry-diagnose',
     'transcript-retention-preflight', 'unaffiliated-identity-audit', 'vercel-access-diagnostic', 'gemini-model-currency-proof',

@@ -1,3 +1,4 @@
+import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
 import { readFileSync, existsSync } from 'node:fs';
 import { parse } from 'yaml';
 import { runInNewContext } from 'node:vm';
@@ -9,7 +10,11 @@ import {
 const live = '.github/workflows/';
 const archived = 'product_release/evidence/stt/retained-contracts/workflows/';
 const names = { corpus: 'stt-corpus-lane.yml', worker: 'stt-runtime-evidence.yml' };
-const read = (file) => parse(readFileSync(file, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (file) => {
+    const parsed = parse(readFileSync(file, 'utf8'));
+    return file.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const workflow = read(live + 'stt-evidence.yml');
 const both = { corpus: true, worker: true };
 const onlyCorpus = { corpus: true, worker: false };
