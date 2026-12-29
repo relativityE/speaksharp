@@ -20,7 +20,7 @@
  * A fixture step that does not complete is named on the receipt; the leg's own rows are then HOLD with that reason, never a
  * silent pass and never another leg's verdict.
  */
-import { type LatestScoredCard, readLatestScoredInPage, SHORT_TAKE_MS } from './rwtLatestScored';
+import { type LatestScoredCard, latestScoredAfterShortTake, readLatestScoredInPage, SHORT_TAKE_MS } from './rwtLatestScored';
 import { readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
@@ -453,12 +453,19 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold,
                 signInOnShownForm: j.owner.signInOnShownForm, savedTakes, linkedRepeatTakeId: takeB, linkedRepeatOriginalId: takeA, improvementTakeId: takeC, afterRecordingImprovement: improvement,
                 improvementAdmin: admin as never });
-            // Last, on the same signed-in account: one take too short to score, then what Progress shows.
-            const shortId = (await firstTake(page, gate, `${J1D_OWN_SUITE}-short`,
-                { open: async () => { await page.goto('/session'); }, recordMs: SHORT_TAKE_MS, earlier: [...j.takes] })).savedId;
-            if (shortId) { j.takes.push(shortId); j.receipt.forbid(shortId); }
-            obs.latestScored = { saved: shortId !== null, want: improvement?.shown?.kind === 'score' ? improvement.shown.label : null, wantTake: takeC,
-                card: shortId ? await latestScoredOnProgress(page) : null };
+            // Last, on the same account: the leg above ends signed out, so sign in again, then one take too short to score and what Progress shows.
+            const signIn = j.owner.signInOnShownForm;
+            obs.latestScored = await latestScoredAfterShortTake({
+                signIn: async () => { await page.goto('/auth/signin'); await signIn(); },
+                recordShort: async () => {
+                    const shortId = (await firstTake(page, gate, `${J1D_OWN_SUITE}-short`,
+                        { open: async () => { await page.goto('/session'); }, recordMs: SHORT_TAKE_MS, earlier: [...j.takes] })).savedId;
+                    if (shortId) { j.takes.push(shortId); j.receipt.forbid(shortId); }
+                    return shortId;
+                },
+                readCard: () => latestScoredOnProgress(page),
+                want: improvement?.shown?.kind === 'score' ? improvement.shown.label : null, wantTake: takeC,
+            });
             const verdicts = j1dVerdicts(obs);
             for (const a of j1dCaseAssertions(verdicts)) {
                 const v = verdicts[a.id.slice(J1D_LEG.length + 1) as keyof typeof verdicts];

@@ -55,6 +55,9 @@ const REPEAT_REASONS = Object.freeze(new Set(['clarity_shown_as_progress', 'disc
     'no_stored_comparison', 'own_repeat_attempt_unread', 'own_repeat_not_comparable', 'own_repeat_not_compared', 'own_repeat_unobserved', 'repeat_attempt_unresolved', 'repeat_block_twice', 'repeat_original_differs', 'repeat_original_unknown', 'repeat_unread', 'repeat_without_saved_attempt', 'saved_attempt_unread', 'saved_repeat_block_missing',
     'signal_without_evidence', 'target_not_saved', 'tip_not_original']));
 const J1D_SUITE = 'returning-signout-j1d';
+/** rwtLatestScored.ts: why J1.d's score-after-a-short-take row failed or held (nightly 52581830652: it held with no published reason). */
+const LATEST_SCORED_REASONS = Object.freeze(new Set(['not_signed_in_again', 'short_take_not_saved', 'no_earlier_score', 'card_unread', 'score_lost',
+    'score_of_another_take', 'score_differs', 'no_reason_shown']));
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
 const { ROW_CAUSES } = require('./row-causes.cjs');
@@ -68,6 +71,8 @@ const MORE = Object.freeze([
         vocabulary: VISIBLE_SAVED_CODES },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:repeat-page-shows-saved-target-no-clarity', id: 'repeat-page-shows-saved-target-no-clarity',
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: REPEAT_REASONS },
+    { suites: new Set([J1D_SUITE]), step: 'J1.d:progress-keeps-latest-score-after-short-take', id: 'progress-keeps-latest-score-after-short-take',
+        read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: LATEST_SCORED_REASONS },
     ...ROW_CAUSES,
 ]);
 const BAR_STEP = 'download bar shows only what has arrived, to 100%';
