@@ -105,6 +105,8 @@ describe('webhook_redelivery checks', () => {
     const workflow = parse(readFileSync('.github/workflows/billing-local-stack-journey.yml', 'utf8')) as { jobs: Record<string, { steps?: { name?: string; run?: string }[] }> };
     const step = Object.values(workflow.jobs).flatMap(job => job.steps ?? []).find(s => s.name === 'Forward genuine test-mode Stripe events to the LOCAL webhook')!;
     expect(step.run!.match(/stripe listen --latest /g)).toHaveLength(2);
+    // Run 52433432456: from this CLI version, forwarding without naming the events is refused and the listener exits at once.
+    expect(step.run!.match(/^nohup stripe listen .*$/m)?.[0]).toMatch(/ --all-snapshot --forward-to /);
     const check = `set -euo pipefail\n${step.run!.slice(step.run!.indexOf('want=')).replace('seq 1 30', 'seq 1 1')}`;
     const run = (log: string | null) => {
       const dir = mkdtempSync(join(tmpdir(), 'listener-version-'));
