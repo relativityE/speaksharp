@@ -35,6 +35,71 @@ UNION ALL SELECT 'fn:'||p.oid::regprocedure||':'||coalesce(p.proacl::text,'-') F
   WHERE n.nspname NOT IN ('pg_catalog','information_schema')
 UNION ALL SELECT 'ns:'||nspname||':'||coalesce(nspacl::text,'-') FROM pg_namespace ORDER BY 1`;
 
+// Migration that takes the API roles' own EXECUTE off the service-only RPCs.
+const SERVICE_ONLY = '20261229210000_service_only_rpc_grants.sql';
+const SERVICE_ONLY_RPCS = [
+  'attest_session_engine_v1(uuid,jsonb)',
+  'bind_attribution_intent_v1(uuid,text)',
+  'issue_attribution_intent_v1(uuid,text,text,text,integer)',
+  'process_stripe_webhook_event(text,text,text,uuid,text)',
+  'process_stripe_webhook_event(text,text,text,uuid,text,text)',
+  'resolve_session_unattributed_v1(uuid,text)',
+  'transcript_retention_preflight(text,uuid,text)',
+];
+// Every SECURITY DEFINER function a role may call through the Data API. Trigger functions are left out: they cannot be called.
+const DEFINERS = role => `SELECT p.oid::regprocedure FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+  WHERE n.nspname='public' AND p.prosecdef AND p.prorettype<>'trigger'::regtype AND has_function_privilege('${role}',p.oid,'EXECUTE')
+  ORDER BY p.oid::regprocedure::text COLLATE "C"`;
+// The reviewed allow-list. A new SECURITY DEFINER function left on Supabase's defaults fails here until it is revoked, or
+// listed because it checks its caller itself.
+// transcript_retention_is_active() takes no input and returns only whether the retention setting is on.
+const SIGNED_OUT_DEFINERS = ['transcript_retention_is_active()'];
+// Each acts only for auth.uid(), directly or through the function it calls, or returns only an on/off setting.
+const SIGNED_IN_DEFINERS = [
+  'abandon_recording_start_v1(uuid)',
+  'account_closure_pending_status()',
+  'acquire_recording_lease(uuid,text,boolean)',
+  'advance_recommendation_attempt(uuid,text,uuid,uuid)',
+  'check_app_instance(uuid)',
+  'check_usage_limit()',
+  'checkpoint_session(uuid,jsonb)',
+  'close_app_instance(uuid)',
+  'complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)',
+  'consume_ai_suggestion_quota(integer)',
+  'consume_formatter_quota(integer)',
+  'create_session_and_update_usage(jsonb,text,uuid,text,text,text)',
+  'current_account_has_product_access()',
+  'discard_unsaved_recordings_for_closure_v1()',
+  'get_analytics_summary(uuid)',
+  'get_attribution_authority_v1(uuid)',
+  'get_progress_obligations(integer,timestamp with time zone,uuid)',
+  'get_session_engine_class_v1(uuid)',
+  'handoff_app_instance(uuid,uuid)',
+  'has_objective_capability()',
+  'heartbeat_recording_lease(uuid)',
+  'heartbeat_session(uuid,integer)',
+  'issue_objective_brief_v1(uuid,text,integer,text,jsonb)',
+  'issue_objective_project_v1(text)',
+  'objective_dispute_action_v1(uuid)',
+  'objective_finalize_evidence_v1(uuid,jsonb)',
+  'objective_select_action_v1(uuid)',
+  'objective_start_session_v1(uuid,uuid,uuid,text,text,text)',
+  'open_app_instance(uuid)',
+  'record_progress_evaluation(uuid)',
+  'record_progress_recommendation(uuid,text,text,double precision,text,text)',
+  'record_recommendation_attempt(uuid)',
+  'register_practice_again_take_v1(uuid,uuid)',
+  'release_app_instance(uuid)',
+  'release_recording_lease(uuid)',
+  'renew_app_instance(uuid)',
+  'retention_content_free_compatible()',
+  'set_user_timezone(text)',
+  'settle_closed_tab_takes(uuid[])',
+  'transcript_retention_is_active()',
+  'update_user_usage(integer)',
+  'update_user_usage(integer,text,uuid)',
+];
+
 function toolchain() {
   for (const directory of [...(process.env.PATH ?? '').split(delimiter), '/usr/lib/postgresql/17/bin', '/usr/lib/postgresql/16/bin', '/usr/lib/postgresql/18/bin']) {
     if (!isAbsolute(directory)) continue;
@@ -101,6 +166,34 @@ test('#29 on a fresh disposable stack: refused unnormalized, applied unchanged o
       assert.equal(psql(db, ['-f', resolve(POSTFLIGHT)]).status, 0, 'postflight');
       // The baseline never runs where #29 is already recorded (production's state).
       assert.equal(refusal(psql(db, ['-f', resolve(BASELINE)])), 'GOAL_SYNC_TEST_BASELINE_REFUSED');
+    });
+
+    await t.test('Supabase default grants: service-only RPCs are open before their migration, closed after it, and nothing else is open unlisted', () => {
+      const db = clone('service_only');
+      const callable = role => ok(db, ['-c', DEFINERS(role)]).split('\n').filter(Boolean);
+      ok(db, ['-f', resolve(BASELINE)]);
+      const chain = files.slice(at), cut = chain.indexOf(SERVICE_ONLY);
+      assert.ok(cut > 0, `${SERVICE_ONLY} is in the chain`);
+      for (const f of chain.slice(0, cut)) assert.equal(refusal(apply(db, `${DIR}/${f}`)), 'applied', f);
+      // The fault itself: both API roles can call all of them, so this test cannot pass on a fixture without the defaults.
+      for (const role of ['anon', 'authenticated']) {
+        assert.deepEqual(SERVICE_ONLY_RPCS.filter(f => !callable(role).includes(f)), [], `${role} before`);
+      }
+      for (const f of chain.slice(cut)) assert.equal(refusal(apply(db, `${DIR}/${f}`)), 'applied', f);
+      assert.deepEqual(SERVICE_ONLY_RPCS.filter(f => !callable('service_role').includes(f)), [], 'service_role keeps every one');
+      assert.deepEqual(callable('anon'), SIGNED_OUT_DEFINERS, 'signed out');
+      assert.deepEqual(callable('authenticated'), SIGNED_IN_DEFINERS, 'signed in');
+      // The Data API's own refusal, as each role. The call names no real account and is refused before it runs.
+      for (const role of ['anon', 'authenticated']) {
+        const r = psql(db, ['-c', `SET ROLE ${role}; SELECT public.process_stripe_webhook_event('evt_test','test','none',NULL,NULL,NULL)`]);
+        assert.match(r.stderr, /permission denied for function process_stripe_webhook_event/, role);
+      }
+      // Control: a new privileged function that revokes PUBLIC only is exactly what both lists must catch.
+      ok(db, ['-c', `CREATE FUNCTION public.new_service_rpc() RETURNS int LANGUAGE sql SECURITY DEFINER SET search_path='' AS 'SELECT 1';
+        REVOKE EXECUTE ON FUNCTION public.new_service_rpc() FROM PUBLIC; GRANT EXECUTE ON FUNCTION public.new_service_rpc() TO service_role;`]);
+      for (const [role, listed] of [['anon', SIGNED_OUT_DEFINERS], ['authenticated', SIGNED_IN_DEFINERS]]) {
+        assert.deepEqual(callable(role).filter(f => !listed.includes(f)), ['new_service_rpc()'], role);
+      }
     });
 
     // Negative controls: the baseline, then one extra right put back. The guard stays fail-closed for each.
