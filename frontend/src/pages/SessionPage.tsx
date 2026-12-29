@@ -888,7 +888,7 @@ export const SessionPage: React.FC = () => {
     const statusBarAtRest = (displayStatus.type === 'ready' || displayStatus.type === 'idle') && !postSaveReady && !isListening;
     const barStatus = statusBarAtRest ? focusMeaningBarStatus(focusMeaningStatus) : displayStatus;
     return (
-        <main 
+        <div
             aria-label="Practice Session" 
             data-testid="session-page" 
             className="min-h-screen bg-background pt-20"
@@ -1294,7 +1294,7 @@ export const SessionPage: React.FC = () => {
                 blockedReason={leftTakeNotice ?? mobileStartBlockedReason ?? (isObjectiveSession ? focusStartNotice?.reason : null)}
             />}
 
-        </main>
+        </div>
     );
 };
 

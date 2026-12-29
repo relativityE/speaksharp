@@ -44,6 +44,7 @@
  * the run's own review instead of guessing.
  */
 
+import { SPEECH_MODEL_DOWNLOAD_MB, FOCUS_MEANING_DOWNLOAD_MB } from '@/lib/localModelDownloadSize';
 import * as React from 'react';
 import { AlertCircle, BarChart3, FileText, type LucideIcon } from 'lucide-react';
 import { NOT_ENOUGH_DATA } from '@/utils/metricValidity';
@@ -387,7 +388,7 @@ export function AuthenticatedHome({
                     title={PRODUCT_NAMES.objective}
                     sentence="Name the points that must land, then check which ones did."
                     ctaLabel="Set your focus points"
-                    ctaAria={`Start ${PRODUCT_NAMES.objective}`}
+                    ctaAria="Set your focus points"
                     onCta={onStartObjective}
                     testid="practice-card-objective"
                 />
@@ -398,7 +399,7 @@ export function AuthenticatedHome({
                 to be told again. */}
             {last.state === 'empty' && (
                 <p data-testid="home-first-run" className="mt-5 text-[15px] font-medium text-[color:var(--ss-text-secondary)]">
-                    Your audio never leaves this browser.
+                    Your audio never leaves this browser. First-time setup downloads about {SPEECH_MODEL_DOWNLOAD_MB} MB of speech model files. Focus Points needs about {FOCUS_MEANING_DOWNLOAD_MB} MB more for meaning detection, plus supporting runtime files.
                 </p>
             )}
         </div>

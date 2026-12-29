@@ -1,5 +1,6 @@
 import { render, screen, within } from '../../../tests/support/test-utils';
 import { describe, expect, it } from 'vitest';
+import { SPEECH_MODEL_DOWNLOAD_MB, FOCUS_MEANING_DOWNLOAD_MB } from '@/lib/localModelDownloadSize';
 import HelpPage from '../HelpPage';
 import { LandingFooter } from '@/components/landing/LandingFooter';
 import { PrivateRepeatSection } from '@/components/landing/PrivateRepeatSection';
@@ -12,6 +13,7 @@ describe('public help and sample review', () => {
         expect(screen.getByRole('link', {name: 'Create an account'})).toHaveAttribute('href', '/auth/signup');
         expect(screen.getByRole('link', {name: 'Account deletion'})).toHaveAttribute('href', '/account/delete');
         expect(screen.getByText(/Forgot Password\?/)).toBeInTheDocument();
+        expect(screen.getByText(new RegExp(`about ${SPEECH_MODEL_DOWNLOAD_MB} MB.*about ${FOCUS_MEANING_DOWNLOAD_MB} MB`))).toBeInTheDocument();
     });
     it('exposes the help route from the landing footer', () => {
         render(<LandingFooter />);

@@ -78,6 +78,7 @@ describe('MicCard (#1222 slot A)', () => {
         render(<MicCard onStart={onStart} privateModelStatus="download-required" onDownloadModel={onDownloadModel} />);
 
         expect(screen.getByTestId('mic-card')).toHaveAttribute('data-model-status', 'download-required');
+        expect(screen.getByTestId('speech-download-size')).toHaveTextContent(/about \d+ MB of speech model files/);
         // Truthful about BOTH things the press will do — no undisclosed download.
         expect(screen.getByText('Download & start recording')).toBeInTheDocument();
         expect(screen.getByText(/One-time model download to this device, then recording starts automatically/i))

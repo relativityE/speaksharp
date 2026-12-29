@@ -66,7 +66,7 @@ describe('AuthenticatedHome — the page asks one question and offers two answer
         expect(screen.getByRole('heading', { name: new RegExp(`^${PRODUCT_NAMES.freeform}$`) })).toBeInTheDocument();
         expect(screen.getByRole('heading', { name: /^Focus Points$/ })).toBeInTheDocument();
         expect(screen.getByTestId('practice-card-freeform')).toHaveAccessibleName(/start your session/i);
-        expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName(/start focus points/i);
+        expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName('Set your focus points');
     });
 
     it('carries NO marketing copy — no tagline, no peach hero, no bullet pitch', () => {
@@ -250,6 +250,8 @@ describe('H-4 — the resume band is slot B', () => {
         expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/pick how you want to practice/i);
         expect(screen.getByTestId('practice-card-freeform')).toBeInTheDocument();
         expect(screen.getByTestId('home-first-run')).toHaveTextContent('Your audio never leaves this browser.');
+        expect(screen.getByTestId('home-first-run')).toHaveTextContent(/first-time setup downloads about \d+ MB/i);
+        expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName('Set your focus points');
     });
 
     it('CASUALTY: absent while the read is in flight and after it failed — neither knows if anything can be resumed', () => {

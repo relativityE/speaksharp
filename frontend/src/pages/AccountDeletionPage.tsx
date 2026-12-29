@@ -483,7 +483,7 @@ export default function AccountDeletionPage({ completionReadiness }:
     return undefined;
   }, [completionReadiness, readinessWanted, user, retained, completionTransport, serverReady, readyTick, clearServerReady]);
 
-  return <main className="mx-auto max-w-2xl px-4 pb-24 pt-28" data-testid="account-deletion-page">
+  return <div className="mx-auto max-w-2xl px-4 pb-24 pt-28" data-testid="account-deletion-page">
     <h1 className="text-3xl font-bold">Delete account</h1>
     {!completed && <>
       <p className="mt-4">Deleting your account is permanent. Your practice data and preferences will be removed.</p>
@@ -545,5 +545,5 @@ export default function AccountDeletionPage({ completionReadiness }:
     </>}
     {message && <p role="status" className="mt-6">{message}</p>}
     <p className="mt-6"><Link to="/">Return home</Link></p>
-  </main>;
+  </div>;
 }

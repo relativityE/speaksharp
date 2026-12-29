@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom';
+import { SPEECH_MODEL_DOWNLOAD_MB, FOCUS_MEANING_DOWNLOAD_MB } from '@/lib/localModelDownloadSize';
 
 /** Public recovery guidance, independent of a signed-in account. The inline FAQ remains available in the header. */
 export default function HelpPage() {
@@ -17,7 +18,7 @@ export default function HelpPage() {
             </section>
             <section className="space-y-2" aria-labelledby="help-recording">
                 <h2 id="help-recording" className="text-xl font-bold text-foreground">Recording and setup</h2>
-                <p>Allow microphone access in your browser. Your first recording needs a one-time local speech-model download. Focus Points also uses a local meaning model. If setup is interrupted, retry with a stable connection and enough device storage.</p>
+                <p>Allow microphone access in your browser. Your first recording needs a one-time local speech-model download (about {SPEECH_MODEL_DOWNLOAD_MB} MB of model files). Focus Points also downloads a local meaning model (about {FOCUS_MEANING_DOWNLOAD_MB} MB). Supporting runtime files and browser caching affect the actual download. If setup is interrupted, retry with a stable connection and enough device storage.</p>
                 <p>The FAQ in the header explains practice, feedback and saved results.</p>
             </section>
             <section className="space-y-2" aria-labelledby="help-account">

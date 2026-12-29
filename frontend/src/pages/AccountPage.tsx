@@ -87,7 +87,7 @@ export default function AccountPage() {
   };
 
   return (
-    <main className="min-h-screen bg-background px-4 pb-24 pt-28" data-testid="account-page">
+    <div className="min-h-screen bg-background px-4 pb-24 pt-28" data-testid="account-page">
       <div className="mx-auto max-w-3xl space-y-6">
         <div>
           <p className="text-sm font-semibold uppercase tracking-wider text-signature-text">Your account</p>
@@ -96,7 +96,7 @@ export default function AccountPage() {
         <Card>
           <CardHeader>
             <CardTitle>Membership</CardTitle>
-            <CardDescription>View your membership and manage your billing in one place.</CardDescription>
+            <CardDescription className="text-foreground">View your membership and manage your billing in one place.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
             {isLoading ? <p role="status">Loading membership…</p> : isError || !profile ? (
@@ -105,14 +105,14 @@ export default function AccountPage() {
               <>
                 <div className="rounded-xl border border-border bg-muted/30 p-4" data-testid="membership-status">
                   <p className="font-semibold">{membershipLabel}</p>
-                  <p className="mt-1 text-sm text-muted-foreground">{membership.detail}</p>
-                  {membership.status === 'Trial' && <p className="mt-1 text-sm text-muted-foreground">
+                  <p className="mt-1 text-sm text-foreground">{membership.detail}</p>
+                  {membership.status === 'Trial' && <p className="mt-1 text-sm text-foreground">
                     Continue for $10/month after your trial.{!arePaymentsEnabled() && ' Paid membership is not available yet.'}
                   </p>}
                   {membership.status === 'Free' && !canManage && arePaymentsEnabled() && <Link to="/pricing"
                     className="mt-2 inline-block text-sm font-medium underline underline-offset-4">Subscribe for $10/month</Link>}
                 </div>
-                {returned && <p className="text-sm text-muted-foreground" role="status">
+                {returned && <p className="text-sm text-foreground" role="status">
                   {refreshing ? 'Checking for billing changes…' : 'Changes can take a minute to appear. This is your latest confirmed membership status.'}
                 </p>}
                 {canManage ? (
@@ -125,7 +125,7 @@ export default function AccountPage() {
                       {opening === 'cancel' ? 'Opening cancellation…' : 'Cancel membership'}
                     </button>}
                   </div>
-                ) : hasPaidAccount ? <p className="text-sm text-muted-foreground">Billing management is temporarily unavailable. Please use Share Feedback.</p> : null}
+                ) : hasPaidAccount ? <p className="text-sm text-foreground">Billing management is temporarily unavailable. Please use Share Feedback.</p> : null}
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
               </>
             )}
@@ -140,6 +140,6 @@ export default function AccountPage() {
             className="text-sm font-medium text-foreground underline underline-offset-4 hover:text-foreground/70">Delete account</Link>
         </p>
       </div>
-    </main>
+    </div>
   );
 }
