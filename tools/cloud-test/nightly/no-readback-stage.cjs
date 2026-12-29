@@ -41,7 +41,7 @@ const NO_READBACK_CONTRACT=Object.freeze(Object.fromEntries(Object.entries({
     'J5.a':['cold-start-is-pending','start-transition-observed','abandoned-start-settles-after-leaving','leaving-pending-start-releases-microphone',
         'leaving-pending-start-creates-no-session','return-to-open-mic-exposes-truthful-start-state','return-does-not-resume-abandoned-recording',
         'deliberate-recovery-take-saved'],
-    'J5.b':[...LEAVE_ROWS,'leave-prompt-answered-leave','leaving-saved-the-left-take','cold-first-press-mic-disabled-while-loading'],
+    'J5.b':[...LEAVE_ROWS,'leave-prompt-answered-leave','leaving-saved-the-left-take','cold-first-press-mic-disabled-while-loading','muted-mic-said-and-clears'],
     'J5.c':[...LEAVE_ROWS,'left-take-recovered-once-as-interrupted','exact-replacement-completed-history-once','late-retry-save-saves-once',
         'never-return-take-keeps-nothing-past-its-keep','next-take-review-shows-saved-values','next-take-reopens-with-saved-values',
         'interrupted-item-shows-recovered-numbers','next-take-reopens-no-default-clarity'],
@@ -120,7 +120,8 @@ const REGISTERED_ROWS=Object.freeze(Object.fromEntries(Object.entries({
     'abandon-and-two-tabs-navigate-away':[
         'take is recording before leaving', 'leaving mid-recording releases the microphone', 'return does not resume the abandoned take',
         'recovery notice is truthful', 'return Start is truthful', 'next take saves only itself', 'no Cloud STT request',
-        'leave prompt answered Leave', 'leaving saved the left take', 'cold first press keeps the mic disabled while the model loads'],
+        'leave prompt answered Leave', 'leaving saved the left take', 'cold first press keeps the mic disabled while the model loads',
+        'a muted microphone is said on screen and clears when sound returns'],
     'adverse-mic-model-download-fails':[
         'model download failure is stated truthfully', 'Retry downloads the model and a take saves', 'no Cloud STT request',
         'the coaching-off link opens Privacy & data showing the saved choice',

@@ -82,6 +82,28 @@ export type ReviewNumbersVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: s
  *  FAIL: a shown value differs from the saved one (pace not round(saved wpm), a count that is not the four-key saved count, a length
  *        that is not the saved duration), a value shown where the saved row has none, a saved value not shown (the length "—").
  */
+export interface LiveReads { midPace: number | null; endPace: number | null; silentNotice: boolean }
+/** In-page: the pace shown while recording and whether the page says it hears nothing. */
+export function liveReadInPage(doc: Pick<Document, 'querySelector'> = document): { pace: number | null; silentNotice: boolean } {
+    const text = doc.querySelector('[data-testid="this-run-pace"]')?.textContent ?? '';
+    const shown = /\d+/.exec(text)?.[0];
+    return { pace: shown ? Number(shown) : null, silentNotice: doc.querySelector('[data-testid="mic-silent-notice"]') !== null };
+}
+/**
+ * The pace shown while speaking agrees with the saved pace. Wide on purpose: part of a take can really be faster or slower. Dividing by the
+ * clock instead of the audio heard read a third low a few sentences in, and told normal speakers to speed up.
+ */
+export const LIVE_PACE_RANGE: readonly [number, number] = [0.7, 1.4];
+export function livePaceVerdict(o: { live: LiveReads | null; savedWpm: unknown }): ReviewNumbersVerdict {
+    if (!o.live) return { status: 'HOLD', reason: 'live_unread' };
+    if (o.live.silentNotice) return { status: 'FAIL', reason: 'silent_notice_while_speaking' };
+    if (typeof o.savedWpm !== 'number' || !(o.savedWpm > 0)) return { status: 'HOLD', reason: 'saved_pace_unread' };
+    if (o.live.endPace === null) return { status: 'FAIL', reason: 'live_pace_missing' };
+    const saved = o.savedWpm;
+    const off = [o.live.midPace, o.live.endPace].some((p) => p !== null && (p < saved * LIVE_PACE_RANGE[0] || p > saved * LIVE_PACE_RANGE[1]));
+    return off ? { status: 'FAIL', reason: 'live_pace_not_the_take' } : { status: 'PASS', reason: 'live_pace_agrees' };
+}
+
 export function reviewNumbersVerdict(o: { read: ReviewNumbersRead | null | undefined; savedId: string | null;
     saved: { wpm?: unknown; duration?: unknown; filler_counts?: unknown } | null | undefined }): ReviewNumbersVerdict {
     if (!o.savedId) return { status: 'HOLD', reason: 'no_saved_take' };

@@ -548,10 +548,10 @@ test("J5.c selected: its isolated checks are planned, their own stack job runs, 
 
 test('the full nightly and ordinary-only subsets keep their exact plan digests (each binds the whole catalog, so a new row changes them all)', () => {
     const digest = (request, authorized) => planned(record(request, authorized)).digest;
-    assert.equal(digest(null), '9da32666998ef684a4404ff5b09b3e2a906d4339a2749e256f378ff9ad362bd7');
-    for (const [ids, want] of [[['J4.a'], '0a270a76a627cdccb6be7114035a69ed4e3715e0b10bf25c3111186cbfb41608'],
-        [['J4.a', 'J5.c', 'J6'], '48c5d3c5609c789a012b011e1e6b1bbd8990976def5ca09471387067667df6a0'],
-        [['J4.a', 'J5.c', 'J6', 'J1.d'], '9d95d680e51d4df1c1ae7d54ad519138a36a31e86ea795054903f213bc74f7a7']])
+    assert.equal(digest(null), '9e0530aa770ac2db71239a43f743369375b1b94f52f842732450cab832d1bd35');
+    for (const [ids, want] of [[['J4.a'], 'bbc38868f0a564baffcecd3f09483016dd7c4e5cb5abc2d6359995256a7869e9'],
+        [['J4.a', 'J5.c', 'J6'], 'df8ee48dc9dd590b5d51913e96603a94c1c52f3db966a8079762a47f9b91984e'],
+        [['J4.a', 'J5.c', 'J6', 'J1.d'], '30525cadfc571cc9ea67dffcacd423707696eee2151bee85d575ee3849e970a9']])
         assert.equal(digest({ mode: 'custom', ids }, ids), want, ids.join('+'));
-    assert.equal(planned(record(null)).tests.length, 304);
+    assert.equal(planned(record(null)).tests.length, 305);
 });

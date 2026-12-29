@@ -1116,7 +1116,6 @@ export const SessionPage: React.FC = () => {
                     focusStartHeld={focusHoldsStart}
                     focusStartNotice={focusStartNotice}
                     fillerData={metrics.fillerData}
-                    wpm={metrics.wpm}
                     practiceLoopReview={(
                         <AISuggestions
                             /**

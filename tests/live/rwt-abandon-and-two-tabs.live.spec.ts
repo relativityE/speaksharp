@@ -51,6 +51,7 @@ import {
     closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict, leftTakeIdOf, type LeftTakeBinding, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
     type ColdTransition, coldFirstPressVerdict, leftTakeValuesVerdict, type ReturnControlProbe, returnControlProbeVerdict,
     worseVerdict, closeTabReleaseVerdict, MID_TAKE_CAP_MS, midTakeReached, liveDraftInPage, enabledCaptureControlInPage,
+    INTERRUPTED_TOLD, INTERRUPTED_TOLD_LIMIT_MS, MUTED_CLEARED_LIMIT_MS, MUTED_SHOWN_LIMIT_MS, mutedMicVerdict, setMicMutedInPage, toldAtOnceVerdict,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
 import { type InterruptedItemRead, interruptedItemInPage, interruptedShownVerdict } from './helpers/rwtInterruptedShown';
@@ -992,6 +993,17 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
                 : 'the take was not recording when the person left, so abandonment was not exercised', { ...during, midTakeReached: midTakeAt.reached });
         if (!midTake) return;
 
+        if (variant === 'navigate-away') {
+            const notice = page.getByTestId('mic-silent-notice');
+            const shownBefore = await notice.count() > 0;
+            const mutedTracks = await page.evaluate(setMicMutedInPage, true);
+            const shownWhileMuted = await notice.waitFor({ state: 'visible', timeout: MUTED_SHOWN_LIMIT_MS }).then(() => true, () => false);
+            await page.evaluate(setMicMutedInPage, false);
+            const clearedAfter = shownWhileMuted && await notice.waitFor({ state: 'detached', timeout: MUTED_CLEARED_LIMIT_MS }).then(() => true, () => false);
+            const muted = mutedMicVerdict({ mutedTracks, shownBefore, shownWhileMuted, clearedAfter });
+            receipt.row('a muted microphone is said on screen and clears when sound returns', muted.status, muted.detail, { mutedTracks, shownBefore, shownWhileMuted, clearedAfter });
+        }
+
         let returned = page;
         // J5.c: the reopened page's open answers (close-tab only).
         let reopenedRpc: ReturnType<typeof recordInstanceRpc> | null = null;
@@ -1094,6 +1106,9 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         }
 
         await returned.locator('html[data-app-visible-ready="true"]').waitFor({ timeout: 60_000 });
+        const told = variant === 'close-tab'
+            ? toldAtOnceVerdict(await returned.locator(INTERRUPTED_TOLD).first().waitFor({ state: 'visible', timeout: INTERRUPTED_TOLD_LIMIT_MS }).then(() => true, () => false))
+            : null;
         await returned.waitForTimeout(3_000);
         const back = await tabState(returned);
         const noResume = releasedVerdict(back, 'after returning');
@@ -1142,12 +1157,13 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             recoveryFacts.chargeAtReturn = leftRow ? await readRecoveryCharge(owner.uid, leftRow.id) : null;
             recoveryProbe = { page: returned, leftId, admitted: true, replacementId: null, leftAt };
         }
-        const recovery = recoveryNoticeVerdict({
+        const noticeClaim = recoveryNoticeVerdict({
             shown,
             state: shown ? await notice.getAttribute('data-recovery-state') : null,
             ...classifyRecoveryClaim(noticeText),
             priorTakeSaved: leftTakeSaved,
         });
+        const recovery = told ? worseVerdict(noticeClaim, told) : noticeClaim;
         receipt.row('recovery notice is truthful', recovery.status, recovery.detail,
             { shown, leftTakeSaved, unresolvedBanner: await returned.getByTestId('session-unresolved-recovery').count() > 0 });
         if (shown) await returned.getByTestId('session-recovery-dismiss').click();

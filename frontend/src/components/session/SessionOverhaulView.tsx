@@ -168,7 +168,6 @@ export interface SessionOverhaulViewProps {
     isButtonDisabled?: boolean;
     /** #1222 S12b — live coaching (during) + verdict (after) sources. */
     fillerData?: FillerCounts | null;
-    wpm?: number | null;
     /** The saved session's two takeaways (after-state verdict); null → honest deterministic fallback. */
     /**
      * #1422 — RETIRED AND UNREAD. The coaching prose this carried is retired (#1306) and the after-state
@@ -285,7 +284,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     onDownloadModel,
     isButtonDisabled,
     fillerData,
-    wpm,
     /*
      * #1422 P1 `3994409733`: unused here again. The generated-review receipt moved to `AISuggestions`,
      * which owns the validated result, so this view no longer reads the prop production never passes.
