@@ -69,6 +69,7 @@ describe('#51 — Session improvement right after recording', () => {
         await act(async () => { await vi.advanceTimersByTimeAsync(10); });
         expect(value()).toHaveTextContent('40 / 100');
         expect(detail()).toHaveTextContent(/^First session sets your baseline$/);
+        expect(screen.getByTestId('baseline-assessment-explainer')).toHaveTextContent('This is a delivery assessment, not a change from an earlier session.');
         unmount();
         load.mockReset().mockRejectedValue(new Error('offline'));
         render(show('take-2'));
