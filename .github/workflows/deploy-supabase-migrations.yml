@@ -253,20 +253,14 @@ jobs:
             > "$RUNNER_TEMP/edge-versions-before.json"
           jq -c '.[]' "$RUNNER_TEMP/edge-versions-before.json"
 
+      # The provider keeps a function's old version when its source is unchanged, and the CLI has no flag to publish anyway, so
+      # this sends exactly what `supabase functions deploy <function> --no-verify-jwt --use-api` sends plus `forceBundle=true`.
       - name: Deploy Edge Functions
         id: deploy_edge
-        working-directory: backend/supabase
-        run: |
-          supabase functions deploy stripe-webhook --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy check-usage-limit --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy create-user --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy observability-smoke --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy attest-session-engine --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy objective-register-source --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy get-ai-suggestions --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy stripe-checkout --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy stripe-billing-portal --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
-          supabase functions deploy account-closure --project-ref "$SUPABASE_PROJECT_ID" --no-verify-jwt --use-api
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          EDGE_PUBLICATION_FILE: ${{ runner.temp }}/edge-publication.json
+        run: node scripts/publish-edge-functions.mjs stripe-webhook check-usage-limit create-user observability-smoke attest-session-engine objective-register-source get-ai-suggestions stripe-checkout stripe-billing-portal account-closure
 
       # Runs after success AND after a partial failure: the after-versions are reconciled against the before-versions,
       # function by function, so a release that stopped midway reports exactly which functions are already live.
@@ -274,6 +268,8 @@ jobs:
         if: ${{ always() && steps.deploy_edge.outcome != 'skipped' }}
         env:
           DEPLOY_OUTCOME: ${{ steps.deploy_edge.outcome }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          EDGE_PUBLICATION_FILE: ${{ runner.temp }}/edge-publication.json
         run: |
           set -euo pipefail
           supabase functions list --project-ref "$SUPABASE_PROJECT_ID" -o json \
@@ -293,6 +289,12 @@ jobs:
           if [ "$DEPLOY_OUTCOME" = success ] && [ "$(jq -r .allAdvanced edge-version-reconciliation.json)" != true ]; then
             echo "::error::Deploy reported success but these functions did not advance: $(jq -c .notAdvanced edge-version-reconciliation.json)"
             exit 1
+          fi
+          # New versions count only when they are the ones this run published; a function replaced since then fails the release.
+          if [ "$DEPLOY_OUTCOME" = success ]; then
+            node scripts/publish-edge-functions.mjs --verify "$RUNNER_TEMP/edge-versions-after.json"
+            jq --slurpfile publication "$EDGE_PUBLICATION_FILE" '.publication = $publication[0]' edge-version-reconciliation.json > "$RUNNER_TEMP/edge-bound.json"
+            mv "$RUNNER_TEMP/edge-bound.json" edge-version-reconciliation.json
           fi
 
       - name: Keep the Edge version reconciliation

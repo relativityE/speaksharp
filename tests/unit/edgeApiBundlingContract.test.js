@@ -23,8 +23,7 @@ function execute(script, extra = {}) {
   try {
     const bin = join(dir, 'supabase');
     writeFileSync(bin, '#!/bin/sh\nprintf "%s\\n" "$*" >> "$EDGE_CALL_LOG"\n'
-      + 'if [ "$1 $2" = "functions list" ]; then printf "%s\\n" "$EDGE_FUNCTION_LIST"; exit 0; fi\n'
-      + 'if [ "$3" = "${EDGE_FAIL_SLUG:-}" ]; then exit 23; fi\n');
+      + 'if [ "$1 $2" = "functions list" ]; then printf "%s\\n" "$EDGE_FUNCTION_LIST"; exit 0; fi\n');
     chmodSync(bin, 0o700);
     const result = spawnSync('/bin/bash', ['-e', '-c', script], {
       cwd: dir, encoding: 'utf8', timeout: 5000,
@@ -41,24 +40,12 @@ function execute(script, extra = {}) {
 }
 
 describe('reviewed Edge deployment uses server-side bundling without changing publication scope', () => {
-  const recorded = execute(deploy.run);
-  it.each(functions)('publishes only the reviewed %s arguments through the Docker-free route', slug => {
-    const call = recorded.calls[functions.indexOf(slug)];
-    expect(recorded.error).toBeUndefined();
-    expect(recorded.status).toBe(0);
-    expect(call).toEqual(['functions', 'deploy', slug, '--project-ref', 'synthetic-project',
-      '--no-verify-jwt', '--use-api']);
-  });
-  it('keeps exactly ten serial explicit targets, with no prune, wildcard or parallel publication', () => {
-    expect(recorded.calls.map(call => call[2])).toEqual(functions);
-    expect(deploy['working-directory']).toBe('backend/supabase');
-    expect(deploy.run).not.toMatch(/(?:^|\s)&(?:\s|$)|--prune|--jobs|--use-docker|--legacy-bundle/);
-  });
-  it('stops at a failed publication instead of publishing later targets', () => {
-    const result = execute(deploy.run, { EDGE_FAIL_SLUG: 'check-usage-limit' });
-    expect(result.error).toBeUndefined();
-    expect(result.status).toBe(23);
-    expect(result.calls.map(call => call[2])).toEqual(functions.slice(0, 2));
+  // What each upload holds and how a failed one stops the rest: publishEdgeFunctions.test.js.
+  it('publishes exactly the ten explicit targets in one call, with no wildcard, prune or parallel publication', () => {
+    expect(deploy.run).toBe(`node scripts/publish-edge-functions.mjs ${functions.join(' ')}`);
+    expect(deploy['working-directory']).toBeUndefined();
+    expect(deploy['continue-on-error']).toBeUndefined();
+    expect(jobs['deploy-edge-functions'].env).toEqual({ SUPABASE_ACCESS_TOKEN: '${{ secrets.SUPABASE_ACCESS_TOKEN }}', SUPABASE_PROJECT_ID: '${{ vars.SUPABASE_PROJECT_ID }}' });
   });
   it('keeps explicit production intent, exact-main admission and the serial database slot', () => {
     expect(workflow.on.workflow_call.inputs.deploy_production.default).toBe(false);

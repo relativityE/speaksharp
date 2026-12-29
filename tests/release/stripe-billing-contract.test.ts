@@ -11,9 +11,9 @@ describe('paid soft-launch billing contract', () => {
     const workflow = readRepoFile('.github', 'workflows', 'deploy-supabase-migrations.yml');
     const config = readRepoFile('backend', 'supabase', 'config.toml');
 
-    expect(workflow).toMatch(/supabase functions deploy stripe-checkout/);
-    expect(workflow).toMatch(/supabase functions deploy stripe-webhook/);
-    expect(workflow).toMatch(/supabase functions deploy stripe-billing-portal/);
+    expect(workflow).toMatch(/publish-edge-functions\.mjs [^\n]*\bstripe-checkout\b/);
+    expect(workflow).toMatch(/publish-edge-functions\.mjs [^\n]*\bstripe-webhook\b/);
+    expect(workflow).toMatch(/publish-edge-functions\.mjs [^\n]*\bstripe-billing-portal\b/);
     expect(config).toMatch(/\[functions\.stripe-billing-portal\]/);
     expect(config).toMatch(/functions\/stripe-billing-portal\/index\.ts/);
   });
@@ -67,7 +67,7 @@ describe('paid soft-launch billing contract', () => {
     ], false).status).toBe(0);
     expect(validate(['backend/supabase/functions/get-ai-suggestions/index.ts'], true).status).toBe(0);
 
-    expect(reusable.match(/supabase functions deploy attest-session-engine /g)).toHaveLength(1);
+    expect(reusable.match(/publish-edge-functions\.mjs [^\n]*\battest-session-engine\b/g)).toHaveLength(1);
     expect(reusable.match(/for function_name in[^\n]*attest-session-engine/g)).toHaveLength(1);
   });
 
