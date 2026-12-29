@@ -79,14 +79,14 @@ How to test the Practice Loop
 5. When the session says “Speak now”, speak for approximately 1–2 minutes, then stop. Do not press the mic a second time to start after setup.
 6. Keep the page open while the transcript finishes on your device.
 7. The session saves automatically once the transcript finishes. Then review your transcript and delivery evidence, and the suggested next action when there is one. AI coaching adds a written review if you opted in and it is available.
-8. Open the saved session again from Progress (under Recent sessions). If a PDF report is available, open or export it.
+8. Open the saved session again from Progress (under Recent sessions or Show older sessions). If a PDF report is available, export it and compare its metrics and Focus Points results with the saved review.
 9. If you see a suggested next action, try it on another Open Mic take. Try Focus Points separately; its results aren’t compared with Open Mic.
 10. Use Share Feedback from any page — whenever something is confusing, broken, slow, inaccurate, or surprising, and equally when you have a suggestion, a question, or something that worked well.
 
 What to evaluate
 
 - Was it clear where to begin, that nothing records before you press the mic, and that the same press continues into recording after setup?
-- Was the one-time Private setup clear?
+- Was the one-time Private setup, its approximate download size and the additional Focus Points model clear?
 - Did the live transcript and recording visualization respond while you spoke?
 - Did the saved review preserve the beginning and end of your take?
 - Did the saved recording visualization and session details look correct after the session?
@@ -161,7 +161,7 @@ After trying SpeakSharp, please tell us:
 
 1. Did you complete the full Practice Loop without help?
 2. Was it clear that recording would not begin automatically?
-3. Was the one-time Private setup clear?
+3. Was the one-time Private setup, its approximate download size and the additional Focus Points model clear?
 4. Did the transcript preserve the beginning and end of your take?
 5. Did the recording visualization behave correctly both during and after the session?
 6. Did the delivery evidence feel plausible?

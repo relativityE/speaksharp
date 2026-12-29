@@ -184,6 +184,12 @@ contract supplies a bootstrap default only; it is not a second writer of the liv
 
 ---
 
+### Browser and supply-chain safeguards
+
+The checked-in candidate enforces narrow framing, base URI, object and same-origin form protections and restricts unused camera/location permissions while allowing first-party microphone access. The broader script/worker/model/network Content Security Policy remains report-only until the exact build is qualified through first-use, local model download, coaching and billing journeys. Do not enforce a policy that has not passed those paths or treat a report-only policy as full prevention. The canonical Vercel headers and `securityHeaders.test.ts` define the source contract.
+
+External GitHub Actions in active workflows and composite actions resolve to reviewed immutable upstream commits; `.github/action-pins.json` records the original tag mapping. Update the exact pin intentionally with reviewed provenance and retain existing workflow tests. Historical workflow evidence is not rewritten. Dependency fixes use verified compatible versions and an exact lockfile; advisory totals count installed dependency paths, not proven reachability. Hosted CI and product replay on the actual new lockfile are required; a local lockfile-only audit is not runtime qualification.
+
 ### 2.6 Newest-one transcript-retention activation
 
 The `newest_one_v1` migration uses a two-stage rollout: install the reviewed schema/functions with

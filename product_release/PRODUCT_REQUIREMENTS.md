@@ -100,7 +100,7 @@ The active customer journey is:
 
 > Public Home → Account Access → Practice Home → Open Mic or optional Focus Points → Practice Session → saved review and Progress.
 
-Existing authenticated users may skip Account Access. Public, signup, Practice, Pricing, Analytics, legal, and tester surfaces must all describe the same Private-only product.
+Existing authenticated users may skip Account Access. Public `/help` exposes sign-in recovery and privacy/account-deletion guidance without requiring authentication; the landing sample is explicitly illustrative, not a customer recording or performance claim. Public, signup, Practice, Pricing, Analytics, legal, and tester surfaces must all describe the same Private-only product.
 
 Guided Rehearsal and Live Meeting Companion are not active customer products. They must not appear as available choices or entitlements.
 
@@ -110,7 +110,7 @@ Guided Rehearsal and Live Meeting Companion are not active customer products. Th
 
 - Every customer recording uses **Private**, on-device speech-to-text.
 - Audio used for Private transcription does not leave the user's device.
-- A one-time model download may require a network connection. After setup, transcription runs locally subject to documented platform limitations.
+- A one-time model download may require a network connection. The first-use UI quotes the approximate pinned speech-model file size and the additional Focus Points meaning-model file size; supporting runtime files and browser caching affect actual transfer. After setup, transcription runs locally subject to documented platform limitations.
 - A recording has exactly one STT producer. There is no mid-recording engine switch and no silent fallback.
 - Browser and Cloud transcription are not customer choices or entitlements.
 - Native exists only as an isolated deterministic E2E hook. It is not a customer entitlement, production fallback, or public product term.
