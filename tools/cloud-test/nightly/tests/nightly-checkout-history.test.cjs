@@ -22,7 +22,9 @@ function checkouts(text) {
     for (let i = 0; i < lines.length; i++) {
         const j = /^  ([a-z0-9][\w-]*):\s*$/.exec(lines[i]);
         if (j) { job = j[1]; continue; }
-        if (!['      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4', '      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6'].includes(lines[i])) continue;
+        const checkout = /^      - uses: actions\/checkout@([^\s#]+)(?:\s+#.*)?\s*$/.exec(lines[i]);
+        if (!checkout) continue;
+        assert.match(checkout[1], /^[0-9a-f]{40}$/, `${job}: checkout must use an immutable pin`);
         const body = [];
         for (let k = i + 1; k < lines.length && /^        \S|^          /.test(lines[k]); k++) body.push(lines[k]);
         out.push({ job, body: body.join('\n') });
@@ -60,6 +62,10 @@ test('negative controls: depth 1, a dropped filter or persisted credentials are 
     assert.match(historyFailure({ ...ordinary, body: ordinary.body.replace('fetch-depth: 0', 'fetch-depth: 1') }), /fetch-depth must stay 0/);
     assert.match(historyFailure({ ...ordinary, body: ordinary.body.replace('          filter: blob:none\n', '') }), /blob:none/);
     assert.match(historyFailure({ ...ordinary, body: ordinary.body.replace('persist-credentials: false', 'persist-credentials: true') }), /credentials/);
+    // A future immutable checkout pin must still be discovered and held to the same history checks.
+    const repinned = text.replace(/actions\/checkout@[0-9a-f]{40}/g, `actions/checkout@${'e'.repeat(40)}`);
+    assert.deepEqual(checkouts(repinned), checkouts(text));
+    assert.throws(() => checkouts(text.replace(/actions\/checkout@[0-9a-f]{40}/, 'actions/checkout@v6')), /immutable pin/);
 });
 
 test('local stack: the exact-commit checkout is dispatch-only, after the check that commit_sha equals github.sha', () => {

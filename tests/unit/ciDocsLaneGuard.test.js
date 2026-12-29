@@ -22,6 +22,12 @@ describe('single core engineering lane', () => {
     }
     expect(jobs.report.needs).not.toContain('draft-checks');
     expect(jobs.report.needs).not.toContain('docs-evidence');
+    const edgeSteps = jobs['edge-tests'].steps;
+    const edgeTests = edgeSteps.findIndex(s => s.run === 'pnpm test:edge');
+    const billingTests = edgeSteps.filter(s => s.run === 'pnpm test:billing-qualification');
+    expect(edgeTests).toBeGreaterThanOrEqual(0);
+    expect(billingTests).toHaveLength(1);
+    expect(edgeSteps[edgeTests + 1]).toEqual({ name: 'Run Billing Qualification Contract Tests', run: 'pnpm test:billing-qualification' });
   });
   it('lists both sides of a rename in the exact CI comparison (real git)', () => {
     // Codex P1 on e302468: with rename detection, code renamed to Markdown listed only the Markdown destination.
