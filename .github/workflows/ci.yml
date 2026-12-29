@@ -119,7 +119,7 @@ jobs:
 
       - name: Verify exact prior full evidence for an unchanged-tree base refresh
         id: base_only
-        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review' || github.event.action == 'reopened') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
         env:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -144,8 +144,8 @@ jobs:
             currentRunId:Number(env.GITHUB_RUN_ID), read,
             readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
           console.log(result.eligible ? 'Verified unchanged-tree prior CI evidence.' : `Keep full CI: ${result.reason}`);
-          if (result.eligible && result.kind === 'verified-ready-engineering-reuse') {
-            // Ready itself triggers review. The review job below must qualify it independently;
+          if (result.eligible && ['verified-ready-engineering-reuse', 'verified-reopened-engineering-reuse'].includes(result.kind)) {
+            // Ready or reopening still requires the independent exact-head review job below;
             // a review still running here is not a reason to discard already tested engineering.
             const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
             writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});

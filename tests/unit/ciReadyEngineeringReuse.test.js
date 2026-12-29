@@ -88,12 +88,47 @@ describe('Ready reuses only immutable engineering evidence', () => {
     });
 });
 
+describe('reopening reuses only the exact prior fully successful run', () => {
+    const reopen = { event: { action:'reopened', pull_request:pull } };
+    const green = () => {
+        const f = fixture();
+        f.source.conclusion = 'success';
+        f.jobs.forEach(job => { job.conclusion = 'success'; });
+        return f;
+    };
+    it('binds evidence to the reopened event; never treats old reviews as current', async () => {
+        const result = await green().verify(reopen);
+        expect(result).toMatchObject({ eligible:true, kind:'verified-reopened-engineering-reuse',
+            target:{head,base,checkoutHead:checkout}, source:{head,base,runId:41,attempt:1} });
+        expect(result.reviewHead).toBeUndefined();
+        const proof = { ...result, runId:'42', runAttempt:'1' };
+        const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:'reopened',
+            PR_NUMBER:'2203', GITHUB_RUN_ID:'42', GITHUB_RUN_ATTEMPT:'1', PR_HEAD_SHA:head, PR_BASE_SHA:base, GITHUB_SHA:checkout };
+        expect(acceptBaseOnlyAudit(proof,env)).toBe(true);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_ACTION:'ready_for_review'})).toBe(false);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_HEAD_SHA:sha('7')})).toBe(false);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_BASE_SHA:sha('7')})).toBe(false);
+    });
+    it.each([
+        ['prior incomplete review', f => { f.source.conclusion = 'failure'; }, 'prior-exact-full-run-not-green'],
+        ['prior required engineering skipped', f => { f.jobs.find(j => j.name === 'quality').conclusion = 'skipped'; }, 'ready-prior-engineering-check-not-green'],
+        ['later run superseded this one', f => { f.additional = [{ ...prior, id:43, created_at:completed }]; }, 'ready-run-history-unverified'],
+        ['different base', f => { f.origin.comparisonBase = sha('7'); }, 'prior-origin-identity-mismatch'],
+        ['different integration tree', f => { f.readyTree = sha('8'); }, 'prior-integration-checkout-not-exact'],
+        ['workflow changed', f => { f.workflow = sha('9'); }, 'prior-workflow-not-trusted'],
+    ])('refuses %s', async (_, change, reason) => {
+        const f = green(); change(f);
+        expect(await f.verify(reopen)).toEqual({ eligible:false, reason });
+    });
+});
+
 it('the actual workflow report reuses Ready evidence, but the merge job still requires exact review', async () => {
     const { spawnSync } = await import('node:child_process');
     const { readFileSync } = await import('node:fs');
     const { default: yaml } = await import('js-yaml');
     const wf = yaml.load(readFileSync('.github/workflows/ci.yml','utf8'));
     expect(wf.jobs.scope.steps.find(step => step.id === 'base_only').if).toContain("github.event.action == 'ready_for_review'");
+    expect(wf.jobs.scope.steps.find(step => step.id === 'base_only').if).toContain("github.event.action == 'reopened'");
     const report = wf.jobs.report.steps.find(step => step.name === 'Enforce Selected Lane').run;
     const merge = wf.jobs['merge-qualification'].steps.find(step => step.name === 'Evaluate merge qualification (fail closed)').run;
     const proof = { ...await fixture().verify(), runId:'42', runAttempt:'1' };

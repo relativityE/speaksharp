@@ -59,6 +59,12 @@ describe('review lane (review-qualification.yml): cheap, isolated, read-only', (
         expect(wf.on.workflow_run.workflows).toEqual(['CI - Test Audit', 'Review Event']);
         expect(wf.on.workflow_run.types).toEqual(['completed']);
     });
+    it('skips qualification from cancelled engineering only, retaining review events and manual dispatch', () => {
+        const condition = wf.jobs['review-lane-qualification'].if;
+        expect(condition).toMatch(/name == 'CI - Test Audit' && github.event.workflow_run.conclusion != 'cancelled'/);
+        expect(condition).toContain("name == 'Review Event'");
+        expect(condition).toContain("event_name == 'workflow_dispatch'");
+    });
     // Codex P1 4233038867: review events run the workflow FILE from the PR merge commit, so a candidate could rewrite a
     // review-triggered qualification and fabricate its result. `workflow_run` definitions always come from the default branch.
     it('CASUALTY (Codex P1 4233038867): never subscribes to a PR-controlled event; the PR and head come from the workflow_run', () => {
