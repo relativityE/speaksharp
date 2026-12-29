@@ -87,14 +87,14 @@ describe('UserFillerWordsManager Integration', () => {
 
     describe('Free User', () => {
         beforeEach(() => {
-            mockAuthContextValue.user = { id: 'free-user' } as any;
+            mockAuthContextValue.user = { id: 'free-user' } as AuthContextType['user'];
 
-            // Mock non-Pro user
+            // Mock an unpaid user
             vi.mocked(useUserProfile).mockReturnValue({
-                data: { subscription_status: 'free' } as any,
+                data: { subscription_status: 'free' },
                 isLoading: false,
                 error: null,
-            } as any);
+            } as unknown as ReturnType<typeof useUserProfile>);
 
             vi.mocked(useUserFillerWords).mockReturnValue({
                 userFillerWords: [],
@@ -170,14 +170,14 @@ describe('UserFillerWordsManager Integration', () => {
 
     describe('Authenticated User', () => {
         beforeEach(() => {
-            mockAuthContextValue.user = { id: 'test-user', email: 'test@example.com' } as any;
+            mockAuthContextValue.user = { id: 'test-user', email: 'test@example.com' } as AuthContextType['user'];
 
-            // Mock Pro user
+            // Mock a paid entitlement
             vi.mocked(useUserProfile).mockReturnValue({
-                data: { subscription_status: 'pro' } as any,
+                data: { subscription_status: 'pro' },
                 isLoading: false,
                 error: null,
-            } as any);
+            } as unknown as ReturnType<typeof useUserProfile>);
 
             vi.mocked(useUserFillerWords).mockReturnValue({
                 userFillerWords: ['blockchain', 'kubernetes'],
@@ -280,7 +280,7 @@ describe('UserFillerWordsManager Integration', () => {
 
     describe('Loading State', () => {
         it('shows loading skeleton while fetching', () => {
-            mockAuthContextValue.user = { id: 'test-user' } as any;
+            mockAuthContextValue.user = { id: 'test-user' } as AuthContextType['user'];
             vi.mocked(useUserFillerWords).mockReturnValue({
                 userFillerWords: [],
                 fullVocabularyObjects: [],
