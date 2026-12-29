@@ -40,6 +40,7 @@ const BILLING = '20261027192550';
 const QUALIFICATION = '20261128220000';
 const RETENTION = '20261129233000';
 const REFUND = '20261112130000';
+const GRANTS = '20261229210000'; // service-only routine grants: requires every earlier migration
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
 const FUNCTION = 'repin_run_owned_start_recovery_j7c_v1';
@@ -77,7 +78,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
         expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
         expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
         expect(order.indexOf(REFUND)).toBe(order.indexOf(PAID_DELETION) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUND) + 1);
+        expect(order.indexOf(GRANTS)).toBe(order.indexOf(REFUND) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(GRANTS) + 1);
         expect(config).toMatchObject({ targetVersion: TYPED, targetFile: TYPED_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -89,8 +91,8 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
 
     it('accepts the exact live Production pending set, pushes only its own file, and moves only its own row', () => {
         const before = ledger(productionInstalled());
-        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
-        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${TYPED}:pending->applied` });
+        expect(assertBeforeApply(before, config).pending).toEqual([TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND]);
+        expect(assertAfterApply(before, applied(before, TYPED), config)).toEqual({ pending: [CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND], appliedDelta: `${TYPED}:pending->applied` });
         expect(() => assertAfterApply(before, before, config)).toThrow();
         expect(assertExactDryRun(`Would push these migrations:\n • ${TYPED_FILE}`, config)).toEqual({ files: [TYPED_FILE] });
     });
@@ -106,7 +108,7 @@ describe('J7.c repair lint forward fix in the exact allowlist', () => {
     it('only the observer refresh requires it, and none holds it pending', () => {
         for (const target of SELECTABLE_MIGRATION_TARGETS.filter(row => row.version !== TYPED)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
-            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE, PAID_DELETION, REFUND].includes(target.version));
+            expect(other.requiredAppliedVersions.includes(TYPED)).toBe([CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, TRIAL_RETRY_SAVE, PAID_DELETION, REFUND, GRANTS].includes(target.version));
             expect(other.excludedMigrations.filter(row => row.version === TYPED && row.mustRemainPending === true)).toEqual([]);
         }
     });

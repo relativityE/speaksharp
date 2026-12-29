@@ -45,6 +45,7 @@ const BILLING = '20261027192550';
 const QUALIFICATION = '20261128220000';
 const RETENTION = '20261129233000';
 const REFUND = '20261112130000';
+const GRANTS = '20261229210000'; // service-only routine grants: requires every earlier migration
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
 
@@ -81,9 +82,9 @@ describe('J6 reload-handoff migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, J6, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND]);
             const after = applied(before, J6);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${J6}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, FENCE_OPEN_LOCK, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND], appliedDelta: `${J6}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${J6_FILE}`, config)).toEqual({ files: [J6_FILE] });
@@ -103,7 +104,7 @@ describe('J6 reload-handoff migration in the exact allowlist', () => {
     });
 
     it('no other target requires it except the J7.c fence-open lock after it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== J6 && row.version !== FENCE_OPEN_LOCK && row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== J6 && row.version !== FENCE_OPEN_LOCK && row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND && row.version !== GRANTS)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(J6)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === J6 && row.mustRemainPending === true)).toEqual([]);

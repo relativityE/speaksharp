@@ -47,6 +47,7 @@ const BILLING = '20261027192550';
 const QUALIFICATION = '20261128220000';
 const RETENTION = '20261129233000';
 const REFUND = '20261112130000';
+const GRANTS = '20261229210000'; // service-only routine grants: requires every earlier migration
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
 const FUNCTIONS = ['read_run_owned_start_recovery_v1', 'read_run_owned_start_recovery_account_v1', 'register_run_owned_start_recovery_pin_v1', 'recover_run_owned_interrupted_start_v1'];
@@ -83,7 +84,8 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         expect(order.indexOf(FEEDBACK_REPLY)).toBe(order.indexOf(TRANSCRIPT_POINTS) + 1);
         expect(order.indexOf(PAID_DELETION)).toBe(order.indexOf(FEEDBACK_REPLY) + 1);
         expect(order.indexOf(REFUND)).toBe(order.indexOf(PAID_DELETION) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REFUND) + 1);
+        expect(order.indexOf(GRANTS)).toBe(order.indexOf(REFUND) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(GRANTS) + 1);
         expect(config).toMatchObject({ targetVersion: RECOVERY, targetFile: RECOVERY_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -97,9 +99,9 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, RECOVERY, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND]);
             const after = applied(before, RECOVERY);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, REFUND], appliedDelta: `${RECOVERY}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${RECOVERY_FILE}`, config)).toEqual({ files: [RECOVERY_FILE] });
@@ -119,7 +121,7 @@ describe('J7.c run-owned start recovery migration in the exact allowlist', () =>
     });
 
     it('no other target requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== RECOVERY && row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND && row.version !== GRANTS)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(RECOVERY)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === RECOVERY && row.mustRemainPending === true)).toEqual([]);
