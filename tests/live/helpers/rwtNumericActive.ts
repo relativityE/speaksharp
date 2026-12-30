@@ -125,12 +125,13 @@ export function countedPercent(fillerCounts: unknown, words: unknown): number | 
     return total > 0 && Number.isInteger(words) && (words as number) > 0 ? (total / (words as number)) * 100 : null;
 }
 
-/** How a saved take counted its fillers, from its saved measurements alone: no mark = 'plain'; exactly 1 = the filler pass; else null, unknown. */
-export function savedFillerMethod(measurements: unknown): 'plain' | 'filler-pass' | null {
+/** How a saved take counted its fillers, from its saved measurements alone: no mark = 'plain'; exactly 1 or 2 = that version of the filler pass; else null, unknown. */
+export function savedFillerMethod(measurements: unknown): 'plain' | 'filler-pass-1' | 'filler-pass-2' | null {
     if (measurements === null || measurements === undefined) return 'plain';
     if (typeof measurements !== 'object' || Array.isArray(measurements)) return null;
     if (!Object.prototype.hasOwnProperty.call(measurements, 'fillerPass')) return 'plain';
-    return (measurements as Row).fillerPass === 1 ? 'filler-pass' : null;
+    const mark = (measurements as Row).fillerPass;
+    return mark === 1 ? 'filler-pass-1' : mark === 2 ? 'filler-pass-2' : null;
 }
 
 export type ReadBlob = (sha: string, file: string) => Buffer;

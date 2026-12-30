@@ -156,6 +156,20 @@ describe('transformers-js.worker protocol contract', () => {
             expect(log.filter((l) => l === 'gaps')).toHaveLength(1);
         });
 
+        it('keeps the agreed fillers of the whole take when the last step fails, and says that it failed', async () => {
+            const { reply, pass, pipe } = await start();
+            pipe.model.mockRejectedValueOnce(new TypeError('no scores'));
+            pass(2, 70);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3, gapError: 'TypeError' });
+        });
+
+        it('a failed last step is a failed pass when it was the only one to read the whole take', async () => {
+            const { reply, pass, pipe } = await start({ tokenMs: 2_000 });
+            pipe.model.mockRejectedValueOnce(new TypeError('no scores'));
+            pass(2, 300);
+            expect(await reply(2)).toMatchObject({ type: 'error', errorName: 'TypeError' });
+        });
+
         it('refuses a pass whose text does not match the windows of the take', async () => {
             const { log, reply } = await start();
             dispatchWorkerMessage({ id: 2, type: 'fillers', audio: speech(70), parts: [said], hint: ' Um', windowSeconds: 30, budgetMs: 30_000 });

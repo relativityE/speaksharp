@@ -95,7 +95,8 @@ type WorkerResponse =
         parts?: string[];
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
-    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number }
+    /** `gapError`: the last step failed, and the fillers both decodes agreed on, for the whole take, were kept. */
+    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -492,6 +493,7 @@ async function transcribeFillers(
     if (!decodedAgain) added = 0;
     let text = decodedAgain ? joinWindows(agreed) : '';
     let complete = decodedAgain;
+    let gapError: string | undefined;
     try {
         // All windows or none, like the pass above: a count must cover the whole take the same way.
         const settled: string[] = [];
@@ -519,10 +521,13 @@ async function transcribeFillers(
         added += more;
         complete = true;
     } catch (error) {
-        // The agreed fillers above, when they cover the whole take, stand.
-        if (!(error instanceof FillerPassStopped)) throw error;
+        // The agreed fillers above, when they cover the whole take, stand, whatever went wrong here.
+        if (!(error instanceof FillerPassStopped)) {
+            if (!decodedAgain) throw error;
+            gapError = error instanceof Error ? error.name : 'Error';
+        }
     }
-    post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()) });
+    post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()), ...(gapError ? { gapError } : {}) });
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {

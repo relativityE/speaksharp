@@ -119,7 +119,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
             return lastRow().metrics?.pauseMetrics;
         };
         it('marks the take whose saved text the pass produced', async () => {
-            expect(await saved(DECODED_DURING_FINALIZING)).toMatchObject({ fillerPass: 1 });
+            expect(await saved(DECODED_DURING_FINALIZING)).toMatchObject({ fillerPass: 2 });
         });
         it.each([['a plain decode', null], ['an engine without the pass', undefined], ['a pass whose text is not the one saved', 'um some other decode']])('no mark for %s', async (_name, text) => {
             expect(await saved(text)).not.toHaveProperty('fillerPass');
@@ -136,7 +136,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
             c.completeProgressForRecording = vi.fn(async () => {});
             vi.mocked(completeSession).mockResolvedValueOnce({ success: true } as never);
             expect(await c.retryRecordingSave()).toBe(true);
-            expect(lastRow().metrics?.pauseMetrics).toMatchObject({ fillerPass: 1 });
+            expect(lastRow().metrics?.pauseMetrics).toMatchObject({ fillerPass: 2 });
         });
     });
 

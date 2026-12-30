@@ -528,11 +528,11 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['aligned history read with a different owner', alignedRead(OTHER, TAKE), 'unproven: address_field'],
             ['aligned history read with a different session', alignedRead(OWNER, OTHER), 'unproven: address_field'],
             ['aligned history read with an added transcript column', alignedRead(OWNER, TAKE, ',transcript'), 'unproven: address_field'],
-            // #1818: a finished save may carry the one constant; nothing else, and never in a checkpoint.
-            ...(complete ? [[1, verdictOf(complete)], [2, 'unproven: wrong_type'], ['1', 'unproven: wrong_type'], [true, 'unproven: wrong_type'], [null, 'unproven: wrong_type']] as const : [])
+            // #1818: a finished save may carry the one current constant; nothing else, and never in a checkpoint.
+            ...(complete ? [[2, verdictOf(complete)], [1, 'unproven: wrong_type'], [3, 'unproven: wrong_type'], ['2', 'unproven: wrong_type'], [true, 'unproven: wrong_type'], [null, 'unproven: wrong_type']] as const : [])
                 .map(([mark, verdict]): [string, ObservedRequest, string] => [`the filler-pass mark ${JSON.stringify(mark)} in a save`,
                     altered(complete!, (b) => { b.p_pause_metrics = { totalPauses: 2, fillerPass: mark }; }), verdict]),
-            ...(complete ? [['an unlisted name beside the mark', altered(complete, (b) => { b.p_pause_metrics = { fillerPass: 1, fillerPassNote: 1 }; }), 'unproven: unknown_field'] as [string, ObservedRequest, string]] : []),
+            ...(complete ? [['an unlisted name beside the mark', altered(complete, (b) => { b.p_pause_metrics = { fillerPass: 2, fillerPassNote: 1 }; }), 'unproven: unknown_field'] as [string, ObservedRequest, string]] : []),
             ['words in another field', inData(`Session ${spoken}`), 'violation: spoken_words'],
             ['words as a field name', altered(create, (b) => { b[spoken] = 1; }), 'violation: spoken_words'],
             ['the transcript field name, elsewhere in a listed call', altered(create, (b) => { (b.p_session_data as Record<string, unknown>).p_final_transcript = spoken; }), 'violation: spoken_words'],

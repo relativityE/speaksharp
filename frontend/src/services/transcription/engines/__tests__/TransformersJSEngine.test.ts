@@ -214,6 +214,33 @@ describe('TransformersJSEngine (Unit)', () => {
             await expect(engine.start({ onFrame: () => () => undefined } as never)).rejects.toThrow(/recording was not started/);
         });
 
+        it.each(['its limit', 'teardown'])('a finished take given up at %s starts no further window on the busy model', async (why) => {
+            let hold = false;
+            const answers: Array<(r: unknown) => void> = [];
+            const decode = vi.fn(() => (hold ? new Promise((r) => { answers.push(r); }) : Promise.resolve({ text: 'warm' })));
+            await engineWith(decode);
+            hold = true;
+            decode.mockClear();
+            const result = engine.transcribe(new Float32Array(70 * 16_000).fill(0.1), { final: true, budgetMs: 220_000 });
+            await vi.advanceTimersByTimeAsync(0);
+            expect(decode).toHaveBeenCalledTimes(1);
+            const closing = why === 'teardown' ? engine.destroy() : undefined;
+            if (!closing) await vi.advanceTimersByTimeAsync(220_000);
+            answers[0]({ text: 'too late' });
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect((await result).isOk).toBe(false);
+            await closing;
+            expect(decode, 'the second and third window were never started').toHaveBeenCalledTimes(1);
+        });
+
+        it('CONTROL: in time, every window of a finished take is decoded', async () => {
+            const decode = vi.fn(() => Promise.resolve({ text: 'part' }));
+            await engineWith(decode);
+            decode.mockClear();
+            expect(await engine.transcribe(new Float32Array(70 * 16_000).fill(0.1), { final: true, budgetMs: 220_000 })).toEqual({ isOk: true, data: 'part part part' });
+            expect(decode).toHaveBeenCalledTimes(3);
+        });
+
         it('an answer in time is the whole text, and a live decode has no such limit', async () => {
             let answer!: (r: unknown) => void;
             let hold = false;

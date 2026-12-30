@@ -419,7 +419,7 @@ function mismatch(value: unknown, type: Type, c: Ctx): Bad | null {
     if (kind === 'fillers') return mismatch(value, FILLERS, c);
     if (kind === 'pauses') return mismatch(value, PAUSES, c);
     if (kind === 'savedPauses') return mismatch(value, SAVED_PAUSES, c);
-    if (kind === 'fillerPass') return value === 1 ? null : { code: 'wrong_type' };
+    if (kind === 'fillerPass') return value === 2 ? null : { code: 'wrong_type' };
     if (typeof value !== 'string') return { code: 'wrong_type' };
     if (kind === 'transcript' && value !== '' && !c.scope.saving) return { code: 'transcript_while_saving_off', violation: true };
     return TEXT[kind]!(value, c) ? null : { code: 'wrong_type' };

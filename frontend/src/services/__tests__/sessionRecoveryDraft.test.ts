@@ -50,7 +50,8 @@ describe('sessionRecoveryDraft (content-free, #1306)', () => {
     };
     expect(kept({ ...pauses, fillerPass: 1 })).toEqual({ ...pauses, fillerPass: 1 });
     expect(kept({ fillerPass: 1 })).toEqual({ fillerPass: 1 });
-    for (const bad of [{ fillerPass: 2 }, { fillerPass: '1' }, { fillerPass: true }, { fillerpass: 1 }, { fillerPass: 1, note: 1 }]) expect({ bad, kept: kept({ ...pauses, ...bad }) }).toEqual({ bad, kept: undefined });
+    expect(kept({ fillerPass: 2 })).toEqual({ fillerPass: 2 });
+    for (const bad of [{ fillerPass: 3 }, { fillerPass: '1' }, { fillerPass: true }, { fillerpass: 1 }, { fillerPass: 1, note: 1 }]) expect({ bad, kept: kept({ ...pauses, ...bad }) }).toEqual({ bad, kept: undefined });
   });
 
   it('an active_interrupted draft carries only partial counters and NEVER a next action', () => {

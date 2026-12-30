@@ -8,15 +8,17 @@
  * It says nothing about pauses: a mark alone is never pause evidence (`pauseEvidence.ts` still needs every pause field).
  */
 export const FILLER_PASS_KEY = 'fillerPass';
-export const FILLER_PASS_VERSION = 1;
+/** 2: the take is cut at its pauses and the model settles the remaining gaps. It finds more fillers than 1, so the two aren't compared. */
+export const FILLER_PASS_VERSION = 2;
 
-export type FillerMethod = 'plain' | 'filler-pass-1';
+export type FillerMethod = 'plain' | 'filler-pass-1' | 'filler-pass-2';
 
 export function fillerMethodOf(savedMeasurements: unknown): FillerMethod | null {
     if (savedMeasurements === null || savedMeasurements === undefined) return 'plain';
     if (typeof savedMeasurements !== 'object' || Array.isArray(savedMeasurements)) return null;
     if (!Object.prototype.hasOwnProperty.call(savedMeasurements, FILLER_PASS_KEY)) return 'plain';
-    return (savedMeasurements as Record<string, unknown>)[FILLER_PASS_KEY] === FILLER_PASS_VERSION ? 'filler-pass-1' : null;
+    const mark = (savedMeasurements as Record<string, unknown>)[FILLER_PASS_KEY];
+    return mark === 1 ? 'filler-pass-1' : mark === FILLER_PASS_VERSION ? 'filler-pass-2' : null;
 }
 
 /** Both takes' fillers were counted the same known way. */

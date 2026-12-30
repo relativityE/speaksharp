@@ -8,9 +8,10 @@ describe('#1818: how a saved take\'s fillers were counted', () => {
     it.each([
         ['no measurements', null, 'plain'], ['none read', undefined, 'plain'], ['an older take', pauses, 'plain'], ['a take without pauses', {}, 'plain'],
         ['a complete filler pass', { ...pauses, fillerPass: 1 }, 'filler-pass-1'], ['the mark alone', { fillerPass: 1 }, 'filler-pass-1'],
+        ['a complete pass of the current kind', { ...pauses, fillerPass: 2 }, 'filler-pass-2'],
     ])('%s', (_name, saved, method) => { expect(fillerMethodOf(saved)).toBe(method); });
 
-    it.each([[2], [0], ['1'], [true], [null], [undefined], [{}], [1.5]])('an unknown mark (%j) compares with nothing, itself included', (fillerPass) => {
+    it.each([[3], [0], ['1'], [true], [null], [undefined], [{}], [1.5]])('an unknown mark (%j) compares with nothing, itself included', (fillerPass) => {
         const unknown = { ...pauses, fillerPass };
         expect(fillerMethodOf(unknown)).toBeNull();
         for (const other of [unknown, pauses, { fillerPass: 1 }, null]) expect(sameFillerMethod(unknown, other)).toBe(false);
@@ -22,6 +23,8 @@ describe('#1818: how a saved take\'s fillers were counted', () => {
         expect(sameFillerMethod(pauses, null)).toBe(true);
         expect(sameFillerMethod({ fillerPass: 1 }, { ...pauses, fillerPass: 1 })).toBe(true);
         expect(sameFillerMethod(pauses, { ...pauses, fillerPass: 1 })).toBe(false);
+        expect(sameFillerMethod({ fillerPass: 2 }, { ...pauses, fillerPass: 2 })).toBe(true);
+        expect(sameFillerMethod({ fillerPass: 1 }, { fillerPass: 2 }), 'the current pass finds more fillers than the first').toBe(false);
     });
 
     it('the mark is never pause evidence, and never spoils it', () => {
