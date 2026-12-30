@@ -23,13 +23,37 @@ describe('a finished take is cut at its pauses', () => {
         expect(first.length + second.length).toBe(45.6 * SR);
     });
 
-    it.each([31, 65, 190, 331])('decodes every sample of a %s s take exactly once, in windows the model can hold', (length) => {
-        const audio = take([length, 0.2]);
+    /** Speech that pauses for a third of a second at the end of every seven seconds. */
+    const talk = (length: number) => { const audio = take([length, 0.2]); for (let i = 0; i < audio.length; i++) if (i % (7 * SR) >= 6.65 * SR) audio[i] = 0; return audio; };
+
+    it.each([31, 65, 190, 331])('decodes every sample of a %s s take exactly once, in windows the model can hold, cut only in pauses', (length) => {
+        const audio = talk(length);
         const windows = pauseWindows(audio, 30)!;
         expect(windows.every((w) => w.length > 0 && w.length <= 30 * SR)).toBe(true);
-        let at = 0;
-        for (const w of windows) { expect(w.byteOffset).toBe(at * 4); at += w.length; }
-        expect(at).toBe(audio.length);
+        const ends = windows.map((w) => w.byteOffset / 4 + w.length);
+        expect(windows.map((w) => w.byteOffset / 4), 'each window starts where the last one ended').toEqual([0, ...ends.slice(0, -1)]);
+        expect(ends.at(-1)).toBe(audio.length);
+        expect(ends.slice(0, -1).filter((cut) => audio.slice(cut - 800, cut + 800).some((x) => x !== 0)), 'cuts inside a word').toEqual([]);
+    });
+
+    it('goes back to an earlier pause when the last eight seconds of a window have none', () => {
+        const [first, second] = pauseWindows(take([12, 0.2], [0.6, 0], [25, 0.2]), 30)!;
+        expect(first.length / SR).toBeGreaterThan(12.1);
+        expect(first.length / SR).toBeLessThan(12.5);
+        expect(first.length + second.length).toBe(37.6 * SR);
+    });
+
+    it.each([
+        ['steady speech', take([40, 0.2])],
+        ['speech whose quietest moments are only between sounds (14 dB down)', take(...Array.from({ length: 50 }, () => [[0.5, 0.2], [0.3, 0.04]] as Array<[number, number]>).flat())],
+        ['a pause only in the first window', take([10, 0.2], [0.6, 0], [45, 0.2])],
+        ['soft speech without a pause after loud speech', take([14, 0.2], [0.6, 0], [40, 0.02])],
+    ])('never cuts inside a word: leaves the whole take to the overlapping decode for %s', (_name, audio) => {
+        expect(pauseWindows(audio, 30)).toBeNull();
+    });
+
+    it.each([0.002, 0.015])('takes a pause in a room with noise (level %s) as a pause', (noise) => {
+        expect(pauseWindows(take([25, 0.2], [0.6, noise], [20, 0.2]), 30)).toHaveLength(2);
     });
 
     it('keeps speech at a twentieth of the volume, and leaves out the silence after it', () => {
@@ -69,7 +93,7 @@ describe('a finished take is cut at its pauses', () => {
 
     it('keeps the profile options but never an overlap or timestamps', async () => {
         const decode = vi.fn(async () => ' some words ');
-        const windows = pauseWindows(take([40, 0.2]), 30)!;
+        const windows = pauseWindows(take([20, 0.2], [0.6, 0], [20, 0.2]), 30)!;
         expect(joinWindows([...await decodePauseWindows(windows, { language: 'en', stride_length_s: 5, return_timestamps: true }, decode), ''])).toBe('some words some words');
         expect(decode).toHaveBeenCalledWith(windows[0], { language: 'en', stride_length_s: 0, return_timestamps: false });
     });

@@ -214,6 +214,9 @@ describe('TransformersJSEngine (Unit)', () => {
             await expect(engine.start({ onFrame: () => () => undefined } as never)).rejects.toThrow(/recording was not started/);
         });
 
+        /** Seventy seconds of speech with a short pause at the end of every ten. */
+        const speech = () => new Float32Array(70 * 16_000).map((_, i) => (i % 160_000 < 153_600 ? 0.1 : 0));
+
         it.each(['its limit', 'teardown'])('a finished take given up at %s starts no further window on the busy model', async (why) => {
             let hold = false;
             const answers: Array<(r: unknown) => void> = [];
@@ -221,7 +224,7 @@ describe('TransformersJSEngine (Unit)', () => {
             await engineWith(decode);
             hold = true;
             decode.mockClear();
-            const result = engine.transcribe(new Float32Array(70 * 16_000).fill(0.1), { final: true, budgetMs: 220_000 });
+            const result = engine.transcribe(speech(), { final: true, budgetMs: 220_000 });
             await vi.advanceTimersByTimeAsync(0);
             expect(decode).toHaveBeenCalledTimes(1);
             const closing = why === 'teardown' ? engine.destroy() : undefined;
@@ -237,8 +240,17 @@ describe('TransformersJSEngine (Unit)', () => {
             const decode = vi.fn(() => Promise.resolve({ text: 'part' }));
             await engineWith(decode);
             decode.mockClear();
-            expect(await engine.transcribe(new Float32Array(70 * 16_000).fill(0.1), { final: true, budgetMs: 220_000 })).toEqual({ isOk: true, data: 'part part part' });
+            expect(await engine.transcribe(speech(), { final: true, budgetMs: 220_000 })).toEqual({ isOk: true, data: 'part part part' });
             expect(decode).toHaveBeenCalledTimes(3);
+        });
+
+        it('a long take that never pauses is decoded whole with overlap, and is not marked as counted from pause cuts', async () => {
+            const decode = vi.fn(() => Promise.resolve({ text: 'the whole take' }));
+            await engineWith(decode);
+            decode.mockClear();
+            const steady = new Float32Array(70 * 16_000).fill(0.1);
+            expect(await engine.transcribe(steady, { final: true, spokenFillers: true, budgetMs: 220_000 })).toEqual({ isOk: true, data: 'the whole take' });
+            expect(decode).toHaveBeenCalledExactlyOnceWith(steady, expect.objectContaining({ chunk_length_s: 30, stride_length_s: 5, return_timestamps: true }));
         });
 
         it('an answer in time is the whole text, and a live decode has no such limit', async () => {

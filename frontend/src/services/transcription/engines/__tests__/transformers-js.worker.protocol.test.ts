@@ -100,7 +100,9 @@ describe('transformers-js.worker protocol contract', () => {
     describe('#1818: the filler pass and the take after it', () => {
         const SECOND = 16_000;
         class FakeTensor { constructor(_type?: string, _data?: BigInt64Array, readonly dims: number[] = []) {} }
-        const speech = (seconds: number) => new Float32Array(seconds * SECOND).fill(0.1);
+        /** Speech with a short pause at the end of every ten seconds. */
+        const speech = (seconds: number) => new Float32Array(seconds * SECOND).map((_, i) => (i % (10 * SECOND) < 9.6 * SECOND ? 0.1 : 0));
+        const speechWithoutPause = (seconds: number) => new Float32Array(seconds * SECOND).fill(0.1);
         const said = 'So we begin today';
         /** A model whose tokens each take `tokenMs` on the test clock; `log` shows who had the model, and when. */
         const start = async ({ tokenMs = 10, tokens = 4, gapMs = 10 } = {}) => {
@@ -180,11 +182,11 @@ describe('transformers-js.worker protocol contract', () => {
         it('decodes a finished take once, window by window, with no overlap and no timestamps', async () => {
             const { reply, pipe } = await start();
             pipe.mockClear();
-            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: speech(70), finalWindowSeconds: 30 });
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: speech(75), finalWindowSeconds: 30 });
             expect(await reply(2)).toMatchObject({ transcript: 'the next take the next take the next take', parts: ['the next take', 'the next take', 'the next take'] });
             const calls = pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>;
             expect(calls.map(([, options]) => [options.stride_length_s, options.return_timestamps])).toEqual([[0, false], [0, false], [0, false]]);
-            expect(calls.reduce((sum, [audio]) => sum + audio.length, 0), 'every sample once').toBe(70 * SECOND);
+            expect(calls.reduce((sum, [audio]) => sum + audio.length, 0), 'every sample once').toBe(75 * SECOND);
         });
 
         it.each([['a live decode', speech(5), undefined], ['a take that is silent throughout', new Float32Array(5 * SECOND), 30]])('decodes %s whole, as before', async (_name, audio, finalWindowSeconds) => {
@@ -196,6 +198,17 @@ describe('transformers-js.worker protocol contract', () => {
             expect(result).not.toHaveProperty('parts');
             expect(pipe).toHaveBeenCalledTimes(1);
             expect((pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>)[0][1].return_timestamps).toBe(true);
+        });
+
+        it('decodes a long take that never pauses whole, with the overlap its options ask for, and offers no parts for a filler pass', async () => {
+            const { reply, pipe } = await start();
+            pipe.mockClear();
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: speechWithoutPause(70), finalWindowSeconds: 30 });
+            const result = await reply(2);
+            expect(result).toMatchObject({ transcript: 'the next take' });
+            expect(result).not.toHaveProperty('parts');
+            const calls = pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>;
+            expect(calls.map(([audio, options]) => [audio.length, options.chunk_length_s, options.stride_length_s, options.return_timestamps])).toEqual([[70 * SECOND, 30, 5, true]]);
         });
 
         it('stops inside a window when the budget runs out, and gives no text of the part it read', async () => {

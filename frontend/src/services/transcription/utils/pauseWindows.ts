@@ -4,14 +4,19 @@ import { PRIV_CLOUD_AUDIO } from '../sttConstants';
  * How a finished take is cut for the speech model, which hears at most one window (30 s) at a time.
  *
  * Overlapping windows had to be joined by guessing which words they share. That guess repeated phrases, dropped others and could
- * lose a quiet ending. Here every sample is decoded once: each window ends at the quietest moment near its limit, so no word is
- * cut in two and nothing has to be joined.
+ * lose a quiet ending. Here every sample is decoded once: each window ends at the last real pause before its limit, so no word is
+ * cut in two and nothing has to be joined. Speech with no pause in a whole window is not cut here (see `pauseWindows`).
  */
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
-/** How far before a window's limit to look for the pause to cut at. */
+/** The pause to cut at is looked for this close to a window's limit first, then in the same length before that, and so on. */
 export const PAUSE_SEARCH_SECONDS = 8;
 /** The length of quiet a cut is centred on. */
 const PAUSE_SECONDS = 0.3;
+/**
+ * A pause is this far (20 dB) below the speech around it. In recordings of people the quietest moment in eight seconds is 22 dB or
+ * more below; in speech joined with no pause it is 7 to 16 dB below, inside a word.
+ */
+const PAUSE_RATIO = 0.1;
 const STEP = Math.round(SR * 0.01);
 const FRAME = Math.round(SR * 0.02);
 /** A frame this far (-46 dB) below the take's loud speech holds no speech, even a phrase said under the breath. */
@@ -70,27 +75,33 @@ function evenVolume(audio: Float32Array, levels: Float32Array, loud: number, sil
     return even;
 }
 
-function quietestCut(audio: Float32Array, from: number, limit: number): number {
+/** The middle of the last pause between `from` and `limit`, or null when the speech there never pauses. */
+function lastPause(audio: Float32Array, levels: Float32Array, silence: number, from: number, limit: number): number | null {
     const width = Math.round(SR * PAUSE_SECONDS);
-    let best = Infinity;
-    let cut = limit;
-    let energy = 0;
-    const first = limit - Math.round(SR * PAUSE_SEARCH_SECONDS);
-    if (first <= from) return limit;
-    for (let k = first; k < first + width; k++) energy += audio[k] ** 2;
-    for (let start = first; start + width <= limit; start += STEP) {
-        // The latest of equally quiet places, so each window holds as much speech as it can.
-        if (energy <= best) { best = energy; cut = start + (width >> 1); }
-        for (let k = start; k < start + STEP && k + width < audio.length; k++) energy += audio[k + width] ** 2 - audio[k] ** 2;
-        if (energy < 0) energy = 0;
+    const reach = Math.round(SR * PAUSE_SEARCH_SECONDS);
+    for (let end = limit; end - width > from; end -= reach - width) {
+        const first = Math.max(from, end - reach);
+        let best = Infinity;
+        let cut = end;
+        let energy = 0;
+        for (let k = first; k < first + width; k++) energy += audio[k] ** 2;
+        for (let start = first; start + width <= end; start += STEP) {
+            // The latest of equally quiet places, so each window holds as much speech as it can.
+            if (energy <= best) { best = energy; cut = start + (width >> 1); }
+            for (let k = start; k < start + STEP && k + width < audio.length; k++) energy += audio[k + width] ** 2 - audio[k] ** 2;
+            if (energy < 0) energy = 0;
+        }
+        const nearby = levels.slice(Math.floor(first / FRAME), Math.ceil(end / FRAME)).sort();
+        const speech = nearby[Math.floor(nearby.length * 0.9)] ?? 0;
+        if (Math.sqrt(best / width) <= Math.max(silence, speech * PAUSE_RATIO)) return cut;
     }
-    return cut;
+    return null;
 }
 
 /**
  * The windows to decode, in order, with soft speech raised (`evenVolume`). The silence after the last sound is left out, and so is a window with no
- * sound in it: the model writes words of its own over silence. Null for a take that is silent throughout, so the
- * caller decodes it the ordinary way.
+ * sound in it: the model writes words of its own over silence. Null for a take that is silent throughout, or that somewhere has a
+ * whole window of speech with no pause: a cut there would split a word, so the caller decodes the take the ordinary way, with overlap.
  */
 export function pauseWindows(audio: Float32Array, windowSeconds: number): Float32Array[] | null {
     const levels = frameLevels(audio);
@@ -103,7 +114,8 @@ export function pauseWindows(audio: Float32Array, windowSeconds: number): Float3
     const windows: Float32Array[] = [];
     let from = 0;
     while (end - from > size) {
-        const cut = quietestCut(audio, from, from + size);
+        const cut = lastPause(audio, levels, silence, from, from + size);
+        if (cut === null) return null;
         if (hasSound(audio.subarray(from, cut), silence)) windows.push(even.subarray(from, cut));
         from = cut;
     }

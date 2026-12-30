@@ -39,6 +39,8 @@ let fakeWorkerMode: FakeWorkerMode = 'ready';
 /** #1818: what the fake worker says to the filler pass; 'silent' never answers it. */
 let fakeFillers: { text: string; complete?: boolean; agreed?: boolean; settled?: boolean } | 'error' | 'silent' = { text: '' };
 let fakeTranscript = 'worker transcript';
+/** False: the take never paused, so the worker decoded it whole and has no text per window. */
+let fakeParts = true;
 const fakeWorkerInstances: FakeWorker[] = [];
 
 type FakeWorkerMessage = {
@@ -68,7 +70,7 @@ class FakeWorker {
                         latencyMs: 42,
                         audioLengthSeconds: 1,
                         resultShape: 'text',
-                        ...(message.finalWindowSeconds ? { parts: [fakeTranscript] } : {}),
+                        ...(message.finalWindowSeconds && fakeParts ? { parts: [fakeTranscript] } : {}),
                         inputEvidence: message.captureEvidence ? {
                             sha256: 'a'.repeat(64), samples: 16_000, bytes: 64_000,
                         } : undefined,
@@ -307,6 +309,19 @@ describe('TransformersJSEngine worker message contract', () => {
             expect(fakeWorkerInstances[0]!.postMessage.mock.calls.find(([m]) => m.type === 'transcribe')![0]).not.toHaveProperty('finalWindowSeconds');
             expect(asked()).toBe(0);
             await engine.destroy();
+        });
+
+        it('is not asked for when the take was decoded whole because it never paused, and the count is not marked as from pause cuts', async () => {
+            fakeFillers = { text: hinted };
+            fakeParts = false;
+            const engine = await ready();
+            try {
+                expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+                expect(asked()).toBe(0);
+            } finally {
+                fakeParts = true;
+                await engine.destroy();
+            }
         });
 
         it('is not asked for by a final decode of part of a take', async () => {
