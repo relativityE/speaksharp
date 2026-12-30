@@ -59,7 +59,8 @@ const J1D_SUITE = 'returning-signout-j1d';
 const LATEST_SCORED_REASONS = Object.freeze(new Set(['not_signed_in_again', 'short_take_not_saved', 'no_earlier_score', 'card_unread', 'score_lost',
     'score_of_another_take', 'score_differs', 'no_reason_shown']));
 /** rwtJ1dJourney.ts publicPagesVerdict: why J1.d's last row failed or held after a completed sign-out. */
-const PUBLIC_PAGE_REASONS = Object.freeze(new Set(['public_pages_unread', 'public_help_missing', 'public_help_no_sign_in', 'share_address_wrong']));
+const PUBLIC_PAGE_REASONS = Object.freeze(new Set(['public_pages_unread', 'public_help_missing', 'public_help_no_sign_in', 'share_address_wrong', 'public_example_missing', 'public_price_missing', 'public_retired_plan_words',
+    'signup_sent_invalid', 'signup_email_not_explained', 'signup_password_not_explained']));
 /** rwtOracles.ts SwitchIsolationReason and rwtOneInstance.ts RefusalReason: nightly 52581830652 failed the first and held the second with no published reason. */
 const SWITCH_REASONS = Object.freeze(new Set(['rail_not_pending_before', 'no_open_mic_take', 'stale_coaching', 'focus_take_not_saved', 'saved_as_other_product',
     'rail_incomplete', 'heard_point_not_detected', 'unheard_point_detected', 'open_mic_contradictory', 'open_mic_changed', 'open_mic_unread',

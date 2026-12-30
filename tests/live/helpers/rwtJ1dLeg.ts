@@ -13,8 +13,8 @@ import type { Page, Request } from '@playwright/test';
 import { extractUidFromAuthStorage } from './proofAuthority';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { liveMicTracks, micAcquisitions, signOutThroughProduct } from './rwtJourney';
-import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
-    loadedReviewSessionId, type MicState, type PublicPagesRead, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
+import { classifyJourneyWrite, digestOf, EMAIL_REFUSAL, EXAMPLE_LABEL, hasRetiredPlanWords, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
+    loadedReviewSessionId, type MicState, type PublicPagesRead, PASSWORD_REFUSAL, type RecentRowValues, type SavedTakeFacts, type ShownTranscript, statesThePrice } from './rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
 import { PR_A_MARKERS } from './rwtPrAReviewChecks';
 import { type CompareObservation, GOAL_PICKS, type GoalCardRead, type GoalsRead, readCompareDialogInPage, readGoalCardInPage, readPracticeSpellingInPage,
@@ -226,14 +226,43 @@ async function micState(page: Page): Promise<MicState> {
     return { recording: runtime === null ? null : runtime === 'RECORDING', liveTracks: tracks };
 }
 
-/** On the signed-out page: the help page and its way to sign in, and the address the site's own markup shares. */
-async function readPublicPages(page: Page): Promise<PublicPagesRead> {
+/** On the signed-out page: help and its way to sign in, the address the site's own markup shares, the example, the price, and sign-up's own refusals. */
+export async function readPublicPages(page: Page): Promise<PublicPagesRead> {
     await page.goto('/help');
     const help = page.getByTestId('public-help-page');
     const helpShown = await help.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false);
     const signInLinked = helpShown && await help.locator('a[href="/auth/signin"]').first().isVisible().catch(() => false);
     const shareUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content', { timeout: 5_000 }).catch(() => null);
-    return { helpShown, signInLinked, shareUrl };
+    await page.goto('/');
+    const example = page.getByRole('article', { name: 'Example Focus Points review' });
+    const exampleShown = await example.getByText(EXAMPLE_LABEL, { exact: true }).waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false);
+    await page.goto('/pricing');
+    await page.getByText('per month', { exact: false }).first().waitFor({ state: 'visible', timeout: 20_000 }).catch(() => undefined);
+    const pricing = await page.locator('body').innerText();
+    return { helpShown, signInLinked, shareUrl, exampleShown, priceShown: statesThePrice(pricing), retiredPlanWords: hasRetiredPlanWords(pricing),
+        ...await readSignupRefusals(page) };
+}
+
+/** The form must refuse both by itself. Any sign-up request is stopped and counted, so this never creates an account or sends an email. */
+async function readSignupRefusals(page: Page): Promise<Pick<PublicPagesRead, 'emailRefused' | 'passwordRefused' | 'signupSent'>> {
+    let signupSent = 0;
+    const signup = /\/auth\/v1\/signup(\?|$)/;
+    await page.route(signup, (route) => { signupSent += 1; return route.abort('blockedbyclient'); });
+    try {
+        await page.goto('/auth/signup');
+        const says = async (email: string, password: string, problem: string) => {
+            await page.getByTestId('email-input').fill(email);
+            await page.getByTestId('password-input').fill(password);
+            await page.getByTestId('sign-up-submit').click();
+            return page.getByTestId('signup-inline-error').filter({ hasText: problem }).waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+        };
+        // A browser accepts an address with no dot after the @, so these reach the form's own check.
+        const emailRefused = await says('visitor@example', 'a long enough passphrase', EMAIL_REFUSAL);
+        const passwordRefused = await says('visitor@example.invalid', 'too short', PASSWORD_REFUSAL);
+        return { emailRefused, passwordRefused, signupSent };
+    } finally {
+        await page.unroute(signup);
+    }
 }
 
 /**

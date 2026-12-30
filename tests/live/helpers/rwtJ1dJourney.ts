@@ -379,8 +379,23 @@ export function historyPreservedVerdict(o: J1dObservations): Verdict {
         + 'are shown as Recent sessions with their saved Pace, Fillers and duration, older known takes have discoverable links, and each reopens to its own detail showing its saved transcript after the return' };
 }
 
-/** What a signed-out visitor gets: help without an account, and a share address that is this site and not somebody else's. */
-export interface PublicPagesRead { helpShown: boolean; signInLinked: boolean; shareUrl: string | null }
+/**
+ * What a signed-out visitor gets: help without an account, a share address that is this site and not somebody else's, an example on
+ * the home page labelled as one, the one price with no retired plan wording, and a sign-up form that says which field is wrong.
+ * `signupSent` counts sign-up requests the form tried to send for details it must refuse itself; the leg stops every one.
+ */
+export interface PublicPagesRead {
+    helpShown: boolean; signInLinked: boolean; shareUrl: string | null;
+    exampleShown: boolean; priceShown: boolean; retiredPlanWords: boolean;
+    emailRefused: boolean; passwordRefused: boolean; signupSent: number;
+}
+export const EXAMPLE_LABEL = 'Illustrative example · Focus Points';
+export const EMAIL_REFUSAL = 'Email not valid';
+export const PASSWORD_REFUSAL = 'Your password must be at least 15 characters long.';
+/** The price as the pricing page states it: ten dollars, per month. */
+export const statesThePrice = (text: string): boolean => /\$10(?![\d.,]*\d)/.test(text) && /per month|\/month/.test(text);
+/** Wording retired with the old plans. "Pro" only as a word of its own: "product" and "Progress" are ordinary copy. */
+export const hasRetiredPlanWords = (text: string): boolean => /\bP(?:ro|RO)\b/.test(text) || /most popular/i.test(text);
 export const SHARE_ORIGIN = 'https://speaksharp-public.vercel.app';
 /** The final sign-out first; then, only for a browser proven signed out, the public pages it must still reach. */
 export function publicPagesVerdict(signedOut: Verdict, read: PublicPagesRead | null | undefined): Verdict & { reason?: string } {
@@ -391,7 +406,15 @@ export function publicPagesVerdict(signedOut: Verdict, read: PublicPagesRead | n
     if (read.shareUrl === null || read.shareUrl.replace(/\/$/, '') !== SHARE_ORIGIN) {
         return { status: 'FAIL', reason: 'share_address_wrong', detail: 'the address shared for this site is missing or is not this site' };
     }
-    return { status: 'PASS', detail: `${signedOut.detail}; signed out, the help page opens and leads to sign in, and the site shares its own address` };
+    const fail = (reason: string, detail: string) => ({ status: 'FAIL' as const, reason, detail });
+    if (!read.exampleShown) return fail('public_example_missing', 'the home page shows no Focus Points example labelled as an example');
+    if (!read.priceShown) return fail('public_price_missing', 'the pricing page does not state $10 per month');
+    if (read.retiredPlanWords) return fail('public_retired_plan_words', 'the pricing page still uses retired plan wording');
+    if (read.signupSent > 0) return fail('signup_sent_invalid', 'the sign-up form tried to send details it must refuse itself');
+    if (!read.emailRefused) return fail('signup_email_not_explained', 'the sign-up form did not say the email is not valid');
+    if (!read.passwordRefused) return fail('signup_password_not_explained', 'the sign-up form did not say the password is too short');
+    return { status: 'PASS', detail: `${signedOut.detail}; signed out, the help page opens and leads to sign in, the site shares its own address, `
+        + 'the home page shows its labelled example, pricing states $10 per month, and sign-up names a wrong email or a short password without sending either' };
 }
 
 export function returnOwnerPreservedVerdict(o: J1dObservations): Verdict {

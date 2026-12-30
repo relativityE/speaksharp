@@ -317,7 +317,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     // Nightly audit Dec 24 (M7): the newest saved take's product for the Progress header.
     "newestSavedProduct",
     // Independent review Dec 29: the public pages read after the final sign-out.
-    "publicPagesVerdict"],
+    "publicPagesVerdict","statesThePrice","hasRetiredPlanWords"],
 }, {
   // Nightly audit Dec 24 (M2): the Open Mic review's Pace, Fillers (at least) and length against the saved row.
   helperFile:'tests/live/helpers/rwtReviewNumbers.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
