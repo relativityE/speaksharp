@@ -19,9 +19,9 @@ const ref = (id: string) => createHash('sha256').update(id, 'utf8').digest('hex'
 const account = (leg: string, route: string, id: string, over: Record<string, unknown> = {}) => ({ leg, route, accountRef: ref(id),
   closurePhase: 'completed', authUserAbsent: true, residueVerified: true, fallbackCleanup: 'NOT_RUN',
   entryReached: true, verificationObserved: true, terminalUi: 'deleted', signInRefused: true, retainedData: 'PASS', retainedGaps: [],
-  ...(leg === 'J7.d' ? { resignup: 'PASS', resignupPath: 'admin_create', resignupReasons: [] } : { resignup: 'NOT_RUN', resignupPath: 'none', resignupReasons: [] }), ...over });
+  ownerBound: true, pagesClosed: true, ...(leg === 'J7.d' ? { resignup: 'PASS', resignupPath: 'admin_create', resignupReasons: [] } : { resignup: 'NOT_RUN', resignupPath: 'none', resignupReasons: [] }), ...over });
 const receipt = (accounts = [account('J1.f', 'trial_wall', 'u1'), account('J7.d', 'account_page', 'u2')], over = {}) => ({
-  schema: 'account-deletion-local/v3', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test', accounts, ...over });
+  schema: 'account-deletion-local/v4', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test', accounts, ...over });
 const CLEAN = { journeys: 'success', stackStopped: 'success', stackDestroyed: 'success', stripeClean: 'success' };
 const expected = (over = {}) => ({ release: RELEASE, stackRun: PROJECT, destruction: destruction(), identity, ...over });
 const score = (r: unknown, checks = CLEAN, exp = expected()) => finaliseDeletionReceipt(r, checks, exp);
@@ -116,7 +116,8 @@ test('Sam on a718da25: DB deletion and cleanup green but the browser journey fai
 test('each leg needs its own observed entry, Mailpit verification and terminal "deleted" page, even with the backend green', () => {
   for (const [field, value, defect] of [['entryReached', false, 'entry_not_reached'], ['verificationObserved', false, 'verification_not_observed'],
     ['terminalUi', 'deleted_cleanup_unverified', 'terminal_ui_not_deleted'], ['terminalUi', 'none', 'terminal_ui_none_seen'], ['terminalUi', 'pending', 'terminal_ui_not_deleted'],
-    ['authUserAbsent', null, 'auth_user_unread'], ['residueVerified', null, 'residue_unread'], ['signInRefused', null, 'sign_in_unread']] as const) {
+    ['authUserAbsent', null, 'auth_user_unread'], ['residueVerified', null, 'residue_unread'], ['signInRefused', null, 'sign_in_unread'],
+    ['ownerBound', false, 'owner_not_this_account'], ['ownerBound', null, 'owner_unread'], ['pagesClosed', false, 'pages_left_open'], ['pagesClosed', null, 'pages_unread']] as const) {
     const out = score(receipt([account('J1.f', 'trial_wall', 'u1'), account('J7.d', 'account_page', 'u2', { [field]: value })]));
     assert.deepEqual(out.legs, { 'J1.f': 'PASSED', 'J7.d': 'NOT_PROVEN' }, `${field}=${String(value)}`);
     assert.deepEqual(out.defects['J7.d'], [defect]);

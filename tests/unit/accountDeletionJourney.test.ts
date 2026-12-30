@@ -90,7 +90,7 @@ describe('deletionLoopStep: after confirming, act as the user would until the pa
 describe('leg receipt', () => {
     const facts: DeletionLegFacts = { leg: 'J7.d', route: ENTRY_ROUTE['J7.d'], accountSha: 'a'.repeat(16), entryReached: true, verificationRequested: true,
         verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent', residueClear: true, retainedData: CLEAN,
-        signInAfterDeletion: 'refused', fallbackCleanup: 'not_run' };
+        signInAfterDeletion: 'refused', fallbackCleanup: 'not_run', ownerBound: true, pagesClosed: true };
     it('each leg is its own route and carries only fixed words and a hash', () => {
         expect(ENTRY_ROUTE).toEqual({ 'J1.f': 'trial_wall', 'J7.d': 'account_page' });
         const r = legReceipt(facts, { release: 'f'.repeat(40), stackRun: 'billing-local-stack-1-1', startedAt: 1, finishedAt: 11 });
@@ -102,7 +102,7 @@ describe('leg receipt', () => {
 describe('the journeys\' combined receipt is exactly what the scorer (deletionReceipt.mjs) reads', () => {
     const leg = (l: 'J1.f' | 'J7.d', over: Partial<DeletionLegFacts> = {}): DeletionLegFacts => ({ leg: l, route: ENTRY_ROUTE[l], accountSha: 'a'.repeat(16),
         entryReached: true, verificationRequested: true, verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
-        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run',
+        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run', ownerBound: true, pagesClosed: true,
         ...(l === 'J7.d' ? { reuse: { verdict: 'PASS' as const, reasons: [], signupPath: 'admin_create' as const } } : {}), ...over });
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45355779902-1' };
     const score = (a: DeletionLegFacts, b: DeletionLegFacts) =>
@@ -220,7 +220,7 @@ describe('each route runs on its own (run 45407419238): per-leg scorer files, re
     const run = { release: 'f'.repeat(40), stackRun: 'billing-local-stack-45407419238-1' };
     const facts = (leg: 'J1.f' | 'J7.d'): DeletionLegFacts => ({ leg, route: ENTRY_ROUTE[leg], accountSha: 'a'.repeat(16), entryReached: true,
         verificationRequested: true, verificationLinkFound: true, deletionConfirmed: true, terminal: 'deleted', closurePhase: 'completed', authUser: 'absent',
-        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run' });
+        residueClear: true, retainedData: CLEAN, signInAfterDeletion: 'refused', fallbackCleanup: 'not_run', ownerBound: true, pagesClosed: true });
     const file = (leg: 'J1.f' | 'J7.d', r = run) => legScorerFile(scorerAccount(facts(leg), (leg === 'J1.f' ? '1' : '2').repeat(64)), r);
     it('combines this run\'s files in leg order, whichever finished first', () => {
         expect(combineLegScorerFiles([file('J7.d'), file('J1.f')], run).map((a) => a.leg)).toEqual(['J1.f', 'J7.d']);

@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { destructionDefects } from './localStackReceipt.mjs';
 import { PROJECT_PATTERN } from './localStackResources.mjs';
 
-export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v3';
+export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v4';
 /** Each leg is its own account, reached from its own entry route. */
 export const DELETION_LEGS = Object.freeze({ 'J1.f': 'trial_wall', 'J7.d': 'account_page' });
 export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stackRun', 'stripeMode', 'testedRelease']);
@@ -28,6 +28,8 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - entryReached: the leg's own entry (wall or Account page) opened /account/delete;
  * - verificationObserved: the one deletion link arrived in Mailpit for this address, was opened, and the final delete was pressed;
  * - terminalUi: the page's own final message; only 'deleted' passes.
+ * - ownerBound: the signed-in browser session was this same account (accountRef's), read before the deletion was asked for;
+ * - pagesClosed: every page the leg opened has closed.
  * And both sides of the retention promise, read before any fallback (accountDeletionJourney.ts RETENTION_POLICY):
  * - signInRefused: a real password sign-in with the account's own credentials was refused by Auth after deletion;
  * - retainedData: 'PASS' only when every record type still tied to the user is one the policy allows ('GAP' names a type the
@@ -37,10 +39,10 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - resignupPath: how the second account was made. 'admin_create' proves what the signup trigger writes, not the person's
  *   own signup form, and the combined receipt says which one this run proved (resignupProof).
  * J1.f must carry 'NOT_RUN', 'none' and no reasons.
- * authUserAbsent, residueVerified and signInRefused are true, false (read, and wrong) or null (never read).
+ * authUserAbsent, residueVerified, signInRefused, ownerBound and pagesClosed are true, false (read, and wrong) or null (never read).
  */
 export const DELETION_ACCOUNT_KEYS = Object.freeze(['accountRef', 'authUserAbsent', 'closurePhase', 'entryReached', 'fallbackCleanup', 'leg',
-  'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
+  'ownerBound', 'pagesClosed', 'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
   'verificationObserved']);
 /** The leg that must re-sign-up the deleted address (Sam's re-signup check); every other leg must not have run it. */
 export const RESIGNUP_LEG = 'J7.d';
@@ -61,6 +63,8 @@ function accountDefects(account, leg) {
   if (account.authUserAbsent !== true) defects.push(account.authUserAbsent === false ? 'auth_user_present' : 'auth_user_unread');
   if (account.residueVerified !== true) defects.push(account.residueVerified === false ? 'residue_not_zero' : 'residue_unread');
   if (account.fallbackCleanup !== 'NOT_RUN') defects.push('fallback_cleanup_ran');
+  if (account.ownerBound !== true) defects.push(account.ownerBound === false ? 'owner_not_this_account' : 'owner_unread');
+  if (account.pagesClosed !== true) defects.push(account.pagesClosed === false ? 'pages_left_open' : 'pages_unread');
   if (account.entryReached !== true) defects.push('entry_not_reached');
   if (account.verificationObserved !== true) defects.push('verification_not_observed');
   if (account.terminalUi !== 'deleted') defects.push(account.terminalUi === 'none' ? 'terminal_ui_none_seen' : 'terminal_ui_not_deleted');

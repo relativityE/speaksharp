@@ -23,6 +23,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm } from '../../smoke/smokePage';
+import { HarnessParityTap } from '../../live/helpers/rwtHarnessParity';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { ENTRY_ROUTE, authPresence, classifyRetainedData, finalPageEvidence, replayChecksApply, StateSampler, type PageSnapshot, combinedDeletionReceipt, deletionLink, deletionLoopStep, legReceipt, legScorerFile, combineLegScorerFiles, retainedGaps, reuseVerdict, scorerAccount, signInOutcome, terminalMessage, type DeletionLeg, type DeletionLegFacts, type RetainedData, type ReuseFacts, type ReuseVerdict, type SignInOutcome } from './accountDeletionJourney';
 import { closurePhaseSql, liveCompletionSql, localDbUrl, retainedDataSql } from './accountDeletionLocalStack.mjs';
@@ -242,8 +243,11 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
     const account = await freshAccount(admin, leg === 'J1.f' ? 'deletion-wall' : 'deletion-account');
     const facts: DeletionLegFacts = { leg, route: ENTRY_ROUTE[leg], accountSha: sha(account.email), entryReached: false,
         verificationRequested: false, verificationLinkFound: false, deletionConfirmed: false, terminal: 'none', closurePhase: null, authUser: 'unread',
-        residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run' };
+        residueClear: null, retainedData: null, signInAfterDeletion: 'unread', fallbackCleanup: 'not_run', ownerBound: null, pagesClosed: null };
     const context = await browser.newContext();
+    // Watches this leg's pages only, so it can say they all closed; it adds nothing to a page.
+    const pages = new HarnessParityTap();
+    pages.observe(context);
     const page = await context.newPage();
     // Route changes as they happen, and document-bound samples while the deletion completes: one serialized trail (labels only).
     const sampler = new StateSampler(() => documentSnapshot(page), () => Date.now() - started);
@@ -263,7 +267,8 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         }
         await openFromHomepage(page, 'Sign In', '/auth/signin');
         await signInThroughForm(page, account.email, account.password);
-        await expect.poll(() => sessionUid(page), { timeout: 30_000 }).toBe(account.uid);
+        // The browser that deletes is signed in as this leg's own account: recorded as yes or no, never as an id.
+        await expect.poll(async () => { const uid = await sessionUid(page); facts.ownerBound = uid === null ? null : uid === account.uid; return facts.ownerBound; }, { timeout: 30_000 }).toBe(true);
         if (leg === 'J1.f') {
             await page.goto(`${APP}/practice`);
             await waitForAppVisibleReady(page);
@@ -292,6 +297,7 @@ async function runLeg(leg: DeletionLeg, browser: import('@playwright/test').Brow
         // Before the context closes, whatever step the leg ended on: diagnosis only, never part of the score.
         await captureFinalPage(page, leg, account, sampler).catch(() => undefined);
         await context.close().catch(() => undefined);
+        await pages.ownedPagesClosedRow({ row: (_step, verdict) => { facts.pagesClosed = verdict === 'HOLD' ? null : verdict === 'PASS'; } }).catch(() => undefined);
         // READ-ONLY, before any cleanup: the attempt's phase, the Auth user, and the shipped residue check.
         facts.closurePhase = readClosurePhase(account.uid);
         const user = await admin.auth.admin.getUserById(account.uid);

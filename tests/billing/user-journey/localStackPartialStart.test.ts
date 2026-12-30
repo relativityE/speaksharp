@@ -97,8 +97,8 @@ test('negative control: a partial start proves teardown only; even an all-passin
   const account = (leg: string, route: string, id: string) => ({ leg, route, accountRef: ref(id), closurePhase: 'completed', authUserAbsent: true,
     residueVerified: true, fallbackCleanup: 'NOT_RUN', entryReached: true, verificationObserved: true, terminalUi: 'deleted', signInRefused: true,
     retainedData: 'PASS', retainedGaps: [],
-    ...(leg === 'J7.d' ? { resignup: 'PASS', resignupPath: 'admin_create', resignupReasons: [] } : { resignup: 'NOT_RUN', resignupPath: 'none', resignupReasons: [] }) });
-  const deletion = { schema: 'account-deletion-local/v3', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test',
+    ownerBound: true, pagesClosed: true, ...(leg === 'J7.d' ? { resignup: 'PASS', resignupPath: 'admin_create', resignupReasons: [] } : { resignup: 'NOT_RUN', resignupPath: 'none', resignupReasons: [] }) });
+  const deletion = { schema: 'account-deletion-local/v4', testedRelease: RELEASE, stackRun: PROJECT, stripeMode: 'test',
     accounts: [account('J1.f', 'trial_wall', 'u1'), account('J7.d', 'account_page', 'u2')] };
   const clean = { journeys: 'success', stackStopped: 'success', stackDestroyed: 'success', stripeClean: 'success' };
   const d = finaliseDeletionReceipt(deletion, clean, { release: RELEASE, stackRun: PROJECT, destruction, identity });
