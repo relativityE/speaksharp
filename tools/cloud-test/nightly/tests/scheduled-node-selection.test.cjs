@@ -9,6 +9,10 @@ const { REQUIRED } = require('../schedule-node-contract.cjs');
 const { DISPATCHES } = require('../regression-sequence.cjs');
 const { EXTRA_RUNNER_GROUPS, runnerGroups } = require('../nightly-selection-config.cjs');
 const S = require('../test-selection.cjs');
+const { createHash } = require('node:crypto');
+const { selectionCatalog } = require('../receipt-subtests.cjs');
+const { LEGS, ORDINARY_LEGS, UNAVAILABLE } = require('../planned-checks.cjs');
+const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
 
 const SRC = '4'.repeat(40);
 const SERVED = 'f'.repeat(40);
@@ -43,12 +47,12 @@ test('3. a subset needs explicit authority covering every leg it launches, prere
     assert.equal(short.reason, 'plan-scope-not-authorized');
     // G10: J1.c and J1.d run on their own accounts in their own jobs, so J1.b's runner group is J1.a and J1.b only.
     assert.deepEqual(short.legs, ['J1.a'], 'the shared J1 runner legs are named, never added silently');
-    // Fully authorized, the J1 subset still cannot plan: no J1 leg has an evaluated-row adapter (test 8, Codex P2).
+    // Fully authorized, it plans: J1.a is a true prerequisite of J1.b, not only a leg that shares its runner.
     const full = rec({ ...RUN, request, authorized: ['J1.a', 'J1.b'] });
-    assert.deepEqual([full.state, full.reason], ['REFUSED', 'selection-row-evidence-unavailable']);
-    // The J1.f/J7.d shared sandbox job is a runner group too, and the journey plan's `needs` closure is named with it.
+    assert.deepEqual([full.state, full.plan.prerequisites, full.plan.companions], ['PLANNED', ['J1.a'], undefined]);
+    // The J1.f/J7.d shared sandbox job is a runner group too. J1.f only follows J1.e in the journey's order, so J1.e is not launched.
     const del = rec({ ...RUN, request: { mode: 'custom', ids: ['J7.d'] }, authorized: ['J7.d'] });
-    assert.deepEqual([del.reason, del.legs], ['plan-scope-not-authorized', ['J1.e', 'J1.f']]);
+    assert.deepEqual([del.reason, del.legs], ['plan-scope-not-authorized', ['J1.f']]);
 });
 
 test('4. bad requests are refused, never turned into a silent full run', () => {
@@ -92,14 +96,25 @@ test('7. drift guard: runner groups come from DISPATCHES plus named workflow job
     assert.equal(bad.state, 'PLANNED');
 });
 
-test('8. a subset is refused before any reservation unless every launched leg has an evaluated-row adapter (Codex P2)', () => {
-    // J2-only can launch but its report adapter never carries evaluated rows, so it could never earn a row verdict.
-    const j2 = rec({ ...RUN, request: { mode: 'custom', ids: ['J2'] }, authorized: ['J2'] });
-    assert.deepEqual([j2.state, j2.reason, j2.plan, j2.legs], ['REFUSED', 'selection-row-evidence-unavailable', null, ['J2']]);
-    // A subset that pulls in a leg without row evidence (the shared J1 runner) is refused and names those legs.
-    const j1 = rec({ ...RUN, request: { mode: 'custom', ids: ['J1.b'] }, authorized: ['J1.a', 'J1.b'] });
-    assert.deepEqual([j1.state, j1.reason, j1.legs], ['REFUSED', 'selection-row-evidence-unavailable', ['J1.a', 'J1.b']]);
-    // Negative control: the four ordinary legs with reviewed receipt rows still admit as one subset plan.
+test('8. any leg and any check plans; only the checks no journey can prove are refused, by name, before any reservation', () => {
+    const { legs } = selectionCatalog().catalog;
+    const custom = (ids) => rec({ ...RUN, request: { mode: 'custom', ids }, authorized: [...REQUIRED] });
+    assert.deepEqual(Object.keys(legs).sort(), [...REQUIRED].sort());
+    const refused = [];
+    for (const { id, tests } of Object.values(legs)) {
+        assert.equal(custom([id]).state, 'PLANNED', id);
+        for (const check of tests) {
+            const r = custom([check]);
+            if (r.state === 'PLANNED') { assert.deepEqual(r.plan.tests, [check]); continue; }
+            assert.equal(r.reason, 'selection-check-unavailable', check);
+            refused.push(...r.checks.map(c => `${c.check} ${c.reason}`));
+        }
+    }
+    assert.deepEqual(refused.sort(), Object.entries(UNAVAILABLE).flatMap(([leg, rows]) => Object.entries(rows).map(([row, reason]) =>
+        `${legs[leg].tests.find(t => t.endsWith(':' + row))} ${reason}`)).sort());
+    // One such check among good ones refuses the whole request, even when every other check of its leg is named too.
+    assert.equal(custom(['J4.a', ...legs.J2.tests]).reason, 'selection-check-unavailable');
+    // The ordinary legs still admit as one subset plan.
     const four = ['J4.a', 'J6', 'J7.b', 'J7.c'];
     const ok = rec({ ...RUN, request: { mode: 'custom', ids: four }, authorized: four });
     assert.equal(ok.state, 'PLANNED');
@@ -109,4 +124,97 @@ test('8. a subset is refused before any reservation unless every launched leg ha
     const full = rec({ ...RUN });
     assert.equal(full.state, 'PLANNED');
     assert.deepEqual(full.plan.legs, [...REQUIRED].sort());
+});
+
+const BINDING = { runId: RUN.runId, attempt: 1, orchestrationSha: SRC, servedSha: SERVED };
+const SANDBOX = ['J1.f', 'J2', 'J7.d', 'J9.a'];
+const rowOf = (check) => check.split('::')[1];
+/** One executed leg as the report reader hands it over: held, cleaned up, and every planned row not proven unless `rows` says otherwise. */
+function held(leg, rows = {}, over = {}) {
+    const all = Object.fromEntries(selectionCatalog().catalog.legs[leg].tests.map(t => [rowOf(t), rows[t] ?? { result: 'NOT_PROVEN', reason: 'row-not-recorded' }]));
+    const evidence = ORDINARY_LEGS.includes(leg)
+        ? { rows: Object.fromEntries(Object.entries(all).filter(([, r]) => r.result !== 'NOT_PROVEN').map(([id, r]) => [id, r.result])) } : { plannedRows: all };
+    return { binding: BINDING, id: leg, scope: SANDBOX.includes(leg) ? 'stripe-test-mode-sandbox' : 'deployed-product', executed: true, outcome: 'HOLD',
+        cleanupVerified: true, reason: 'named-browser-check-observed', ...evidence, ...over };
+}
+const PASSED = { result: 'PASS' }, FAILED = { result: 'FAIL', reason: 'check-failed' };
+const planOf = (ids) => {
+    const r = rec({ ...RUN, request: { mode: 'custom', ids }, authorized: [...REQUIRED] });
+    assert.equal(r.state, 'PLANNED', r.reason);
+    return r.plan;
+};
+const judge = (plan, receipts) => buildHostedNightlyReport({ binding: BINDING, receipts, plan }).selection;
+
+test('9. a picked check passes on its own PASS in every leg, and qualifies for nothing beyond itself', () => {
+    const { legs } = selectionCatalog().catalog;
+    assert.deepEqual([...LEGS].sort(), Object.keys(legs).sort());
+    for (const leg of LEGS) {
+        const check = legs[leg].tests.find(t => UNAVAILABLE[leg]?.[rowOf(t).split(':').pop()] === undefined);
+        const plan = planOf([check]);
+        // A true prerequisite has to pass; a leg that only shares the runner job may have no result at all.
+        const needed = plan.prerequisites.filter(id => !plan.companions?.includes(id)).map(id => held(id, {}, { outcome: 'PASS' }));
+        const sel = judge(plan, [held(leg, { [check]: PASSED }), ...needed]);
+        assert.deepEqual([sel.verdict, sel.parents[leg].reason, sel.subtests[check].status, sel.qualification, sel.fullPass, sel.invalid],
+            ['PASS', 'every-selected-check-passed', 'PASS', 'subset-only', false, []], check);
+        assert.deepEqual(sel.rowFilters, [leg]);
+    }
+});
+
+test('10. a picked check never passes on anything but its own result', () => {
+    for (const [leg, check, other] of [['J3.a', 'J3.a::AHT-02:grounded-coaching', 'J3.a::AHT-02:owner-bound'], ['J4.a', null, null]]) {
+        const tests = selectionCatalog().catalog.legs[leg].tests;
+        const picked = check ?? tests[0], sibling = other ?? tests[1];
+        assert.ok(tests.includes(picked) && tests.includes(sibling), leg);
+        const plan = planOf([picked]);
+        const verdict = (rows, over) => judge(plan, [held(leg, rows, over)]);
+        const missing = verdict({ [sibling]: PASSED });
+        assert.deepEqual([missing.verdict, missing.parents[leg].status, missing.subtests[picked].status], ['NOT_SET', 'NOT_SET', 'NOT_SET'], 'a sibling PASS is not this check');
+        assert.equal(verdict({ [sibling]: PASSED }, { outcome: 'PASS' }).verdict, 'NOT_SET', 'nor is the leg verdict');
+        assert.equal(verdict({ [picked]: FAILED }).verdict, 'FAIL');
+        // The check did not fail, and is not said to have; but a run whose leg observed a failure is not a pass.
+        const earlier = verdict({ [picked]: PASSED }, { outcome: 'FAIL' });
+        assert.deepEqual([earlier.verdict, earlier.subtests[picked].status], ['FAIL', 'PASS']);
+        const dirty = verdict({ [picked]: PASSED }, { cleanupVerified: false });
+        assert.deepEqual([dirty.verdict, dirty.invalid], ['INVALID', [{ leg, reason: 'cleanup-unproven' }]]);
+        assert.equal(judge(plan, []).verdict, 'INVALID', 'nothing ran');
+    }
+    const j3 = planOf(['J3.a::AHT-02:grounded-coaching']);
+    const unread = judge(j3, [held('J3.a', { 'J3.a::AHT-02:grounded-coaching': { result: 'NOT_PROVEN', reason: 'provider-unavailable' } })]);
+    assert.equal(unread.subtests['J3.a::AHT-02:grounded-coaching'].reason, 'provider-unavailable', 'the reason is the check\'s own');
+    const { plannedRows: _none, ...bare } = held('J3.a');
+    assert.equal(judge(j3, [{ ...bare, outcome: 'PASS' }]).verdict, 'NOT_SET', 'no per-check results: not proven');
+});
+
+test('11. a companion leg blocks nothing and earns nothing; a true prerequisite must pass; both owe their cleanup', () => {
+    const first = 'J1.a::AHT-01:pdf-owner-take', second = selectionCatalog().catalog.legs['J1.b'].tests[0];
+    const a = planOf([first]);
+    assert.deepEqual([a.legs, a.companions], [['J1.a', 'J1.b'], ['J1.b']]);
+    const alone = judge(a, [held('J1.a', { [first]: PASSED })]);
+    assert.deepEqual([alone.verdict, alone.invalid, alone.parents['J1.b']], ['PASS', [], undefined]);
+    assert.equal(judge(a, [held('J1.a', { [first]: PASSED }), held('J1.b', {}, { outcome: 'FAIL' })]).verdict, 'PASS', 'a later leg nobody asked for');
+    assert.equal(judge(a, [held('J1.a', { [first]: PASSED }), held('J1.b', {}, { cleanupVerified: false })]).verdict, 'INVALID');
+    assert.equal(judge(a, [held('J1.b', {}, { outcome: 'PASS' })]).verdict, 'INVALID', 'the companion running is not the picked leg running');
+    const b = planOf([second]);
+    assert.deepEqual([b.prerequisites, b.companions], [['J1.a'], undefined]);
+    assert.equal(judge(b, [held('J1.b', { [second]: PASSED }), held('J1.a')]).verdict, 'NOT_SET', 'its prerequisite was held');
+    assert.equal(judge(b, [held('J1.b', { [second]: PASSED })]).verdict, 'INVALID', 'its prerequisite never ran');
+    // The list of companions is part of the plan's digest and shape: it can never be widened to a leg the plan needs.
+    const forge = (plan, change) => { const { digest, ...body } = { ...plan, ...change }; return { ...body, digest: createHash('sha256').update(S.canonical(body)).digest('hex') }; };
+    for (const companions of [['J1.a'], ['J1.a', 'J1.b'], [], 'J1.b']) assert.equal(S.verifyPlan(forge(a, { companions })), false, String(companions));
+    assert.equal(S.verifyPlan(forge(rec({ ...RUN }).plan, { companions: ['J1.b'] })), false, 'never on a full plan');
+    assert.equal(S.verifyPlan({ ...b, companions: ['J1.a'] }), false, 'never without the plan\'s own digest');
+});
+
+test('12. a whole leg in a subset keeps the full nightly\'s strict leg verdict, with the checks nothing can prove listed as such', () => {
+    const plan = planOf(['J3.a']);
+    const every = Object.fromEntries(plan.tests.filter(t => !t.endsWith(':same-target-numeric')).map(t => [t, PASSED]));
+    const rows = { ...every, 'J3.a::AHT-02:same-target-numeric': { result: 'NOT_PROVEN', reason: 'no-comparable-repeat-in-journey' } };
+    const passed = judge(plan, [held('J3.a', rows, { outcome: 'PASS' })]);
+    assert.deepEqual([passed.verdict, passed.subtests['J3.a::AHT-02:same-target-numeric']],
+        ['PASS', { status: 'NOT_SET', reason: 'no-comparable-repeat-in-journey', launched: true }]);
+    assert.equal(judge(plan, [held('J3.a', rows)]).verdict, 'NOT_SET', 'a held leg asked for whole is not a pass, whatever its rows say');
+    assert.equal(judge(plan, [held('J3.a', { ...rows, [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).verdict, 'FAIL');
+    // The full nightly reads no per-check results for this leg, so nothing about its verdict moved.
+    const full = rec({ ...RUN }).plan;
+    assert.equal(judge(full, [held('J3.a', { [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).parents['J3.a'].status, 'PASS');
 });

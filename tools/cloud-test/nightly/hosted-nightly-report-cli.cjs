@@ -16,6 +16,7 @@ const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,factChecks,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
 const {isCoachingPair}=require('./hosted-coaching-entry.cjs');
+const {FAILED_LEGS}=require('./test-selection.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -298,6 +299,10 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // J5.c's two own-stack rows, each by its own validated receipt, apart from whether J5.c itself can pass (above).
     const isolatedRows=ownStackRows(closedTabRetention);
     const plan=await readPlan(root,binding.runId,planDigest);
+    // A picked check of a leg that has no ordinary rows is judged on its own planned-row result (hosted-nightly-report.cjs). A full
+    // nightly and the failed-legs diagnostic keep their strict leg verdicts, so nothing is added there.
+    if(plan?.scope==='subset'&&plan.mode!==FAILED_LEGS)for(const r of rows)
+        if(r.plannedRows===undefined&&!ORDINARY_LEGS.includes(r.id)&&checks[r.id])r.plannedRows=plannedRowsOf(r.id,checks[r.id]);
     const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
         ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
     const report=buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution,ownStack:isolatedRows});

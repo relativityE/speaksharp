@@ -27,6 +27,8 @@ const RUN = /^[1-9]\d{0,15}$/;
 const LEG_ID = /^J[1-9](\.[a-z])?$/;
 const TEST_SEP = '::';
 const OUTCOMES = new Set(['PASS', 'FAIL', 'HOLD', 'NOT RUN']);
+/** Only a companion leg may read this: nothing asked for it, so it has no result, but its runner's cleanup is still owed. */
+const NOT_SELECTED = 'NOT SELECTED';
 const CLEARED = new Set(['complete', 'no-effects']);
 /** Legs that are never selectable by this runner (post-MVP live-paid proof). */
 const NEVER_SELECTABLE = Object.freeze(['J9.b']);
@@ -45,7 +47,7 @@ const LEGACY_V1_LEGS = Object.freeze(['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J
  */
 const FAILED_LEGS = 'failed-legs';
 /**
- * A catalog need that is journey order only, for a failed-legs request. J1.f follows J1.e in the user journey, but its job builds its own
+ * A catalog need that is journey order only. J1.f follows J1.e in the user journey, but its job builds its own
  * disposable stack and creates its own accounts there (billing-local-stack-journey.yml, job `deletion`): it reads nothing J1.e leaves,
  * and the full nightly runs it whatever J1.e's result was (#2312). Every other need is still required.
  */
@@ -146,23 +148,26 @@ function resolveSelection(catalog, request, named = {}) {
         if (id.includes(TEST_SEP)) reqTests.add(id); else legs[leg].tests.forEach(t => reqTests.add(t));
     }
     // Prerequisites: the transitive `needs` of every requested leg, and every other leg of a runner group it is in.
-    const all = new Set(reqLegs);
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const id of [...all]) {
-            const add = [...legs[id].needs, ...(catalog.groups.find(g => g.includes(id)) ?? [])];
-            for (const a of add) if (!all.has(a)) {
-                if (!legs[a].enabled) return fail('selection-prerequisite-disabled', { leg: id, prerequisite: a });
-                all.add(a); grew = true;
-            }
+    const closure = (from, next) => {
+        const all = new Set(from);
+        for (const id of all) for (const a of next(id)) {
+            if (!legs[a].enabled) return { ok: false, leg: id, prerequisite: a };
+            all.add(a); // A Set visits what is added while it is walked, so this is the transitive closure.
         }
-    }
+        return { ok: true, all };
+    };
+    const needsOf = id => legs[id].needs.filter(n => !ORDER_ONLY_NEEDS[id]?.includes(n));
+    const launched = closure(reqLegs, id => [...needsOf(id), ...(catalog.groups.find(g => g.includes(id)) ?? [])]);
+    if (!launched.ok) return fail('selection-prerequisite-disabled', { leg: launched.leg, prerequisite: launched.prerequisite });
+    const all = launched.all;
     const prerequisites = sorted([...all].filter(id => !reqLegs.has(id)));
+    // A companion launches only because it shares a runner job with a leg that is needed. Nothing requested rests on its result.
+    const needed = closure(reqLegs, needsOf).all;
+    const companions = prerequisites.filter(id => !needed.has(id));
     // A requested leg with only some of its rows picked is a REPORT FILTER: the adapter still runs its whole test.
     const reportFilters = sorted([...reqLegs].filter(id => legs[id].tests.some(t => !reqTests.has(t))));
     return { ok: true, mode: request.mode, ...(request.mode === 'named' ? { name: request.name } : {}),
-        requested: { legs: sorted(reqLegs), tests: sorted(reqTests) }, prerequisites, reportFilters, launch: sorted(all) };
+        requested: { legs: sorted(reqLegs), tests: sorted(reqTests) }, prerequisites, ...(companions.length ? { companions } : {}), reportFilters, launch: sorted(all) };
 }
 
 /**
@@ -222,6 +227,8 @@ function buildPlan({ catalog, selection, run, authorized, runs } = {}) {
             reviewedSelection: { ...selection.reviewedSelection } } : {}),
         run: { runId: run.runId, attempt: 1, sourceSha: run.sourceSha, servedSha: run.servedSha },
         catalogDigest: catalog.digest, requested: selection.requested, prerequisites: selection.prerequisites,
+        // Present only when a launched leg is there for its shared runner alone, so every other plan's bytes are unchanged.
+        ...(selection.companions?.length ? { companions: [...selection.companions] } : {}),
         // `legs` = every leg that launches (cleanup is owed for all of them). `tests` = ONLY the requested tests: the
         // only ones a result can be credited to. `incidental` = every other row the launched runner jobs execute (sibling
         // assertions in one Playwright test, prerequisite and same-runner legs): they run, but never earn credit.
@@ -249,7 +256,7 @@ function previewLaunch(selection, dispatches) {
     return { ok: true, authorize: selection.launch,
         runs: used.map(d => ({ job: d.job ?? d.id, dispatch: d.id, kind: d.kind ?? 'deployed-browser', spec: d.spec, tests: [...d.tests],
             legs: sorted(legsOf(d)), ...(d.bundle ? { bundle: [...d.bundle] } : {}) })),
-        requested: selection.requested.legs, alsoRuns: selection.prerequisites, reportFilters: selection.reportFilters };
+        requested: selection.requested.legs, alsoRuns: selection.prerequisites, companions: selection.companions ?? [], reportFilters: selection.reportFilters };
 }
 
 /**
@@ -316,6 +323,8 @@ function verifyPlan(plan) {
         plan.tests.some(t => plan.incidental.includes(t) || !plan.requestedLegs.includes(t.split(TEST_SEP)[0])) ||
         !runsValid(plan.runs, plan.legs)) return false;
     if (!failedLegsShapeValid(plan)) return false;
+    if (plan.companions !== undefined && (plan.scope !== 'subset' || !Array.isArray(plan.companions) || plan.companions.length === 0 ||
+        !isDeepStrictEqual(plan.companions, sorted(plan.companions)) || plan.companions.some(id => !plan.prerequisites?.includes(id)))) return false;
     const { digest, ...body } = plan;
     return typeof digest === 'string' && digest === sha256(canonical(body));
 }
@@ -362,7 +371,8 @@ function reconcile(plan, results) {
     const testSeen = new Map();
     for (const r of results) {
         if (r?.runId !== plan.run.runId || r.attempt !== plan.run.attempt) { anomalies.push({ kind: 'wrong-run', leg: r?.leg }); continue; }
-        if (!OUTCOMES.has(r.outcome)) { anomalies.push({ kind: 'outcome-invalid', leg: r.leg }); continue; }
+        const companion = plan.companions?.includes(r.leg) === true;
+        if (!OUTCOMES.has(r.outcome) && !(companion && r.test === undefined && r.outcome === NOT_SELECTED)) { anomalies.push({ kind: 'outcome-invalid', leg: r.leg }); continue; }
         if (!plan.legs.includes(r.leg)) { anomalies.push({ kind: 'unknown-launch', leg: r.leg }); continue; }
         if (r.test !== undefined) {
             if (r.test.split(TEST_SEP)[0] !== r.leg || (!plan.tests.includes(r.test) && !plan.incidental.includes(r.test))) {
@@ -403,9 +413,15 @@ function reconcile(plan, results) {
     const incidentalLegs = plan.legs.filter(id => !plan.requestedLegs.includes(id));
     const outcomes = Object.values(tests).map(t => t.outcome);
     const cleaned = Object.values(legs).every(l => CLEARED.has(l.cleanup));
-    const incidentalOk = incidentalLegs.every(id => legs[id].outcome === 'PASS') &&
-        plan.incidental.every(t => testSeen.get(t) === undefined || testSeen.get(t) === 'PASS');
-    const allPass = outcomes.every(o => o === 'PASS') && requested.every(l => l.outcome === 'PASS');
+    // A companion's own result blocks nothing: no requested check rests on it. Its cleanup is owed like any other leg's (above).
+    const companions = plan.companions ?? [];
+    const incidentalOk = incidentalLegs.every(id => companions.includes(id) || legs[id].outcome === 'PASS') &&
+        plan.incidental.every(t => companions.includes(t.split(TEST_SEP)[0]) || testSeen.get(t) === undefined || testSeen.get(t) === 'PASS');
+    // A leg asked for by some of its rows is held whenever its other rows are not all there, so its picked rows decide: each
+    // needs its own recorded PASS (never the leg's), and an observed FAIL of the leg still fails the plan.
+    const pickedOnly = id => plan.reportFilters.includes(id) && legs[id].outcome === 'HOLD' &&
+        plan.tests.filter(t => t.split(TEST_SEP)[0] === id).every(t => tests[t].evidence === 'test');
+    const allPass = outcomes.every(o => o === 'PASS') && plan.requestedLegs.every(id => legs[id].outcome === 'PASS' || pickedOnly(id));
     const failed = outcomes.includes('FAIL') || requested.some(l => l.outcome === 'FAIL');
     const outcome = anomalies.length || !cleaned ? 'HOLD' : failed ? 'FAIL' : allPass && incidentalOk ? 'PASS' : 'HOLD';
     const credited = Object.fromEntries(plan.requestedLegs.map(id => [id, legs[id]]));
@@ -414,5 +430,5 @@ function reconcile(plan, results) {
         legs: credited, incidental, tests, anomalies };
 }
 
-module.exports = { FAILED_LEGS, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
+module.exports = { FAILED_LEGS, NOT_SELECTED, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
     previewLaunch, nextRelease, buildPlan, verifyPlan, expectedLegsFor, reconcile };

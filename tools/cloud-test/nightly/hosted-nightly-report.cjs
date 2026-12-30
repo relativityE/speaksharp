@@ -2,7 +2,7 @@
 const {isDeepStrictEqual}=require('node:util');
 const {ALL_LEGS,JOURNEY_IDS}=require('./journey-plan.cjs');
 const {REQUIRED}=require('./schedule-node-contract.cjs');
-const {verifyPlan,reconcile,FAILED_LEGS}=require('./test-selection.cjs');
+const {verifyPlan,reconcile,FAILED_LEGS,NOT_SELECTED}=require('./test-selection.cjs');
 const {failedLegsPlanProblem,failedLegsQuota}=require('./failed-legs-diagnostic.cjs');
 const {cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const SHA=/^[a-f0-9]{40}$/;
@@ -75,11 +75,18 @@ function planProblem(plan,pins){
  * next_safe), from toJSON(needs), are read only to name the job whose shared-resource proof refused a skipped job, with the
  * generator's own gate terms (nightly-job-gates.cjs refusedBy).
  */
+/**
+ * A companion leg (test-selection.cjs) that has no result, in a job where a leg the plan needed ran with verified cleanup. Nobody asked for it
+ * and it left nothing behind: the legs of one job share its account or its disposable stack, and so its cleanup.
+ */
+const quietCompanion=(plan,plannedFor,leg)=>plan.companions?.includes(leg)===true&&!plannedFor(leg)&&
+    plan.runs.find(r=>r.legs.includes(leg))?.legs.some(id=>!plan.companions.includes(id)&&plannedFor(id)?.cleanupVerified===true)===true;
 function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
     const out=[];
     const given=execution?.notExecuted&&typeof execution.notExecuted==='object'?execution.notExecuted:{};
     for(const leg of plan.legs){
         const p=plannedFor(leg);
+        if(quietCompanion(plan,plannedFor,leg))continue;
         if(p){if(!p.cleanupVerified)out.push({leg,reason:'cleanup-unproven'});continue;}
         const job=jobOf(leg);
         const result=jobResults?.[job];
@@ -124,8 +131,10 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack}){
                 :subset&&productPass&&p.telemetry==='not-declared'&&NO_READBACK_STAGE_LEGS.includes(leg)?'PASS':p.outcome;
             results.push({runId:pins.runId,attempt:1,leg,outcome,cleanup:p.cleanupVerified?'complete':'unproven'});
             // Sam 12-17 20:02: each exact evaluated row of this leg that the plan names is its own test result.
-            evaluated[leg]=p.plannedRows?Object.fromEntries(Object.entries(p.plannedRows).map(([id,r])=>[id,r.result])):p.rows??{};
-            if(ROW_VERDICT_LEGS.includes(leg))missing[leg]=id=>p.plannedRows?.[id]?.reason??'results-not-published';
+            // Outside J1.a and J1.b, a planned row is a result of its own only in a subset (a full nightly keeps strict leg verdicts).
+            const planned=ROW_VERDICT_LEGS.includes(leg)||(subset&&!diagnostic)?p.plannedRows:undefined;
+            evaluated[leg]=planned?Object.fromEntries(Object.entries(planned).map(([id,r])=>[id,r.result])):p.rows??{};
+            if(ROW_VERDICT_LEGS.includes(leg)||planned)missing[leg]=id=>planned?.[id]?.reason??'results-not-published';
             // J5.c's two own-stack rows are their own checks' results, whatever else holds the leg. They set no leg verdict to PASS: the leg's
             // own outcome above does not read them.
             if(leg==='J5.c'&&ownStack){
@@ -146,6 +155,9 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack}){
                 // The product verdict in the selected output uses the same contract: PASS / FAIL, otherwise NOT_SET.
                 product[leg]=p.product==='PASS'||p.product==='FAIL'?p.product:NOT_SET;
             }
+        }else if(quietCompanion(plan,plannedFor,leg)){
+            results.push({runId:pins.runId,attempt:1,leg,outcome:NOT_SELECTED,cleanup:'complete'});
+            legState[leg]={status:NOT_SET,reason:'not-selected',launched:null};
         }else if(plan.legs.includes(leg)){
             const result=jobResults?.[jobOf(leg)];
             const skipped=result==='skipped';
@@ -189,7 +201,12 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack}){
             return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         }
         if(leg.status==='FAIL'||required.some(x=>x.status==='FAIL'))return [id,{status:'FAIL',reason:'observed-fail',launched:true}];
-        if(diagnostic&&!needsRows(id))return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
+        // Picked rows are judged on their own results. The rest of the leg was not asked for, so its being held does not hold them; an
+        // observed FAIL (above) or unproven cleanup does.
+        if(plan.reportFilters.includes(id)&&leg.launched===true&&leg.reason!=='cleanup-unproven'&&required.every(x=>x.status==='PASS'))
+            return [id,{status:'PASS',reason:'every-selected-check-passed',launched:true}];
+        // A whole leg with no row adapter keeps the full nightly's strict verdict: some of its rows can never be proven by its journey.
+        if(!plan.reportFilters.includes(id)&&!needsRows(id))return [id,{status:leg.status,reason:leg.reason,launched:leg.launched}];
         if(required.length>0&&required.every(x=>x.status==='PASS')&&leg.status==='PASS')
             return [id,{status:'PASS',reason:'every-required-subtest-passed',launched:true}];
         return [id,{status:NOT_SET,reason:required.find(x=>x.status===NOT_SET)?.reason??leg.reason,launched:leg.launched}];

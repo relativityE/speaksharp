@@ -356,9 +356,9 @@ function plannedCheckReport(byLeg, { legs = LEGS, notExecuted = {}, ownStack, hu
  * coaching legs with every row mapped to checks that can pass. A leg verdict alone is never enough for them.
  */
 const ROW_VERDICT_LEGS = Object.freeze(['J1.a', 'J1.b']);
-/** One such leg's results as the report carries them, `{ row: { result, reason? } }`: every planned row, listed values only. */
+/** A leg's results as the report carries them, `{ row: { result, reason? } }`: every planned row, listed values only. The ordinary legs carry `rows`. */
 function validPlannedRows(leg, rows) {
-    return ROW_VERDICT_LEGS.includes(leg) && rows !== null && typeof rows === 'object' && !Array.isArray(rows)
+    return LEGS.includes(leg) && !ORDINARY_LEGS.includes(leg) && rows !== null && typeof rows === 'object' && !Array.isArray(rows)
         && isDeepStrictEqual(Object.keys(rows).sort(), [...rowsForLeg(leg)].sort())
         && Object.values(rows).every((r) => (r?.result === PASS ? r.reason === undefined : RESULTS.includes(r?.result) && REASON_SET.has(r.reason)));
 }
