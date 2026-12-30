@@ -2,6 +2,11 @@ import React from 'react';
 import { render, screen } from '../../../../tests/support/test-utils';
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { LiveTranscriptPanel } from '@/components/session/LiveTranscriptPanel';
 import { splitSettledActiveTranscript, hasSevereRepetitionLoop } from '@/components/session/liveTranscriptUtils';
 import { TEST_IDS } from '@/constants/testIds';
