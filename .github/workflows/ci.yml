@@ -498,6 +498,9 @@ jobs:
       - name: Run Edge Function Tests
         run: pnpm test:edge
 
+      - name: Run Billing Qualification Contract Tests
+        run: pnpm test:billing-qualification
+
   build:
     name: build
     permissions:
