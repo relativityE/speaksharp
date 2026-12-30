@@ -95,4 +95,40 @@ describe('Stop on the real Private strategy', () => {
     finals[1]!.answer({ isOk: true, data: 'the second take' });
     expect(await secondStopping).toMatchObject({ success: true, transcript: 'the second take' });
   }, 20_000);
+
+  it.each([
+    ['no words', { isOk: true, data: '' }],
+    ['an error', { isOk: false, error: new Error('worker transcription failed') }],
+  ])('first words shown only as a preview, then %s from the final and the last-chance decode: the preview is saved and marked incomplete', async (_name, failed) => {
+    let live: unknown = { isOk: true, data: 'here is our plan for the week' };
+    decoder.transcribe.mockImplementation(async (_audio: Float32Array, options?: { spokenFillers?: boolean }) => {
+      if (options?.spokenFillers) { live = failed; return failed; }
+      return live;
+    });
+    vi.mocked(STTStrategyFactory.create).mockImplementation(((_mode: unknown, options: never) => new PrivateWhisper(options)) as never);
+    const shown = vi.fn();
+    const mic = realMic();
+    const service = new TranscriptionService({ policy, mockMic: mic, onTranscriptUpdate: shown } as never);
+    services.push(service);
+    await service.startTranscription(policy);
+    mic.say(0.25, 32_000); mic.say(0, 4_000);
+    await vi.waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ transcript: expect.objectContaining({ partial: expect.stringContaining('here is our plan') }) })), { timeout: 5_000 });
+    expect(shown.mock.calls.some(([update]) => update.transcript.final), 'nothing was committed').toBe(false);
+    const saved = await service.stopTranscription();
+    expect(saved).toMatchObject({ success: true, transcriptIncomplete: true });
+    expect(saved?.transcript).toContain('here is our plan');
+  });
+
+  it('CONTROL: no words live and none at the end is silence: nothing is saved and nothing is marked', async () => {
+    decoder.transcribe.mockImplementation(async () => ({ isOk: true, data: '' }));
+    vi.mocked(STTStrategyFactory.create).mockImplementation(((_mode: unknown, options: never) => new PrivateWhisper(options)) as never);
+    const mic = realMic();
+    const service = new TranscriptionService({ policy, mockMic: mic, onTranscriptUpdate: vi.fn() } as never);
+    services.push(service);
+    await service.startTranscription(policy);
+    mic.say(0.25, 32_000); mic.say(0, 4_000);
+    const saved = await service.stopTranscription();
+    expect(saved?.transcript).toBe('');
+    expect(saved?.transcriptIncomplete).toBeUndefined();
+  });
 });

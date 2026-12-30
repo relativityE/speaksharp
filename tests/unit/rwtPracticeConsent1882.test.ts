@@ -988,6 +988,19 @@ describe('rwtDownloadBar.ts: the first-use download bars against the bytes', () 
             expect((p.sent[0].reading as BarReading).sizeText).toBe(false);
             expect(source('components/SttIdentityBadge.tsx')).toContain('data-testid="stt-identity-badge"');
         });
+        it('the size told before the first press is allowed; any other size on the page is still caught', async () => {
+            const told = { text: 'Typical first setup: about 78 MB of speech model files, plus supporting runtime files.' };
+            const seen = async (els: Parameters<typeof fakePage>[0]) => {
+                const p = fakePage(els);
+                installBarRecorderInPage({ binding: '__bar', token: 'k', pins });
+                await flush();
+                return (p.sent[0].reading as BarReading).sizeText;
+            };
+            expect(await seen({ 'speech-download-size': told })).toBe(false);
+            expect(await seen({ 'speech-download-size': told, 'status-message-text': { text: 'Downloading Private model… 12 of 78 MB' } })).toBe(true);
+            // The card shows that line only while the download has not been asked for.
+            expect(source('components/session/MicCard.tsx')).toContain('{isColdStart && <span data-testid="speech-download-size"');
+        });
         it('Start enabled checks both caches once; a reading that did not change is not sent again; stop ends it, in its own document only', async () => {
             const p = fakePage({ 'mic-start': { text: 'Start' }, 'focus-meaning-ready': { text: 'Meaning-based detection is ready' } }, { 'transformers-cache': ['s1', 's2'], m: ['m1'] });
             installBarRecorderInPage({ binding: '__bar', token: 'k', pins });

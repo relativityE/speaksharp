@@ -322,7 +322,7 @@ describe('AISuggestions Integration', () => {
             );
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-config" retryBackoffMs={10} />);
 
-            await waitFor(() => expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent(/isn't available for this session/i));
+            await waitFor(() => expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is down. Your session is saved."));
             await sleep(60);
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1);
             // A TERMINAL failure schedules nothing, so the RETRYING chip must not appear: claiming coaching
@@ -474,7 +474,7 @@ describe('AISuggestions Integration', () => {
             expect(trackPracticeLoopReviewFailed, 'reported as the outage it was').toHaveBeenCalledWith('unavailable');
             expect(trackPracticeLoopReviewFailed).not.toHaveBeenCalledWith('rate_limited');
             expect(screen.queryByText(/temporarily limited/i), 'never a limit the user did not reach').toBeNull();
-            expect(await screen.findByText(/the review didn't load/i)).toBeInTheDocument();
+            expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         });
 
         it('#1258 (PM 6171519534): after a provider 5xx outage the unavailable message and an enabled Try again are shown, and one press sends ONE new request', async () => {
@@ -491,7 +491,7 @@ describe('AISuggestions Integration', () => {
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-provider-outage" retryBackoffMs={10} />);
 
             await waitFor(() => expect(card()).toHaveAttribute('data-review-state', 'error'));
-            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("The review didn't load. Your session is saved.");
+            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is down. Your session is saved.");
             const retry = screen.getByTestId('ai-suggestions-retry');
             expect(retry).toHaveTextContent('Try again');
             await waitFor(() => expect(retry).toBeEnabled());
@@ -1449,7 +1449,7 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
         mockSupabaseClient.functions.invoke.mockResolvedValue(edgeFailure(502, { reason: 'provider_http_5xx' }));
 
         render(<AISuggestions transcript="hello" sessionId="session-failed" />);
-        await screen.findByText(/the review didn't load/i);
+        await screen.findByText("AI coaching is down. Your session is saved.");
 
         expect({ count: receipts().length, ...stages() }).toEqual({ count: 0, ready: false, rendered: false });
     });
@@ -1585,7 +1585,7 @@ describe('#1258 punch list D3 — manual Try again policy by failure reason (PM 
         const { rerender } = render(<AISuggestions transcript="Hello world" canReview sessionId="s-a" />);
         expect(await screen.findByRole('button', { name: /^try again$/i })).toBeInTheDocument();
         rerender(<AISuggestions transcript="Hello world" canReview sessionId="s-b" />);
-        await waitFor(() => expect(screen.queryByText("The review didn't load. Your session is saved.")).toBeNull());
+        await waitFor(() => expect(screen.queryByText("AI coaching is down. Your session is saved.")).toBeNull());
         expect(screen.queryByRole('button', { name: /^try again$/i })).toBeNull();
     });
 });
@@ -1606,7 +1606,7 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
     it('a retryable failure shows one message, a real Try again button, the disclosure under it, and no counts panel', async () => {
         mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(502, { reason: 'provider_http_5xx' }));
         render(<AISuggestions transcript="Hello world" canReview sessionId="s-d3" onDeviceCounts={{ fillers: 0, wordsPerMinute: 95 }} />);
-        expect(await screen.findByText("The review didn't load. Your session is saved.")).toBeInTheDocument();
+        expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /^try again$/i })).toBeEnabled();
         const band = screen.getByTestId('ai-suggestions-still-coming');
         expect(band.textContent ?? '').not.toMatch(/\bfillers\b|words ?\/ ?min/i);
@@ -1616,10 +1616,41 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
         expect(screen.queryByText(/these counts came from your device/i)).toBeNull();
     });
 
+    it.each([
+        ['the service is not set up', 503, { code: 'service_configuration' }, true],
+        ['the service is down', 502, { reason: 'provider_http_5xx' }, true],
+        ['the daily limit is reached', 429, {}, true],
+        ['the person has not agreed to coaching', 403, { code: 'consent_required' }, false],
+        ['no transcript was kept', 409, {}, false],
+    ])('U17: tells the score card only when the service could not answer: %s', async (_name, status, body, told) => {
+        mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(status, body));
+        const onReviewUnavailable = vi.fn();
+        render(<AISuggestions transcript="Hello world" canReview sessionId="s-u17" onReviewUnavailable={onReviewUnavailable} />);
+        await waitFor(() => expect(mockSupabaseClient.functions.invoke).toHaveBeenCalled());
+        await waitFor(() => expect(screen.getByTestId('ai-suggestions-card')).not.toHaveAttribute('data-lifecycle', 'pending'));
+        expect(onReviewUnavailable.mock.calls.some(([take]) => take === 's-u17')).toBe(told);
+    });
+
+    it('U17: a lost connection counts as unavailable, and is never called an outage', async () => {
+        mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: Object.assign(new Error('Failed to send a request to the Edge Function'), { name: 'FunctionsFetchError' }) });
+        const onReviewUnavailable = vi.fn();
+        render(<AISuggestions transcript="Hello world" canReview sessionId="s-u17-net" retryBackoffMs={1} onReviewUnavailable={onReviewUnavailable} />);
+        await waitFor(() => expect(onReviewUnavailable).toHaveBeenLastCalledWith('s-u17-net'));
+        expect(screen.getByTestId('ai-suggestions-headline')).not.toHaveTextContent(/down/i);
+    });
+
+    it('U17: while coaching is still on its way, nothing is called unavailable', async () => {
+        mockSupabaseClient.functions.invoke.mockImplementation(() => new Promise(() => { /* no answer yet */ }));
+        const onReviewUnavailable = vi.fn();
+        render(<AISuggestions transcript="Hello world" canReview sessionId="s-u17-wait" onReviewUnavailable={onReviewUnavailable} />);
+        await waitFor(() => expect(mockSupabaseClient.functions.invoke).toHaveBeenCalled());
+        expect(onReviewUnavailable.mock.calls.every(([take]) => take === null)).toBe(true);
+    });
+
     it('a terminal service-setup failure shows its message and no Try again', async () => {
         mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(503, { code: 'service_configuration' }));
         render(<AISuggestions transcript="Hello world" canReview sessionId="s-d3-terminal" />);
-        expect(await screen.findByText("Review isn't available for this session. Your session is saved.")).toBeInTheDocument();
+        expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
     });
 });

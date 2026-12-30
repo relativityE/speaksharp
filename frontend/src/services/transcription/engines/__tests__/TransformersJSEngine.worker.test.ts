@@ -37,8 +37,10 @@ type FakeWorkerMode = 'ready' | 'silent' | 'transcribe-result' | 'transcribe-err
 
 let fakeWorkerMode: FakeWorkerMode = 'ready';
 /** #1818: what the fake worker says to the filler pass; 'silent' never answers it. */
-let fakeFillers: { text: string; complete?: boolean } | 'error' | 'silent' = { text: '' };
+let fakeFillers: { text: string; complete?: boolean; agreed?: boolean; settled?: boolean } | 'error' | 'silent' = { text: '' };
 let fakeTranscript = 'worker transcript';
+/** False: the take never paused, so the worker decoded it whole and has no text per window. */
+let fakeParts = true;
 const fakeWorkerInstances: FakeWorker[] = [];
 
 type FakeWorkerMessage = {
@@ -47,6 +49,7 @@ type FakeWorkerMessage = {
     audio?: Float32Array;
     decodeOptions?: Record<string, unknown>;
     captureEvidence?: boolean;
+    finalWindowSeconds?: number;
     setupFiles?: readonly string[];
     setupFileBytes?: Readonly<Record<string, number>>;
 };
@@ -67,6 +70,7 @@ class FakeWorker {
                         latencyMs: 42,
                         audioLengthSeconds: 1,
                         resultShape: 'text',
+                        ...(message.finalWindowSeconds && fakeParts ? { parts: [fakeTranscript] } : {}),
                         inputEvidence: message.captureEvidence ? {
                             sha256: 'a'.repeat(64), samples: 16_000, bytes: 64_000,
                         } : undefined,
@@ -80,7 +84,7 @@ class FakeWorker {
                 this.onmessage?.({
                     data: fakeFillers === 'error'
                         ? { id: message.id, type: 'error', errorName: 'Error', errorMessage: 'filler pass failed' }
-                        : { id: message.id, type: 'fillers', text: fakeFillers.text, complete: fakeFillers.complete ?? true, latencyMs: 5 },
+                        : { id: message.id, type: 'fillers', text: fakeFillers.text, added: 1, complete: fakeFillers.complete ?? true, agreed: fakeFillers.agreed ?? true, settled: fakeFillers.settled ?? true, latencyMs: 5 },
                 } as MessageEvent);
                 return;
             }
@@ -290,8 +294,11 @@ describe('TransformersJSEngine worker message contract', () => {
         it('adds the filler both decodes agree on to the final transcript', async () => {
             fakeFillers = { text: hinted };
             const engine = await ready();
-            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerPass: true });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerMark: 2 });
             expect(asked()).toBe(1);
+            const [take, fillers] = fakeWorkerInstances[0]!.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'transcribe' || m.type === 'fillers');
+            expect(take).toMatchObject({ finalWindowSeconds: 30 });
+            expect(fillers, 'the pass gets the text of each window').toMatchObject({ parts: [spoken], windowSeconds: 30 });
             await engine.destroy();
         });
 
@@ -299,8 +306,22 @@ describe('TransformersJSEngine worker message contract', () => {
             fakeFillers = { text: hinted };
             const engine = await ready();
             expect(await engine.transcribe(new Float32Array(16_000))).toEqual({ isOk: true, data: spoken });
+            expect(fakeWorkerInstances[0]!.postMessage.mock.calls.find(([m]) => m.type === 'transcribe')![0]).not.toHaveProperty('finalWindowSeconds');
             expect(asked()).toBe(0);
             await engine.destroy();
+        });
+
+        it('is not asked for when the take was decoded whole because it never paused, and the count is not marked as from pause cuts', async () => {
+            fakeFillers = { text: hinted };
+            fakeParts = false;
+            const engine = await ready();
+            try {
+                expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+                expect(asked()).toBe(0);
+            } finally {
+                fakeParts = true;
+                await engine.destroy();
+            }
         });
 
         it('is not asked for by a final decode of part of a take', async () => {
@@ -314,7 +335,14 @@ describe('TransformersJSEngine worker message contract', () => {
         it('a complete pass that adds nothing is still the pass: its count can be compared with other passes', async () => {
             fakeFillers = { text: spoken };
             const engine = await ready();
-            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerPass: true });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerMark: 2 });
+            await engine.destroy();
+        });
+
+        it.each([[true, true, 2], [false, true, 3], [true, false, 4]])('says how the fillers were found: second decode %s, last step %s', async (agreed, settled, fillerMark) => {
+            fakeFillers = { text: hinted, agreed, settled };
+            const engine = await ready();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerMark });
             await engine.destroy();
         });
 
@@ -329,7 +357,7 @@ describe('TransformersJSEngine worker message contract', () => {
         it('keeps the transcript when the pass fails', async () => {
             fakeFillers = 'error';
             const engine = await ready();
-            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             expect(asked()).toBe(1);
             await engine.destroy();
         });
@@ -337,7 +365,7 @@ describe('TransformersJSEngine worker message contract', () => {
         it('keeps the transcript when the pass covered only part of the take', async () => {
             fakeFillers = { text: hinted, complete: false };
             const engine = await ready();
-            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             expect(asked()).toBe(1);
             await engine.destroy();
         });
@@ -349,7 +377,7 @@ describe('TransformersJSEngine worker message contract', () => {
             vi.useFakeTimers();
             const first = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
             await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
-            expect(await first).toEqual({ isOk: true, data: spoken });
+            expect(await first).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             vi.useRealTimers();
             const worker = fakeWorkerInstances[0]!;
             const calls = () => worker.postMessage.mock.calls.map(([m]) => m);
@@ -371,7 +399,7 @@ describe('TransformersJSEngine worker message contract', () => {
             vi.useFakeTimers();
             const first = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
             await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
-            expect(await first).toEqual({ isOk: true, data: spoken });
+            expect(await first).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             return { engine, releaseMs: FILLER_PASS_RELEASE_MS };
         };
 
@@ -463,11 +491,11 @@ describe('TransformersJSEngine worker message contract', () => {
             const { FILLER_PASS_GIVE_UP_MS, FILLER_PASS_RELEASE_MS } = await import('../TransformersJSEngine');
             const need = FILLER_PASS_GIVE_UP_MS + FILLER_PASS_RELEASE_MS;
             expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true, budgetMs: need - 1 }))
-                .toEqual({ isOk: true, data: spoken });
+                .toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             expect(asked()).toBe(0);
             // CONTROL: with the time, it is asked for.
             expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true, budgetMs: need + 5_000 }))
-                .toMatchObject({ data: hinted, fillerPass: true });
+                .toMatchObject({ data: hinted, fillerMark: 2 });
             expect(asked()).toBe(1);
             await engine.destroy();
         });
@@ -479,7 +507,7 @@ describe('TransformersJSEngine worker message contract', () => {
             vi.useFakeTimers();
             const result = engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
             await vi.advanceTimersByTimeAsync(FILLER_PASS_GIVE_UP_MS);
-            expect(await result).toEqual({ isOk: true, data: spoken });
+            expect(await result).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
             vi.useRealTimers();
             await engine.destroy();
         });

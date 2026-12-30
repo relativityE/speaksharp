@@ -21,8 +21,10 @@ import React from 'react';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { analyticsBuffer } from '../AnalyticsBuffer';
-import { setCurrentLogin } from '../loginSessionLog';
-import { clearLocalMeaning, isWitnessedTake, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot } from '../objective/localMeaningEvaluation';
+import { authEpoch, setCurrentLogin } from '../loginSessionLog';
+import type { PausedSegment } from '../objective/meaning/spokenPauses';
+import { clearLocalMeaning, isWitnessedTake, localMeaningGeneration, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot, witnessFinishedTake } from '../objective/localMeaningEvaluation';
+import { textFingerprint } from '../objective/textFingerprint';
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
@@ -74,7 +76,7 @@ vi.mock('../../lib/logger', () => ({
 type Gate = (
     brief: { projectId: string; briefId: string },
     sessionId: string,
-    segments: { text: string; startSec: number }[],
+    segments: PausedSegment[],
     durationSeconds: number,
     runProgressEval: () => void,
     // #1431 P1 — REQUIRED, not defaulted. The coverage rail and the Progress gate are shared state,
@@ -593,7 +595,7 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
     const COVERAGE = [{ briefPointId: 'p1', point: 'Costs fell', status: 'covered' }, { briefPointId: 'p2', point: 'Hiring plan', status: 'missing' }];
     const view = { sessionId: 'take-1', ownerId: 'owner-1', points: [{ id: 'p1', label: 'Costs fell' }, { id: 'p2', label: 'Hiring plan' }], transcript: SAVED };
     const done = (over: Record<string, unknown> = {}) => ({ ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 2, coverage: COVERAGE, engine: 'nli', ...over });
-    const stop = (canPublish = () => true, segments = SEGMENTS) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
+    const stop = (canPublish = () => true, segments: PausedSegment[] = SEGMENTS) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
         .finalizeObjectiveAndGateProgress(BRIEF, 'take-1', segments, 12, vi.fn(), canPublish);
 
     beforeEach(() => {
@@ -632,6 +634,29 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
         await stop(canPublish);
         expect(localMeaningSnapshot()).toBeNull();
         expect(takeWitnessSnapshot(), 'nor may it be re-checked later').toBeNull();
+    });
+
+    it('where the speaker paused is kept with the take for a later re-check, and reaches the check at Stop', async () => {
+        const pauses = { textKey: textFingerprint(SAVED), at: [{ word: 6, seconds: 6 }] };
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done({ engine: 'keyword' }));
+        await stop(undefined, [{ text: SAVED, startSec: 0, pauses }]);
+        expect(finalizeObjectiveSessionOnSave.mock.calls[0][0]).toMatchObject({ segments: [{ text: SAVED, startSec: 0, pauses }] });
+        expect(takeWitnessSnapshot()?.pauses).toEqual(pauses);
+        expect(isWitnessedTake(takeWitnessSnapshot(), view), 'the take is still known by its whole text').toBe(true);
+    });
+
+    it('a result belongs to the exact clauses that were judged: the same words split in another place never claim it', async () => {
+        const run = 'We cut costs by ten percent And we launch in March';
+        const split = (word: number) => ({ textKey: textFingerprint(run), at: [{ word, seconds: 6 }] });
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done());
+        await stop(undefined, [{ text: run, startSec: 0, pauses: split(6) }]);
+        const judged = localMeaningSnapshot();
+        const read = () => selectLocalMeaning(judged, { ...view, transcript: run });
+        expect(read()).toBe(judged);
+        for (const pauses of [split(3), undefined]) {
+            witnessFinishedTake({ startedAtGeneration: localMeaningGeneration(), sessionId: 'take-1', ownerId: 'owner-1', epoch: authEpoch(), points: view.points, pauses });
+            expect(read()).toBeNull();
+        }
     });
 
     it('a take only keywords decided is recorded as finished here, so exactly it can be re-checked', async () => {

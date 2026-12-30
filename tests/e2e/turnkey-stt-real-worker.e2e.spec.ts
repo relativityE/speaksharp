@@ -15,19 +15,20 @@ import { join } from 'node:path';
 import { navigateToRoute } from './helpers';
 import { setupE2EMocks } from './mock-routes';
 import {
-    CONFIG, LOCAL_MODEL_ID, MODEL_PREFIX, PINS, PIPELINE_FILES, REAL_WORKER, isolate, isolatedTest, realPathFakes, signIn, toPrivateDownload,
+    CONFIG, LOCAL_MODEL_ID, MODEL_PREFIX, OFFLINE_CHROME, PINS, PIPELINE_FILES, REAL_WORKER, isolate, isolatedTest, policyViolations, realPathFakes, signIn, toPrivateDownload,
 } from './helpers/isolatedRealWorkerApp';
 
 const SPEECH = join(process.cwd(), 'tests', 'fixtures', 'rwt', 'open_mic_tts.wav');
 // One build per run: both tests share the worker that built it.
 isolatedTest.describe.configure({ mode: 'serial' });
 
-isolatedTest.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${SPEECH}`] } });
+isolatedTest.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', OFFLINE_CHROME, `--use-file-for-fake-audio-capture=${SPEECH}`] } });
 
 isolatedTest.describe(`turn-key STT: the configured candidate (${CONFIG.candidate}) runs through the unchanged app`, () => {
     isolatedTest('setup → record → Stop → save → Retry → save → reopen, attributed to exactly the model that ran', async ({ page, isolatedApp }) => {
         isolatedTest.setTimeout(420_000);
         const blocked: string[] = [];
+        const violations = policyViolations(page);
         await setupE2EMocks(page, { userType: 'pro' });
         await realPathFakes(page);
         await signIn(page);
@@ -51,6 +52,13 @@ isolatedTest.describe(`turn-key STT: the configured candidate (${CONFIG.candidat
         // What the app SENDS at save (the fakes keep no model columns): each take's create call and its new session id.
         const saves: Array<{ p_model_name?: unknown; p_engine_version?: unknown }> = [];
         const savedIds: string[] = [];
+        // How each new take says its fillers were found: the current full way, never the way kept only for drafts from before an update.
+        const fillerMarks: unknown[] = [];
+        page.on('request', (r) => {
+            if (r.method() !== 'POST' || !/\/rest\/v1\/rpc\/complete_session_v2(\?.*)?$/.test(r.url())) return;
+            const sent = r.postDataJSON() as { p_status?: string; p_pause_metrics?: { fillerPass?: unknown } | null };
+            if ((sent.p_status ?? 'completed') === 'completed') fillerMarks.push(sent.p_pause_metrics?.fillerPass ?? null);
+        });
         page.on('request', (r) => {
             if (r.method() === 'POST' && /\/rest\/v1\/rpc\/create_session_and_update_usage/.test(r.url())) {
                 try { saves.push(r.postDataJSON()); } catch { saves.push({}); }
@@ -116,11 +124,16 @@ isolatedTest.describe(`turn-key STT: the configured candidate (${CONFIG.candidat
         expect([...modelFiles].every((f) => pinned.has(f))).toBe(true);
         expect([...otherModelFiles], 'no other candidate\'s files were fetched').toEqual([]);
         expect(blocked).toEqual([]);
+        expect(violations, 'the live site policy blocked nothing').toEqual([]);
+        // CONTROL: the policy is really on here, and a block is really seen.
+        await page.evaluate(() => fetch('https://not-allowed.invalid/').catch(() => undefined));
+        await expect.poll(() => violations.length, { timeout: 5_000 }).toBeGreaterThan(0);
         // The pre-recording DECLARATION sent to the attestation producer names the configured model too.
         const declared = attestations.map((b) => (b as { op?: string; expectedModel?: string } | null))
             .filter((b) => b?.op === 'register').map((b) => b?.expectedModel ?? null);
         expect(declared.length).toBeGreaterThan(0);
         expect(declared.every((m) => m === LOCAL_MODEL_ID), `declared ${JSON.stringify(declared)}`).toBe(true);
+        expect(fillerMarks).toEqual([2, 2]);
         // SAVED ATTRIBUTION: both takes were saved, and attested, as exactly the model the worker loaded.
         expect(saves.map((b) => [b.p_model_name, b.p_engine_version])).toEqual([
             [LOCAL_MODEL_ID, `private_v2:${LOCAL_MODEL_ID}`], [LOCAL_MODEL_ID, `private_v2:${LOCAL_MODEL_ID}`]]);

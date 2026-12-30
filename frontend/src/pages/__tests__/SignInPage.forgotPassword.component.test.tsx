@@ -6,6 +6,7 @@ import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
 
 vi.mock('@/contexts/AuthProvider');
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('@/lib/supabaseClient');
 
 const mockUseAuthProvider = vi.mocked(AuthProvider.useAuthProvider);
@@ -62,6 +63,16 @@ describe('SignInPage — forgot password from the primary sign-in page (P1, anti
         expect(await screen.findByTestId('auth-message')).toHaveTextContent(NEUTRAL);
         expect(screen.queryByTestId('auth-error-message')).not.toBeInTheDocument();
         expect(screen.queryByText(/whatever|not found|no account/i)).not.toBeInTheDocument();
+    });
+
+    it('U05: a reset request that never left says so', async () => {
+        const user = userEvent.setup();
+        mockResetPasswordForEmail.mockResolvedValue({ error: { name: 'AuthRetryableFetchError', message: 'Failed to fetch', status: 0 } });
+        render(<SignInPage />);
+        await user.type(screen.getByTestId('email-input'), 'real@example.com');
+        await user.click(screen.getByTestId('forgot-password-button'));
+        expect(await screen.findByTestId('auth-error-message')).toHaveTextContent('Can’t connect. Check your connection.');
+        expect(screen.queryByTestId('auth-message')).not.toBeInTheDocument();
     });
 
     it('does not call the provider with an empty email (prompts to enter one, no enumeration)', async () => {

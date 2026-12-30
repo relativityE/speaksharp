@@ -13,9 +13,8 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
  * else. It returns the index at the middle of the longest such pause, because a long word can hold a 50 ms quiet stretch
  * too and the pause between sentences is longer; of equally long ones the latest wins, so the fewest words wait. The audio
  * after the cut is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already
- * ends quietly, or that has no pause in its search window, is decoded whole. Only warm pieces (after the first commit)
- * of a Focus Points take are cut. Open Mic never uses this, nor does the Stop-time final decode, which replaces the
- * live text with the whole take.
+ * ends quietly, or that has no pause in its search window, is decoded whole. The Stop-time final decode, which replaces
+ * the live text with the whole take, never uses this. Pieces that can wait use `openMicCut` below.
  */
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
@@ -43,13 +42,13 @@ const rms = (audio: Float32Array, start: number, end: number): number => {
  * Index to cut a live piece at, or null to decode it whole. `minKeepSamples` is the least audio the decoded head
  * must hold.
  */
-export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): number | null {
+export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number, minPauseSeconds = WORD_SAFE_MIN_PAUSE_SECONDS): number | null {
   const tail = Math.min(audio.length, Math.round(SR * PRIV_STT.LIVE_ENDPOINT_QUIET_SECONDS));
   if (tail === 0) return null;
   const tailRms = rms(audio, audio.length - tail, audio.length);
   if (tailRms < PRIV_STT.LIVE_ENDPOINT_QUIET_RMS) return null; // Already a quiet cut.
   const quiet = tailRms * WORD_SAFE_PAUSE_RATIO;
-  const minFrames = Math.round(WORD_SAFE_MIN_PAUSE_SECONDS / 0.01);
+  const minFrames = Math.round(minPauseSeconds / 0.01);
   const room = PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS - audio.length / SR;
   const searchSeconds = Math.min(WORD_SAFE_SEARCH_SECONDS, Math.max(WORD_SAFE_SEARCH_MIN_SECONDS, room));
   const from = Math.max(minKeepSamples, audio.length - Math.round(SR * searchSeconds));
@@ -74,4 +73,39 @@ export function wordSafeCutIndex(audio: Float32Array, minKeepSamples: number): n
   if (bestStart < 0) return null;
   const cut = bestStart + Math.floor((bestFrames * FRAME_SAMPLES) / 2);
   return cut >= minKeepSamples && cut < audio.length ? cut : null;
+}
+
+/** The shortest quiet stretch an Open Mic piece is cut at while it can still wait: 50 ms can fall inside a phrase ("is to | win back"). */
+export const OPEN_MIC_MIN_PAUSE_SECONDS = 0.12;
+/** The least speech before that pause: a word or two decoded alone is where the model invents text. */
+export const OPEN_MIC_MIN_SPEECH_SECONDS = 1;
+/** Past this much audio an Open Mic piece stops waiting and takes the ordinary cut, so live text is never held for long. */
+export const OPEN_MIC_MAX_WAIT_SECONDS = 4;
+const VOICED_FRAME_RMS = 0.01;
+
+/** How much of `audio` is loud enough to be speech, in seconds. */
+function voicedSeconds(audio: Float32Array): number {
+  let frames = 0;
+  for (let at = 0; at + FRAME_SAMPLES <= audio.length; at += FRAME_SAMPLES) if (rms(audio, at, at + FRAME_SAMPLES) > VOICED_FRAME_RMS) frames += 1;
+  return (frames * FRAME_SAMPLES) / SR;
+}
+
+/**
+ * U08: where to cut a live piece, null to decode it whole, or 'wait' to leave the audio buffered for the next
+ * check. A piece that ends mid-word made the model write words nobody said ("people complain about" + "plane about most").
+ * Focus Points takes keep the ordinary cut until their first words are up, then use this too.
+ *
+ * `heardSamples` is audio at the start that was already decoded once and is held to confirm the first words. Only what
+ * came after it is searched: a cut at the same pause again would "confirm" the words against the same audio.
+ */
+export function openMicCut(piece: Float32Array, minKeepSamples: number, heardSamples = 0): number | null | 'wait' {
+  const audio = piece.subarray(heardSamples);
+  const whole = (cut: number | null) => (cut === null ? null : heardSamples + cut);
+  const tail = audio.subarray(Math.max(0, audio.length - Math.round(SR * PRIV_STT.LIVE_ENDPOINT_QUIET_SECONDS)));
+  if (tail.length === 0 || rms(tail, 0, tail.length) < PRIV_STT.LIVE_ENDPOINT_QUIET_RMS) return null; // Already a quiet end.
+  const pause = wordSafeCutIndex(audio, minKeepSamples, OPEN_MIC_MIN_PAUSE_SECONDS);
+  if (pause !== null) {
+    if (voicedSeconds(audio.subarray(0, pause)) >= OPEN_MIC_MIN_SPEECH_SECONDS) return whole(pause);
+  }
+  return audio.length < OPEN_MIC_MAX_WAIT_SECONDS * SR ? 'wait' : whole(wordSafeCutIndex(audio, minKeepSamples));
 }

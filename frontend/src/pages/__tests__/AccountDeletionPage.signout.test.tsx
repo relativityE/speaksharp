@@ -130,7 +130,7 @@ afterEach(() => {
 let goTo: ((path: string) => void) | undefined;
 function Navigator() {
   const navigate = useNavigate();
-  goTo = (path) => navigate(path);
+  goTo = (path) => { void navigate(path); };
   return null;
 }
 let authApi: ReturnType<typeof useAuthProvider> | undefined;

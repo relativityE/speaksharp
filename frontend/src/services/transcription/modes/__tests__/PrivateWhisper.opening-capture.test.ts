@@ -18,6 +18,7 @@ import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT_DERIVED } from '../../sttConstants';
 
 vi.mock('@xenova/transformers', () => ({}));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 
 const mocks = vi.hoisted(() => ({
   init: vi.fn(),
@@ -167,5 +168,35 @@ describe('#891 PrivateWhisper opening-clause capture', () => {
     expect(longAudio, 'whole-utterance commit must have decoded some audio').toBeTruthy();
     const seconds = longAudio!.length / SR;
     expect(seconds, `long room-tone lead-in must be trimmed (got ${seconds.toFixed(1)}s of ~15s)`).toBeLessThan(5);
+  });
+
+  // U09: 2026-12-30, a 67 s quiet talk was saved from its rough live text, because the final decode was given only the 8 s
+  // around its one louder moment.
+  describe('a quiet talk with one louder moment', () => {
+    const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
+    /** One second of soft talking: words well clear of the room, each followed by a short drop back to it. */
+    const softTalk = () => Float32Array.from({ length: SR }, (_, i) => (i % 4000 < 3000 ? 0.02 : 0.001) * (i % 2 ? 1 : -1));
+    const room = () => constFrame(SR, 0.004);
+    const loud = () => constFrame(SR, 0.2);
+    const play = async (...parts: Array<[number, () => Float32Array]>) => {
+      for (const [seconds, make] of parts) for (let i = 0; i < seconds; i += 1) frameCb!(make());
+      await pw.stop();
+      return largestTranscribeAudio()!.length / SR;
+    };
+
+    it('keeps the soft words before it', async () => {
+      expect(await play([20, softTalk], [1, loud])).toBeGreaterThanOrEqual(20);
+    });
+    it('keeps the soft words after it', async () => {
+      expect(await play([1, loud], [20, softTalk])).toBeGreaterThanOrEqual(20);
+    });
+    it('trims only the room before the first soft word', async () => {
+      const kept = await play([20, room], [10, softTalk], [1, loud]);
+      expect(kept).toBeGreaterThanOrEqual(11);
+      expect(kept).toBeLessThan(15);
+    });
+    it('CONTROL: still trims a long empty room after the last word', async () => {
+      expect(await play([2, loud], [20, room])).toBeLessThan(5);
+    });
   });
 });

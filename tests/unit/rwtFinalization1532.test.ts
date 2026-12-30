@@ -17,7 +17,7 @@ import {
 } from '../live/helpers/rwtAcceptance';
 import { coachingReviewRecord, REVIEW_ONLY_RUBRIC, writeCoachingReview } from '../live/helpers/rwtCoachingJudge';
 import { exchangeTimeline, readSavedPromptObservation } from '../live/helpers/rwtCoachingCollector';
-import { FILLER_PASS_KEY, FILLER_PASS_VERSION } from '../../frontend/src/contracts/fillerMethod';
+import { FILLER_MARKS, FILLER_PASS_KEY } from '../../frontend/src/contracts/fillerMethod';
 import { QUALIFICATION_STAGES } from '../../frontend/src/services/telemetry/completenessGate';
 import { type Page } from '@playwright/test';
 import { COLD_SWITCH_ROW, COLD_SWITCH_ROW_ID, FOCUS_DOWNLOADING_COPY_IS_EVIDENCE_ONLY, J1_END_BRIEF_WRITE_ALLOWED, MEANING_CACHE_NAME, SPEECH_V2_CACHE_NAME, runtimeRedownloadIsEvidenceOnly, BRIEF_WRITE_TABLES, READY_HOLD_READS, briefWriteVerdict, cacheMarkerOf, judgeColdSwitch, pinnedModelCaches, readOwnedBriefRows, readFocusInPage, readModelCachesInPage, runColdSwitch, seenAcross, signedInAs, type CacheMarker, type CacheRead, type FocusRead, type OwnedBriefRows, type PinnedCaches, type StoredFile } from '../live/helpers/rwtColdSwitch';
@@ -505,7 +505,7 @@ describe('human-review evidence: the kept copies finalize like the originals, an
         const owner = 'fixture-owner', sessionId = 'fixture-session';
         const data: Record<string, unknown> = {
             sessions: { id: sessionId, user_id: owner, product, transcript: 'Here is our plan.', transcript_state: 'available',
-                total_words: 4, wpm: 120, duration: 2, pause_metrics: { totalPauses: 2, [FILLER_PASS_KEY]: FILLER_PASS_VERSION } },
+                total_words: 4, wpm: 120, duration: 2, pause_metrics: { totalPauses: 2, [FILLER_PASS_KEY]: FILLER_MARKS.agreedAndSettled } },
             objective_session: { id: 'fixture-objective', brief_id: 'fixture-brief' },
             objective_brief: { event_goal: 'Plan' },
             objective_brief_point: [{ id: 'fixture-point', label: 'Open with the plan' }],
@@ -521,7 +521,7 @@ describe('human-review evidence: the kept copies finalize like the originals, an
         expect(observed.state).toBe('available');
         if (observed.state !== 'available') throw Error('synthetic saved-input fixture failed');
         expect(observed.saved.metrics).toHaveProperty('pace_action_words_verified', true);
-        expect(observed.saved.metrics.pause_metrics).toMatchObject({ [FILLER_PASS_KEY]: FILLER_PASS_VERSION });
+        expect(observed.saved.metrics.pause_metrics).toMatchObject({ [FILLER_PASS_KEY]: FILLER_MARKS.agreedAndSettled });
         const review = { promptInputs: observed.saved, promptInputsStatus: 'unverified' as const, recomputedPromptSha256: null,
             preGuard: null, preGuardStatus: 'none' as const, providerAnswered: false };
         writeCoachingReview(reviewDir(env), coachingReviewRecord({ suite, release: SHA, fixture, rubric: REVIEW_ONLY_RUBRIC, questions: { none: true }, scores: null, rows: [], stage: 'base',

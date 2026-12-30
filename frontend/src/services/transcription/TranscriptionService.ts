@@ -1,4 +1,5 @@
 import type { IPrivateSTT } from '../../contracts/IPrivateSTT';
+import type { CountedTranscript } from '@/contracts/fillerMethod';
 import { Session } from '@supabase/supabase-js';
 import { NavigateFunction } from 'react-router-dom';
 import { isEqual } from 'lodash-es';
@@ -33,13 +34,13 @@ import { STT_CONFIG } from '@/config';
 import { privatePreparationBudgetMs } from './preparationBudget';
 import { ENV } from '@/config/TestFlags';
 import { PRIV_CLOUD_AUDIO } from './sttConstants';
-import { toFinalizeEngineKey, type FinalizeEngineKey } from './finalizeRateStore';
 import { sessionManager } from './SessionManager';
 import { DistributedLock } from '@/lib/DistributedLock';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
+import { pausesAfterTidying } from '@/services/objective/meaning/spokenPauses';
 import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus, type PageModelLoadSource } from './pageModelStatus';
 
 import {
@@ -1267,12 +1268,9 @@ export default class TranscriptionService {
       this.options.onModeChange?.(mode);
       this.startWatchdog();
 
-      const state = (useSessionStore as unknown as { getState: () => { setActiveEngine: (mode: string) => void; setActiveEngineVersion: (key: FinalizeEngineKey) => void } }).getState?.();
+      const state = (useSessionStore as unknown as { getState: () => { setActiveEngine: (mode: string) => void } }).getState?.();
       if (state) {
         state.setActiveEngine(mode);
-        // #34: record the resolved engine (v2 vs v4 vs native/cloud) so the finalize-time estimate
-        // is engine-aware rather than a hardcoded v2 rate.
-        state.setActiveEngineVersion(toFinalizeEngineKey(this.strategy?.getEngineType()));
       }
 
       this.isModeLocked = true; // 🔒 Lock intent upon successful engine start
@@ -1456,7 +1454,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null; transcriptIncomplete?: boolean } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean; finalDecodeFailed?: boolean } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1499,8 +1497,9 @@ export default class TranscriptionService {
 
     try {
       let transcript = '';
-      let fillerPassTranscript: string | null = null; // #1818
+      let countedTranscript: CountedTranscript | null = null; // #1818
       let transcriptIncomplete = false;
+      let finalDecodeFailed = false;
       // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
       // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
       // `finally`: an engine whose stop() throws before returning a promise must not leave the microphone on.
@@ -1513,10 +1512,13 @@ export default class TranscriptionService {
       if (this.strategy) {
         await engineStopping;
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
-        fillerPassTranscript = (this.strategy as { getFillerPassTranscript?: () => string | null }).getFillerPassTranscript?.() ?? null;
-        transcriptIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.() ?? false;
+        countedTranscript = (this.strategy as { getCountedTranscript?: () => CountedTranscript | null }).getCountedTranscript?.() ?? null;
+        const engineSaysIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.();
+        finalDecodeFailed = (this.strategy as { didFinalDecodeFail?: () => boolean }).didFinalDecodeFail?.() === true;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
+        // An engine that reports this has no text of its own: any words kept are only the preview, never a finished transcript.
+        transcriptIncomplete = engineSaysIncomplete === true || (engineSaysIncomplete === false && !strategyTranscript && transcript.length > 0);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
         // repetition loops here for "saved-transcript integrity", but a hallucinated loop cannot be
         // reliably distinguished from genuine repeated speech, so we keep the raw authoritative text
@@ -1560,7 +1562,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, fillerPassTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
+      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}), ...(finalDecodeFailed ? { finalDecodeFailed } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
@@ -2110,6 +2112,7 @@ export default class TranscriptionService {
     const transcript = update.transcript;
     logger.debug({ final: transcript.final?.length, partial: transcript.partial?.length }, '[TranscriptionService] Processing transcript');
 
+    const heardFinal = transcript.final ?? '';
     if (transcript.final) {
       transcript.final = this.sanitizeTranscript(transcript.final);
     }
@@ -2134,10 +2137,12 @@ export default class TranscriptionService {
         ? transcript.final
         : mergeFinalTranscriptUpdate(this.currentTranscript, transcript.final);
       this.partialTranscript = '';
+      const pauses = pausesAfterTidying(transcript.pauses, heardFinal, this.currentTranscript);
       this.options.onTranscriptUpdate?.({
         transcript: {
           final: this.currentTranscript,
           replacesRollingTranscript: transcript.replacesRollingTranscript,
+          ...(pauses ? { pauses } : {}),
           ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}),
           ...(transcript.heardSeconds === undefined ? {} : { heardSeconds: transcript.heardSeconds }),
         }
@@ -2221,7 +2226,7 @@ export default class TranscriptionService {
           }
           state.setSTTStatus({
             type: 'downloading',
-            message: `Downloading private model... ${percent}%`,
+            message: `Downloading first-time setup files... ${percent}%`,
             detail: 'Keep this tab open until the local model is cached. Your audio stays on your machine.',
             progress: percent
           });
@@ -2330,7 +2335,7 @@ export default class TranscriptionService {
       }; break;
       case 'DOWNLOADING': status = {
         type: 'downloading',
-        message: 'Downloading private model...',
+        message: 'Downloading first-time setup files...',
         detail: 'Keep this tab open until the model is cached.'
       }; break;
       case 'DOWNLOAD_COMPLETE': status = {

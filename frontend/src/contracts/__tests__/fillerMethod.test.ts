@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
-import { fillerMethodOf, sameFillerMethod, savedFromFillerPass } from '../fillerMethod';
+import { FILLER_MARKS, fillerMethodOf, sameFillerMethod, savedFromFinalDecode } from '../fillerMethod';
 
 describe('#1818: how a saved take\'s fillers were counted', () => {
     const pauses = { totalPauses: 3, averagePauseDuration: 1, longestPause: 2, pausesPerMinute: 3, silencePercentage: 20, transitionPauses: 2, extendedPauses: 1 };
 
-    it.each([
+    it.each<[string, unknown, string]>([
         ['no measurements', null, 'plain'], ['none read', undefined, 'plain'], ['an older take', pauses, 'plain'], ['a take without pauses', {}, 'plain'],
-        ['a complete filler pass', { ...pauses, fillerPass: 1 }, 'filler-pass-1'], ['the mark alone', { fillerPass: 1 }, 'filler-pass-1'],
+        ['a complete filler pass', { ...pauses, fillerPass: 1 }, 'mark-1'], ['the mark alone', { fillerPass: 1 }, 'mark-1'],
+        ...Object.values(FILLER_MARKS).map((mark) => [`listed way ${mark}`, { ...pauses, fillerPass: mark }, `mark-${mark}`] satisfies [string, unknown, string]),
     ])('%s', (_name, saved, method) => { expect(fillerMethodOf(saved)).toBe(method); });
 
-    it.each([[2], [0], ['1'], [true], [null], [undefined], [{}], [1.5]])('an unknown mark (%j) compares with nothing, itself included', (fillerPass) => {
+    it.each([[6], [0], ['1'], [true], [null], [undefined], [{}], [1.5]])('an unknown mark (%j) compares with nothing, itself included', (fillerPass) => {
         const unknown = { ...pauses, fillerPass };
         expect(fillerMethodOf(unknown)).toBeNull();
         for (const other of [unknown, pauses, { fillerPass: 1 }, null]) expect(sameFillerMethod(unknown, other)).toBe(false);
@@ -22,6 +23,9 @@ describe('#1818: how a saved take\'s fillers were counted', () => {
         expect(sameFillerMethod(pauses, null)).toBe(true);
         expect(sameFillerMethod({ fillerPass: 1 }, { ...pauses, fillerPass: 1 })).toBe(true);
         expect(sameFillerMethod(pauses, { ...pauses, fillerPass: 1 })).toBe(false);
+        // Each way finds a different share of the fillers, so every pair of different ways, the older plain decode included, is kept apart.
+        const ways = [null, ...Object.values(FILLER_MARKS).map((mark) => ({ fillerPass: mark }))];
+        for (const a of ways) for (const b of ways) expect([a, b, sameFillerMethod(a, b)]).toEqual([a, b, a === b]);
     });
 
     it('the mark is never pause evidence, and never spoils it', () => {
@@ -30,12 +34,12 @@ describe('#1818: how a saved take\'s fillers were counted', () => {
     });
 
     it('holds only for the text the pass produced', () => {
-        expect(savedFromFillerPass('We should um, start  now.', 'We should um, start now')).toBe(true);
-        expect(savedFromFillerPass('Today, I um, think so.', 'today i um, think so'), 'the save tidies capitals and commas').toBe(true);
-        expect(savedFromFillerPass('We should start now.', 'We should um, start now')).toBe(false);
-        expect(savedFromFillerPass('Drum rolls.', 'um roll'), 'whole words').toBe(false);
-        expect(savedFromFillerPass('We should um start now and then uh continue.', 'We should um start now'), 'Stop saved the longer live text').toBe(false);
-        expect(savedFromFillerPass('So we should um start now.', 'We should um start now'), 'text before it').toBe(false);
-        for (const none of [null, undefined, '', '  ']) expect(savedFromFillerPass('We should start now.', none)).toBe(false);
+        expect(savedFromFinalDecode('We should um, start  now.', 'We should um, start now')).toBe(true);
+        expect(savedFromFinalDecode('Today, I um, think so.', 'today i um, think so'), 'the save tidies capitals and commas').toBe(true);
+        expect(savedFromFinalDecode('We should start now.', 'We should um, start now')).toBe(false);
+        expect(savedFromFinalDecode('Drum rolls.', 'um roll'), 'whole words').toBe(false);
+        expect(savedFromFinalDecode('We should um start now and then uh continue.', 'We should um start now'), 'Stop saved the longer live text').toBe(false);
+        expect(savedFromFinalDecode('So we should um start now.', 'We should um start now'), 'text before it').toBe(false);
+        for (const none of [null, undefined, '', '  ']) expect(savedFromFinalDecode('We should start now.', none)).toBe(false);
     });
 });

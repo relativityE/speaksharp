@@ -2,6 +2,7 @@
 // #1643: FIRST import, on purpose. Evaluating this module captures the emailed account-deletion token into memory and
 // removes it from the URL before the router, Sentry or PostHog can record the address. Do not move it below any import.
 import './services/accountDeletionVerification';
+import './config/appRelease';
 import { StrictMode } from 'react';
 import ReactDOM from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
@@ -255,7 +256,7 @@ const renderApp = async (initialSession: Session | null = null) => {
       root.render(
         <StrictMode>
           <QueryClientProvider client={queryClient}>
-            <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <BrowserRouter>
               <PostHogProvider client={posthog}>
                 <AuthProvider initialSession={sessionToUse}>
                   <Sentry.ErrorBoundary fallback={<div>An error has occurred. Please refresh the page.</div>}>

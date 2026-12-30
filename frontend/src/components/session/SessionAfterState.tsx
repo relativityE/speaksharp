@@ -46,8 +46,6 @@ export interface SessionAfterStateProps {
     transcriptIncomplete?: boolean;
     /** #1231 R1 — post-Stop decode still running → finalizing banner on the transcript card. */
     finalizing?: boolean;
-    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the banner. */
-    finalizeEstimateSeconds?: number | null;
     /** #1231 R2 — per-word filler breakdown + custom-word manager; replaces the plain stats footer. */
     fillerFooter?: React.ReactNode;
 }
@@ -55,7 +53,7 @@ export interface SessionAfterStateProps {
 /** PO 2026-12-24, exact words. */
 export const TRANSCRIPT_INCOMPLETE_COPY = 'Some words may be missing. This recording took too long to process on this computer.';
 
-export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, transcript, review, rail, slotBNotice, transcriptIncomplete, finalizing, finalizeEstimateSeconds, fillerFooter }) => {
+export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, transcript, review, rail, slotBNotice, transcriptIncomplete, finalizing, fillerFooter }) => {
     return (
         <SessionShell
             sessionState="after"
@@ -71,7 +69,6 @@ export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, 
                     onTakePrompt={() => {}}
                     onReadSample={() => {}}
                     finalizing={finalizing}
-                    finalizeEstimateSeconds={finalizeEstimateSeconds}
                     isPrivate
                     headerMeta={transcript.headerMeta}
                     // #1258 punch list D10: the ended take is titled "Transcript" and fits its content. The filler strip

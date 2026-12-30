@@ -22,6 +22,8 @@ export const PROVIDER_DETAIL_LABEL = 'What we share for coaching';
 
 // #1258 punch list D3 (Rev 2 §2.1).
 export const UNAVAILABLE_MESSAGE = "The review didn't load. Your session is saved.";
+/** U17: the coaching service itself answered that it is down or not set up. Never blames the session. */
+export const COACHING_UNAVAILABLE_MESSAGE = 'AI coaching is down. Your session is saved.';
 /** Fixed assurance appended only to a validated closed coaching failure. */
 export const COACHING_ERROR_SESSION_ASSURANCE = 'Your session is saved.';
 

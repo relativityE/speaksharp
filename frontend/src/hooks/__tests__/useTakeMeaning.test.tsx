@@ -16,7 +16,9 @@ vi.mock('@/services/objective/meaning/MeaningMatcher', () => ({
 }));
 
 import { authEpoch, setCurrentLogin } from '@/services/loginSessionLog';
+import { textFingerprint } from '@/services/objective/textFingerprint';
 import { clearLocalMeaning, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning, witnessFinishedTake } from '@/services/objective/localMeaningEvaluation';
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import { RECHECK_LIMIT_MS, useTakeMeaning } from '../useTakeMeaning';
 
 const input = {
@@ -24,9 +26,10 @@ const input = {
     points: [{ id: 'p1', label: 'Costs fell' }, { id: 'p2', label: 'Hiring plan' }], transcript: 'We cut costs by ten percent.' as string | null,
     engine: 'keyword' as 'keyword' | 'nli' | null,
 };
+const PAUSES: SpokenPauses = { textKey: textFingerprint('We cut costs by ten percent.'), at: [{ word: 3, seconds: 2 }] };
 const found = [{ status: 'covered' }, { status: 'missing' }];
 /** This tab finished the take, as the controller records at Stop. */
-const finished = (over: Partial<{ sessionId: string; ownerId: string; epoch: number; points: typeof input.points }> = {}) => witnessFinishedTake({
+const finished = (over: Partial<{ sessionId: string; ownerId: string; epoch: number; points: typeof input.points; pauses: SpokenPauses }> = {}) => witnessFinishedTake({
     startedAtGeneration: localMeaningGeneration(), sessionId: 's1', ownerId: 'owner-1', epoch: authEpoch(), points: input.points, ...over });
 
 describe('useTakeMeaning — the late re-check of a take that only keywords checked', () => {
@@ -70,6 +73,33 @@ describe('useTakeMeaning — the late re-check of a take that only keywords chec
         expect(result.current.recheckPending).toBe(false);
         expect(model.matchLive).toHaveBeenCalledTimes(1);
         expect(model.matchLive.mock.calls[0].slice(0, 2)).toEqual([['Costs fell', 'Hiring plan'], [{ text: input.transcript, startSec: 0 }]]);
+    });
+
+    it('reads the take split where the speaker paused, as the check at Stop does', async () => {
+        finished({ pauses: PAUSES });
+        model.ready = true;
+        const { result } = renderHook(() => useTakeMeaning(input));
+        await waitFor(() => expect(result.current.evaluation?.points.map((p) => p.status)).toEqual(['covered', 'missing']));
+        expect(model.matchLive).toHaveBeenCalledTimes(1);
+        expect(model.matchLive.mock.calls[0][1]).toEqual([{ text: 'We cut costs', startSec: 0 }, { text: 'by ten percent.', startSec: 2 }]);
+    });
+
+    it('uses the pauses this take had before the check began, never a later take\'s', async () => {
+        finished({ pauses: PAUSES });
+        const { result } = renderHook(() => useTakeMeaning(input));
+        await waitFor(() => expect(result.current.recheckPending).toBe(true));
+        act(() => { finished({ sessionId: 's2', pauses: { ...PAUSES, at: [{ word: 1, seconds: 9 }] } }); model.setReady(true); });
+        await act(async () => { await Promise.resolve(); });
+        expect(model.matchLive.mock.calls.filter(([, read]) => JSON.stringify(read).includes('"startSec":9'))).toEqual([]);
+    });
+
+    it('a page showing other words, even as many of them, is checked whole', async () => {
+        finished({ pauses: PAUSES });
+        model.ready = true;
+        const transcript = 'We cut staff by two percent.';
+        renderHook(() => useTakeMeaning({ ...input, transcript }));
+        await waitFor(() => expect(model.matchLive).toHaveBeenCalledTimes(1));
+        expect(model.matchLive.mock.calls[0][1]).toEqual([{ text: transcript, startSec: 0 }]);
     });
 
     it.each([

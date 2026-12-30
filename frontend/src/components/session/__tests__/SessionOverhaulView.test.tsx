@@ -1,5 +1,5 @@
 import { render, screen } from '../../../../tests/support/test-utils';
-import { fireEvent } from '@testing-library/react';
+import { act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
@@ -90,6 +90,19 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
     });
 
+    it('sound with no words on screen is said in the same live region, and clears when words arrive', () => {
+        const at = (elapsedTime: number, transcriptContent = '') =>
+            <SessionOverhaulView {...base} isListening elapsedTime={elapsedTime} hasSpeechActivity transcriptContent={transcriptContent} />;
+        const { rerender } = render(at(0));
+        rerender(at(19));
+        expect(screen.queryByTestId('no-words-yet-notice')).toBeNull();
+        rerender(at(20));
+        expect(screen.getByTestId('mic-silent-region')).toHaveTextContent('No words have appeared yet');
+        expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
+        rerender(at(21, 'good morning'));
+        expect(screen.queryByTestId('no-words-yet-notice')).toBeNull();
+    });
+
     it('live pace divides by the audio the words were heard in, not the clock, so a normal speaker is never told to speed up', () => {
         const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
         useSessionStore.setState({ liveHeardSeconds: 16 });
@@ -103,6 +116,27 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(screen.getByTestId('this-run-pace')).toHaveTextContent('73');
         expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
         useSessionStore.setState({ liveHeardSeconds: null });
+    });
+
+    it('once live words are known to be missing, no live pace is shown and nobody is told to speed up', () => {
+        const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
+        const at = (elapsedTime: number) => <SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={elapsedTime} />;
+        useSessionStore.setState({ liveHeardSeconds: 40, liveTextIncomplete: true });
+        const view = render(at(41));
+        expect(screen.getByTestId('live-transcript')).toBeInTheDocument();
+        expect(screen.queryByTestId('this-run-pace')).toBeNull();
+        expect(screen.queryByText(/pick it up/)).toBeNull();
+        // Control: the same words and seconds, with nothing missing, are a slow pace.
+        view.unmount();
+        useSessionStore.setState({ liveTextIncomplete: false });
+        render(at(41));
+        expect(screen.getByTestId('this-run-pace')).toHaveTextContent('51');
+        expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
+        // Words go missing part-way through the take: the tip already on screen goes as well.
+        act(() => useSessionStore.setState({ liveTextIncomplete: true }));
+        expect(screen.queryByTestId('this-run-pace')).toBeNull();
+        expect(screen.queryByText(/pick it up/)).toBeNull();
+        useSessionStore.setState({ liveHeardSeconds: null, liveTextIncomplete: false });
     });
 
     it('listening runtime → during state (recorder bar + live transcript)', () => {
@@ -1091,6 +1125,16 @@ describe('SessionOverhaulView — practice-focus chips removed (S-4)', () => {
         expect(screen.getByTestId('session-shell')).toHaveAttribute('data-session-state', 'before');
         expect(screen.queryByTestId('practice-focus-chooser')).toBeNull();
         expect(screen.getByTestId('focus-points-rail')).toBeInTheDocument();
+    });
+
+    // The page's transcript already ends with the live draft. Adding the draft again showed the first sentence twice.
+    it.each<[string, { objectivePoints?: string[] }]>([['Open Mic', {}], ['Focus Points', { objectivePoints: ['Name the price'] }]])('%s: the live draft shows once, as a draft', (_name, extra) => {
+        const { rerender } = render(<SessionOverhaulView {...base} {...extra} isListening elapsedTime={5} transcriptContent="Good morning everyone." interimTranscript="Good morning everyone." />);
+        expect(screen.getByTestId('live-transcript').textContent?.trim()).toBe('Good morning everyone.');
+        expect(screen.getAllByTestId('live-interim').map((el) => el.textContent).join(' ')).toBe('Good morning everyone.');
+        rerender(<SessionOverhaulView {...base} {...extra} isListening elapsedTime={9} transcriptContent="Good morning everyone. Our main goal" interimTranscript="Our main goal" />);
+        expect(screen.getByTestId('live-transcript').textContent?.trim()).toBe('Good morning everyone. Our main goal');
+        expect(screen.getAllByTestId('live-interim').map((el) => el.textContent).join(' ')).toBe('Our main goal');
     });
 
     // #1429 (Retry starts fresh; a lit tick never regresses) moved to SessionOverhaulView.liveMeaning.test.tsx: since #18 only the

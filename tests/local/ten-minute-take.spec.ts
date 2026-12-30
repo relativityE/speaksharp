@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setupE2EMocks } from '../e2e/mock-routes';
 import { navigateToRoute } from '../e2e/helpers';
-import { isolate, isolatedTest, realPathFakes, signIn, toPrivateDownload } from '../e2e/helpers/isolatedRealWorkerApp';
+import { OFFLINE_CHROME, isolate, isolatedTest, policyViolations, realPathFakes, signIn, toPrivateDownload } from '../e2e/helpers/isolatedRealWorkerApp';
 import { HARVARD_SENTENCES } from '../fixtures/stt-isomorphic/harvard-sentences';
 import { extractPdfText } from '../helpers/pdfText';
 
@@ -59,12 +59,13 @@ function heardAt(text: string, sentence: string): number {
 const dir = mkdtempSync(join(tmpdir(), 'ten-minute-take-'));
 const TALK = join(dir, 'talk.wav');
 const MARKERS = writeTalk(TALK);
-isolatedTest.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', `--use-file-for-fake-audio-capture=${TALK}`] } });
+isolatedTest.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', OFFLINE_CHROME, `--use-file-for-fake-audio-capture=${TALK}`] } });
 isolatedTest.afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens and downloads', async ({ page, isolatedApp }) => {
     const blocked: string[] = [];
-    const saves: Array<{ transcript: string; duration: number }> = [];
+    const violations = policyViolations(page);
+    const saves: Array<{ transcript: string; duration: number; fillerMark: unknown }> = [];
     const savedIds: string[] = [];
     await setupE2EMocks(page, { userType: 'pro' });
     await realPathFakes(page);
@@ -74,9 +75,9 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     // The app saves in two steps: it opens an empty session, then completes it with the words and the length.
     page.on('request', (r) => {
         if (r.method() !== 'POST' || !/\/rest\/v1\/rpc\/complete_session_v2(\?.*)?$/.test(r.url())) return;
-        const sent = r.postDataJSON() as { p_session_id: string; p_status?: string; p_final_transcript?: string | null; p_final_duration?: number };
+        const sent = r.postDataJSON() as { p_session_id: string; p_status?: string; p_final_transcript?: string | null; p_final_duration?: number; p_pause_metrics?: { fillerPass?: unknown } | null };
         if ((sent.p_status ?? 'completed') !== 'completed') return;
-        savedIds.push(sent.p_session_id); saves.push({ transcript: sent.p_final_transcript ?? '', duration: sent.p_final_duration ?? 0 });
+        savedIds.push(sent.p_session_id); saves.push({ transcript: sent.p_final_transcript ?? '', duration: sent.p_final_duration ?? 0, fillerMark: sent.p_pause_metrics?.fillerPass ?? null });
     });
     // Every microphone the page opens, so the test can see that each one is off afterwards.
     await page.addInitScript(() => {
@@ -111,9 +112,9 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     const savedAfterStop = Math.round((Date.now() - from) / 1000) - stoppedAfter;
 
     expect(savedIds, 'one take, saved once').toHaveLength(1);
-    const { transcript, duration } = saves[0];
+    const { transcript, duration, fillerMark } = saves[0];
     const found = MARKERS.map((m) => ({ ...m, word: heardAt(transcript, m.says) }));
-    console.log(JSON.stringify({ stoppedAfter, savedAfterStop, firstWait, saidWhileSaving: [...saidWhileSaving], savedDuration: duration, words: wordsOf(transcript).length, markers: found.map((m) => `${m.at}s@${m.word}`) }));
+    console.log(JSON.stringify({ stoppedAfter, savedAfterStop, firstWait, saidWhileSaving: [...saidWhileSaving], savedDuration: duration, fillerMark, words: wordsOf(transcript).length, markers: found.map((m) => `${m.at}s@${m.word}`) }));
     expect(stoppedAfter).toBeGreaterThanOrEqual(LIMIT_SECONDS - 5);
     expect(stoppedAfter).toBeLessThanOrEqual(LIMIT_SECONDS + 15);
     expect(Math.abs(duration - LIMIT_SECONDS), 'the saved length is the ten minutes').toBeLessThanOrEqual(10);
@@ -135,5 +136,6 @@ isolatedTest('ten minutes of speech: stops by itself, saves all of it, reopens a
     await (await download).saveAs(pdf);
     const pdfText = await extractPdfText(pdf);
     expect(MARKERS.filter((m) => heardAt(pdfText, m.says) < 0).map((m) => m.says), 'the PDF holds all of it').toEqual([]);
+    expect(violations, 'the live site policy blocked nothing').toEqual([]);
     expect(blocked, 'nothing left this computer').toEqual([]);
 });

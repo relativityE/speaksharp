@@ -9,6 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
+import { AuthProblem, AuthSuccess } from '@/components/auth/AuthProblem';
+import { ACCOUNT_SERVICE_DOWN, AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
 import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
@@ -17,18 +19,24 @@ type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
 const friendlyErrors: Record<string, string> = {
   'Invalid login credentials': 'The email or password you entered is incorrect.',
   'User already registered': 'An account with this email already exists. Please sign in.',
+  'Email not confirmed': EMAIL_NOT_CONFIRMED,
+  'email rate limit exceeded': 'Too many emails were requested. Wait a few minutes, then try again.',
+  'Request rate limit reached': 'Too many attempts. Wait a few minutes, then try again.',
 };
 
-const mapError = (message: string) => {
+const mapError = (message: string, err?: unknown) => {
+  const outage = authOutage(err);
+  if (outage === 'no_connection') return AUTH_NO_CONNECTION;
+  if (outage === 'service_down') return ACCOUNT_SERVICE_DOWN;
   try {
     // Handle JSON-formatted Supabase errors
     const parsed = JSON.parse(message);
-    if (parsed.message) return friendlyErrors[parsed.message] || parsed.message;
+    if (Object.prototype.hasOwnProperty.call(friendlyErrors, parsed.message)) return friendlyErrors[parsed.message];
   } catch (err) {
     // Not a JSON string, fall through to direct mapping.
     logger.debug({ err, message }, '[AuthPage] Supabase error message not JSON');
   }
-  return friendlyErrors[message] || 'An unexpected error occurred.';
+  return Object.prototype.hasOwnProperty.call(friendlyErrors, message) ? friendlyErrors[message] : 'An unexpected error occurred.';
 };
 
 const isEmailFormatValid = (value: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -105,7 +113,7 @@ export default function AuthPage() {
           // Credentials failed — stay on page, show inline error (red bold)
           const weak = isWeakPasswordError(signUpError);
           if (weak) setInlineErrorField('password');
-          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message));
+          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message, signUpError));
           setIsSubmitting(false);
           return;
         }
@@ -130,7 +138,9 @@ export default function AuthPage() {
           // Log the error class only (no email, no token); the UI response stays neutral regardless.
           logger.warn({ name: resetError.name }, '[AuthPage] Password reset request error (suppressed from UI)');
         }
-        setMessage("If an account exists for this email, we'll send reset instructions.");
+        // A request that never left says nothing about the account, so it can be reported.
+        if (authOutage(resetError) === 'no_connection') setError(AUTH_NO_CONNECTION);
+        else setMessage("If an account exists for this email, we'll send reset instructions.");
         return;
       }
 
@@ -159,7 +169,7 @@ export default function AuthPage() {
       } else if (typeof err === 'object' && err !== null && 'message' in err) {
         errorMessage = (err as { message: string }).message;
       }
-      setError(mapError(errorMessage));
+      setError(mapError(errorMessage, err));
     } finally {
       setIsSubmitting(false);
     }
@@ -185,7 +195,7 @@ export default function AuthPage() {
 
   const signupErrorFor = (field: 'email' | 'password' | null) => view === 'sign_up' && inlineError && inlineErrorField === field ? (
     <p id="signup-inline-error" data-testid="signup-inline-error" role="alert" className="text-destructive font-semibold text-sm">
-      {inlineError}
+      <AuthProblem message={inlineError} />
     </p>
   ) : null;
 
@@ -271,14 +281,14 @@ export default function AuthPage() {
                 {signupErrorFor(null)}
 
                 {error && (
-                  <div className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
-                    {error}
+                  <div role="alert" className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
+                    <AuthProblem message={error} />
                   </div>
                 )}
 
                 {message && (
-                  <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50 text-center">
-                    {message}
+                  <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50">
+                    <AuthSuccess message={message} />
                   </div>
                 )}
 

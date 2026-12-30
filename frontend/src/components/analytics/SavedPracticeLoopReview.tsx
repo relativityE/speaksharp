@@ -117,18 +117,18 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     // The pace guide is not saved with the session; the next take runs without one.
                     paceGuideSecPerPoint: null,
                 });
-                go('/session');
+                void go('/session');
             } else {
-                go('/practice?product=focus-points');
+                void go('/practice?product=focus-points');
             }
             return;
         }
         if (review?.product === 'open_mic') {
             chooseOpenMic();
-            go('/session');
+            void go('/session');
             return;
         }
-        go('/practice');
+        void go('/practice');
     };
     // #1258 (PM RETURN, #1535 cycle 1): act only on a KNOWN progress answer. While it is loading nothing navigates (a
     // fast click must not skip a valid linked repeat); a failed read stays here with its error and a retry; an eligible

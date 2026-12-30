@@ -116,7 +116,7 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
     }, [query.isSuccess, query.data]);
     useEffect(() => { if (actionError) retryRef.current?.focus(); }, [actionError]);
 
-    const onAccept = () => accept(() => navigate('/session'));
+    const onAccept = () => accept(() => { void navigate('/session'); });
 
     const onReconcilePending = async (attemptId: string) => {
         if (reconcilingPending) return;
@@ -155,13 +155,13 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
         </div>,
     );
     if (!view || view.status === 'insufficient') return shell(
-        <div className="space-y-3"><p>More evidence is needed before a reliable comparison is available.</p>{!nextActionOwnedByReview && <Button type="button" onClick={() => { navigate('/session'); }}>Practice again</Button>}</div>,
+        <div className="space-y-3"><p>More evidence is needed before a reliable comparison is available.</p>{!nextActionOwnedByReview && <Button type="button" onClick={() => { void navigate('/session'); }}>Practice again</Button>}</div>,
     );
     if (view.status === 'ineligible') return shell(
         <div className="space-y-2">
             <p>Comparison is unavailable for this session.</p>
             <ul className="list-disc pl-5">{view.reasons.map((reason) => <li key={reason}>{REASON_LABELS[reason]}</li>)}</ul>
-            {!nextActionOwnedByReview && <Button type="button" onClick={() => { navigate('/session'); }}>Collect more evidence</Button>}
+            {!nextActionOwnedByReview && <Button type="button" onClick={() => { void navigate('/session'); }}>Collect more evidence</Button>}
         </div>,
     );
 

@@ -488,7 +488,7 @@ describe('#1258 C — a real failed Stop keeps the take\'s words for Retry Save 
         const c = newController();
         c.state = 'READY';
         const serviceA = recordingService('A');
-        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: '', stats: { total_words: 0, accuracy: 1 }, transcriptIncomplete: true } as never);
+        serviceA.stopTranscription.mockResolvedValue({ success: true, transcript: '', stats: { total_words: 0, accuracy: 1 }, transcriptIncomplete: true, finalDecodeFailed: true } as never);
         factory.queue.push(serviceA);
         enterProduct('open_mic', BRIEF_A);
         await c.startRecording(POLICY, []);

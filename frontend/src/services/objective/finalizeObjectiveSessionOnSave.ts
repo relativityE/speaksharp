@@ -36,6 +36,7 @@ import {
     type ObjectivePointCoverage,
     type TranscriptSegment,
 } from './objectiveCoverage';
+import type { PausedSegment } from './meaning/spokenPauses';
 import { judgedByMeaning, transcriptIdentity } from './localMeaningEvaluation';
 import { isFocusMeaningMatcherEnabled } from '@/config/focusMeaningMatcher';
 
@@ -47,7 +48,7 @@ export interface FinalizeObjectiveInput {
     /** Stable key so a retry is idempotent server-side (use the recording id). */
     idempotencyKey: string;
     /** Timestamped transcript segments to match points against. */
-    segments: TranscriptSegment[];
+    segments: PausedSegment[];
     /** Persisted recording duration — offsets are clamped into [0, floor(duration)]. */
     durationSeconds: number;
 }
@@ -114,7 +115,7 @@ type CoverageForFinalize = ObjectiveCoverageResult & { engine?: CoverageEngine; 
 
 async function coverageForFinalize(
     points: ObjectiveBriefPoint[],
-    segments: TranscriptSegment[],
+    segments: PausedSegment[],
     durationSeconds: number,
 ): Promise<CoverageForFinalize> {
     if (!isFocusMeaningMatcherEnabled()) return computeObjectiveCoverage(points, segments, durationSeconds);

@@ -122,7 +122,7 @@ describe('Session improvement, v1', () => {
 
         it('only takes counted the same way as the newest are averaged', async () => {
             expect(await read([pass, {}, pass])).toMatchObject({ status: 'comparison', score: 50, outOf: 80, average: 68, points: -18, earlierTakes: 1, skipped: 1 });
-            expect(await read([pass, { fillerPass: 2 }, pass])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
+            expect(await read([pass, { fillerPass: 6 }, pass])).toMatchObject({ status: 'comparison', earlierTakes: 1, skipped: 1 });
         });
 
         it.each([['only the newest used the filler pass', [{}, {}, pass], 50], ['only the newest fell back to the plain decode', [pass, pass, {}], 50]])(
@@ -131,7 +131,7 @@ describe('Session improvement, v1', () => {
             });
 
         it('an unknown mark on the newest take gives it no score', async () => {
-            expect((await read([pass, pass, { fillerPass: 2 }])).status).toBe('partial');
+            expect((await read([pass, pass, { fillerPass: 6 }])).status).toBe('partial');
         });
 
         it('control: takes counted the same way keep the full comparison', async () => {

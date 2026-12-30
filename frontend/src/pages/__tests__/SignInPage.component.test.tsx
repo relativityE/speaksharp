@@ -203,6 +203,51 @@ describe('SignInPage', () => {
             });
         });
 
+        const outage = (status: number, message = 'x') => Object.assign(new Error(message), { name: 'AuthRetryableFetchError', status });
+        const NO_CONNECTION = 'Can’t connect. Check your connection.';
+        const DOWN = 'Sign-in is down. Try again soon.';
+        it.each<[string, Error, string]>([
+            ['no connection, as the sign-in library reports it', outage(0, 'Failed to fetch'), NO_CONNECTION],
+            ['no connection in Safari', outage(0, 'Load failed'), NO_CONNECTION],
+            ['no connection, thrown by the browser', new TypeError('Failed to fetch'), NO_CONNECTION],
+            ['the service is down', outage(503, '{}'), DOWN],
+            ['the service failed', Object.assign(new Error('Database error querying schema'), { name: 'AuthApiError', status: 500 }), DOWN],
+            ['the email is not confirmed', Object.assign(new Error('Email not confirmed'), { name: 'AuthApiError', status: 400 }),
+                'Confirm your email first. Check your inbox.'],
+            ['a wrong password', Object.assign(new Error('Invalid login credentials'), { name: 'AuthApiError', status: 400 }),
+                'Email or password not recognized. Check your details or use a sign-in link.'],
+            ['too many attempts', Object.assign(new Error('Request rate limit reached'), { name: 'AuthApiError', status: 429 }),
+                'Too many sign-in attempts. Please wait a moment and try again.'],
+            ['an answer it does not know', Object.assign(new Error('relation row 7 locked'), { name: 'AuthApiError', status: 400 }),
+                'Sign-in could not be completed. Please try again.'],
+        ])('U05: says what happened and what to do: %s', async (_name, error, shown) => {
+            const user = userEvent.setup();
+            mockSignInWithPassword.mockResolvedValue({ data: { session: null }, error });
+            renderSignInPage();
+            await user.type(screen.getByLabelText(/email/i), 'test@example.com');
+            await user.type(screen.getByLabelText(/password/i), 'password123');
+            await user.click(screen.getByTestId('sign-in-submit'));
+            const alert = await screen.findByRole('alert');
+            expect(alert.textContent).toBe(shown);
+            const icon = { [NO_CONNECTION]: 'wifi-off', [DOWN]: 'cloud-off', 'Confirm your email first. Check your inbox.': 'mail-check' }[shown] ?? 'circle-alert';
+            expect(alert.querySelector(`svg.lucide-${icon}[aria-hidden="true"]`), 'its own picture, silent to a screen reader').not.toBeNull();
+        });
+
+        it.each<[string, Error, boolean]>([
+            ['never left', outage(0, 'Failed to fetch'), false],
+            // A mail failure can happen only for a real account, so it must look like any other answer.
+            ['reached the service, which failed', outage(504, '{}'), true],
+        ])('U05: a sign-in link request that %s', async (_name, error, neutral) => {
+            const user = userEvent.setup();
+            mockSignInWithOtp.mockResolvedValue({ error });
+            renderSignInPage();
+            await user.type(screen.getByLabelText(/email/i), 'test@example.com');
+            await user.click(screen.getByTestId('magic-link-button'));
+            const shown = await screen.findByTestId(neutral ? 'auth-message' : 'auth-error-message');
+            expect(shown).toHaveTextContent(neutral ? /if an account exists for this email/i : NO_CONNECTION);
+            expect(screen.queryByTestId(neutral ? 'auth-error-message' : 'auth-message')).not.toBeInTheDocument();
+        });
+
         it('should disable submit button while submitting', async () => {
             const user = userEvent.setup();
             mockSignInWithPassword.mockImplementation(() => new Promise(resolve => setTimeout(resolve, 100)));

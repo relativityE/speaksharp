@@ -119,9 +119,9 @@ describe('StatusNotificationBar', () => {
             return typeof selector === 'function' ? selector(state) : state;
         });
 
-        render(<StatusNotificationBar status={{ type: 'downloading', message: 'Downloading private model... 35%', progress: 35 }} />);
+        render(<StatusNotificationBar status={{ type: 'downloading', message: 'Downloading first-time setup files... 35%', progress: 35 }} />);
 
-        expect(screen.getByTestId('status-message-text')).toHaveTextContent(/Downloading private model/i);
+        expect(screen.getByTestId('status-message-text')).toHaveTextContent(/Downloading first-time setup files/i);
         expect(screen.queryByText(/choose Browser, or Cloud if included in your plan/i)).toBeNull();
         expect(screen.getByTestId('background-task-indicator')).toHaveTextContent('Private Model');
         expect(screen.getByTestId('background-task-indicator')).toHaveTextContent('35%');
@@ -138,7 +138,7 @@ describe('StatusNotificationBar', () => {
 
         render(<StatusNotificationBar status={{ type: 'download-required', message: 'Private model setup required.' }} />);
 
-        expect(screen.getByTestId('status-message-text')).toHaveTextContent(/Private model required/i);
+        expect(screen.getByTestId('status-message-text')).toHaveTextContent(/First-time setup needed/i);
         expect(screen.getByText(/Set up the Private model in this browser/i)).toBeInTheDocument();
         expect(screen.getByText(/All audio processing remains local/i)).toBeInTheDocument();
         expect(screen.queryByTestId('status-download-model-button')).toBeNull();

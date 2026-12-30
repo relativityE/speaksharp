@@ -47,7 +47,7 @@ const PACKET=shape({
             // readSavedPromptObservation also retains the Boolean pace eligibility; not forwarded as provider text.
             metrics:nul(shape({'wpm?':nul(num),'duration?':nul(num),'total_words?':nul(num),'clarity_score?':nul(num),'pace_action_words_verified?':bool,
                 'pause_metrics?':nul(shape({'totalPauses?':seconds,'averagePauseDuration?':seconds,'longestPause?':seconds,'pausesPerMinute?':seconds,
-                    'silencePercentage?':seconds,'transitionPauses?':seconds,'extendedPauses?':seconds,'fillerPass?':one(1)})),
+                    'silencePercentage?':seconds,'transitionPauses?':seconds,'extendedPauses?':seconds,'fillerPass?':one(1,2,3,4,5)})),
                 'filler_counts?':nul(counts),'filler_words?':nul(counts),'next_action_signal?':nul(shape({'actionCode?':nul(word),'comparator?':nul(word),
                 'metric?':nul(word),'reasonCode?':nul(word),'templateVersion?':nul(v=>word(v)||num(v)),'value?':nul(num)}))})),
             promptContext:nul(shape({'transcriptState?':nul(word),'focusContext?':nul(shape({kind:word,'topic?':nul(text(300)),

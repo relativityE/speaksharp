@@ -2,6 +2,11 @@ import React from 'react';
 import { render, screen } from '../../../../tests/support/test-utils';
 import { act } from '@testing-library/react';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
+// This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 import { LiveTranscriptPanel } from '@/components/session/LiveTranscriptPanel';
 import { splitSettledActiveTranscript, hasSevereRepetitionLoop } from '@/components/session/liveTranscriptUtils';
 import { TEST_IDS } from '@/constants/testIds';
@@ -404,20 +409,20 @@ describe('LiveTranscriptPanel', () => {
         expect(screen.queryByLabelText('Draft transcript, still being recognized')).not.toBeInTheDocument();
     });
 
-    it('shows the captured words DIMMED with bounded honest progress during finalization (#891)', () => {
+    it('shows the captured words DIMMED with indeterminate activity during finalization (#891)', () => {
         render(
             <LiveTranscriptPanel
                 transcript="rough draft so far"
                 interimTranscript="rough draft so far"
                 isListening={false}
                 isFinalizing={true}
-                recordingDurationSeconds={30}
                 sttMode="private"
             />
         );
         expect(screen.getByTestId(TEST_IDS.TRANSCRIPT_CONTAINER)).toHaveAttribute('data-transcript-state', 'finalizing');
-        // #891: honest, bounded progress (30s recording * ~0.27 ≈ ~8s), never a fixed guess.
-        expect(screen.getByTestId('live-transcript-finalizing-title')).toHaveTextContent('Finalizing your transcript locally… — ~8s');
+        // No guessed completion time or fake progress percentage.
+        expect(screen.getByTestId('live-transcript-finalizing-title').textContent?.trim()).toBe('Finalizing your transcript locally…');
+        expect(screen.getByTestId('live-transcript-finalizing-empty').querySelector('style')).toBeNull();
         expect(screen.getByTestId('live-transcript-finalizing-empty')).toHaveTextContent('Your words are captured. Polishing the final version…');
         // the captured words are shown DIMMED (confidence), NOT presented as final, and NOT the
         // live recording draft line — so the user sees their speech is safe but clearly provisional.

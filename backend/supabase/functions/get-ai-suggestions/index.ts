@@ -75,6 +75,9 @@ export const AUTO_SELECTED_GEMINI_CAP_MS = 8_000;
 export const AUTO_CONSENT_READ_MS = 1_000;
 export const AUTO_ENTITLEMENT_READ_MS = 1_000;
 export const AUTO_SAVE_RPC_MS = 1_500;
+// A live save timed out after the provider answered. Keep the original admission reserve; use at most
+// another 1.5 s only from time otherwise unused, without taking the settlement or transcript-points window.
+export const AUTO_SAVE_SPARE_MS = 1_500;
 export const AUTO_ADMISSION_SETTLE_MS = 1_000;
 /** The transcript levels are saved after the coaching, only with time to spare: they never delay or refuse it. */
 export const TRANSCRIPT_POINTS_SAVE_MS = 1_000;
@@ -86,7 +89,8 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  * bound, in every mode:
  * - PRE_CLOCK_READ_MS for a check that is never retried: the signed-in user check, the entitlement check, a replay's
  *   authority read.
- * - PRE_CLOCK_RETRIED_READ_MS for a table read (the profile, the session, each Focus Points read, the first consent read).
+ * - PRE_CLOCK_RETRIED_READ_MS for a table read (the session, each Focus Points read, the first consent read).
+ *   The initial profile read alone has its own bounded 4 s window after the observed live timeout.
  *   postgrest-js retries such a GET after a 503, a 520 or a network error, the first time 1 s later; a 1 s bound would always
  *   cut that retry, so a read that recovers today on its retry (a schema-cache reload, for one) would fail instead. Its bound
  *   keeps the first attempt, the 1 s wait and one retry, and still ends any stall.
@@ -101,6 +105,9 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  */
 export const PRE_CLOCK_READ_MS = 1_000;
 export const PRE_CLOCK_RETRIED_READ_MS = 2_500;
+// The live account-profile read has separately timed out. Give this read more recovery headroom only;
+// all other pre-admission reads keep their bounds, and a missing or expired answer still refuses access.
+export const PRE_CLOCK_PROFILE_READ_MS = 4_000;
 export const PRE_CLOCK_WRITE_MS = 1_500;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
@@ -1031,7 +1038,7 @@ export async function handler(
     // PO 2026-12-04 (pre-timer bounds): every call before the 45 s budget is bounded; see PRE_CLOCK_READ_MS.
     const preClockRead = () => deadlineHooks.timeout(PRE_CLOCK_READ_MS);
     const preClockTableRead = () => deadlineHooks.timeout(PRE_CLOCK_RETRIED_READ_MS);
-    const profileDeadline = preClockTableRead();
+    const profileDeadline = deadlineHooks.timeout(PRE_CLOCK_PROFILE_READ_MS);
     const { error: profileError } = await supabaseClient
       .from('user_profiles')
       .select('id')
@@ -1994,7 +2001,9 @@ export async function handler(
     const providerSettled = !coachingOutcomeUnknown;
     coachingOutcomeUnknown = true;
     // Auto: a save cut at its bound answers as an error with no data, so it stays unknown below — its write may still land.
-    const saveDeadline = autoDeadline(AUTO_SAVE_RPC_MS);
+    const saveExtraMs = auto ? Math.max(0, Math.min(AUTO_SAVE_SPARE_MS,
+      Math.floor(budgetLeft() - AUTO_ADMISSION_SETTLE_MS - AUTO_SAVE_RPC_MS - (asksTranscriptPoints ? TRANSCRIPT_POINTS_SAVE_MS : 0)))) : 0;
+    const saveDeadline = autoDeadline(AUTO_SAVE_RPC_MS + saveExtraMs);
     const save = createServiceRoleSupabase().rpc(
       'persist_account_coaching_with_consent_v1',
       {

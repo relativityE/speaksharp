@@ -9,6 +9,11 @@ export const MIC_SILENT_AFTER_SPEECH_SEC = 25;
 
 export const MIC_SILENT_NOTICE = 'We can’t hear anything. Check that your microphone is on and not muted. If you’re just pausing, carry on when you’re ready.';
 
+/** Still no words this long into a take that has heard something: long enough for a slow computer's first words. */
+export const NO_WORDS_YET_SEC = 20;
+
+export const NO_WORDS_YET_NOTICE = 'No words have appeared yet. If you’re speaking, speak up or move closer to your microphone.';
+
 export interface HeardState { at: number; heard: boolean; words: string }
 export const nothingHeardYet: HeardState = { at: 0, heard: false, words: '' };
 
@@ -20,4 +25,9 @@ export function advanceHeard(prev: HeardState, now: { elapsedSec: number; soundA
 
 export function micSilent(state: HeardState, elapsedSec: number): boolean {
     return elapsedSec - state.at >= (state.heard ? MIC_SILENT_AFTER_SPEECH_SEC : MIC_SILENT_FROM_START_SEC);
+}
+
+/** Sound is arriving but this take has no words on screen: say so, instead of leaving the transcript blank. */
+export function noWordsYet(state: HeardState, elapsedSec: number): boolean {
+    return state.heard && state.words.trim() === '' && elapsedSec >= NO_WORDS_YET_SEC && !micSilent(state, elapsedSec);
 }

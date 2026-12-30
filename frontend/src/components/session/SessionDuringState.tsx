@@ -2,7 +2,7 @@ import React from 'react';
 import { SessionShell } from './SessionShell';
 import { RecorderBar, type RecorderBarProps } from './RecorderBar';
 import { TranscriptCard } from './TranscriptCard';
-import { MIC_SILENT_NOTICE } from '@/utils/micSilence';
+import { MIC_SILENT_NOTICE, NO_WORDS_YET_NOTICE } from '@/utils/micSilence';
 import { LiveTranscript, type TranscriptToken } from './LiveTranscript';
 import { formatLiveMeta } from '@/utils/sessionFormat';
 import { CoachingCard, type CoachingCardProps } from './CoachingCard';
@@ -48,6 +48,8 @@ export interface SessionDuringStateProps {
         liveTextIncomplete?: boolean;
         /** Nothing has been heard for longer than an ordinary pause (utils/micSilence.ts). */
         micSilent?: boolean;
+        /** Sound is arriving but no words have appeared yet (utils/micSilence.ts). */
+        noWordsYet?: boolean;
     };
     /** Slot D content. */
     rail: React.ReactNode;
@@ -129,6 +131,11 @@ export const SessionDuringState: React.FC<SessionDuringStateProps> = ({ recorder
                         {transcript.micSilent && (
                             <p data-testid="mic-silent-notice" className="mb-3 rounded-lg border border-signature-border bg-signature-ground px-3 py-2 text-[14px] font-bold text-signature-text">
                                 {MIC_SILENT_NOTICE}
+                            </p>
+                        )}
+                        {transcript.noWordsYet && (
+                            <p data-testid="no-words-yet-notice" className="mb-3 rounded-lg border border-signature-border bg-signature-ground px-3 py-2 text-[14px] font-bold text-signature-text">
+                                {NO_WORDS_YET_NOTICE}
                             </p>
                         )}
                     </div>

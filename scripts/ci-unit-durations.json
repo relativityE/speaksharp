@@ -480,7 +480,6 @@
     "frontend/src/services/transcription/__tests__/decodeRoute.test.ts": 934,
     "frontend/src/services/transcription/__tests__/exactReadinessBackground.test.ts": 1311,
     "frontend/src/services/transcription/__tests__/finalizeGate.test.ts": 966,
-    "frontend/src/services/transcription/__tests__/finalizeRateStore.test.ts": 1053,
     "frontend/src/services/transcription/__tests__/importedPackageFactory.test.ts": 1069,
     "frontend/src/services/transcription/__tests__/installRuntimeSwitch.test.ts": 1073,
     "frontend/src/services/transcription/__tests__/modelAcquisitionPayload.test.ts": 1069,

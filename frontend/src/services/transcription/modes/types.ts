@@ -1,7 +1,9 @@
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import { Session } from '@supabase/supabase-js';
 import { NavigateFunction } from 'react-router-dom';
 // Unused import removed
 import { SttStatus } from '../../../types/transcription';
+import type { NewFillerMark } from '@/contracts/fillerMethod';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import type { FocusCut } from '../utils/focusDetectionPass';
 import { STTStrategy } from '../STTStrategy';
@@ -19,8 +21,8 @@ export class FinalDecodeTimeoutError extends Error {
   }
 }
 
-/** `fillerPass` (#1818): a complete filler pass produced this text. */
-export type Result<T, E = Error> = { isOk: true; data: T; fillerPass?: true } | { isOk: false; error: E };
+/** `fillerMark` (#1818): how the fillers in this finished text were found. Absent on every other text. */
+export type Result<T, E = Error> = { isOk: true; data: T; fillerMark?: NewFillerMark } | { isOk: false; error: E };
 
 export const Result = {
   ok: <T>(data: T): Result<T, never> => ({ isOk: true, data }),
@@ -50,6 +52,8 @@ export interface Transcript {
    * spoken, so words divided by the take's clock reads far too slow; words divided by this does not. A number only, for live pace.
    */
   heardSeconds?: number;
+  /** With a finished Focus Points transcript only: where the speaker paused in it. For the meaning check after Stop; numbers, never words. */
+  pauses?: SpokenPauses;
   /**
    * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
    * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.

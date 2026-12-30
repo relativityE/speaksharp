@@ -10,6 +10,7 @@ const engine = vi.hoisted(() => ({
 }));
 vi.unmock('../../modes/PrivateWhisper');
 vi.mock('@xenova/transformers', () => ({}));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../../../audio/pauseDetector', () => ({ PauseDetector: vi.fn(() => ({
   isMeaningfullySilent: () => false, processAudioFrame: () => {}, getCurrentSilenceDurationSeconds: () => 0,
 })) }));
@@ -111,6 +112,7 @@ it('composes actual mic transport, queued worklet packet and PrivateWhisper faca
   expect(node.options.processorOptions).toMatchObject({ targetSampleRate: 16_000, frameSize: 1024, pcmReceipt: true });
 
   const frame = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.25);
+  frame.fill(0, frame.length - 0.2 * 16_000); // Ends in a pause, so the live decode doesn't wait for one (U08).
   node.emit({ kind: 'speaksharp-pcm-frame-v1', sequence: 0, sourceStart: 0, pcm: frame });
   await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
   expect(engine.transcribe).toHaveBeenCalled();

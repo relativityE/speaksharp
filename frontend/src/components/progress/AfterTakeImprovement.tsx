@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { CloudOff } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScoreBreakdown } from './ScoreBreakdown';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
@@ -31,7 +32,9 @@ async function readSettledImprovement(sessionId: string, ownerId: string, signal
  * take has a score: until then, and when it can have none, the reason does.
  * PO 2026-12-27: `reviewed` = this take's coaching is on screen, so an Open Mic score out of 80 is read again for its transcript points.
  */
-export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: { sessionId: string; ownerId: string; reviewed?: boolean }) {
+export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coachingUnavailable = false }: {
+    sessionId: string; ownerId: string; reviewed?: boolean; coachingUnavailable?: boolean;
+}) {
     const client = useQueryClient();
     // A take that was already reviewed when it appeared is read once, with everything in it.
     const readAfterReview = useRef(reviewed ? sessionId : null);
@@ -50,7 +53,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: {
         void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
     }, [reviewed, sessionId, ownerId, client]);
     const score = sessionImprovementScoreLabel(query.data);
-    const note = partialTotalNote(query.data);
+    const note = partialTotalNote(query.data, coachingUnavailable);
     return (
         <section
             className="mt-3.5 rounded-[14px] border border-neutral-border-strong bg-white px-5 py-[18px]"
@@ -66,7 +69,9 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: {
                     : sessionImprovementChangeLabel(query.data) ?? sessionImprovementReason(query.data)}
             </p>
             {query.data?.status === 'baseline' && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="baseline-assessment-explainer">{BASELINE_ASSESSMENT_COPY}</p>}
-            {note && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="score-partial-total">{note}</p>}
+            {note && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="score-partial-total">
+                {coachingUnavailable && <CloudOff className="mr-1.5 inline-block h-4 w-4 align-[-3px] text-state-error" aria-hidden="true" />}{note}
+            </p>}
         </section>
     );
 }

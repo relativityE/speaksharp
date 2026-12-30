@@ -49,7 +49,7 @@ const PIPELINE_FILES = ['config.json', 'generation_config.json', 'onnx/decoder_m
 const REAL_WORKER = /^\/assets\/transformers-js\.worker-.*\.js$/;
 
 /** The ONLY Supabase identity the isolated build may carry (nothing listens there; the network fakes answer every Supabase path). */
-const FAKE_SUPABASE_URL = 'http://127.0.0.1:54321';
+const FAKE_SUPABASE_URL = 'https://isolated-local.supabase.co';
 const FAKE_ANON_KEY = 'isolated-local-anon-key';
 const PROJECT_URL = /https:\/\/[a-z0-9]{20}\.supabase\.co/;
 /** The isolated build's Vite mode; it also names the repo-root dotenv files the build's own config would read. */
@@ -165,10 +165,15 @@ async function toPrivateDownload(page: Page, appUrl: string) {
     await page.context().grantPermissions(['microphone']);
 }
 
+// No name resolves except this computer, so nothing, a WebSocket included, can reach a real service.
+isolatedTest.use({ launchOptions: { args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1'] } });
+
 isolatedTest.describe('J7.c isolated: the real Private worker in the app', () => {
     isolatedTest('preflight: one attempt uses the real worker and requests the pinned local model files', async ({ page, isolatedApp }) => {
         isolatedTest.setTimeout(240_000);
         const blocked: string[] = [];
+        const violations: string[] = [];
+        page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) violations.push(m.text().slice(0, 300)); });
         await setupE2EMocks(page, { userType: 'pro' });
         await realPathFakes(page);
         await isolate(page, blocked);
@@ -188,6 +193,7 @@ isolatedTest.describe('J7.c isolated: the real Private worker in the app', () =>
         expect([...modelFiles].every((f) => pinned.has(f))).toBe(true);
         expect([...modelFiles].sort()).toEqual([...PIPELINE_FILES].sort());
         expect(blocked).toEqual([]);
+        expect(violations, 'the live site policy blocked nothing').toEqual([]);
     });
 });
 
@@ -195,6 +201,8 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
     isolatedTest('the held next model file fails after release, and the failed attempt states it with Retry enabled', async ({ page, isolatedApp }) => {
         isolatedTest.setTimeout(420_000);
         const blocked: string[] = [];
+        const violations: string[] = [];
+        page.on('console', (m) => { if (/Content Security Policy/i.test(m.text())) violations.push(m.text().slice(0, 300)); });
         await setupE2EMocks(page, { userType: 'pro' });
         await realPathFakes(page);
         // The hold is a PAGE route registered after the shared fakes (their page catch-all continues every non-Supabase request,
@@ -278,6 +286,7 @@ isolatedTest.describe('J7.c isolated: the network drops between model files', ()
             retryEnabled: shown.retryEnabled, toastCount: shown.toastTexts?.length ?? null, verdict: verdict.status }));
 
         expect(blocked).toEqual([]);
+        expect(violations, 'the live site policy blocked nothing').toEqual([]);
         expect(workers.some((w) => REAL_WORKER.test(w))).toBe(true);
         expect(betweenFilesGate(run.gateRead, run.gateFiles).inject).toBe(true);
         expect(run.outcome).toEqual({ kind: 'exercised', settled: true });

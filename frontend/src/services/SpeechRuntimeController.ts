@@ -1,5 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
+import { pausesAfterTidying, splitAtPauses, type PausedSegment } from './objective/meaning/spokenPauses';
 import { clearLocalMeaning, judgedByMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
@@ -62,7 +63,7 @@ import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/c
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
-import { FILLER_PASS_KEY, FILLER_PASS_VERSION, savedFromFillerPass } from '@/contracts/fillerMethod';
+import { FILLER_PASS_KEY, savedFromFinalDecode } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { UserProfile } from '@/types/user';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
@@ -286,7 +287,7 @@ type ProgressCompletionContext =
     | {
         mode: 'focus_points';
         brief: ObjectiveBriefSnapshot;
-        segments: { text: string; startSec: number }[];
+        segments: PausedSegment[];
         durationSeconds: number;
     }
     | { mode: 'unknown' };
@@ -2124,7 +2125,7 @@ export class SpeechRuntimeController {
             brief: this.recordingProgressMode.brief,
             segments: store.chunks
                 .filter((chunk) => chunk.isFinal)
-                .map((chunk) => ({ text: chunk.transcript, startSec: chunk.timestamp })),
+                .map((chunk) => ({ text: chunk.transcript, startSec: chunk.timestamp, ...(chunk.pauses ? { pauses: chunk.pauses } : {}) })),
             durationSeconds: durationSeconds ?? store.completedSessionDurationSeconds ?? 0,
         };
     }
@@ -4360,7 +4361,8 @@ export class SpeechRuntimeController {
             // is already rejected above, so this never wipes text to empty.
             if (data.transcript.replacesRollingTranscript) {
                 store.updateTranscript(finalTranscript, data.transcript.partial || '');
-                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true }]);
+                const pauses = pausesAfterTidying(data.transcript.pauses, data.transcript.final, finalTranscript);
+                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true, ...(pauses ? { pauses } : {}) }]);
                 this.syncTranscriptLifecycleFromStore();
                 pushNativeStoreTrace('store_replace_rolling_with_whole_utterance', { finalTranscript });
                 pushTranscriptLifecycleTrace('store:update', {
@@ -6193,6 +6195,7 @@ export class SpeechRuntimeController {
 
                 let result = null;
                 let transcriptIncomplete = false;
+                let finalDecodeFailed = false;
                 let guardedStopStatus: SttStatus | null = null;
                 // Identity-bearing persisted-session marker (blocker #5): captured on
                 // successful completion so the post-READY persistence write can carry
@@ -6257,6 +6260,7 @@ export class SpeechRuntimeController {
                             }),
                         ]);
                         transcriptIncomplete = result?.transcriptIncomplete === true;
+                        finalDecodeFailed = result?.finalDecodeFailed === true;
                     } finally {
                         if (finalizeTimer !== undefined) clearTimeout(finalizeTimer);
                     }
@@ -6612,6 +6616,7 @@ export class SpeechRuntimeController {
                             const discardReason = takeBelowMinimum
                                 ? 'Session was shorter than the minimum duration; session was not saved to history.'
                                 : transcriptIncomplete ? 'The final transcript ran out of time with no words; session was not saved to history.'
+                                : finalDecodeFailed ? 'The final transcript failed with no words; session was not saved to history.'
                                     : 'No meaningful speech detected; session was not saved to history.';
                             // G5 (Sam on 3a91a20): the discard is settled only when the `failed` mark is CONFIRMED.
                             // `{ success: false }` (RPC error, invalid response) or a throw leaves the row and its
@@ -6672,9 +6677,11 @@ export class SpeechRuntimeController {
                                 }, '[DEBUG-STOP] Lifecycle changed after failed-session completion; preserving user-facing warning');
                             }
 
-                            // CR-2: out of time with no words is our delay, not the speaker's silence, and must not be called that.
+                            // CR-2: out of time with no words is our delay, and a failed final decode our failure: neither is the speaker's silence, and must not be called that.
                             const nothingToSave = transcriptIncomplete
                                 ? { message: "We ran out of time turning this recording into text, so it wasn't saved.", unsettled: "We ran out of time turning this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. A shorter session finishes faster.' }
+                                : finalDecodeFailed
+                                ? { message: "We couldn't turn this recording into text, so it wasn't saved.", unsettled: "We couldn't turn this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. If it happens again, reload the page.' }
                                 : { message: "We didn't detect enough speech to save this session.", unsettled: "We didn't detect enough speech to save this session, and couldn't finish clearing it.", detail: 'Try recording again and speak for at least a few seconds.' };
                             // G5: a too-short take's message is the page's own (it measured the take and says so).
                             if (!discardSettled && !takeBelowMinimum) {
@@ -6832,7 +6839,7 @@ export class SpeechRuntimeController {
                             const pausesMeasured = store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake;
                             if (!hasValidPauseEvidence(finalPauseMetrics) && hasValidPauseEvidence(finalPauseMetrics, pausesMeasured)) finalPauseMetrics[PAUSES_MEASURED_KEY] = PAUSES_MEASURED;
                             // #1818: `finalFillerCounts` was counted on `finalTranscript`; say which way that text was decoded.
-                            if (savedFromFillerPass(finalTranscript, result.fillerPassTranscript)) finalPauseMetrics[FILLER_PASS_KEY] = FILLER_PASS_VERSION;
+                            if (result.countedTranscript && savedFromFinalDecode(finalTranscript, result.countedTranscript.text)) finalPauseMetrics[FILLER_PASS_KEY] = result.countedTranscript.mark;
                             const finalMetrics = {
                                 totalWords: wordCount,
                                 clarityScore,
@@ -7812,7 +7819,7 @@ export class SpeechRuntimeController {
     private async finalizeObjectiveAndGateProgress(
         brief: { projectId: string; briefId: string },
         sessionId: string,
-        segments: { text: string; startSec: number }[],
+        segments: PausedSegment[],
         durationSeconds: number,
         runProgressEval: () => Promise<ProgressEvaluationOutcome>,
         /** #1431 P1 — REQUIRED. See `completeProgressForRecording`; the coverage rail is shared state. */
@@ -7853,9 +7860,9 @@ export class SpeechRuntimeController {
                         useSessionStore.getState().setObjectiveCoverageResult(rows);
                     }
                     // Item 7: the same result, in memory for this take's review only.
-                    witnessFinishedTake({ ...meaning, sessionId, points: rows });
+                    witnessFinishedTake({ ...meaning, sessionId, points: rows, pauses: segments.length === 1 ? segments[0].pauses : undefined });
                     publishLocalMeaning({
-                        ...meaning, sessionId, judged: segments,
+                        ...meaning, sessionId, judged: splitAtPauses(segments),
                         engine: objResult.engine, fallbackReason: objResult.engineFallback, points: rows,
                     });
                     // #14: what decided this take's saved points, and every point's result, in one event.

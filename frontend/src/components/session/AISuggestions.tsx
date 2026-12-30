@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Clock, CloudOff, Sparkles, WifiOff, type LucideIcon } from 'lucide-react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import logger from '../../lib/logger';
 import { emitPracticeLoop } from '@/services/telemetry/practiceLoopTelemetry';
@@ -19,7 +19,7 @@ import { focusMeaningReview, noFocusActionReason, strengthFor } from '@/services
 import { FOCUS_MEANING_UNVERIFIED } from '@/services/review/sessionEvidence';
 import type { TakeMeaning } from '@/hooks/useTakeMeaning';
 import { deriveReviewState } from './reviewState';
-import { COACHING_ERROR_SESSION_ASSURANCE, UNAVAILABLE_MESSAGE } from './reviewCopy';
+import { COACHING_ERROR_SESSION_ASSURANCE, COACHING_UNAVAILABLE_MESSAGE, UNAVAILABLE_MESSAGE } from './reviewCopy';
 import { CoachingDisclosure } from './CoachingDisclosure';
 import { createCoachingDiagnosticId, rememberCoachingDiagnostic } from '@/services/coachingDiagnosticLink';
 import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
@@ -59,6 +59,8 @@ interface AISuggestionsProps {
   savedSessionReady?: boolean;
   /** PO 2026-12-27: this take's coaching is on screen, so it is saved, and with it any transcript points for its score. Must be stable. */
   onReviewShown?: (sessionId: string) => void;
+  /** U17: this take's coaching ended without an answer for a reason that was not the person's choice; null otherwise. Must be stable. */
+  onReviewUnavailable?: (sessionId: string | null) => void;
   /** PO 2026-12-26: this take is longer than coaching reads, so its coaching used only the first part. */
   firstPartOnly?: boolean;
   sessionId?: string;
@@ -237,6 +239,16 @@ const NO_MANUAL_RETRY_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = ne
   'service_configuration', 'rate_limited', 'access_denied', 'not_found', 'transcript_unavailable',
 ]);
 
+/** Coaching was asked for and no answer came: an outage, a lost connection or the daily limit. Not a choice, account or transcript reason. */
+const COACHING_UNAVAILABLE_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
+  'service_configuration', 'unavailable', 'network', 'rate_limited', 'invalid_response',
+]);
+
+/** PO 2026-12-30: a picture and a color before the words. Down is red; the daily limit is no fault, so it stays neutral. */
+const FAILURE_ICONS: Partial<Record<PracticeLoopReviewFailureReason, LucideIcon>> = {
+  service_configuration: CloudOff, unavailable: CloudOff, invalid_response: CloudOff, network: WifiOff, rate_limited: Clock,
+};
+
 /** Focus results and model readiness can return 425 before any quota or provider call. */
 export const FOCUS_RESULTS_PENDING_WAITS = 3;
 
@@ -259,7 +271,7 @@ const getSafeAiSuggestionError = (
   if (closedCode === SERVICE_CONFIGURATION_CODE && errorStatus(err) === 503) {
     return {
       reason: 'service_configuration',
-      message: "Review isn't available for this session. Your session is saved.",
+      message: COACHING_UNAVAILABLE_MESSAGE,
     };
   }
 
@@ -291,7 +303,8 @@ const getSafeAiSuggestionError = (
     // mean "not now", and none of them licenses a claim about the user's account or their data.
     default:
       return { reason: 'unavailable', message: coachingMessage
-        ? `${coachingMessage} ${COACHING_ERROR_SESSION_ASSURANCE}` : UNAVAILABLE_MESSAGE };
+        ? `${coachingMessage} ${COACHING_ERROR_SESSION_ASSURANCE}`
+        : (errorStatus(err) ?? 0) >= 500 ? COACHING_UNAVAILABLE_MESSAGE : UNAVAILABLE_MESSAGE };
   }
 };
 
@@ -409,7 +422,7 @@ const endLifecycle = (lc: CoachingLifecycle | null, reason: CoachingLifecycleEnd
 };
 
 const AISuggestions: React.FC<AISuggestionsProps> = ({
-  transcript = '', canReview, savedSessionReady, onReviewShown, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
+  transcript = '', canReview, savedSessionReady, onReviewShown, onReviewUnavailable, firstPartOnly = false, sessionId, initialSuggestions, retryBackoffMs = AI_REVIEW_AUTO_RETRY_BACKOFF_MS,
   sessionLabel, product, blockedReason, takeMeaning,
 }) => {
   const activeSessionRef = useRef(sessionId);
@@ -1166,6 +1179,10 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const terminal = Boolean(error) && !retrying && !isLoading;
   const stillComing = inFlight || terminal;
   const failureReason = failureReasonFor && failureReasonFor.sessionId === sessionId ? failureReasonFor.reason : null;
+  // Turning coaching off after a failure makes the score the person's choice again, not the service's failure.
+  const coachingUnavailable = terminal && !revoked && !coachingOff && failureReason !== null && COACHING_UNAVAILABLE_REASONS.has(failureReason);
+  useEffect(() => { onReviewUnavailable?.(coachingUnavailable && sessionId ? sessionId : null); }, [coachingUnavailable, sessionId, onReviewUnavailable]);
+  const FailureIcon = failureReason ? FAILURE_ICONS[failureReason] : undefined;
   const manualRetryOffered = terminal && reviewReady && coachingOn && failureReason !== null
     && !NO_MANUAL_RETRY_REASONS.has(failureReason);
   // #1835 — the S4/S5 band replaces the "on its way" and not-ready lines when the owner's choice does not allow coaching.
@@ -1269,7 +1286,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {!offBand && stillComing && !inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
-            {error}
+            {FailureIcon && <FailureIcon className={`mr-2.5 inline-block h-5 w-5 align-[-3px] ${FailureIcon === Clock ? 'text-ink-muted' : 'text-state-error-border'}`} aria-hidden="true" />}{error}
           </p>
           {manualRetryOffered && (
             <button

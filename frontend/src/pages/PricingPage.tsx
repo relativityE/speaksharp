@@ -52,7 +52,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
           utm_medium: source,
           utm_campaign: 'start_free',
         });
-        navigate(`/auth/signup?${params.toString()}`);
+        void navigate(`/auth/signup?${params.toString()}`);
         return;
       }
 
@@ -169,7 +169,7 @@ const BillingManagementPanel: React.FC<{ paymentsEnabled: boolean }> = ({ paymen
             </p>
           )}
           <p className="text-xs leading-5 text-muted-foreground md:text-right">
-            No payment is made if Checkout is cancelled. Membership starts only after Stripe confirmation reaches your account.
+            No payment is made if Checkout is cancelled. Your paid access begins when your payment is confirmed.
           </p>
         </div>
       </div>

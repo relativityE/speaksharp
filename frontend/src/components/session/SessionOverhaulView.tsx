@@ -5,7 +5,7 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
-import { advanceHeard, micSilent, nothingHeardYet } from '@/utils/micSilence';
+import { advanceHeard, micSilent, noWordsYet, nothingHeardYet } from '@/utils/micSilence';
 import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
 
 const LIVE_PACE: ReviewPace = { kind: 'live' };
@@ -103,7 +103,7 @@ export interface SessionOverhaulViewProps {
     practiceCue?: string | null;
     authUserId: string | null;
     /** #51: the finished take once its save is confirmed, and its owner; `reviewed` once its coaching is on screen. Null until then: no improvement is shown. */
-    improvementTake?: { sessionId: string; ownerId: string; reviewed?: boolean } | null;
+    improvementTake?: { sessionId: string; ownerId: string; reviewed?: boolean; coachingUnavailable?: boolean } | null;
     /** PO 2026-12-23 (#8, A6): the take's pace authority, resolved by the parent (`resolveReviewPace`). `saved`
      *  = the owned snapshot or the same-take/owner persisted row; `unavailable` = confirmed save with neither; `live`
      *  (default) = a genuinely unsaved take, the only case that may compute pace from the timer. */
@@ -190,8 +190,6 @@ export interface SessionOverhaulViewProps {
     focusStartHeld?: boolean;
     /** Why, for the control itself. Null while the speech model has its own status to show there. */
     focusStartNotice?: { label: string; reason: string } | null;
-    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the transcript banner. */
-    finalizeEstimateSeconds?: number | null;
     /** PO 2026-12-27: the words on screen when Stop was pressed. Shown, dimmed, until the finished transcript replaces them. */
     draftAtStop?: string | null;
     /**
@@ -296,7 +294,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     startBlockedNotice = null,
     focusStartHeld = false,
     focusStartNotice = null,
-    finalizeEstimateSeconds,
     draftAtStop,
     objectivePoints,
     objectiveTopic,
@@ -761,9 +758,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // #1222 S12b — one live coaching tip (during), held ≥8s (useHeldTip). Candidate is null when idle.
     // Live text arrives seconds after it is spoken, so pace divides by the audio those words were heard in, never by the take's clock.
     // An engine that doesn't report it keeps the clock.
-    const livePace = isListening ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
+    // Once live words are known to be missing, a pace worked out from them reads slow and would coach a normal speaker to speed up.
+    const livePace = isListening && !liveTextIncomplete ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
     const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm: livePace, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
-    const heldTip = useHeldTip(tipCandidate);
+    const lastTip = useHeldTip(tipCandidate);
+    // A held tip outlives its reading, so a pace tip already on screen has to go too.
+    const heldTip = liveTextIncomplete && lastTip?.id.startsWith('pace:') ? null : lastTip;
 
     // Sample the scalar mic level into a rolling buffer while recording; the captured envelope must SURVIVE
     // into the after-state so the playback scrubber can draw the recorded waveform. Reset ONLY on a fresh
@@ -815,10 +815,17 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // tier counts it, so highlights, marks and the THIS RUN count can never disagree.
     const tokens = tokensFromTranscript(transcriptSource)
         .map((t) => (t.filler && !isCountedFillerText(t.text) ? { ...t, filler: false } : t));
-    // during: append the live-updating tail as muted "interim" tokens so re-writes read as intentional.
-    const duringTokens = interimTranscript && interimTranscript.trim()
-        ? [...tokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, filler: t.filler && isCountedFillerText(t.text), interim: true }))]
-        : tokens;
+    // during: the live-updating tail renders as muted "interim" tokens so re-writes read as intentional. The page's
+    // transcript already ends with that tail, so it is marked where it stands: adding it again showed the first sentence twice.
+    const draft = interimTranscript?.trim() ?? '';
+    const withDraftTail = (base: typeof tokens, showFillers: boolean): typeof tokens => {
+        if (!draft) return base;
+        const tail = tokensFromTranscript(draft).map((t) => ({ ...t, filler: showFillers && t.filler && isCountedFillerText(t.text), interim: true }));
+        if (!transcriptSource.trim().endsWith(draft)) return [...base, ...tail];
+        const settled = Math.max(0, base.length - tail.length);
+        return base.map((t, i) => (i < settled ? t : { ...t, interim: true }));
+    };
+    const duringTokens = withDraftTail(tokens, true);
     // Filler positions as indices into the take's envelope, placed by where they fall in the transcript.
     const fillerBars = tokens
         .map((t, i) => (t.filler
@@ -961,9 +968,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // fillers — mark the covering spans on the base tokens (fillers cleared) and re-append the live tail.
     const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, transcriptHighlightQuotes ?? coverage.coveredQuotes) : null;
     const fpDuringTokens = fpTokens
-        ? (interimTranscript && interimTranscript.trim()
-            ? [...fpTokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, interim: true }))]
-            : fpTokens)
+        ? withDraftTail(fpTokens, false)
         : duringTokens;
 
     /**
@@ -1219,6 +1224,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     coverageMode: isObjective ? 'during' : undefined,
                     liveTextIncomplete,
                     micSilent: isListening && micSilent(heardRef.current, elapsedTime),
+                    noWordsYet: isListening && noWordsYet(heardRef.current, elapsedTime),
                 }}
                 rail={objectiveDuringSlotC || objectiveDuringSlotD
                     ? <>{objectiveDuringSlotC}{objectiveDuringSlotD}</>
@@ -1355,7 +1361,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 // Until the post questions are answered or skipped, nothing measured is shown (rail, highlights, counts).
                 rail={confidencePostPending ? null : <>{afterRail}{inAfter && improvementTake && <AfterTakeImprovement {...improvementTake} />}</>}
                 finalizing={isFinalizing}
-                finalizeEstimateSeconds={finalizeEstimateSeconds}
                 // #1046 Focus Points: highlights mean coverage here, not fillers — the footer says so, and
                 // the filler breakdown is deferred to the delivery strip below (spec §4/§5).
                 transcriptIncomplete={inAfter && transcriptIncomplete}

@@ -15,6 +15,7 @@ import {
     takeWitnessSnapshot,
     type LocalMeaningEvaluation,
 } from '@/services/objective/localMeaningEvaluation';
+import { splitAtPauses } from '@/services/objective/meaning/spokenPauses';
 import type { NliScores } from '@/services/objective/meaning/meaningCoverage';
 
 /** One re-check may take this long; after that the take stays unverified. */
@@ -47,9 +48,13 @@ export function useTakeMeaning(input: {
     const needed = isFocusMeaningMatcherEnabled() && evaluation === null && isWitnessedTake(witness, input) && Boolean(sessionId && ownerId && transcript?.trim())
         && pointsKey !== null && pointsKey !== '[]';
 
+    // This take's own pauses, read before any waiting starts.
+    const pauses = witness?.pauses;
+
     useEffect(() => {
         if (!needed || !sessionId || !ownerId || !transcript || !pointsKey) return;
         const points = JSON.parse(pointsKey) as { id: string; label: string }[];
+        const judged = splitAtPauses([{ text: transcript, startSec: 0, pauses }]);
         const epoch = authEpoch();
         const startedAtGeneration = localMeaningGeneration();
         let over = false;
@@ -66,7 +71,7 @@ export function useTakeMeaning(input: {
                 setRecheckPending(true);
                 limit = setTimeout(() => { over = true; setRecheckPending(false); }, RECHECK_LIMIT_MS);
                 const checked = await matcher.matchLive(
-                    points.map((p) => p.label), [{ text: transcript, startSec: 0 }],
+                    points.map((p) => p.label), judged,
                     { known: new Map<string, NliScores>(), cancelled: () => over },
                 );
                 if (over) return;
@@ -75,7 +80,7 @@ export function useTakeMeaning(input: {
                 setRecheckPending(false);
                 if (checked?.length !== points.length) return; // Could not finish: the keyword result stands, unverified.
                 publishLocalMeaning({
-                    startedAtGeneration, sessionId, ownerId, epoch, judged: transcript, engine: 'nli', fallbackReason: undefined,
+                    startedAtGeneration, sessionId, ownerId, epoch, judged, engine: 'nli', fallbackReason: undefined,
                     points: points.map((p, i) => ({ ...p, status: checked[i].status })),
                 });
             };
@@ -83,7 +88,7 @@ export function useTakeMeaning(input: {
             void step();
         }).catch(() => { /* The keyword result stands, unverified. */ });
         return () => { over = true; clearTimeout(limit); unsubscribe(); setRecheckPending(false); };
-    }, [needed, sessionId, ownerId, transcript, pointsKey]);
+    }, [needed, sessionId, ownerId, transcript, pointsKey, pauses]);
 
     return { evaluation, keywordsOnly: evaluation === null && input.engine === 'keyword', recheckPending: needed && recheckPending };
 }

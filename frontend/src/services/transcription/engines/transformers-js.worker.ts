@@ -4,6 +4,9 @@ import { createProgressAggregator, type ProgressEvent } from './progressAggregat
 import { watchEngineFile, withEngineFile } from './engineFileArrival';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
+import { decodePauseWindows, finishedTake, joinWindows, pauseWindows } from '../utils/pauseWindows';
+import { mergeHintedFillers } from '../fillerHintMerge';
+import { addPreferredFillers } from '../fillerPreference';
 import { createVerifiedLibraryLoader, installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
 
 type Pipeline = Awaited<ReturnType<typeof import('@xenova/transformers')['pipeline']>>;
@@ -38,9 +41,14 @@ type WorkerRequest =
         /** #1259: the attempt this load belongs to. Echoed back so a superseded receipt is detectable. */
         attempt?: { token: string; candidateId: string };
       }
-    | { id: number; type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean }
-    /** #1818: decode the take again with a prompt of fillers. It stops at the next token once `budgetMs` has passed or it is asked to stop. */
-    | { id: number; type: 'fillers'; audio: Float32Array; hint: string; windowSeconds: number; budgetMs: number }
+    | { id: number; type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean;
+        /** A finished take: cut it at its pauses into windows of this length (utils/pauseWindows). */
+        finalWindowSeconds?: number }
+    /**
+     * #1818: decode the take again with a prompt of fillers and add those it agrees on to `parts`, the finished text of each window.
+     * It stops at the next token once `budgetMs` has passed or it is asked to stop.
+     */
+    | { id: number; type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number }
     /** Nobody waits for the filler pass any more. No reply: the pass itself still answers, as not complete. */
     | { id: number; type: 'stop-fillers' }
     | { id: number; type: 'destroy' };
@@ -83,9 +91,14 @@ type WorkerResponse =
         latencyMs: number;
         audioLengthSeconds: number;
         resultShape: string;
+        /** The transcript by window, for a finished take cut at its pauses. */
+        parts?: string[];
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
-    | { id: number; type: 'fillers'; text: string; complete: boolean; latencyMs: number }
+    /** `gapError`: the last step failed, and the fillers both decodes agreed on, for the whole take, were kept. */
+    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string;
+        /** Whether the second decode, and whether the last step, covered the whole take. */
+        agreed: boolean; settled: boolean }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -362,6 +375,7 @@ async function transcribe(
     audio: Float32Array,
     decodeOptions?: WhisperDecodeOptions,
     captureEvidence = false,
+    finalWindowSeconds?: number,
 ): Promise<void> {
     if (!transcriber) {
         throw new Error('TransformersJS worker engine not initialized. Call init() first.');
@@ -385,10 +399,16 @@ async function transcribe(
         samples: audio.length,
         bytes: audio.byteLength,
     } : undefined;
-    const result = await (transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>)(audio, options);
-    const transcript = typeof result === 'string'
-        ? result
-        : result.text ?? result.transcript ?? '';
+    const run = transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>;
+    let resultShape = '';
+    const decode = async (input: Float32Array, decodeWith: Record<string, unknown>) => {
+        const result = await run(input, decodeWith);
+        resultShape = typeof result === 'string' ? 'string' : Object.keys(result).sort().join(',');
+        return typeof result === 'string' ? result : result.text ?? result.transcript ?? '';
+    };
+    const take = finalWindowSeconds === undefined ? { windows: null, audio } : finishedTake(audio, finalWindowSeconds);
+    const parts = take.windows ? await decodePauseWindows(take.windows, options, decode) : undefined;
+    const transcript = parts ? joinWindows(parts) : await decode(take.audio, options);
 
     post({
         id,
@@ -396,16 +416,21 @@ async function transcribe(
         transcript,
         latencyMs: Math.round(performance.now() - start),
         audioLengthSeconds,
-        resultShape: typeof result === 'string' ? 'string' : Object.keys(result).sort().join(','),
+        resultShape,
+        ...(parts ? { parts } : {}),
         ...(inputEvidence ? { inputEvidence } : {}),
     });
 }
 
+type ModelTensor = { constructor: new (type: 'int64', data: BigInt64Array, dims: number[]) => unknown };
 type HintedDecoder = {
     tokenizer: { encode(text: string, pair: null, options: { add_special_tokens: boolean }): number[]; decode(ids: number[], options: { skip_special_tokens: boolean }): string };
     processor(audio: Float32Array): Promise<{ input_features: unknown }>;
-    /** `callback_function` runs after every token. */
-    model: { generate(features: unknown, options: Record<string, unknown>): Promise<ArrayLike<ArrayLike<number | bigint>>> };
+    model: {
+        (inputs: Record<string, unknown>): Promise<{ logits: { data: ArrayLike<number>; dims: number[] }; encoder_outputs?: unknown }>;
+        /** `callback_function` runs after every token. */
+        generate(features: unknown, options: Record<string, unknown>): Promise<ArrayLike<ArrayLike<number | bigint>>>;
+    };
 };
 /** Whisper keeps 448 tokens of text in all; a 30-second window of speech needs well under this. */
 const HINTED_WINDOW_MAX_TOKENS = 200;
@@ -421,10 +446,14 @@ async function releaseModelFromFillerPass(): Promise<void> {
 }
 
 /**
- * The take decoded again, window by window, after a prompt of fillers. Its words are only ever compared (fillerHintMerge.ts).
+ * The take decoded again, window by window, after a prompt of fillers. Its words are only ever compared (fillerHintMerge.ts); then the
+ * model is asked about the gaps that comparison can't settle (fillerPreference.ts). Neither changes an ordinary word.
+ * The second step takes about a quarter of the time of the first, so on a take too long for both it reads the whole take by itself.
  * `complete` is false when any part of the take was left out: the caller then keeps the ordinary transcript as it is.
  */
-async function transcribeFillers(id: number, audio: Float32Array, hint: string, windowSeconds: number, budgetMs: number, pass: { stop: boolean }): Promise<void> {
+async function transcribeFillers(
+    id: number, audio: Float32Array, texts: string[], hint: string, windowSeconds: number, budgetMs: number, pass: { stop: boolean },
+): Promise<void> {
     if (!transcriber) throw new Error('TransformersJS worker engine not initialized. Call init() first.');
     const { tokenizer, processor, model } = transcriber as unknown as HintedDecoder;
     const start = performance.now();
@@ -435,28 +464,74 @@ async function transcribeFillers(id: number, audio: Float32Array, hint: string, 
         return ids[0];
     };
     const prompt = [special('<|startofprev|>'), ...encode(hint), special('<|startoftranscript|>'), special('<|notimestamps|>')];
-    const step = Math.round(windowSeconds * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ);
-    const parts: string[] = [];
-    const windows = Math.ceil(audio.length / step);
+    const windows = pauseWindows(audio, windowSeconds) ?? [];
+    if (windows.length === 0 || windows.length !== texts.length) throw new Error('The filler pass needs the text of each window of the take');
     const spent = () => performance.now() - start;
     const stopIfOver = () => { if (pass.stop || spent() >= budgetMs) throw new FillerPassStopped(); };
-    let done = 0;
+    // Lets a waiting message in: the decode itself never gives the worker back between tokens.
+    const letMessagesIn = async () => { await new Promise((resolve) => { setTimeout(resolve, 0); }); stopIfOver(); };
+    const agreed: string[] = [];
+    const features: unknown[] = [];
+    let added = 0;
     try {
-        for (; done < windows; done += 1) {
-            // Lets a waiting message in: the decode itself never gives the worker back between tokens.
-            await new Promise((resolve) => { setTimeout(resolve, 0); });
-            stopIfOver();
+        for (const window of windows) {
+            await letMessagesIn();
             // At this pace the take cannot be finished in time, and a part of it is of no use: do not keep the person waiting.
-            if (done > 0 && (spent() / done) * windows > budgetMs) break;
-            const { input_features } = await processor(audio.subarray(done * step, (done + 1) * step));
+            const done = agreed.length;
+            if (done > 0 && (spent() / done) * windows.length > budgetMs) break;
+            const { input_features } = await processor(window);
             const output = await model.generate(input_features, { decoder_input_ids: prompt, max_new_tokens: HINTED_WINDOW_MAX_TOKENS, callback_function: stopIfOver });
-            parts.push(tokenizer.decode(Array.from(output[0], Number).slice(prompt.length), { skip_special_tokens: true }).trim());
+            const hinted = tokenizer.decode(Array.from(output[0], Number).slice(prompt.length), { skip_special_tokens: true });
+            const merged = mergeHintedFillers(texts[done], hinted);
+            added += merged.added;
+            agreed.push(merged.text);
+            features.push(input_features);
         }
     } catch (error) {
         if (!(error instanceof FillerPassStopped)) throw error;
     }
-    const complete = done === windows;
-    post({ id, type: 'fillers', text: complete ? parts.join(' ') : '', complete, latencyMs: Math.round(spent()) });
+    const decodedAgain = agreed.length === windows.length;
+    const from = decodedAgain ? agreed : texts;
+    if (!decodedAgain) added = 0;
+    let text = decodedAgain ? joinWindows(agreed) : '';
+    let complete = decodedAgain;
+    let gapError: string | undefined;
+    let settledAll = false;
+    try {
+        // All windows or none, like the pass above: a count must cover the whole take the same way.
+        const settled: string[] = [];
+        let more = 0;
+        for (const [index, window] of windows.entries()) {
+            await letMessagesIn();
+            const input_features = features[index] ?? (await processor(window)).input_features;
+            let encoded: unknown;
+            const result = await addPreferredFillers({
+                encode,
+                decode: (ids) => tokenizer.decode(ids, { skip_special_tokens: false }),
+                scores: async (ids) => {
+                    await letMessagesIn();
+                    const Tensor = (input_features as ModelTensor).constructor;
+                    const decoder_input_ids = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]);
+                    const { logits, encoder_outputs } = await model({ ...(encoded ? { encoder_outputs: encoded } : { input_features }), decoder_input_ids });
+                    encoded = encoder_outputs;
+                    return { data: logits.data, vocabulary: logits.dims[2] };
+                },
+            }, prompt, from[index]);
+            more += result.added;
+            settled.push(result.text);
+        }
+        text = joinWindows(settled);
+        added += more;
+        complete = true;
+        settledAll = true;
+    } catch (error) {
+        // The agreed fillers above, when they cover the whole take, stand, whatever went wrong here.
+        if (!(error instanceof FillerPassStopped)) {
+            if (!decodedAgain) throw error;
+            gapError = error instanceof Error ? error.name : 'Error';
+        }
+    }
+    post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()), agreed: decodedAgain, settled: settledAll, ...(gapError ? { gapError } : {}) });
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
@@ -471,13 +546,13 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                     break;
                 case 'transcribe':
                     await releaseModelFromFillerPass();
-                    await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence);
+                    await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence, request.finalWindowSeconds);
                     break;
                 case 'fillers':
                 {
                     await releaseModelFromFillerPass();
                     const pass = { stop: false, settled: Promise.resolve() };
-                    const run = transcribeFillers(request.id, request.audio, request.hint, request.windowSeconds, request.budgetMs, pass);
+                    const run = transcribeFillers(request.id, request.audio, request.parts, request.hint, request.windowSeconds, request.budgetMs, pass);
                     pass.settled = run.catch(() => undefined);
                     fillerPass = pass;
                     try { await run; } finally { if (fillerPass === pass) fillerPass = null; }

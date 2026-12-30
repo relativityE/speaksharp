@@ -107,16 +107,16 @@ describe('TranscriptCard (#1222 S3)', () => {
     });
 
     // PO 2026-12-27: a running counter beside "Finalizing…", so the wait never looks stuck.
-    it('the finalizing counter keeps running, says the estimate beside it, and passes it honestly', () => {
+    it('the finalizing counter shows only elapsed time and keeps running past a minute', () => {
         vi.useFakeTimers();
         try {
-            render(<TranscriptCard {...base} offerDismissed finalizing isPrivate finalizeEstimateSeconds={8}><p>words</p></TranscriptCard>);
+            render(<TranscriptCard {...base} offerDismissed finalizing isPrivate><p>words</p></TranscriptCard>);
             const timer = screen.getByTestId('transcript-finalizing-timer');
-            expect(timer).toHaveTextContent('00:00 (about 00:08)');
+            expect(timer.textContent?.trim()).toBe('00:00');
             act(() => { vi.advanceTimersByTime(5_000); });
-            expect(timer).toHaveTextContent('00:05 (about 00:08)');
-            act(() => { vi.advanceTimersByTime(7_000); });
-            expect(timer.textContent?.trim()).toBe('00:12');
+            expect(timer.textContent?.trim()).toBe('00:05');
+            act(() => { vi.advanceTimersByTime(70_000); });
+            expect(timer.textContent?.trim()).toBe('01:15');
         } finally { vi.useRealTimers(); }
     });
 

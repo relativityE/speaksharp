@@ -80,7 +80,7 @@ const Navigation = () => {
 
   const handleSignOut = async () => {
     await signOut();
-    navigate("/", { replace: true });
+    void navigate("/", { replace: true });
   };
 
   const handleUpgrade = async () => {

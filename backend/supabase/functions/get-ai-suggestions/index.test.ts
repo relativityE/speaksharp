@@ -4654,7 +4654,8 @@ Deno.test('Sam on #2059: with every bookkeeping call taking its full bound, Auto
 // Sam on #2059 (second review; Elon agrees): the database calls the user waits for in Auto — the consent read before each provider
 // call and before the save, the entitlement re-check, an authorized run's review evidence, the save, and the admission's settlement
 // after it — each take their full bound here, or stall far past it. Every case times the ACTUAL response on the injected clock.
-// The time each may take in full: consent read 1 s, entitlement re-check 1 s, evidence 1.5 s, save 1.5 s, settlement 1 s.
+// Reserved bounds: consent read 1 s, entitlement re-check 1 s, evidence 1.5 s, save 1.5 s, settlement 1 s.
+// The save may use up to 1.5 s of spare time without taking the settlement or transcript-points window.
 const FULL_DB_BOUNDS = Object.freeze({ consent: 1_000, entitlement: 1_000, evidence: 1_500, persist: 1_500, settle: 1_000 });
 const STALL_MS = 60_000;
 
@@ -4678,6 +4679,12 @@ Deno.test('Sam on #2059 (second review): a stalled consent read, entitlement re-
     by45(r);
     assertEquals([r.status, r.saved?.p_model, r.body.suggestions.what_worked, r.evidence], [200, SONNET, suggestionB.what_worked, ['purge', 'insert']]);
     assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', `claude:${SONNET}:200`, 'settle'], 'PO 2026-12-18: a move to Claude starts no override');
+  });
+  await t.step('a slow successful save uses spare time, not another provider call or write', async () => {
+    const r = await fallbackRun({ gemini: [{ status: 200, ms: 2_000 }], state: ranked, slow: { persist: 2_250 } });
+    by45(r);
+    assertEquals([r.status, r.mock.state.authorityRpcCount, r.anthropicBodies.length], [200, 1, 0]);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:200`]);
   });
   await t.step('a consent read that stalls twice before the move to Claude: refused as unverifiable, nothing sent to Anthropic', async () => {
     const r = await hardMove({ ...full, consent: [0, FULL_DB_BOUNDS.consent, STALL_MS, STALL_MS] });
@@ -4819,7 +4826,7 @@ Deno.test('PO 2026-12-04 fallback: with the kill switch OFF Auto is today\'s han
 
 // PO 2026-12-04 (pre-timer bounds, "Yes, build it locally"): every call a request makes BEFORE the 45 s budget starts gets its
 // own bound: a check that is never retried (the signed-in user, the entitlement, a replay's authority read) 1 s; a table read
-// (the profile, the session, the Focus Points reads, the first consent read) 2.5 s, which keeps postgrest-js's one retry after
+// (the session, the Focus Points reads, the first consent read) 2.5 s; profile alone 4 s after the observed timeout. This keeps postgrest-js's retry after
 // a 503, a 520 or a network error; a write (the admission, the quota, a replay's receipt, the admission's settlement when the
 // request ends before the budget) 1.5 s. A stalled one fails safe with today's refusal for that step. Each case stalls ONE call
 // far past its bound and times the ACTUAL response on the injected clock. These run with the kill switch off, which is the
@@ -4893,9 +4900,14 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
   const focusBody = { sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT };
   const focusTake = { session: focusSession(), focus: GOLDEN_FOCUS };
 
-  await t.step('the profile read: 503 by 2.5 s, nothing else read', async () => {
+  await t.step('a profile read that answers after 2.5 s still admits the correct user', async () => {
+    const r = await preClockRun({ slow: { profile: 3_250 } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3_250]);
+    assertEquals([r.state.admissionCalls.length, r.sent], [1, 1]);
+  });
+  await t.step('the profile read: 503 by 4 s, nothing else read or spent', async () => {
     const r = await preClockRun({ slow: { profile: STALL_MS } });
-    assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', TABLE, []]);
+    assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 4_000, []]);
     nothingSpent(r);
   });
   await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 1 s', async () => {

@@ -42,7 +42,9 @@ export default defineConfig({
         '--disable-application-cache', // ← Disable app cache
         '--disable-offline-load-stale-cache',
         '--disk-cache-size=0',       // ← Zero cache size
-        '--media-cache-size=0'
+        '--media-cache-size=0',
+        // The network guard's own probe address (saved-review-rendered-acceptance-1474) never resolves, even if the guard fails.
+        '--host-resolver-rules=MAP isolation-probe.supabase.co ~NOTFOUND',
       ],
     },
 

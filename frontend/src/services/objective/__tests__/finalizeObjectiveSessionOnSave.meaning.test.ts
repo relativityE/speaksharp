@@ -2,6 +2,7 @@
  * Default-off meaning matcher — FLAG ON. The model is used only when already ready, capped at 3 s; every other
  * outcome keeps the keyword verdict and says why. Finalize never creates a matcher or starts a download.
  */
+import { textFingerprint } from '../textFingerprint';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TalkingPointCoverage } from '@/services/rehearsal/outcomeScorecard';
 
@@ -85,6 +86,21 @@ describe('meaning matcher flag ON — finalize', () => {
         expect(m.warmFromCache).not.toHaveBeenCalled();
         expect(WorkerSpy).not.toHaveBeenCalled();
         expect(fetchSpy).not.toHaveBeenCalled();
+    });
+
+    it('a finished take is read split where the speaker paused; the keyword check still reads it whole', async () => {
+        const text = 'Thank you all for coming We want a quicker way to pay';
+        const segments = [{ text, startSec: 64, pauses: { textKey: textFingerprint(text), at: [{ word: 5, seconds: 4.3 }] } }];
+        const m = stubMatcher(true, async () => [{
+            point: 'Customers want faster checkout', status: 'covered', matchRatio: 1,
+            evidence: { quote: 'We want a quicker way to pay', timestampSec: 4.3 },
+        }]);
+        await finalizeObjectiveSessionOnSave({ ...INPUT, segments });
+        expect(m.match.mock.calls[0][1]).toEqual([{ text: 'Thank you all for coming', startSec: 0 }, { text: 'We want a quicker way to pay', startSec: 4.3 }]);
+        expect(finalizeObjectiveEvidence.mock.calls[0][1]).toEqual([{ brief_point_id: 'p1', detected_at_seconds: 4, coverage: 'covered', decided_by: 'nli' }]);
+        hoisted.matcher = null;
+        const res = await finalizeObjectiveSessionOnSave({ ...INPUT, segments });
+        expect(res).toMatchObject({ ok: true, engine: 'keyword' });
     });
 
     it('ready → the model verdict, engine nli, signals from its evidence', async () => {

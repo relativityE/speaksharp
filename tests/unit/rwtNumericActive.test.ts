@@ -209,7 +209,7 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
         const sealed = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
         const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
-        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'same-filler-method-1818' : null);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'router-7-navigation-1230' : null);
         for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
             expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
         }
@@ -315,10 +315,10 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
                 return d;
             };
             const NONE = 'The original and repeat values for this comparison are not available.';
-            for (const [a, b] of [[null, null], [{}, { silencePercentage: 4 }], [{ fillerPass: 1 }, { silencePercentage: 4, fillerPass: 1 }]]) {
+            for (const [a, b] of [[null, null], [{}, { silencePercentage: 4 }], [{ fillerPass: 1 }, { silencePercentage: 4, fillerPass: 1 }], [{ fillerPass: 2 }, { fillerPass: 2 }], [{ fillerPass: 5 }, { fillerPass: 5 }]]) {
                 expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'PASS']);
             }
-            for (const [a, b] of [[null, { fillerPass: 1 }], [{ fillerPass: 1 }, {}], [{ fillerPass: 2 }, { fillerPass: 2 }], [{ fillerPass: '1' }, { fillerPass: '1' }], [{ fillerPass: null }, null], [[], []]]) {
+            for (const [a, b] of [[null, { fillerPass: 1 }], [{ fillerPass: 1 }, {}], [{ fillerPass: 1 }, { fillerPass: 2 }], [{ fillerPass: 2 }, { fillerPass: 3 }], [null, { fillerPass: 5 }], [{ fillerPass: 6 }, { fillerPass: 6 }], [{ fillerPass: '1' }, { fillerPass: '1' }], [{ fillerPass: null }, null], [[], []]]) {
                 expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'NOT RUN']);
                 expect([a, b, (await run(marked(a, b), NONE)).result]).toEqual([a, b, 'NOT RUN']);
             }

@@ -137,7 +137,7 @@ describe('PricingPage', () => {
             expect(screen.getByText(/Continue the same complete product for \$10\/month/i)).toBeInTheDocument();
             expect(screen.getByText(/cancel from billing management/i)).toBeInTheDocument();
             expect(screen.getByText(/Refund or cancellation questions/i)).toBeInTheDocument();
-            expect(screen.getAllByText(/Membership continues only after Stripe confirmation/i)).not.toHaveLength(0);
+            expect(screen.getAllByText(/Your paid access begins when your payment is confirmed/i)).not.toHaveLength(0);
         });
 
         it('#1416 does not instruct the reader to pick a Share Feedback field the form no longer has', () => {

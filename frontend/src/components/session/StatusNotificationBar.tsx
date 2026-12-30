@@ -202,7 +202,7 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
         displayMessage = '';
     }
     if (status.type === 'download-required') {
-        displayMessage = 'Private model required';
+        displayMessage = 'First-time setup needed';
     }
 
     if (!displayMessage) {
@@ -221,10 +221,10 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
                 displayMessage = 'Recording could not start. Check microphone permission and try again.';
                 break;
             case 'download-required':
-                displayMessage = 'Private model required';
+                displayMessage = 'First-time setup needed';
                 break;
             case 'downloading':
-                displayMessage = 'Downloading private model...';
+                displayMessage = 'Downloading first-time setup files...';
                 break;
             case 'init-failed':
                 displayMessage = 'Private transcription could not finish setup.';

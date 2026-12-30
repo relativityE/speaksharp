@@ -22,6 +22,7 @@
  * below. `computeObjectiveCoverage` itself is unchanged and stays the keyword path, the live rail's path and
  * the fallback.
  */
+import { splitAtPauses, type PausedSegment } from './meaning/spokenPauses';
 import {
     mapTalkingPointCoverage,
     type TranscriptSegment,
@@ -57,7 +58,11 @@ export interface ObjectiveCoverageResult {
     signals: ObjectiveFinalizeSignal[];
 }
 
-/** Round + clamp an evidence timestamp into the RPC's required [0, floor(duration)] window. */
+/**
+ * Round + clamp an evidence timestamp into the RPC's required [0, floor(duration)] window.
+ * In a finished take whose words could not be matched to the live pieces, this is when the check ran (the end of the take),
+ * not when the point was said. Never read it as a spoken or live-detection time.
+ */
 function toOffsetSeconds(timestampSec: number, durationSeconds: number): number {
     const ceiling = Math.max(0, Math.floor(durationSeconds));
     if (!Number.isFinite(timestampSec)) return 0;
@@ -143,7 +148,7 @@ export interface ObjectiveCoverageWithEngine extends ObjectiveCoverageResult {
  */
 export async function computeObjectiveCoverageWithMatcher(
     points: ObjectiveBriefPoint[],
-    segments: TranscriptSegment[],
+    segments: PausedSegment[],
     durationSeconds: number,
     matcher: ObjectiveMeaningMatcher | null,
     timeoutMs: number = MEANING_MATCH_TIMEOUT_MS,
@@ -160,7 +165,7 @@ export async function computeObjectiveCoverageWithMatcher(
     const TIMED_OUT = Symbol('timeout');
     try {
         const outcome = await Promise.race([
-            matcher.match(phrases, segments, { timeoutMs }),
+            matcher.match(phrases, splitAtPauses(segments), { timeoutMs }),
             new Promise<typeof TIMED_OUT>((resolve) => { timer = setTimeout(() => resolve(TIMED_OUT), timeoutMs); }),
         ]);
         if (outcome === TIMED_OUT) return keyword('timeout');

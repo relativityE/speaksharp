@@ -6,14 +6,20 @@ import { fileURLToPath } from 'url';
 import { buildSandboxEpermArtifact, isSandboxBindEperm } from './sandbox-eperm-evidence.mjs';
 import { modelAssetHeadersMiddleware, MODEL_ASSET_PREFIX } from './lib/modelAssetHeaders.mjs';
 
+/**
+ * The live site's page headers, read from vercel.json, so every browser test runs under the policy the site enforces: a script,
+ * worker or connection the policy would block on the live site is blocked here too. HSTS is left out, because this server is HTTP.
+ */
+export const PAGE_HEADERS = Object.freeze(JSON.parse(fs.readFileSync(new URL('../vercel.json', import.meta.url), 'utf8')).headers
+  .find((rule) => rule.source === '/(.*)').headers.filter((header) => header.key !== 'Strict-Transport-Security'));
+
 /** The E2E server's app, exported so its serving contract is tested on the real handler chain. */
 export function createE2eApp(distDir = resolve('frontend/dist')) {
   const app = express();
 
   app.use((req, res, next) => {
-    // Strict Isolation for WASM but allow credentialless cross-origin loads
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-    res.setHeader('Cross-Origin-Embedder-Policy', 'credentialless');
+    // Includes strict isolation for WASM (COOP/COEP), allowing credentialless cross-origin loads
+    for (const { key, value } of PAGE_HEADERS) res.setHeader(key, value);
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     next();
   });

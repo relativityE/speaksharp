@@ -11,7 +11,9 @@
  */
 import { authEpoch, currentOwnerId, subscribeToIdentityChange } from '@/services/loginSessionLog';
 import { judgedClauses } from './meaning/meaningCoverage';
+import { splitAtPauses, type SpokenPauses } from './meaning/spokenPauses';
 import type { CoverageEngine, MeaningFallbackReason, TranscriptSegment } from './objectiveCoverage';
+import { textFingerprint } from './textFingerprint';
 
 export type LocalMeaningStatus = 'covered' | 'partial' | 'missing';
 export interface LocalMeaningPoint { readonly id: string; readonly label: string; readonly status: LocalMeaningStatus }
@@ -28,7 +30,9 @@ export interface LocalMeaningEvaluation {
 const STATUSES: ReadonlySet<string> = new Set(['covered', 'partial', 'missing']);
 
 /** This tab finished this take, for this person and login, with these points. Says nothing about which points were made. */
-export interface TakeWitness { readonly sessionId: string; readonly ownerId: string; readonly epoch: number; readonly pointsKey: string }
+export interface TakeWitness { readonly sessionId: string; readonly ownerId: string; readonly epoch: number; readonly pointsKey: string;
+    /** Where the speaker paused (numbers only), so a late re-check reads the take the way the check at Stop does. */
+    readonly pauses?: SpokenPauses }
 const pointsKeyOf = (points: readonly { id: string; label: string }[]): string => JSON.stringify(points.map(({ id, label }) => [id, label]));
 
 let current: LocalMeaningEvaluation | null = null;
@@ -38,22 +42,17 @@ const listeners = new Set<() => void>();
 const notify = (): void => { listeners.forEach((listener) => listener()); };
 
 /**
- * What the meaning check actually judged: its own list of clauses, by its own splitting rules and nothing looser, since
- * punctuation, apostrophes and hyphens can change the meaning. When the text on screen would be read differently, the
- * result is not used for it and the take gets a fresh check of that text (`useTakeMeaning`).
+ * What the meaning check actually judged: the exact words and punctuation (line breaks aside), and its own list of clauses, by
+ * its own splitting rules and nothing looser, since punctuation, apostrophes and hyphens can change the meaning. The same
+ * words split in other places are other clauses, so another identity. When the text on screen would be read differently,
+ * the result is not used for it and the take gets a fresh check of that text (`useTakeMeaning`).
  */
 export function transcriptIdentity(text: string | readonly TranscriptSegment[] | null | undefined): string | null {
-    const clauses = judgedClauses(typeof text === 'string' ? [{ text, startSec: 0 }] : [...(text ?? [])]);
+    const segments = typeof text === 'string' ? [{ text, startSec: 0 }] : [...(text ?? [])];
+    const clauses = judgedClauses(segments);
     if (clauses.length === 0) return null;
-    const words = JSON.stringify(clauses);
-    let a = 0xdeadbeef;
-    let b = 0x41c6ce57;
-    for (let i = 0; i < words.length; i += 1) {
-        const code = words.charCodeAt(i);
-        a = Math.imul(a ^ code, 2654435761);
-        b = Math.imul(b ^ code, 1597334677);
-    }
-    return `${words.length}:${(a >>> 0).toString(16)}:${(b >>> 0).toString(16)}`;
+    const exact = segments.map((segment) => segment.text).join(' ').trim().replace(/\s+/g, ' ');
+    return `${textFingerprint(exact)}|${textFingerprint(JSON.stringify(clauses))}`;
 }
 
 /**
@@ -83,10 +82,12 @@ export function clearLocalMeaning(): void {
  */
 export function witnessFinishedTake(input: {
     startedAtGeneration: number; sessionId: string; ownerId: string | null; epoch: number; points: readonly { id: string; label: string }[];
+    pauses?: SpokenPauses;
 }): boolean {
     if (input.startedAtGeneration !== generation || !input.sessionId || input.ownerId === null || input.ownerId !== currentOwnerId()
         || input.epoch !== authEpoch() || input.points.length === 0) return false;
-    witness = Object.freeze({ sessionId: input.sessionId, ownerId: input.ownerId, epoch: input.epoch, pointsKey: pointsKeyOf(input.points) });
+    witness = Object.freeze({ sessionId: input.sessionId, ownerId: input.ownerId, epoch: input.epoch, pointsKey: pointsKeyOf(input.points),
+        ...(input.pauses ? { pauses: input.pauses } : {}) });
     notify();
     return true;
 }
@@ -105,7 +106,7 @@ export function publishLocalMeaning(input: {
     sessionId: string;
     ownerId: string | null;
     epoch: number;
-    /** The exact input the check was given. */
+    /** The exact input the check was given, split the way it was judged. */
     judged: string | readonly TranscriptSegment[];
     engine: CoverageEngine | undefined;
     fallbackReason: MeaningFallbackReason | undefined;
@@ -136,9 +137,12 @@ export function selectLocalMeaning(evaluation: LocalMeaningEvaluation | null, vi
     if (!evaluation || !view.sessionId || !view.ownerId || !view.points) return null;
     const samePoints = view.points.length === evaluation.points.length
         && view.points.every((p, i) => p.id === evaluation.points[i].id && p.label === evaluation.points[i].label);
+    // Read the text on screen the way this take is read now: a result for the same words split in other places is not its result.
+    const pauses = witness?.sessionId === evaluation.sessionId ? witness.pauses : undefined;
+    const asRead = view.transcript ? splitAtPauses([{ text: view.transcript, startSec: 0, pauses }]) : null;
     return evaluation.sessionId === view.sessionId && evaluation.ownerId === view.ownerId
         && evaluation.ownerId === currentOwnerId() && evaluation.epoch === authEpoch()
-        && samePoints && transcriptIdentity(view.transcript) === evaluation.transcriptKey ? evaluation : null;
+        && samePoints && transcriptIdentity(asRead) === evaluation.transcriptKey ? evaluation : null;
 }
 
 export function localMeaningSnapshot(): LocalMeaningEvaluation | null { return current; }

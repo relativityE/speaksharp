@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CANDIDATES } from '../../candidateRegistry';
 import { buildWhisperDecodeOptions } from '../../decodeOptions';
+import { pauseWindows } from '../../utils/pauseWindows';
 
 // The protocol suite executes the real worker but stubs URL assets in the isolated test checkout.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
@@ -98,8 +99,13 @@ describe('transformers-js.worker protocol contract', () => {
 
     describe('#1818: the filler pass and the take after it', () => {
         const SECOND = 16_000;
+        class FakeTensor { constructor(_type?: string, _data?: BigInt64Array, readonly dims: number[] = []) {} }
+        /** Speech with a short pause at the end of every ten seconds. */
+        const speech = (seconds: number) => new Float32Array(seconds * SECOND).map((_, i) => (i % (10 * SECOND) < 9.6 * SECOND ? 0.1 : 0));
+        const speechWithoutPause = (seconds: number) => new Float32Array(seconds * SECOND).fill(0.1);
+        const said = 'So we begin today';
         /** A model whose tokens each take `tokenMs` on the test clock; `log` shows who had the model, and when. */
-        const start = async ({ tokenMs = 10, tokens = 4 } = {}) => {
+        const start = async ({ tokenMs = 10, tokens = 4, gapMs = 10 } = {}) => {
             const log: string[] = [];
             const clock = { ms: 0 };
             let next: (() => void) | null = null;
@@ -108,9 +114,13 @@ describe('transformers-js.worker protocol contract', () => {
             vi.stubGlobal('performance', { now: () => clock.ms, getEntriesByType: () => [] });
             const ids: Record<string, number[]> = { '<|startofprev|>': [1], '<|startoftranscript|>': [2], '<|notimestamps|>': [3] };
             const pipe = Object.assign(vi.fn(async () => { log.push('take'); return { text: 'the next take' }; }), {
-                tokenizer: { encode: (text: string) => ids[text] ?? [9, 9], decode: (out: number[]) => ` um ${out.length}` },
-                processor: async () => ({ input_features: {} }),
-                model: { generate: async (_: unknown, o: { decoder_input_ids: number[]; callback_function: () => void }) => {
+                tokenizer: { encode: (text: string) => ids[text] ?? [9, 9], decode: () => ' Um, so we begin today' },
+                processor: async () => ({ input_features: new FakeTensor() }),
+                model: Object.assign(vi.fn(async ({ decoder_input_ids }: { decoder_input_ids: FakeTensor }) => {
+                    log.push('gaps');
+                    clock.ms += gapMs;
+                    return { logits: { data: new Float32Array(decoder_input_ids.dims[1] * 10), dims: [1, decoder_input_ids.dims[1], 10] }, encoder_outputs: 'encoded' };
+                }), { generate: async (_: unknown, o: { decoder_input_ids: number[]; callback_function: () => void }) => {
                     log.push('pass in');
                     try {
                         for (let n = 0; n < tokens; n += 1) {
@@ -120,7 +130,7 @@ describe('transformers-js.worker protocol contract', () => {
                         }
                         return [[...o.decoder_input_ids, 7, 7]];
                     } finally { log.push('pass out'); }
-                } },
+                } }),
             });
             vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline: async () => pipe }));
             await loadWorkerModule();
@@ -128,15 +138,80 @@ describe('transformers-js.worker protocol contract', () => {
             await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 1, type: 'ready' }));
             log.length = 0; // the warm-up
             const reply = (id: number) => vi.waitFor(() => { const m = postedMessages.find((item) => item.id === id); expect(m).toBeDefined(); return m!; });
-            const pass = (id: number, seconds: number, budgetMs = 30_000) => dispatchWorkerMessage({ id, type: 'fillers', audio: new Float32Array(seconds * SECOND), hint: ' Um', windowSeconds: 30, budgetMs });
-            return { log, clock, gate, reply, pass };
+            const pass = (id: number, seconds: number, budgetMs = 30_000) => dispatchWorkerMessage({ id, type: 'fillers', audio: speech(seconds),
+                parts: (pauseWindows(speech(seconds), 30) ?? []).map(() => said), hint: ' Um', windowSeconds: 30, budgetMs });
+            return { log, clock, gate, reply, pass, pipe };
         };
 
         it('reads every window of the take and says the pass is complete', async () => {
             const { log, reply, pass } = await start();
             pass(2, 70);
-            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'um 2 um 2 um 2' });
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, agreed: true, settled: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
             expect(log.filter((l) => l === 'pass in')).toHaveLength(3);
+            expect(log.filter((l) => l === 'gaps'), 'then the model is asked about the remaining gaps of each window').toHaveLength(3);
+        });
+
+        it('keeps the agreed fillers of the whole take when there is no time left for the remaining gaps', async () => {
+            const { log, reply, pass } = await start({ gapMs: 40_000 });
+            pass(2, 70);
+            expect(await reply(2)).toMatchObject({ complete: true, agreed: true, settled: false, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
+            expect(log.filter((l) => l === 'gaps')).toHaveLength(1);
+        });
+
+        it('keeps the agreed fillers of the whole take when the last step fails, and says that it failed', async () => {
+            const { reply, pass, pipe } = await start();
+            pipe.model.mockRejectedValueOnce(new TypeError('no scores'));
+            pass(2, 70);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3, gapError: 'TypeError', agreed: true, settled: false });
+        });
+
+        it('a failed last step is a failed pass when it was the only one to read the whole take', async () => {
+            const { reply, pass, pipe } = await start({ tokenMs: 2_000 });
+            pipe.model.mockRejectedValueOnce(new TypeError('no scores'));
+            pass(2, 300);
+            expect(await reply(2)).toMatchObject({ type: 'error', errorName: 'TypeError' });
+        });
+
+        it('refuses a pass whose text does not match the windows of the take', async () => {
+            const { log, reply } = await start();
+            dispatchWorkerMessage({ id: 2, type: 'fillers', audio: speech(70), parts: [said], hint: ' Um', windowSeconds: 30, budgetMs: 30_000 });
+            expect(await reply(2)).toMatchObject({ type: 'error' });
+            expect(log).toEqual([]);
+        });
+
+        it('decodes a finished take once, window by window, with no overlap and no timestamps', async () => {
+            const { reply, pipe } = await start();
+            pipe.mockClear();
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: speech(75), finalWindowSeconds: 30 });
+            expect(await reply(2)).toMatchObject({ transcript: 'the next take the next take the next take', parts: ['the next take', 'the next take', 'the next take'] });
+            const calls = pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>;
+            expect(calls.map(([, options]) => [options.stride_length_s, options.return_timestamps])).toEqual([[0, false], [0, false], [0, false]]);
+            expect(calls.reduce((sum, [audio]) => sum + audio.length, 0), 'every sample once').toBe(75 * SECOND);
+        });
+
+        it.each([['a live decode', speech(5), undefined], ['a take that is silent throughout', new Float32Array(5 * SECOND), 30]])('decodes %s whole, as before', async (_name, audio, finalWindowSeconds) => {
+            const { reply, pipe } = await start();
+            pipe.mockClear();
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio, finalWindowSeconds });
+            const result = await reply(2);
+            expect(result).toMatchObject({ transcript: 'the next take' });
+            expect(result).not.toHaveProperty('parts');
+            expect(pipe).toHaveBeenCalledTimes(1);
+            expect((pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>)[0][1].return_timestamps).toBe(true);
+        });
+
+        it('decodes a long take that never pauses whole, with the overlap its options ask for, and offers no parts for a filler pass', async () => {
+            const { reply, pipe } = await start();
+            pipe.mockClear();
+            // Loud speech, then a last phrase 34 dB softer with no pause before it.
+            const audio = speechWithoutPause(70).map((x, i) => (i < 60 * SECOND ? x : x / 50));
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio, finalWindowSeconds: 30 });
+            const result = await reply(2);
+            expect(result).toMatchObject({ transcript: 'the next take' });
+            expect(result).not.toHaveProperty('parts');
+            const calls = pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>;
+            expect(calls.map(([heard, options]) => [heard.length, options.chunk_length_s, options.stride_length_s, options.return_timestamps])).toEqual([[70 * SECOND, 30, 5, true]]);
+            expect(calls[0][0][65 * SECOND], 'the soft last phrase is raised, as it is in a cut take').toBeCloseTo(0.02, 3);
         });
 
         it('stops inside a window when the budget runs out, and gives no text of the part it read', async () => {
@@ -146,12 +221,23 @@ describe('transformers-js.worker protocol contract', () => {
             expect(clock.ms).toBeLessThanOrEqual(36_000);
         });
 
-        it('gives up after the first window when the take cannot be finished in time', async () => {
+        it('a take too long to decode again is still read whole for fillers, by the quicker step alone', async () => {
             const { log, clock, reply, pass } = await start({ tokenMs: 2_000 });
-            pass(2, 300); // ten windows of 8 s each
-            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '' });
+            pass(2, 300); // ten windows or more, of 8 s each to decode again
+            const answer = await reply(2);
+            const windows = pauseWindows(speech(300), 30)!.length;
+            expect(answer).toMatchObject({ complete: true, agreed: false, settled: true, added: 0, text: Array(windows).fill(said).join(' ') });
             expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
-            expect(clock.ms).toBe(8_000);
+            expect(log.filter((l) => l === 'gaps')).toHaveLength(windows);
+            expect(clock.ms).toBe(8_000 + windows * 10);
+        });
+
+        it('gives up, with no text of a part, when neither step can finish in time', async () => {
+            const { log, clock, reply, pass } = await start({ tokenMs: 2_000, gapMs: 8_000 });
+            pass(2, 300);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '', added: 0 });
+            expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
+            expect(clock.ms).toBeLessThanOrEqual(38_000);
         });
 
         it.each([true, false])('the next take never runs while a pass has the model, and stops it (asked to stop first: %s)', async (askedToStop) => {
