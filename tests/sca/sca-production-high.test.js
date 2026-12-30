@@ -20,11 +20,12 @@ describe('proposed production-lock HIGH shadow gate',()=>{
             finding('nested','3.0.0','GHSA-x'),finding('testTool','1.0.0','GHSA-y')),keys);
         expect(r.productionHigh).toEqual([{id:'GHSA-x',package:'nested',version:'2.0.0',occurrences:2}]);
         expect(r.otherLockHigh).toHaveLength(2);
-        expect(r.proposedProductionHighGateWouldPass).toBe(false);
+        expect(r.observedProductionHighPairs).toBe(1);
+        expect(r).not.toHaveProperty('proposedProductionHighGateWouldPass');
     });
     it('other-lock high is visible but does not fail the proposed production-only gate; existing critical gate stays unchanged',()=>{
         const raw=osv(finding('testTool','1.0.0','GHSA-x'));
-        expect(classifyProductionHigh(raw,productionLockInventory(list,manifest)).proposedProductionHighGateWouldPass).toBe(true);
+        expect(classifyProductionHigh(raw,productionLockInventory(list,manifest)).observedProductionHighPairs).toBe(0);
         expect(evaluateOsv(raw).pass).toBe(true);
         expect(evaluateOsv(osv(finding('testTool','1.0.0','GHSA-z','CRITICAL'))).pass).toBe(false);
         expect(evaluateOsv(osv(finding('testTool','1.0.0','GHSA-z','UNKNOWN'))).pass).toBe(false);
@@ -41,7 +42,11 @@ describe('proposed production-lock HIGH shadow gate',()=>{
             expect(()=>classifyProductionHigh(bad,keys)).toThrow();
         }
         expect(()=>classifyProductionHigh(osv(),new Set())).toThrow();
-        expect(()=>classifyProductionHigh({results:[]},keys)).toThrow('no package observations');
-        expect(()=>classifyProductionHigh(osv(),keys)).toThrow('no package observations');
+        for (const empty of [{results:[]},osv()]) {
+            const r=classifyProductionHigh(empty,keys);
+            expect(r.observedScannerPackages).toBe(0);
+            expect(r.observedProductionHighPairs).toBe(0);
+            expect(r).not.toHaveProperty('proposedProductionHighGateWouldPass');
+        }
     });
 });

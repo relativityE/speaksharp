@@ -81,10 +81,12 @@ export function classifyProductionHigh(data, keys) {
       }
     }
   }
-  if (!observedPackages) throw new Error('Scanner reported no package observations; coverage is not established');
+  // OSV v1 JSON can contain no alert packages on a clean scan. An empty list is an
+  // observation about this report, not proof of package coverage or a release verdict.
+  // Producer exit status and exact lockfile/output binding are needed for that.
   return {
     observedScannerPackages: observedPackages, productionPackages: keys.size, productionHigh: [...production.values()], otherLockHigh: [...otherLock.values()],
-    proposedProductionHighGateWouldPass: production.size === 0,
+    observedProductionHighPairs: production.size, observedOtherLockHighPairs: otherLock.size,
     // No new or inherited exception silently approves a HIGH in production.
     policy: 'shadow: report production-lock HIGH; current critical/unknown gate unchanged',
   };
