@@ -1043,10 +1043,18 @@
       "test": "tests/nightly-failed-legs.test.cjs"
     },
     {
+      "id": "P36-failed-legs-not-run-accepted-broadly",
+      "guards": "NOT RUN in the prior report is accepted only for the legs a selection names, never for any listed leg",
+      "file": "failed-legs-reference.cjs",
+      "find": "verdict === 'NOT RUN' && selection.notRun?.includes(leg)",
+      "replace": "verdict === 'NOT RUN'",
+      "test": "tests/nightly-failed-legs.test.cjs"
+    },
+    {
       "id": "P35-failed-legs-leg-passed-accepted",
       "guards": "each listed leg must be FAIL, HOLD or INVALID in the prior report: a listed leg PASS there is refused",
       "file": "failed-legs-reference.cjs",
-      "find": "        if (!NOT_PASSED.includes(verdict)) return",
+      "find": "        if (!NOT_PASSED.includes(verdict) && !(verdict === 'NOT RUN' && selection.notRun?.includes(leg))) return",
       "replace": "        if (false) return",
       "test": "tests/nightly-failed-legs.test.cjs"
     },

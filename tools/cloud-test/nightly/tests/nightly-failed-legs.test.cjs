@@ -593,7 +593,19 @@ test('Dec 30: the four legs of 52797861259 that did not pass plan exactly, on th
     assert.deepEqual(selectionCatalog().catalog.legs['J1.f'].needs, ['J1.e'], 'the catalog, and so every other plan, is unchanged');
     assert.equal(failedLegs(DEC30_LEGS).state, 'REFUSED', 'the older run never selects these legs');
     assert.equal(dec30(DEC30_LEGS, { report: { ...REPORT } }).reason, 'selection-failed-legs-report-identity-mismatch');
-    assert.equal(ref.NOT_PASSED.includes('PASS'), false);
+    // NOT RUN is accepted for J1.f and J7.d of this one selection only: never for another leg, or in the older selections.
+    assert.deepEqual([ref.NOT_PASSED, ref.REVIEWED_SELECTIONS.map(x => x.notRun)], [['FAIL', 'HOLD', 'INVALID'], [undefined, undefined, ['J1.f', 'J7.d']]]);
+    const verdictIn = (run, leg, verdict, legs, report) => {
+        const bytes = Buffer.from(JSON.stringify({ ...ref.loadReference(run).reference, legVerdicts: { ...ref.loadReference(run).reference.legVerdicts, [leg]: verdict } }));
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        return ref.resolveReviewedRerun({ rerunOf: run, legs, report: { ...report, referenceSha256: sha256 } }, { read: () => bytes, pins: { [run]: { file: 'x', sha256 } } });
+    };
+    assert.equal(verdictIn(DEC30_RUN, 'J3.a', 'FAIL', DEC30_LEGS, DEC30_REPORT).ok, true);
+    for (const [run, leg, verdict, legs, report] of [[DEC30_RUN, 'J3.a', 'NOT RUN', DEC30_LEGS, DEC30_REPORT], [DEC30_RUN, 'J3.b', 'NOT RUN', DEC30_LEGS, DEC30_REPORT],
+        [DEC30_RUN, 'J1.f', 'PASS', DEC30_LEGS, DEC30_REPORT], [RERUN_OF, 'J6', 'NOT RUN', COACHING_4, REPORT], [RERUN_OF, 'J3.b', 'NOT RUN', COACHING_11, REPORT]]) {
+        const r = verdictIn(run, leg, verdict, legs, report);
+        assert.deepEqual([r.ok, r.reason, r.leg, r.verdict], [false, 'selection-failed-legs-leg-not-failed-in-report', leg, verdict], `${leg} ${verdict}`);
+    }
 });
 
 test('Dec 30 report: the deletion legs keep the full nightly\'s sandbox verdict; not run, failed or no teardown proof is never a pass', () => {
