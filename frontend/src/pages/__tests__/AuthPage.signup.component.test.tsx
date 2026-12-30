@@ -106,7 +106,7 @@ describe('AuthPage signup email validation', () => {
 
     it.each([
         [0, 'Can’t connect. Check your connection.'],
-        [503, 'Accounts are down. Try again soon.'],
+        [503, 'Service is down. Try again soon.'],
     ])('U05: sign-up says so when the service cannot answer (status %d)', async (status, shown) => {
         const user = userEvent.setup();
         mockSignUp.mockResolvedValueOnce({ data: { user: null, session: null },

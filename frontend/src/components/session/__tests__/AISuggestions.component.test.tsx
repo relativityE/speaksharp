@@ -318,7 +318,7 @@ describe('AISuggestions Integration', () => {
 
         it('CASUALTY: a 503 carrying service_configuration is terminal — one request, its own copy, one terminal report', async () => {
             mockSupabaseClient.functions.invoke.mockResolvedValue(
-                httpErrorWithBody(503, async () => ({ error: 'AI coaching is down.', code: 'service_configuration' })),
+                httpErrorWithBody(503, async () => ({ error: 'AI coaching is unavailable right now.', code: 'service_configuration' })),
             );
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-config" retryBackoffMs={10} />);
 
@@ -379,7 +379,7 @@ describe('AISuggestions Integration', () => {
         it.each([
             ['malformed JSON', async () => { throw new SyntaxError('Unexpected token'); }],
             ['an unknown code', async () => ({ code: 'database_role_missing' })],
-            ['no code', async () => ({ error: 'AI coaching is down.' })],
+            ['no code', async () => ({ error: 'AI coaching is unavailable right now.' })],
         // #1486 — these prove the CLASSIFICATION fallback. The reason is still `unavailable`; what changed is that
         // `unavailable` no longer re-enters the edge function, so the fallback now settles on its first answer.
         ])('CONTROL: a 503 with %s falls back to the status classification and is not retried from here', async (_label, body) => {

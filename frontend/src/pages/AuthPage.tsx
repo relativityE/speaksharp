@@ -26,7 +26,7 @@ const friendlyErrors: Record<string, string> = {
 const mapError = (message: string, err?: unknown) => {
   const outage = authOutage(err);
   if (outage === 'no_connection') return AUTH_NO_CONNECTION;
-  if (outage === 'service_down') return 'Accounts are down. Try again soon.';
+  if (outage === 'service_down') return 'Service is down. Try again soon.';
   try {
     // Handle JSON-formatted Supabase errors
     const parsed = JSON.parse(message);
