@@ -24,6 +24,8 @@ const LETTER = Object.freeze({ P: PASS, F: FAIL, N: NOT_PROVEN });
 const letterOf = (r) => Object.keys(LETTER).find((k) => LETTER[k] === r);
 /** Every reason a row can publish, all written here. */
 const REASONS = Object.freeze(['check-failed', 'check-held', 'row-not-recorded', 'row-recorded-more-than-once', 'row-results-conflict', 'provider-unavailable', 'human-check-open', 'reason-not-published', 'results-not-published', 'leg-not-executed',
+    // A row this leg's journey never exercises (UNAVAILABLE below).
+    'no-comparable-repeat-in-journey',
     'isolated-check-not-run', 'isolated-check-held', 'isolated-check-cleanup-unproven',
     // Why a leg has no executed receipt (hosted-nightly-report-cli.cjs notExecuted).
     'coaching-refused-before-launch', 'not-reached-setup-dependency', 'no-own-evaluated-row', 'job-skipped']);
@@ -72,8 +74,8 @@ const FOCUS = Object.freeze({
     'focus-back-reload': ['Focus Back from Progress and reload keep the saved session'],
     'review-reopen': ['analytics session detail', 'reopen after reload'],
     'same-target-repeat': ['Practice again keeps the saved target', 'Focus coaching differs between takes'],
-    // A Focus repeat has no measured target to compare, so the number check is that none is shown or stored (repeatMetricWording.ts).
-    'same-target-numeric': ['no repeat comparison is shown or stored without a target'],
+    // Nothing here proves it: see UNAVAILABLE.
+    'same-target-numeric': [],
     'probe-save-isolation': ['probe saves isolated'],
 });
 /** Catalog assertion -> the exact receipt steps it rests on, per leg. A catalog row and the invariant of the same name share one entry. */
@@ -125,6 +127,16 @@ const MAPPED_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
 /** Every leg this module reports, in plan order. */
 const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => MAPPED_LEGS.includes(id) || ORDINARY_LEGS.includes(id)));
 const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
+/**
+ * Planned rows that nothing in the leg's journey can prove, each with its named reason. Always NOT_PROVEN, whatever the run recorded.
+ * same-target-numeric compares a repeat's saved numbers with the ones on screen. A Focus repeat has no measured target, so J3 only shows that
+ * no comparison appears without one. That is the opposite case, and it never stands for matching numbers.
+ */
+const UNAVAILABLE = Object.freeze({
+    'J3.a': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
+    'J3.b': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
+});
+const unavailableReason = (leg, row) => (Object.hasOwn(UNAVAILABLE, leg) ? UNAVAILABLE[leg][assertionOf(row)] : undefined);
 /** What a plan row rests on for `leg`, or undefined when no reviewed entry exists. */
 const sourcesOf = (leg, row) => RECEIPT_STEPS[leg]?.[assertionOf(row)];
 /** A question for a person (rwtJourney.ts humanObservation). It is recorded beside the automated checks and never stands for one. */
@@ -133,6 +145,8 @@ const isHumanStep = (step) => step.startsWith('human: ');
 for (const leg of MAPPED_LEGS) {
     const rows = rowsForLeg(leg), missing = rows.filter((r) => sourcesOf(leg, r) === undefined);
     const extra = Object.keys(RECEIPT_STEPS[leg]).filter((k) => !rows.some((r) => assertionOf(r) === k));
+    // A row rests on at least one step, or is listed as unavailable and rests on none. An empty list alone would read as a PASS.
+    for (const row of rows) if (sourcesOf(leg, row) && (sourcesOf(leg, row).length === 0) !== (unavailableReason(leg, row) !== undefined)) throw new Error(`planned-checks: ${leg} ${row} must rest on a step or be unavailable, not both`);
     // No automated row may rest on a person's open question, so binding a check can never turn a pending judgement into a PASS.
     if (Object.values(RECEIPT_STEPS[leg]).flat().some(isHumanStep)) throw new Error(`planned-checks: ${leg} maps a row to a human question`);
     if (missing.length || extra.length) throw new Error(`planned-checks: ${leg} does not match its plan rows (${[...missing, ...extra].join(', ')})`);
@@ -171,7 +185,7 @@ function dispatchChecks({ dispatchId, suites } = {}) {
     return Object.fromEntries(dispatchLegs(dispatchId).map((leg) => {
         const suite = suiteOfLeg(leg), scored = (Array.isArray(suites) ? suites : []).filter((s) => s?.suite === suite);
         const assertions = scored.length === 1 && Array.isArray(scored[0].assertions) ? scored[0].assertions : [];
-        return [leg, rowsForLeg(leg).map((row) => worstOf(sourcesOf(leg, row).map((step) => stepOutcome(suite, assertions, step))))];
+        return [leg, rowsForLeg(leg).map((row) => unavailableReason(leg, row) ? notProven(unavailableReason(leg, row)) : worstOf(sourcesOf(leg, row).map((step) => stepOutcome(suite, assertions, step))))];
     }));
 }
 
@@ -192,6 +206,7 @@ function readLeg(leg, published) {
     const plan = rowsForLeg(leg), refused = () => plan.map(() => notProven('results-not-published'));
     if (published === null || typeof published !== 'object' || typeof published.rows !== 'string' || published.rows.length !== plan.length || !/^[PFN]+$/.test(published.rows)) return refused();
     if (!isDeepStrictEqual(Object.keys(published).sort(), published.why === undefined ? ['rows'] : ['rows', 'why'])) return refused();
+    if (plan.some((row, i) => unavailableReason(leg, row) && published.rows[i] !== 'N')) return refused();
     const open = [...published.rows].flatMap((c, i) => (c === 'P' ? [] : [i]));
     if (published.why === undefined) return [...published.rows].map((c) => (c === 'P' ? { result: PASS } : { result: LETTER[c], reason: 'reason-not-published' }));
     if (!Array.isArray(published.why) || !published.why.every((w) => Array.isArray(w) && (w.length === 2 || w.length === 3)) || !isDeepStrictEqual(published.why.map(([i]) => i), open)
@@ -321,5 +336,5 @@ function plannedCheckLines(report) {
         `${tally[PASS]} of ${tally.planned} passed on their own checks, ${tally[FAIL]} failed, ${tally[NOT_PROVEN]} not proven. A leg never passes on these alone.`, ...lines, ...questions];
 }
 
-module.exports = { ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, bareChecks, creditedRows, dispatchChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
-    plannedRowsOf, publishedChecks, readChecks, sourcesOf, validOwnStackRows, validPlannedRows };
+module.exports = { ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
+    plannedRowsOf, publishedChecks, readChecks, sourcesOf, unavailableReason, validOwnStackRows, validPlannedRows };
