@@ -682,6 +682,19 @@ const FEEDBACK_J8_PRODUCT_ROWS = Object.freeze([
     ...j8LegRows('J8.b', FEEDBACK_OLDER_TAKE_PRODUCT_ROWS),
     ...j8LegRows('J8.c', FEEDBACK_NO_SESSION_PRODUCT_ROWS), 'J8.c: both saved takes unchanged', 'J8.c: no extra Start or coaching',
 ]);
+/** Where a selected J8.a journey stops, before the takes that J8.b and J8.c rest on (j8-receipt-mapping.cjs J8_STOP_BEFORE_TAKES; a test keeps them equal). */
+export const J8_STOP_BEFORE_TAKES = 'J8.b — two saved takes';
+const J8_LAST_ROW_BEFORE_TAKES = 'J8.a: no coaching before any take';
+const J8_TAKE_ROW = /^J8\.[bc]: /;
+/**
+ * Whether a J8 receipt says outright that its takes never began: the journey's own witness is exactly false, it stopped at that one checkpoint,
+ * J8.a's last check is recorded exactly once, and no J8.b or J8.c row exists. Such a receipt owes no J8.b or J8.c row, and still owes every
+ * account, fence, cleanup, binding and J8.a row. Anything missing, repeated or contradicted owes them all. Same rule as takesNeverBegan.
+ */
+function j8TakesNeverBegan(receipt: ReceiptForFinalization): boolean {
+    return receipt.suite === FEEDBACK_J8_SUITE && receipt.meta?.takesEntered === false && receipt.meta.checkpointStoppedBefore === J8_STOP_BEFORE_TAKES
+        && receipt.rows.filter((r) => r.step === J8_LAST_ROW_BEFORE_TAKES).length === 1 && !receipt.rows.some((r) => J8_TAKE_ROW.test(r.step));
+}
 const PENDING_START_PRODUCT_ROWS = Object.freeze([
     // J5.a (#1835): this run's own account chose Save: Yes, Coaching: No on Practice, read back before each capture-capable press.
     'practice privacy choice',
@@ -958,7 +971,7 @@ export function validateReceipt(raw: unknown): { receipt: ReceiptForFinalization
         if (n === 0) errors.push(`receipt is missing the required automated row "${step}"`);
         else if (n > 1) errors.push(`receipt carries the automated row "${step}" ${n} times (exactly one is required)`);
     }
-    for (const step of automated.product) {
+    for (const step of j8TakesNeverBegan(receipt) ? automated.product.filter((row) => !J8_TAKE_ROW.test(row)) : automated.product) {
         const n = countOf(step);
         if (n === 0) errors.push(`receipt is missing the required product row "${step}"`);
         // Every suite writes each of its product rows once (its other writers are either/or branches), so a repeat is never evidence.
