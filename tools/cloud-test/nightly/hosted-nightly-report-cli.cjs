@@ -76,6 +76,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     const suffix=binding.runId+'-1';
     // PO 12-25 (no quiet NOT RUN): why a leg with no executed receipt did not execute, from a closed set only
     // (hosted-nightly-report.cjs NOT_EXECUTED_REASONS), and the checks a leg carries that did not run.
+    const neverEntered=[];
     const notExecuted={};
     const checksNotRun=[];
     const artifacts=new Map();
@@ -128,6 +129,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
         // G9/G17: a leg of an executed dispatch with no PASS/FAIL row of its own did not execute. Not reached because the leg
         // that owns its account stopped first (J1.d on J1.a) is named so; any other is a leg with no evaluated row of its own.
+        // A leg its job's own receipt shows was never entered (checkpoint-steps.cjs). Its account is the one this job created and deleted, so it
+        // counts only with that job's cleanup proven, and only for a leg nobody asked for (hosted-nightly-report.cjs).
+        const untouched=Array.isArray(report.neverEntered)&&report.stop===false&&cleanupProven.coaching(report)&&new Set(report.neverEntered).size===report.neverEntered.length&&
+            report.neverEntered.every(id=>owned.includes(id)&&!report.executedLegs.includes(id))?report.neverEntered:[];
+        neverEntered.push(...untouched);
         for(const id of owned.filter(x=>!report.executedLegs.includes(x)))
             notExecuted[id]=Array.isArray(report.notReached)&&report.notReached.includes(id)?'not-reached-setup-dependency':'no-own-evaluated-row';
         for(const id of report.executedLegs){
@@ -303,7 +309,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // nightly and the failed-legs diagnostic keep their strict leg verdicts, so nothing is added there.
     if(plan?.scope==='subset'&&plan.mode!==FAILED_LEGS)for(const r of rows)
         if(r.plannedRows===undefined&&!ORDINARY_LEGS.includes(r.id)&&checks[r.id])r.plannedRows=plannedRowsOf(r.id,checks[r.id]);
-    const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
+    const execution={notExecuted,checksNotRun,neverEntered,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
         ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
     const report=buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution,ownStack:isolatedRows});
     // Only the legs this run planned; with no verified plan, every leg.

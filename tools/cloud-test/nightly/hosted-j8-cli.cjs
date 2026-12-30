@@ -12,6 +12,9 @@ const {makeCoachingBrowserPort}=require('./hosted-coaching-browser.cjs');
 const {coachingReadback}=require('./hosted-coaching-readback.cjs');
 const {keepHumanReviewEvidence}=require('./human-review-evidence.cjs');
 const {isDeepStrictEqual}=require('node:util');
+const {checkpointSteps}=require('./checkpoint-steps.cjs');
+const {verifyPlan}=require('./test-selection.cjs');
+const {readPlan}=require('./hosted-nightly-report-cli.cjs');
 const HASH=/^[a-f0-9]{64}$/;
 const SHA=/^[a-f0-9]{40}$/;
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -77,6 +80,16 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         if(!exact)return no('coaching-protected-grant-mismatch');
         const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
         if(!fallback)return no('coaching-fallback-grant-mismatch');
+        // The issuer's own plan, pinned to its digest output. It only ever shortens a selected nightly's journey, but a plan that was named
+        // and cannot be verified stops here, before anything is reserved or launched.
+        let steps=null;
+        if(env.NIGHTLY_PLAN_DIGEST){
+            const nightly=await (inject.readPlan??readPlan)(path.join(env.RUNNER_TEMP??'','nightly-plan-input'),env.GITHUB_RUN_ID,env.NIGHTLY_PLAN_DIGEST);
+            const run=nightly?.run;
+            if(!verifyPlan(nightly)||run.runId!==binding.runId||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha)
+                return no('coaching-nightly-plan-unverified');
+            steps=checkpointSteps(nightly,dispatch);
+        }
         const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true,
             fallbackGrant:dispatch==='J8'?fallback.grant:null});
         const bytes=Buffer.from(JSON.stringify(exact.reservation));
@@ -85,7 +98,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
             return r?.allowed===true?r.releaseSha:null;
         };
         const launchBrowser=(inject.makeBrowserPort??makeCoachingBrowserPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,
-            readServedSha,fallbackGrant:fallback.grant,verifyGrant:async (p,r)=>isDeepStrictEqual(p,exact.plan)&&isDeepStrictEqual(r,exact.reservation)});
+            readServedSha,fallbackGrant:fallback.grant,...(steps?{checkpointSteps:steps}:{}),verifyGrant:async (p,r)=>isDeepStrictEqual(p,exact.plan)&&isDeepStrictEqual(r,exact.reservation)});
         // The digest of the files kept for the person's reading, so the report can tell this run's files from any other.
         let humanReview=null;
         const ports={
@@ -112,7 +125,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         };
         // From here runHostedCoaching may reserve and launch: a throw past this line is never a pre-launch refusal.
         started=true;
-        const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports});
+        const report=await runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports,...(steps?{checkpointSteps:steps}:{})});
         return {...report,binding,coachingRoute:exact.plan.provider,...(humanReview?{humanReview}:{})};
     }catch{
         if(!started)return no('j8-protected-runtime-unavailable');

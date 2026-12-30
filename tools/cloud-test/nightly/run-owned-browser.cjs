@@ -150,7 +150,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             RWT_WRITES_ACK:WRITES_ACK, RWT_CANARY_CLAIM_ACK:CANARY_ACK, RWT_PRACTICE_CONSENT:exactCoaching?plan.consent:'save_on',
             ...(exactCoaching&&reservation.providerGrant?{RWT_CLAUDE_GRANT:reservation.providerGrant}:{}),
             ...(exactCoaching?Object.fromEntries(Object.entries(coaching.extra??{}).filter(([k,v])=>
-                ['RWT_PRIVATE_EVIDENCE_DIR','RWT_COACHING_REVIEW_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG'].includes(k)&&typeof v==='string')):{}),
+                ['RWT_PRIVATE_EVIDENCE_DIR','RWT_COACHING_REVIEW_DIR','RWT_J1D_RUNNER_ADMISSION','RWT_J1D_LEG','RWT_CHECKPOINT_STEPS'].includes(k)&&typeof v==='string')):{}),
             // A coaching leg's fallback grant: only on its Gemini-first route, only a v4 grant id (the budget row's guard reads it).
             ...(exactCoaching&&plan.provider==='gemini'&&CLAUDE_GRANT_ID.test(coaching.extra?.RWT_CLAUDE_FALLBACK_GRANT??'')
                 ?{RWT_CLAUDE_FALLBACK_GRANT:coaching.extra.RWT_CLAUDE_FALLBACK_GRANT}:{}),

@@ -26,6 +26,7 @@
  *                 rwt_writes_ack=RWT-DISPOSABLE-ACCOUNT-WRITES  [comparison_cell=v4:distil:q4/open_mic]
  * With no comparison cell the run records the deployed default and is labelled diagnostic.
  */
+import { atCheckpoint, endAtCheckpoint, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { createClient } from '@supabase/supabase-js';
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
@@ -509,7 +510,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // The journey's capture ends here: outcome listeners are removed and any request still pending is unobservable.
                 tap.detachTransport();
                 const telemetryReceivedBy = ['session_after_open_mic', 'share_feedback'] as const;
-                receipt.row('telemetry sent', sentVerdict(telemetrySeen, tap, stoppedAt),
+                receipt.row('telemetry sent', atCheckpoint(receipt, sentVerdict(telemetrySeen, tap, stoppedAt), [
+                    { step: 'session saved', seen: tap.sent('session_saved').length > 0 }, { step: 'feedback', seen: tap.sent('feedback_submit').length > 0 }]),
                     sentDetail('session_saved and feedback_submit left the page (sent, not yet received)', telemetrySeen, tap, stoppedAt, telemetryReceivedBy),
                     { sessionSaved: tap.sent('session_saved').length, feedbackSubmit: tap.sent('feedback_submit').length, ...readbackSettlement(telemetryReceivedBy, tap, stoppedAt),
                         // Smoke item 2 (PM 6182446740): each family's decoded request(s) and their HTTP outcome — diagnostic only.
@@ -565,7 +567,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 };
                 const inventorySeen = inventory.productsMenuOpened > 0 && inventory.pdfDownloaded > 0 && inventory.savedReviewRevisited > 0;
                 const inventoryReceivedBy = ['analytics_inventory', 'session_pdf_export'] as const;
-                receipt.row('inventory events sent', sentVerdict(inventorySeen, tap, inventoryFrom),
+                receipt.row('inventory events sent', atCheckpoint(receipt, sentVerdict(inventorySeen, tap, inventoryFrom), [
+                    { step: 'Products menu opened in the session', seen: inventory.productsMenuOpened > 0 },
+                    { step: 'session PDF', seen: inventory.pdfDownloaded > 0 && inventory.savedReviewRevisited > 0 }]),
                     sentDetail('products_menu_opened, session_pdf_downloaded and saved_review_revisited left the page (sent; received is qualified by the analytics_inventory stage in the recording journey and the session_pdf_export stage in the journey the PDF landed in)', inventorySeen, tap, inventoryFrom, inventoryReceivedBy),
                     { ...inventory, blindBeacons: tap.blindBeacons, ...readbackSettlement(inventoryReceivedBy, tap, inventoryFrom) });
                 // Counted up to the Practice-again pass: that pass records its own take, which generates its own review.
@@ -1073,6 +1077,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             });
 
             // ── Row 4 (continued) — fillers: seen vs saved vs the corpus ────────────────────────────────
+            stopAtCheckpoint(receipt, 'row 4 — fillers against the saved row and the corpus');
             await test.step('row 4 — fillers against the saved row and the corpus', async () => {
                 if (!persistedId) { receipt.row('fillers', 'HOLD', 'no saved session to compare'); return; }
                 const { data: row, error } = await admin!.from('sessions').select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')
@@ -1216,6 +1221,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // displayed-vs-saved count rows above ("transcript / display / saved", "filler display matches saved") stay.
             });
 
+            stopAtCheckpoint(receipt, 'Products menu opened on the session page (inventory, recording journey)');
             await test.step('Products menu opened on the session page (inventory, recording journey)', async () => {
                 inventoryFrom = Date.now();
                 // #1532 Codex P1 r4121232419: emitted inside the recording journey (a product route; nothing navigates), where the
@@ -1226,6 +1232,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             });
 
             // ── #1258 D1 (PO 2026-10-09) — Progress → browser Back restores THIS saved session, with its review ─────────────
+            stopAtCheckpoint(receipt, 'Back from Progress restores the saved session');
             await test.step('Back from Progress restores the saved session', async () => {
                 if (!persistedId) { receipt.row('Back from Progress restores the session', 'HOLD', 'no saved session'); return; }
                 const savedCoaching = savedWell !== '' && savedNext !== '' ? { well: savedWell, next: savedNext, nextStep: savedNextStep } : undefined;
@@ -1235,6 +1242,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             });
 
             // ── Row 6 — Analytics through the on-screen action; a PDF that carries the saved transcript ─
+            stopAtCheckpoint(receipt, 'row 6 — Analytics action, PDF, session detail and reload');
             await test.step('row 6 — Analytics action, PDF, session detail and reload', async () => {
                 if (!persistedId) { receipt.row('analytics', 'HOLD', 'no saved session'); return; }
                 // With a complete saved response, the detail must also show both suggestions before and after its reload.
@@ -1294,6 +1302,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── #36 (nightly audit Dec 23) — known script retained: take A's saved transcript against the pinned OPEN_MIC script ─
             // (the PM's rule: LCS retention >= 0.90 of the non-filler words, opening/middle/tail anchors, no duplicate credit or padding,
             // and the reopened detail equal to the saved text). Counts only; HOLD only without a pinned script or a saved transcript.
+            stopAtCheckpoint(receipt, 'row 4 (continued) — known script retained, saved and reopened');
             await test.step('row 4 (continued) — known script retained, saved and reopened', async () => {
                 const retained = scriptRetentionVerdict(pinnedScriptFor(fixture.entry), scriptRetentionSaved, scriptRetentionReopened);
                 const e = retained.evidence;
@@ -1310,6 +1319,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── Row 7 — Share feedback — AFTER Analytics, in the PO's manual v12 order (PM RETURN 5870036039). The row-6 reload
             // minted a new journey, so feedback is bound and qualified there for its own stages (share_feedback); the recording
             // journey keeps the take, the Products menu and the first saved-review revisit; the PDF binds where it lands. ───────────────────────────
+            stopAtCheckpoint(receipt, 'row 7 — share feedback');
             await test.step('row 7 — share feedback', async () => {
                 // #1811: no feedback write without a confirmed-open fence for this run-owned account.
                 feedbackFence = new JourneyFeedbackFence(admin as never, 'AHT-01', 1);
@@ -1325,6 +1335,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── Row 7 (continued) — the stored report resolves to the exact coaching request (#1589 → #1590, PM 6114590729).
             // The request → session binding is the request the page SENT for the saved take; the stored link is the report's
             // metadata.coaching_diagnostic_ref. Closed reason codes only leave this step. ─────────────────────────────────
+            stopAtCheckpoint(receipt, 'row 7 — feedback diagnostic chain');
             await test.step('row 7 — feedback diagnostic chain', async () => {
                 await generations.settle();
                 await feedbackDiagnosticChainRow({
@@ -1335,6 +1346,7 @@ test.describe('RWT — Open Mic first session @live', () => {
 
             // ── The next Start is not held behind the Progress evaluation (#1471) ───────────────────────
             // ── Progress: the saved session was evaluated and owes nothing (#1471 / #1521) ─────────────
+            stopAtCheckpoint(receipt, 'Progress evaluation recorded; nothing owed');
             await test.step('Progress evaluation recorded; nothing owed', async () => {
                 if (!persistedId) { receipt.row('Progress evaluation', 'HOLD', 'no saved session'); return; }
                 // Recorded at save or by the page's bounded retry; before #1521 a current-shape save failed with 23502.
@@ -1378,6 +1390,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             }
 
             // ── Practice again through the rendered controls: Analytics → take → the review's own repeat (#1533) ───
+            stopAtCheckpoint(receipt, 'Practice again — Analytics action, then the completed review\'s repeat action');
             await test.step('Practice again — Analytics action, then the completed review\'s repeat action', async () => {
                 generationsForTake = tap.sent('practice_loop_review_requested').length;
                 generationsAt = Date.now();
@@ -1677,6 +1690,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // ── G03 (#1548 A2, APP-G4): the repeat result names the measured delivery metric ─────────────────────────────
             // Server oracle first, bound to this journey's first session and its saved repeat take; the page is opened only
             // when those bindings hold (`loadSessionProgress` can reconcile). Read-only otherwise; closed codes in the row.
+            stopAtCheckpoint(receipt, 'the repeat result names the measured metric');
             await test.step('the repeat result names the measured metric', async () => {
                 try {
                     const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
@@ -1777,6 +1791,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // saved sessions must be this owner's open_mic sessions, and the attempt must be the single one bound to this repeat;
             // otherwise NOT RUN (HOLD here), never a pass. No navigation of its own: it reads
             // the panel the repeat-result step opened (that step navigates only once its server bindings hold); otherwise NOT RUN.
+            stopAtCheckpoint(receipt, 'saved and displayed comparison numbers match');
             await test.step('saved and displayed comparison numbers match', async () => {
                 let result: NumericResult | null = null;
                 // Diagnostic: the repeat take's own stored evaluation (bounded, fail-closed, formula-bound). Never sets the verdict.
@@ -1831,6 +1846,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // LEG verdict now comes from its own run-owned account (rwt-j1-own-account.live.spec.ts), so a J1.a stop no longer stops it.
             // #1835: its Start reads the privacy choice back inside the press, like every later press. A changed choice is the
             // run's own stop (the gate has written its row), so it is rethrown after J1.c records its HOLD.
+            stopAtCheckpoint(receipt, 'J1.c — a short Stop saves nothing');
             await test.step('J1.c — a short Stop saves nothing', async () => {
                 try {
                     const obs = await shortStopEvidence(page, `${SUITE}-short-stop`, sessionRowsReader(admin as never, capturedUid),
@@ -1849,6 +1865,7 @@ test.describe('RWT — Open Mic first session @live', () => {
             // Last step of J1, same page and account (after J1.c; if the page is signed out it signs back in on the shown form). Both models
             // must be verified in Cache Storage before the switch, and nothing downloads after it (rwtColdSwitch.ts, Sam's rules).
             // Leaving /session aborts an unsettled coaching request, so every sent request reaches its bounded end first.
+            stopAtCheckpoint(receipt, 'J1.a — Products → Focus Points after a cold Open Mic start');
             await test.step('J1.a — Products → Focus Points after a cold Open Mic start', async () => {
                 await generations.settle();
                 // Sam ruling 2 (Dec 24): exactly one run-owned project and brief, read by this account's uid before and after the press.
@@ -1856,6 +1873,8 @@ test.describe('RWT — Open Mic first session @live', () => {
                     ownedBriefRows: () => readOwnedBriefRows(admin as never, capturedUid) });
                 receipt.row(COLD_SWITCH_ROW, coldSwitch.verdict, coldSwitch.detail, coldSwitch.rowEvidence);
             });
+        } catch (error) {
+            endAtCheckpoint(error);
         } finally {
             await finish();
         }

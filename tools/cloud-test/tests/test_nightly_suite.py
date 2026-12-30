@@ -79,6 +79,7 @@ NIGHTLY_TEST_FILES = (
     "nightly-cleanup-writer-cli.test.cjs",
     "nightly-continuation-graph.test.cjs",
     "nightly-duration-gate.test.cjs",
+    "checkpoint-steps.test.cjs",
     "nightly-failed-legs.test.cjs",
     "nightly-lane-timing.test.cjs",
     "nightly-manual-selection.test.cjs",

@@ -11,7 +11,7 @@ const { EXTRA_RUNNER_GROUPS, runnerGroups } = require('../nightly-selection-conf
 const S = require('../test-selection.cjs');
 const { createHash } = require('node:crypto');
 const { selectionCatalog } = require('../receipt-subtests.cjs');
-const { LEGS, ORDINARY_LEGS, UNAVAILABLE } = require('../planned-checks.cjs');
+const { ISOLATED_ROWS, LEGS, ORDINARY_LEGS, UNAVAILABLE } = require('../planned-checks.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
 
 const SRC = '4'.repeat(40);
@@ -129,9 +129,10 @@ test('8. any leg and any check plans; only the checks no journey can prove are r
 const BINDING = { runId: RUN.runId, attempt: 1, orchestrationSha: SRC, servedSha: SERVED };
 const SANDBOX = ['J1.f', 'J2', 'J7.d', 'J9.a'];
 const rowOf = (check) => check.split('::')[1];
-/** One executed leg as the report reader hands it over: held, cleaned up, and every planned row not proven unless `rows` says otherwise. */
+const isSetup = (check) => /[:]owner-bound$/.test(check);
+/** One executed leg as the report reader hands it over: held, cleaned up, its own account proven, and every other planned row not proven unless `rows` says otherwise. */
 function held(leg, rows = {}, over = {}) {
-    const all = Object.fromEntries(selectionCatalog().catalog.legs[leg].tests.map(t => [rowOf(t), rows[t] ?? { result: 'NOT_PROVEN', reason: 'row-not-recorded' }]));
+    const all = Object.fromEntries(selectionCatalog().catalog.legs[leg].tests.map(t => [rowOf(t), rows[t] ?? (isSetup(t) ? { result: 'PASS' } : { result: 'NOT_PROVEN', reason: 'row-not-recorded' })]));
     const evidence = ORDINARY_LEGS.includes(leg)
         ? { rows: Object.fromEntries(Object.entries(all).filter(([, r]) => r.result !== 'NOT_PROVEN').map(([id, r]) => [id, r.result])) } : { plannedRows: all };
     return { binding: BINDING, id: leg, scope: SANDBOX.includes(leg) ? 'stripe-test-mode-sandbox' : 'deployed-product', executed: true, outcome: 'HOLD',
@@ -143,7 +144,7 @@ const planOf = (ids) => {
     assert.equal(r.state, 'PLANNED', r.reason);
     return r.plan;
 };
-const judge = (plan, receipts) => buildHostedNightlyReport({ binding: BINDING, receipts, plan }).selection;
+const judge = (plan, receipts, execution) => buildHostedNightlyReport({ binding: BINDING, receipts, plan, execution }).selection;
 
 test('9. a picked check passes on its own PASS in every leg, and qualifies for nothing beyond itself', () => {
     const { legs } = selectionCatalog().catalog;
@@ -153,7 +154,10 @@ test('9. a picked check passes on its own PASS in every leg, and qualifies for n
         const plan = planOf([check]);
         // A true prerequisite has to pass; a leg that only shares the runner job may be held, with its own receipt and cleanup.
         const needed = plan.prerequisites.map(id => held(id, {}, plan.companions?.includes(id) ? {} : { outcome: 'PASS' }));
-        const sel = judge(plan, [held(leg, { [check]: PASSED }), ...needed]);
+        // A leg with no account check of its own has to pass as a whole, because nothing else shows its setup.
+        const own = legs[leg].tests.some(isSetup) ? {} : { outcome: 'PASS' };
+        const sel = judge(plan, [held(leg, { [check]: PASSED }, own), ...needed]);
+        if (own.outcome) assert.deepEqual(judge(plan, [held(leg, { [check]: PASSED })]).parents[leg], { status: 'NOT_SET', reason: 'shared-setup-not-proven', launched: true }, leg);
         assert.deepEqual([sel.verdict, sel.parents[leg].reason, sel.subtests[check].status, sel.qualification, sel.fullPass, sel.invalid],
             ['PASS', 'every-selected-check-passed', 'PASS', 'subset-only', false, []], check);
         assert.deepEqual(sel.rowFilters, [leg]);
@@ -164,9 +168,10 @@ test('10. a picked check never passes on anything but its own result', () => {
     for (const [leg, check, other] of [['J3.a', 'J3.a::AHT-02:grounded-coaching', 'J3.a::AHT-02:owner-bound'], ['J4.a', null, null]]) {
         const tests = selectionCatalog().catalog.legs[leg].tests;
         const picked = check ?? tests[0], sibling = other ?? tests[1];
+        const strict = tests.some(isSetup) ? {} : { outcome: 'PASS' };
         assert.ok(tests.includes(picked) && tests.includes(sibling), leg);
         const plan = planOf([picked]);
-        const verdict = (rows, over) => judge(plan, [held(leg, rows, over)]);
+        const verdict = (rows, over) => judge(plan, [held(leg, rows, { ...strict, ...over })]);
         const missing = verdict({ [sibling]: PASSED });
         assert.deepEqual([missing.verdict, missing.parents[leg].status, missing.subtests[picked].status], ['NOT_SET', 'NOT_SET', 'NOT_SET'], 'a sibling PASS is not this check');
         assert.equal(verdict({ [sibling]: PASSED }, { outcome: 'PASS' }).verdict, 'NOT_SET', 'nor is the leg verdict');
@@ -236,4 +241,33 @@ test('12. a whole leg in a subset keeps the full nightly\'s strict leg verdict, 
     // The full nightly reads no per-check results for this leg, so nothing about its verdict moved.
     const full = rec({ ...RUN }).plan;
     assert.equal(judge(full, [held('J3.a', { [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).parents['J3.a'].status, 'PASS');
+});
+
+test('13. the setup a picked check rests on must itself be proven, once: a missing, held or repeated account check keeps the run from passing', () => {
+    for (const leg of ['J1.a', 'J3.a', 'J3.b', 'J8.b']) {
+        const { tests } = selectionCatalog().catalog.legs[leg];
+        const check = tests.find(t => !isSetup(t) && UNAVAILABLE[leg]?.[rowOf(t).split(':').pop()] === undefined);
+        const plan = planOf([check]), others = plan.prerequisites.map(id => held(id, {}, plan.companions?.includes(id) ? {} : { outcome: 'PASS' }));
+        for (const reason of ['row-not-recorded', 'check-held', 'row-recorded-more-than-once']) for (const setup of tests.filter(isSetup)) {
+            const r = judge(plan, [held(leg, { [check]: PASSED, [setup]: { result: 'NOT_PROVEN', reason } }), ...others]);
+            assert.deepEqual([r.verdict, r.parents[leg].reason, r.subtests[check].status], ['NOT_SET', 'shared-setup-not-proven', 'PASS'], `${setup} ${reason}`);
+        }
+    }
+    // J5.c's two checks on their own disposable stack have no live account to prove.
+    const isolated = selectionCatalog().catalog.legs['J5.c'].tests.find(t => Object.hasOwn(ISOLATED_ROWS, rowOf(t)));
+    const own = Object.fromEntries(Object.keys(ISOLATED_ROWS).map(id => [id, { result: id === rowOf(isolated) ? 'PASS' : 'NOT_PROVEN', ...(id === rowOf(isolated) ? {} : { reason: 'isolated-check-held' }) }]));
+    assert.equal(buildHostedNightlyReport({ binding: BINDING, receipts: [held('J5.c')], plan: planOf([isolated]), ownStack: own }).selection.verdict, 'PASS');
+});
+
+test('14. a leg its job recorded as never entered owes no receipt; only an explicit record of a companion counts', () => {
+    const first = 'J1.a::AHT-01:pdf-owner-take', plan = planOf([first]), picked = held('J1.a', { [first]: PASSED });
+    assert.deepEqual([judge(plan, [picked], { neverEntered: ['J1.b'] }).verdict, judge(plan, [picked], { neverEntered: ['J1.b'] }).invalid], ['PASS', []]);
+    for (const neverEntered of [undefined, [], 'J1.b', ['J1.b', 'J1.b'], ['J1.a'], ['J8.b']])
+        assert.equal(judge(plan, [picked], { neverEntered }).verdict, 'INVALID', JSON.stringify(neverEntered));
+    // A record never replaces a receipt that did come, whatever was wrong with it, nor a leg that was asked for or is needed.
+    for (const broken of [[held('J1.b', {}, { cleanupVerified: false })], [held('J1.b'), held('J1.b')], [held('J1.b', {}, { executed: false })]])
+        assert.equal(judge(plan, [picked, ...broken], { neverEntered: ['J1.b'] }).verdict, 'INVALID');
+    assert.equal(judge(plan, [], { neverEntered: ['J1.a', 'J1.b'] }).verdict, 'INVALID');
+    const second = planOf([selectionCatalog().catalog.legs['J1.b'].tests[0]]);
+    assert.equal(judge(second, [held('J1.b', { [second.tests[0]]: PASSED })], { neverEntered: ['J1.a'] }).verdict, 'INVALID');
 });
