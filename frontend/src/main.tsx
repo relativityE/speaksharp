@@ -256,7 +256,7 @@ const renderApp = async (initialSession: Session | null = null) => {
       root.render(
         <StrictMode>
           <QueryClientProvider client={queryClient}>
-            <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <BrowserRouter>
               <PostHogProvider client={posthog}>
                 <AuthProvider initialSession={sessionToUse}>
                   <Sentry.ErrorBoundary fallback={<div>An error has occurred. Please refresh the page.</div>}>
