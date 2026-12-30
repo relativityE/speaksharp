@@ -422,9 +422,15 @@ describe('wiring guards', () => {
         // Every context is watched before its first page action.
         expect(at('await parity.attach(page.context());')).toBeLessThan(at("await prepareRunOwnedAccount(page, receipt, owner, 'trial-crossing', admin, key)"));
         expect(at('await parity.attach(fresh);')).toBeLessThan(at('const freshPage = await fresh.newPage();'));
-        const order = ['parity.ownedPagesClosedRow(aliveReceipt(receipt, alive))', 'parity.noCloudSttAfterCloseRow(aliveReceipt(receipt, alive));',
-            'parity.startPressRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET);', 'signedInOwnerBoundVerdict({', "steps.step('close owned browser contexts'"].map(at);
+        const order = ['parity.ownedPagesClosedRow(aliveReceipt(receipt, alive), PAGE_CLOSE_MS)', 'parity.noCloudSttAfterCloseRow(aliveReceipt(receipt, alive));',
+            'parity.startPressAfterStartRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET, recordingStarted);', 'signedInOwnerBoundVerdict({', "steps.step('close owned browser contexts'"].map(at);
         expect(order).toEqual([...order].sort((a, b) => a - b));
+        // The new evidence spends none of the cleanup's time: closing keeps its 15 s in all and no server read was added.
+        expect(j1e).toContain('const PAGES_CLOSE_STEP_MS = 10_000;\nconst CONTEXTS_CLOSE_STEP_MS = 5_000;');
+        const finish = j1e.slice(at('const endBrowser = async () => {'), at('const closeBrowser = () => endingBrowser ??= endBrowser();'));
+        expect(finish).not.toMatch(/admin|fetch\(/);
+        // The Start counts as reached only once a recording started.
+        expect(at('recordingStarted = true;')).toBeGreaterThan(at('await startBenchmarkRecording(page, suite, undefined'));
         // Both routes to the owned deletion close the browser first.
         expect(j1e).toMatch(/await closeBrowser\(\);\n\s+if \(owner\.email\) await finalizeOwnedCleanup\(/);
         expect(j1e).toMatch(/await closeBrowser\(\);\n\s+return !!owner\.email && \(await cleanup\.settle\(/);

@@ -24,7 +24,6 @@ import { sessionUid } from '../smoke/smokePage';
 import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup, aliveReceipt, armWatchdog, finalizeOwnedCleanup } from './helpers/rwtWatchdog';
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 import { OWNER_BOUND_ROW, signedInOwnerBoundVerdict } from './helpers/rwtJ1OwnAccount';
-import { sessionRowsReader } from './helpers/rwtShortStop';
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
 import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
@@ -46,8 +45,10 @@ const base = 'https://speaksharp-public.vercel.app';
 const consentMode = 'save_on_coaching_on' as const;
 /** One designed take: `mic-download` on a cold model (it records by itself once ready), else `mic-start`. Nothing starts after expiry. */
 const J1E_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };
-/** Two pages, each close bounded at 15 s inside it. */
-const PAGES_CLOSE_STEP_MS = 60_000;
+/** Closing the two pages and then their contexts keeps the 15 s this step always had, so the owned cleanup's time is unchanged. */
+const PAGE_CLOSE_MS = 5_000;
+const PAGES_CLOSE_STEP_MS = 10_000;
+const CONTEXTS_CLOSE_STEP_MS = 5_000;
 
 test.use({ launchOptions: { args: rwtLaunchArgs(fixture, { webgpu: false }) } });
 const finalizer = new JourneyFinalizer();
@@ -97,6 +98,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     const parity = new HarnessParityTap();
     /** The account each browser was signed in to: the open session's, then the fresh sign-in's. Null until read. */
     const signedInAs: [string | null, string | null] = [null, null];
+    let recordingStarted = false;
     let observedTake: string | undefined;
     let refusalRowsWritten = false;
     const readSavedTake = (take: string) => admin.from('sessions').select('transcript,total_words,wpm,duration,ai_suggestions')
@@ -158,19 +160,20 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     // The pages close first. Then the final Cloud count, the Start presses and the owner's saved take are read, all before the owned
     // account is deleted. These rows are evidence for their own checks; no stop or cleanup decision reads them.
     const endBrowser = async () => {
-        await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PAGES_CLOSE_STEP_MS);
+        await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive), PAGE_CLOSE_MS), PAGES_CLOSE_STEP_MS);
         await steps.step('harness parity counts', (alive) => {
             parity.noCloudSttAfterCloseRow(aliveReceipt(receipt, alive));
-            parity.startPressRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET);
+            parity.startPressAfterStartRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET, recordingStarted);
         });
-        await steps.step('owner bound', async (alive) => {
+        // No new server read: `observedTake` is set only when the journey's own read, filtered by this owner's id, returned that take completed.
+        await steps.step('owner bound', (alive) => {
             const verdictOf = (step: string) => receipt.rows.find((r) => r.step === step)?.verdict ?? null;
             const v = signedInOwnerBoundVerdict({ signup: verdictOf('run-owned signup'), canaryClaim: verdictOf('canary claim in fresh login'),
                 ownerUid: owner.uid, takes: observedTake ? [observedTake] : [], signedInAs,
-                ownerRows: observedTake ? await sessionRowsReader(admin as never, owner.uid)() : null });
+                ownerRows: observedTake ? [{ id: observedTake, status: 'completed' }] : null });
             aliveReceipt(receipt, alive).row(OWNER_BOUND_ROW, v.status, v.detail, { reason: v.reason });
         });
-        await steps.step('close owned browser contexts', () => Promise.all([page.close(), fresh?.close()]), 15_000);
+        await steps.step('close owned browser contexts', () => Promise.all([page.close(), fresh?.close()]), CONTEXTS_CLOSE_STEP_MS);
     };
     const closeBrowser = () => endingBrowser ??= endBrowser();
     const cleanup = new OwnedCleanup(async () => {
@@ -211,6 +214,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                     await waitForPrivateEngineReady(page);
                     await startBenchmarkRecording(page, suite, undefined, { beforeClick: () => capture.confirm() });
                 }
+                recordingStarted = true;
                 let row: { id: string; created_at: string } | null = null;
                 await expect.poll(async () => {
                     const a = await admin.from('sessions').select('id,created_at').eq('user_id', owner.uid).eq('status', 'active');

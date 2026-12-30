@@ -58,6 +58,22 @@ describe('HarnessParityTap', () => {
         expect(r2.rows[1].evidence).toMatchObject({ startPresses: 7, 'presses:mic-start': 7, leaseAcquisitionsDiagnostic: 0, cap: 6 });
         expect(CLOUD_STT_URL.test('https://streaming.assemblyai.com')).toBe(true);
     });
+    it('the Start row after a stopped setup: HOLD when no recording started, FAIL for too many presses or a recording with none seen', async () => {
+        const budget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };
+        const verdict = async (presses: string[], started: boolean) => {
+            const f = fakeContext(); const tap = new HarnessParityTap(); await tap.attach(f.ctx as never);
+            presses.forEach((p) => f.press(p));
+            const r = sink(); tap.startPressAfterStartRow(r, budget, started);
+            return r.rows.map((x) => x.verdict).join();
+        };
+        expect(await verdict([], false)).toBe('HOLD');
+        expect(await verdict(['mic-download'], false)).toBe('HOLD');
+        expect(await verdict(['mic-start', 'mic-start'], false)).toBe('FAIL');
+        expect(await verdict(['mic-retry'], false)).toBe('FAIL');
+        expect(await verdict([], true)).toBe('FAIL');
+        expect(await verdict(['mic-download'], true)).toBe('PASS');
+        expect(await verdict(['mic-download', 'mic-start'], true)).toBe('FAIL');
+    });
     it('the after-close Cloud row: zero counts only with every page closed; a request seen at any time still FAILs', async () => {
         const watched = async () => {
             const f = fakeContext();

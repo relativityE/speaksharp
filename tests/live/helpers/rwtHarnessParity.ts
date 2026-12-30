@@ -199,6 +199,17 @@ export class HarnessParityTap {
                 : 'a Start control was pressed more often than the journey is designed to press it', { ...evidence, overControls: over.join(',') || null });
     }
 
+    /**
+     * The Start-press row for a journey whose setup can stop before any recording (Sam, Dec 30). Too many presses FAIL whenever they
+     * happened; otherwise, with no recording started, the check was not reached and HOLDs. Once one started, `startPressRow` decides,
+     * so a recording with no press seen is still a FAIL.
+     */
+    startPressAfterStartRow(receipt: RowSink, budget: StartPressBudget, recordingStarted: boolean): void {
+        const over = this.startPresses > budget.total || START_CONTROLS.some((c) => this.startPressesByControl[c] > (budget.perControl[c] ?? 0));
+        if (recordingStarted || over) { this.startPressRow(receipt, budget); return; }
+        receipt.row('Start presses within budget', 'HOLD', 'the journey stopped before a recording started, so its Start was not reached', { startPresses: this.startPresses, cap: budget.total });
+    }
+
     private allClosedAt: number | null = null;
 
     /**
