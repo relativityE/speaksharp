@@ -59,7 +59,7 @@ interface AISuggestionsProps {
   savedSessionReady?: boolean;
   /** PO 2026-12-27: this take's coaching is on screen, so it is saved, and with it any transcript points for its score. Must be stable. */
   onReviewShown?: (sessionId: string) => void;
-  /** U17: this take's coaching ended without an answer because the service could not give one; null otherwise. Must be stable. */
+  /** U17: this take's coaching ended without an answer for a reason that was not the person's choice; null otherwise. Must be stable. */
   onReviewUnavailable?: (sessionId: string | null) => void;
   /** PO 2026-12-26: this take is longer than coaching reads, so its coaching used only the first part. */
   firstPartOnly?: boolean;
@@ -239,8 +239,8 @@ const NO_MANUAL_RETRY_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = ne
   'service_configuration', 'rate_limited', 'access_denied', 'not_found', 'transcript_unavailable',
 ]);
 
-/** Failures that are the service's, not the person's choice, account or transcript. */
-const SERVICE_UNAVAILABLE_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
+/** Coaching was asked for and no answer came: an outage, a lost connection or the daily limit. Not a choice, account or transcript reason. */
+const COACHING_UNAVAILABLE_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
   'service_configuration', 'unavailable', 'network', 'rate_limited', 'invalid_response',
 ]);
 
@@ -1174,8 +1174,9 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const terminal = Boolean(error) && !retrying && !isLoading;
   const stillComing = inFlight || terminal;
   const failureReason = failureReasonFor && failureReasonFor.sessionId === sessionId ? failureReasonFor.reason : null;
-  const serviceUnavailable = terminal && failureReason !== null && SERVICE_UNAVAILABLE_REASONS.has(failureReason);
-  useEffect(() => { onReviewUnavailable?.(serviceUnavailable && sessionId ? sessionId : null); }, [serviceUnavailable, sessionId, onReviewUnavailable]);
+  // Turning coaching off after a failure makes the score the person's choice again, not the service's failure.
+  const coachingUnavailable = terminal && !revoked && !coachingOff && failureReason !== null && COACHING_UNAVAILABLE_REASONS.has(failureReason);
+  useEffect(() => { onReviewUnavailable?.(coachingUnavailable && sessionId ? sessionId : null); }, [coachingUnavailable, sessionId, onReviewUnavailable]);
   const manualRetryOffered = terminal && reviewReady && coachingOn && failureReason !== null
     && !NO_MANUAL_RETRY_REASONS.has(failureReason);
   // #1835 — the S4/S5 band replaces the "on its way" and not-ready lines when the owner's choice does not allow coaching.

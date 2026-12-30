@@ -1631,6 +1631,14 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
         expect(onReviewUnavailable.mock.calls.some(([take]) => take === 's-u17')).toBe(told);
     });
 
+    it('U17: a lost connection counts as unavailable, and is never called an outage', async () => {
+        mockSupabaseClient.functions.invoke.mockResolvedValue({ data: null, error: Object.assign(new Error('Failed to send a request to the Edge Function'), { name: 'FunctionsFetchError' }) });
+        const onReviewUnavailable = vi.fn();
+        render(<AISuggestions transcript="Hello world" canReview sessionId="s-u17-net" retryBackoffMs={1} onReviewUnavailable={onReviewUnavailable} />);
+        await waitFor(() => expect(onReviewUnavailable).toHaveBeenLastCalledWith('s-u17-net'));
+        expect(screen.getByTestId('ai-suggestions-headline')).not.toHaveTextContent(/down/i);
+    });
+
     it('U17: while coaching is still on its way, nothing is called unavailable', async () => {
         mockSupabaseClient.functions.invoke.mockImplementation(() => new Promise(() => { /* no answer yet */ }));
         const onReviewUnavailable = vi.fn();

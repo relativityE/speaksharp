@@ -152,6 +152,17 @@ describe('#1835 AISuggestions: no coaching request without the owner\'s recorded
         expect(client.functions.invoke).toHaveBeenCalledTimes(1);
     });
 
+    it('U17: turning AI coaching off after it failed stops calling it unavailable beside the score', async () => {
+        const on = { status: 'chosen' as const, transcriptSave: true, aiCoaching: true, revision: 3 };
+        setPrivacy(on);
+        client.functions.invoke.mockResolvedValue(httpError(503, 'service_configuration'));
+        const onReviewUnavailable = vi.fn();
+        render(<AISuggestions canReview sessionId="s-off-after" product="open_mic" onReviewUnavailable={onReviewUnavailable} />);
+        await waitFor(() => expect(onReviewUnavailable).toHaveBeenLastCalledWith('s-off-after'));
+        act(() => { usePracticePrivacyStore.setState({ aiCoaching: false, revision: 4 }); });
+        await waitFor(() => expect(onReviewUnavailable).toHaveBeenLastCalledWith(null));
+    });
+
     it('re-recording the choice (new revision) also drops a review requested under the old one', async () => {
         grantPracticePrivacy({ revision: 3 });
         let settle: (value: unknown) => void = () => {};
