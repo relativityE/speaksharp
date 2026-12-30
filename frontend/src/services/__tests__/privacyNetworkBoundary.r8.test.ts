@@ -727,23 +727,84 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             page.view.unmount();
         }, 60_000);
 
-        it(`${product}, saving on: the recognizer fails mid-take`, async () => {
+        /** Words are said for `before` seconds, then the recognizer fails for good: the rest of the take and every decode at Stop. */
+        const failMidTake = async (before: number) => {
             await setConsent('save and coaching');
             const page = await mountSessionPage();
             setProduct(product);
             await page.press();
             expect(controller.getState()).toBe('RECORDING');
-            await speak(1);
+            await speak(before);
+            const shown = useSessionStore.getState().transcript;
             hardware.failTranscribe = new Error('decoder crashed');
             await speak(2);
             const liveStart = useSessionStore.getState().startTime as number;
             useSessionStore.getState().setStartTime(liveStart - 6_000);
             await page.stop();
             await wait(500);
+            const completions = sent.filter((r) => new URL(r.url).pathname.endsWith('/complete_session_v2')).map((r) => JSON.parse(r.body ?? '{}') as Record<string, unknown>);
+            return { page, shown: `${shown.transcript} ${shown.partial}`.trim(), completions };
+        };
+
+        it(`${product}, saving on: the recognizer fails after words were recognized: exactly those words are saved, marked incomplete`, async () => {
+            // Open Mic holds unbroken speech up to 4 s for a pause (OPEN_MIC_MAX_WAIT_SECONDS), and this planted audio never pauses.
+            const { page, shown, completions } = await failMidTake(5);
             await expectBoundary('save and coaching', `${product} / mid-take failure`);
+            // Tidying may add a comma; no word is added, lost or changed.
+            const words = (text: unknown) => String(text).replace(/,/g, '');
+            expect(words(shown), 'words were on screen before the failure').toBe(WORDS);
+            expect(completions).toHaveLength(1);
+            expect(completions[0]).toMatchObject({ p_status: 'completed' });
+            expect(words(completions[0]!.p_final_transcript)).toBe(WORDS);
+            expect(useSessionStore.getState()).toMatchObject({ sessionSaved: true, finalizedTranscriptIncomplete: true });
             page.view.unmount();
         }, 60_000);
     }
+
+    it('Open Mic, saving on: the recognizer fails before any words: nothing is invented, saved or scored, and the failure is ours, not silence', async () => {
+        await setConsent('save and coaching');
+        const page = await mountSessionPage();
+        setProduct('Open Mic');
+        await page.press();
+        await speak(1);
+        expect(hardware.heardSignature, 'no word was recognized: the audio is still held for a pause').toBe(false);
+        hardware.failTranscribe = new Error('decoder crashed');
+        await speak(2);
+        useSessionStore.getState().setStartTime((useSessionStore.getState().startTime as number) - 6_000);
+        await page.stop();
+        await wait(500);
+        expect(hardware.heardSignature, 'the final decode was given the held audio').toBe(true);
+        expect(audioFindings()).toEqual([]);
+        expect(transcriptEgress()).toEqual([]);
+        const completions = sent.filter((r) => new URL(r.url).pathname.endsWith('/complete_session_v2')).map((r) => JSON.parse(r.body ?? '{}') as Record<string, unknown>);
+        expect(completions).toHaveLength(1);
+        expect(completions[0]).toMatchObject({ p_status: 'failed', p_final_transcript: null, p_total_words: null, p_clarity_score: null, p_wpm: null, p_filler_counts: null, p_pause_metrics: null });
+        expect(useSessionStore.getState()).toMatchObject({ sessionSaved: false, completedSessionId: null, savedTakeSnapshot: null, finalizedAnalysis: null, runtimeState: 'READY', transcript: { transcript: '', partial: '' } });
+        expect(useSessionStore.getState().sttStatus).toMatchObject({ type: 'warning', message: "We couldn't turn this recording into text, so it wasn't saved.", detail: 'Try recording again. If it happens again, reload the page.' });
+        page.view.unmount();
+    }, 60_000);
+
+    it('Open Mic, saving on: live decodes fail before any words but the final decode works: the held audio is recovered whole', async () => {
+        await setConsent('save and coaching');
+        const page = await mountSessionPage();
+        setProduct('Open Mic');
+        await page.press();
+        await speak(1);
+        hardware.failTranscribe = new Error('decoder crashed');
+        await speak(5);
+        expect(useSessionStore.getState().transcript, 'the live decodes failed, so nothing is on screen').toMatchObject({ transcript: '', partial: '' });
+        hardware.failTranscribe = null;
+        useSessionStore.getState().setStartTime((useSessionStore.getState().startTime as number) - 6_000);
+        await page.stop();
+        await wait(500);
+        await expectBoundary('save and coaching', 'Open Mic / recovered at Stop');
+        const saved = sent.filter((r) => new URL(r.url).pathname.endsWith('/complete_session_v2')).map((r) => JSON.parse(r.body ?? '{}') as Record<string, unknown>);
+        expect(saved).toHaveLength(1);
+        expect(saved[0]).toMatchObject({ p_status: 'completed' });
+        expect(String(saved[0]!.p_final_transcript).replace(/,/g, '')).toBe(WORDS);
+        expect(useSessionStore.getState()).toMatchObject({ sessionSaved: true, finalizedTranscriptIncomplete: false });
+        page.view.unmount();
+    }, 60_000);
 });
 
 /** The recorder against a scripted browser: what it claims when a stop is confirmed, refused or never answered, and when a hop repeats. */

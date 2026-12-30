@@ -525,6 +525,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(failed.after.length).toBeGreaterThan(0);
             expect(await privateWhisper.getTranscript()).toContain('words heard while speaking');
             expect(privateWhisper.isTranscriptIncomplete()).toBe(true);
+            expect(privateWhisper.didFinalDecodeFail(), 'an empty answer is not a failure').toBe(error !== null);
         }
         // CONTROL: no words live or at the end is silence, not an incomplete transcript.
         const heardLive = mocks.transcribe.getMockImplementation();
@@ -532,6 +533,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await take();
         expect(await privateWhisper.getTranscript()).toBe('');
         expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
+        expect(privateWhisper.didFinalDecodeFail(), 'an earlier take\'s failure never marks this one').toBe(false);
         mocks.transcribe.mockImplementation(heardLive!);
         // CONTROL: a decode that finishes.
         failure = null; finalText = 'words heard while speaking';

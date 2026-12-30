@@ -6195,6 +6195,7 @@ export class SpeechRuntimeController {
 
                 let result = null;
                 let transcriptIncomplete = false;
+                let finalDecodeFailed = false;
                 let guardedStopStatus: SttStatus | null = null;
                 // Identity-bearing persisted-session marker (blocker #5): captured on
                 // successful completion so the post-READY persistence write can carry
@@ -6259,6 +6260,7 @@ export class SpeechRuntimeController {
                             }),
                         ]);
                         transcriptIncomplete = result?.transcriptIncomplete === true;
+                        finalDecodeFailed = result?.finalDecodeFailed === true;
                     } finally {
                         if (finalizeTimer !== undefined) clearTimeout(finalizeTimer);
                     }
@@ -6614,6 +6616,7 @@ export class SpeechRuntimeController {
                             const discardReason = takeBelowMinimum
                                 ? 'Session was shorter than the minimum duration; session was not saved to history.'
                                 : transcriptIncomplete ? 'The final transcript ran out of time with no words; session was not saved to history.'
+                                : finalDecodeFailed ? 'The final transcript failed with no words; session was not saved to history.'
                                     : 'No meaningful speech detected; session was not saved to history.';
                             // G5 (Sam on 3a91a20): the discard is settled only when the `failed` mark is CONFIRMED.
                             // `{ success: false }` (RPC error, invalid response) or a throw leaves the row and its
@@ -6674,9 +6677,11 @@ export class SpeechRuntimeController {
                                 }, '[DEBUG-STOP] Lifecycle changed after failed-session completion; preserving user-facing warning');
                             }
 
-                            // CR-2: out of time with no words is our delay, not the speaker's silence, and must not be called that.
+                            // CR-2: out of time with no words is our delay, and a failed final decode our failure: neither is the speaker's silence, and must not be called that.
                             const nothingToSave = transcriptIncomplete
                                 ? { message: "We ran out of time turning this recording into text, so it wasn't saved.", unsettled: "We ran out of time turning this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. A shorter session finishes faster.' }
+                                : finalDecodeFailed
+                                ? { message: "We couldn't turn this recording into text, so it wasn't saved.", unsettled: "We couldn't turn this recording into text, and couldn't finish clearing it.", detail: 'Try recording again. If it happens again, reload the page.' }
                                 : { message: "We didn't detect enough speech to save this session.", unsettled: "We didn't detect enough speech to save this session, and couldn't finish clearing it.", detail: 'Try recording again and speak for at least a few seconds.' };
                             // G5: a too-short take's message is the page's own (it measured the take and says so).
                             if (!discardSettled && !takeBelowMinimum) {

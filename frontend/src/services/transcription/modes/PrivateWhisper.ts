@@ -878,6 +878,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   private countedTranscript: CountedTranscript | null = null;
   /** The final decode ran out of time: this take's text is only what was decoded while speaking. */
   private finalDecodeTimedOut = false;
+  /** The final decode ended in an error, out of time included. */
+  private finalDecodeFailed = false;
   // Timing anchors (diagnostics only) for explaining first-text / final-decode
   // latency. performance.now() ms; null until set this recording.
   private streamStartAtMs: number | null = null;
@@ -1051,6 +1053,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.wholeUtteranceTranscript = '';
     this.countedTranscript = null;
     this.finalDecodeTimedOut = false;
+    this.finalDecodeFailed = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -1222,6 +1225,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.wholeUtteranceTranscript = '';
     this.countedTranscript = null;
     this.finalDecodeTimedOut = false;
+    this.finalDecodeFailed = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
     this.captureLimitSignalled = false; // #1089: one signal per recording
@@ -2551,6 +2555,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.finalDecodeTimedOut || (!this.wholeUtteranceTranscript.trim() && this.currentTranscript.trim().length > 0);
   }
 
+  /** Read beside `getTranscript()`: true when the final decode ended in an error, so having no words says nothing about the speaker. */
+  public didFinalDecodeFail(): boolean {
+    return this.finalDecodeFailed;
+  }
+
   protected async onDestroy(): Promise<void> {
     logger.info({ sId: this.serviceId, rId: this.instanceId }, '[PrivateWhisper] Terminating service...');
     if (this.processingInterval) {
@@ -3202,6 +3211,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     if (!result.isOk) {
       this.finalDecodeTimedOut = result.error instanceof FinalDecodeTimeoutError;
+      this.finalDecodeFailed = true;
       pushPrivateTimeline('whole_utterance_commit_error', {
         serviceId: this.serviceId,
         runId: this.instanceId,

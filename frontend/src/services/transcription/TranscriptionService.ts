@@ -1458,7 +1458,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean; finalDecodeFailed?: boolean } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1503,6 +1503,7 @@ export default class TranscriptionService {
       let transcript = '';
       let countedTranscript: CountedTranscript | null = null; // #1818
       let transcriptIncomplete = false;
+      let finalDecodeFailed = false;
       // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
       // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
       // `finally`: an engine whose stop() throws before returning a promise must not leave the microphone on.
@@ -1517,6 +1518,7 @@ export default class TranscriptionService {
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
         countedTranscript = (this.strategy as { getCountedTranscript?: () => CountedTranscript | null }).getCountedTranscript?.() ?? null;
         const engineSaysIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.();
+        finalDecodeFailed = (this.strategy as { didFinalDecodeFail?: () => boolean }).didFinalDecodeFail?.() === true;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
         // An engine that reports this has no text of its own: any words kept are only the preview, never a finished transcript.
@@ -1564,7 +1566,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
+      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}), ...(finalDecodeFailed ? { finalDecodeFailed } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
