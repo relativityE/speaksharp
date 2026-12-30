@@ -86,6 +86,11 @@ describe('enforced CSP for the whole app', () => {
         expect(d.get('script-src')).toContain("'wasm-unsafe-eval'");
     });
 
+    it('allows no public package host: the speech and meaning engines load the files this site ships', () => {
+        expect(policy).not.toMatch(/jsdelivr|unpkg|cdnjs|esm\.sh/);
+        expect(d.get('script-src')!.filter((source) => source.startsWith('https:'))).toEqual(['https://us-assets.i.posthog.com']);
+    });
+
     it('allows the blob: workers the transcription engines create', () => {
         expect(d.get('worker-src')).toEqual(expect.arrayContaining(["'self'", 'blob:']));
         expect(d.get('script-src')).toContain('blob:');
