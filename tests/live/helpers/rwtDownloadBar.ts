@@ -21,7 +21,8 @@ import { pinnedModelCaches, type PinnedCaches } from './rwtColdSwitch';
  *        page's own Cache Storage lacks one of the model's pinned files;
  *   FAIL ahead-of-bytes: a bar more than 15 points above bytes received / bytes in the end;
  *   FAIL bar-went-back: one bar's value drops (or a second bar restarts lower) during the download;
- *   FAIL size-text-shown: any size (KB/MB/GB) visible at any reading (the debug-only STT badge excepted);
+ *   FAIL size-text-shown: any size (KB/MB/GB) visible at any reading (the debug-only STT badge and the size
+ *        the card tells before the first press excepted);
  *   FAIL open-mic-meaning-shown (Open Mic): any meaning bar, card or status line; Open Mic needs only speech;
  *   FAIL focus-ready-before-both (Focus Points): Start enabled while either model's weights are still to come or not stored;
  *   FAIL no-bar: a download of 2 s or more with no bar reading while its weights were arriving;
@@ -407,6 +408,8 @@ export function installBarRecorderInPage(arg: { binding: string; token: string; 
         let text = document.body?.innerText ?? '';
         const badge = q('stt-identity-badge'); // dev/test-only debug badge (SttIdentityBadge.tsx), never shown to a person
         if (badge) text = text.replace(badge.innerText, '');
+        const told = q('speech-download-size'); // the size told before the first press (MicCard.tsx); a size anywhere else still fails
+        if (told) text = text.replace(told.innerText, '');
         return SIZE.test(text);
     };
     const read = (): BarReading => {
