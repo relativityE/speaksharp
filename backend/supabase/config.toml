@@ -1,5 +1,9 @@
 project_id = "yxlapjuovrsvjswkwnrk"
 
+# Local stacks only. The hosted project has its own setting. Keep equal to MIN_NEW_PASSWORD_LENGTH in frontend/src/lib/passwordPolicy.ts.
+[auth]
+  minimum_password_length = 15
+
 [functions.stripe-webhook]
   entrypoint = "./functions/stripe-webhook/index.ts"
 

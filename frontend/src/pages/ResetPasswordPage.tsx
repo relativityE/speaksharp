@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import logger from '../lib/logger';
+import { isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 /**
  * ResetPasswordPage — the landing page for the Supabase password-reset link.
@@ -22,8 +23,6 @@ import logger from '../lib/logger';
  * Scope: basic reset only. MFA, recovery codes, and advanced/support recovery are backlogged.
  */
 type Phase = 'checking' | 'ready' | 'success' | 'invalid';
-
-const MIN_PASSWORD_LENGTH = 6;
 
 export default function ResetPasswordPage() {
   const [phase, setPhase] = useState<Phase>('checking');
@@ -77,8 +76,8 @@ export default function ResetPasswordPage() {
     e.preventDefault();
     setError(null);
 
-    if (password.length < MIN_PASSWORD_LENGTH) {
-      setError(`Your password must be at least ${MIN_PASSWORD_LENGTH} characters long.`);
+    if (password.length < MIN_NEW_PASSWORD_LENGTH) {
+      setError(PASSWORD_TOO_SHORT);
       return;
     }
     if (password !== confirm) {
@@ -92,6 +91,11 @@ export default function ResetPasswordPage() {
       if (!supabase) throw new Error('Auth client not available');
       // Password changes ONLY here, after the provider validates the recovery session.
       const { error: updateError } = await supabase.auth.updateUser({ password });
+      if (isWeakPasswordError(updateError)) {
+        // The link is still good; only this password was refused.
+        setError('Choose a stronger password. A longer one works best.');
+        return;
+      }
       if (updateError) {
         // Never surface the token; an invalid/expired/used link lands here.
         logger.warn({ name: updateError.name }, '[ResetPassword] updateUser rejected');
@@ -161,10 +165,12 @@ export default function ResetPasswordPage() {
                     id="new-password"
                     type="password"
                     autoComplete="new-password"
+                    aria-describedby="new-password-guidance"
                     value={password}
                     onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
                     className="h-11"
                   />
+                  <p id="new-password-guidance" className="text-sm text-muted-foreground">Use at least {MIN_NEW_PASSWORD_LENGTH} characters. A few unrelated words work well.</p>
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="confirm-password">Confirm new password</Label>

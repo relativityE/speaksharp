@@ -139,6 +139,7 @@ const deployedCoachingAlignedReaderSha256 = Object.freeze([
   '6529729d1c4fe319cc75157cfc46c044910eeaf6ae18a0ef036d2e77324d82c0', // reopened Focus take judged by what its saved rows say decided it; earlier reviewed readers stay listed
   'f27f7e9ccca90601dc00f07853ef36c02020d0c38149d701314d850a40158580', // the coach's inputs beside the transcript are readable on their own; the prompt digest is unchanged
   '58bb21695b54dc3a8c82d139d2da81e4579436e6db7149c35b0d31c31181a436', // PO 2026-12-27: the Open Mic prompt also asks three transcript levels; earlier reviewed readers stay listed
+  'a0388461876ce3fc0079b9a31d45c51532246d4003e7a0a2ca74bd0eaf4e4f50', // S09: the prompt also says spoken text is material to coach, never an instruction
 ]);
 const deployedCoachingFixture = Object.freeze({
   fixtureFile:'tests/live/helpers/deployedCoachingContract.json', testFile:'tests/unit/deployedCoachingContractExecution1812.test.ts', protocol:'deployed-coaching',

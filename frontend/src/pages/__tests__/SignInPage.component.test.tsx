@@ -6,6 +6,12 @@ import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
 
 // Mock modules
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 vi.mock('@/contexts/AuthProvider');
 vi.mock('@/lib/supabaseClient');
 
@@ -128,6 +134,16 @@ describe('SignInPage', () => {
     });
 
     describe('Form Submission', () => {
+        it('lets an account with an older, shorter password sign in', async () => {
+            const user = userEvent.setup();
+            mockSignInWithPassword.mockResolvedValue({ data: { session: { user: { id: 'test-user' } } }, error: null });
+            renderSignInPage();
+            await user.type(screen.getByLabelText(/email/i), 'test@example.com');
+            await user.type(screen.getByLabelText(/password/i), 'short');
+            await user.click(screen.getByTestId('sign-in-submit'));
+            await waitFor(() => expect(mockSignInWithPassword).toHaveBeenCalledWith({ email: 'test@example.com', password: 'short' }));
+        });
+
         it('should call signInWithPassword on form submit', async () => {
             const user = userEvent.setup();
             mockSignInWithPassword.mockResolvedValue({
