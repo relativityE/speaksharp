@@ -553,6 +553,13 @@ function isHeardSpeech(energy: { rms: number }, audio: Float32Array): boolean {
   return energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD || holdsSoftSpeech(audio);
 }
 
+/** Whether `next` has a word that `previous` does not. */
+function addsWords(previous: string, next: string): boolean {
+  const words = (text: string) => getTranscriptWords(normalizeTranscriptForGate(text));
+  const before = new Set(words(previous));
+  return words(next).some((word) => !before.has(word));
+}
+
 /** Whether `next` carries `previous` on: it repeats `run` words in a row from it and adds a word it did not have. */
 function continuesWords(previous: string, next: string, run: number): boolean {
   const words = (text: string) => getTranscriptWords(normalizeTranscriptForGate(text));
@@ -2062,11 +2069,15 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         const newestSecond = processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE);
         const heldSpeech = !force && canEmitPartial
           && processedDurationSec >= PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS
-          && isHeardSpeech(summarizeAudioEnergy(newestSecond), newestSecond)
+          && summarizeAudioEnergy(newestSecond).rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD
           && continuesWords(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
+        // A soft piece is under the level kept for a second hearing, so the next one is all new audio and can't repeat its words.
+        // It counts when it holds speech of its own, clear of its room, and says something the piece before did not.
+        const softPiece = !force && canEmitPartial && this.retryAudioBuffer === null && energy.rms < getRetryRetentionMinRms()
+          && holdsSoftSpeech(processedAudio) && addsWords(this.lastHeldDecodeText, newText);
         this.lastHeldDecodeText = newText;
-        if (heldSpeech) this.firstTranscriptHeldDecodes += 1;
-        const holdSpent = heldSpeech && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;
+        if (heldSpeech || softPiece) this.firstTranscriptHeldDecodes += 1;
+        const holdSpent = (heldSpeech || softPiece) && this.firstTranscriptHeldDecodes >= PRIV_STT.FIRST_TRANSCRIPT_MAX_HELD_DECODES;
 
         if (!canPromoteToFinal && !holdSpent) {
           pushPrivateTimeline('first_transcript_substance_retain', {
@@ -3335,7 +3346,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     reason: string,
   ): void {
     const minRetryRms = getRetryRetentionMinRms();
-    if (energy.rms < minRetryRms && !holdsSoftSpeech(audio)) {
+    if (energy.rms < minRetryRms) {
       pushPrivateTimeline('retry_audio_low_rms_drop', {
         serviceId: this.serviceId,
         runId: this.instanceId,

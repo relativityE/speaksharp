@@ -1824,6 +1824,36 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await finish();
                 });
 
+                /** A quiet take from its first word: what was confirmed, and how much audio each live decode was given. */
+                const quietTake = async (pieces: Float32Array[], texts: string[]) => {
+                    await begin(0, undefined, false);
+                    (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = '';
+                    scripted([...texts], () => 0);
+                    for (const piece of pieces) { frame?.(piece); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + 1000); }
+                    const got = { confirmed: updates().map((u) => u.final).filter(Boolean), draft: updates().map((u) => u.partial ?? '').join('|'), decoded: audioCalls().filter((c) => !c.final).map((c) => c.audio.length) };
+                    await finish();
+                    return got;
+                };
+                const LINES = ['good morning everyone and thank you', 'our main goal this quarter is clear', 'we will answer every call today'];
+                const noise = () => new Float32Array(4 * SR).fill(0.0078);
+
+                it('PO 12-30: a quiet take is confirmed after three sentences of its own, and no sentence is heard or shown twice', async () => {
+                    const spoken = LINES.map(() => said(4, 0.5, 2.5, 0.013));
+                    const { confirmed, decoded } = await quietTake(spoken, LINES);
+                    expect(confirmed).toEqual([LINES.join(' ')]);
+                    expect(decoded).toEqual(spoken.map((piece) => piece.length));
+                });
+
+                it.each([
+                    ['the same words again and again over quiet speech-like sound', () => LINES.map(() => said(4, 0.5, 2.5, 0.013)), ['thanks for watching this video']],
+                    ['one quiet sentence, then words invented over a steady noise', () => [said(4, 0.5, 2.5, 0.013), noise(), noise(), noise()], LINES],
+                ] as const)('PO 12-30 CONTROL, never confirmed: %s', async (_name, pieces, texts) => {
+                    const script = pieces().map((_, i) => texts[i % texts.length]);
+                    const { confirmed, draft } = await quietTake(pieces(), script);
+                    expect(draft, 'the first sentence is on screen as a draft').toContain(script[0]);
+                    expect(confirmed).toEqual([]);
+                });
+
                 it('a lone "Yes" with quiet on both sides shows live', async () => {
                     expect(await after(said(2.5, 0.8, 1.28, 0.3), 'Yes.')).toEqual(['Yes.']);
                 });
