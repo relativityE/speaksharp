@@ -80,13 +80,15 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         if(!exact)return no('coaching-protected-grant-mismatch');
         const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
         if(!fallback)return no('coaching-fallback-grant-mismatch');
-        // The issuer's own plan, pinned to its digest output. It only ever shortens a selected nightly's journey, but a plan that was named
-        // and cannot be verified stops here, before anything is reserved or launched.
+        // J1, J3.a and J3.b run only on the issuer's own plan, pinned to its digest output, and only when that plan launches this dispatch.
+        // A missing or unverified plan stops here, before anything is reserved or launched, so it can never widen a selected journey to a
+        // whole one. J8 has its own route: it has no early stop and reads no plan.
         let steps=null;
-        if(env.NIGHTLY_PLAN_DIGEST){
+        if(dispatch!=='J8'){
             const nightly=await (inject.readPlan??readPlan)(path.join(env.RUNNER_TEMP??'','nightly-plan-input'),env.GITHUB_RUN_ID,env.NIGHTLY_PLAN_DIGEST);
             const run=nightly?.run;
-            if(!verifyPlan(nightly)||run.runId!==binding.runId||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha)
+            if(!verifyPlan(nightly)||run.runId!==binding.runId||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha||
+                nightly.runs.filter(r=>r.dispatch===dispatch).length!==1)
                 return no('coaching-nightly-plan-unverified');
             steps=checkpointSteps(nightly,dispatch);
         }

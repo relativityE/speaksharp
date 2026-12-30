@@ -342,6 +342,7 @@ test.describe('RWT — Open Mic first session @live', () => {
         receipt.forbid(SERVICE_ROLE);
         if (oneCoachingRequest) receipt.meta.coachingProofMode = 'one-first-request-diagnostic';
         receipt.meta.fixture = fixture.key;
+        receipt.meta.repeatEntered = false;
         receipt.meta.fixtureKind = fixture.entry.kind;
         receipt.meta.fixtureSha256 = fixture.entry.kind === 'human' ? '(private)' : fixture.entry.sha256;
         receipt.meta.target = run.label;
@@ -1391,6 +1392,8 @@ test.describe('RWT — Open Mic first session @live', () => {
 
             // ── Practice again through the rendered controls: Analytics → take → the review's own repeat (#1533) ───
             stopAtCheckpoint(receipt, 'Practice again — Analytics action, then the completed review\'s repeat action');
+            // From here J1.b has begun. A selected nightly reads this, never a missing row, to say that J1.b was not entered.
+            receipt.meta.repeatEntered = true;
             await test.step('Practice again — Analytics action, then the completed review\'s repeat action', async () => {
                 generationsForTake = tap.sent('practice_loop_review_requested').length;
                 generationsAt = Date.now();

@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { CHECKPOINT_DISPATCHES, checkpointSteps, neverEntered } = require('../checkpoint-steps.cjs');
+const { CHECKPOINT_DISPATCHES, J1_STOPS_BEFORE_REPEAT, checkpointSteps, neverEntered } = require('../checkpoint-steps.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 const { REQUIRED } = require('../schedule-node-contract.cjs');
 const { RECEIPT_STEPS } = require('../planned-checks.cjs');
@@ -43,15 +43,28 @@ test('every journey step that a selection can wait for is one the leg rests on, 
     }
 });
 
-test('a leg is never entered only when the receipt stopped at its checkpoint and holds none of that leg\'s own steps', () => {
+test('J1.b was never entered only when the journey itself says so, at a known stop, with no step of its own recorded', () => {
     const rows = (...steps) => steps.map((step) => ({ step, verdict: 'PASS' }));
-    const stopped = (...steps) => ({ meta: { checkpointStoppedBefore: 'row 7' }, rows: rows(...steps) });
-    assert.deepEqual(neverEntered('J1', stopped('sign-in', 'saved exactly once', 'session PDF')), ['J1.b']);
-    assert.deepEqual(neverEntered('J1', stopped('sign-in', 'session PDF', 'next Start')), [], 'one step of its own is enough to have entered it');
-    assert.deepEqual(neverEntered('J1', { meta: {}, rows: rows('session PDF') }), [], 'a journey that ended any other way says nothing');
-    for (const bad of [null, {}, { meta: { checkpointStoppedBefore: 'x' } }, { meta: { checkpointStoppedBefore: 1 }, rows: [] }]) assert.deepEqual(neverEntered('J1', bad), []);
-    assert.deepEqual(neverEntered('J3.a', stopped('sign-in')), [], 'a journey of one leg entered it');
-    assert.deepEqual(neverEntered('J8', stopped('sign-in')), []);
+    const receipt = (meta, ...steps) => ({ meta: { checkpointStoppedBefore: 'row 7 — share feedback', repeatEntered: false, ...meta }, rows: rows(...steps) });
+    for (const stop of J1_STOPS_BEFORE_REPEAT) assert.deepEqual(neverEntered('J1', receipt({ checkpointStoppedBefore: stop }, 'sign-in', 'session PDF')), ['J1.b'], stop);
+    // Entered, but stopped or ended before its first own step: the missing rows alone never say "not entered".
+    for (const repeatEntered of [true, undefined, null, 'false', 0, '']) assert.deepEqual(neverEntered('J1', receipt({ repeatEntered }, 'sign-in', 'session PDF')), [], String(repeatEntered));
+    // A stop after the repeat, an unknown one, or none: the witness is contradicted or unsupported.
+    for (const checkpointStoppedBefore of ['the repeat result names the measured metric', 'row 7', '', 1, null, undefined])
+        assert.deepEqual(neverEntered('J1', receipt({ checkpointStoppedBefore }, 'session PDF')), [], String(checkpointStoppedBefore));
+    for (const own of ['next Start', 'saved product marker']) assert.deepEqual(neverEntered('J1', receipt({}, 'session PDF', own)), [], own);
+    for (const bad of [null, undefined, {}, { meta: receipt({}).meta }, { meta: null, rows: [] }]) assert.deepEqual(neverEntered('J1', bad), []);
+    for (const dispatch of ['J3.a', 'J3.b', 'J8', undefined]) assert.deepEqual(neverEntered(dispatch, receipt({}, 'sign-in')), [], String(dispatch));
+});
+
+test('the journey sets its entry witness false at the start and true right after the stop before the repeat, and its earlier stops are the listed ones', () => {
+    const text = fs.readFileSync(path.resolve(__dirname, '../../../../tests/live/rwt-open-mic-first-session.live.spec.ts'), 'utf8');
+    const stops = [...text.matchAll(/stopAtCheckpoint\(receipt, '((?:[^'\\]|\\.)*)'\);/g)].map((m) => m[1].replace(/\\'/g, "'"));
+    assert.deepEqual(stops.slice(0, J1_STOPS_BEFORE_REPEAT.length), [...J1_STOPS_BEFORE_REPEAT]);
+    const writes = [...text.matchAll(/repeatEntered = (\w+);/g)];
+    assert.deepEqual(writes.map((m) => m[1]), ['false', 'true']);
+    assert.ok(writes[0].index < text.indexOf('stopAtCheckpoint(receipt,'), 'set before the first stop');
+    assert.match(text, /stopAtCheckpoint\(receipt, 'Practice again — [^\n]*\n *\/\/[^\n]*\n *receipt\.meta\.repeatEntered = true;\n *await test\.step\('Practice again — /);
 });
 
 test('both journeys ask for the stop between their steps, end at it through their one finalization, and never while a take is open', () => {
@@ -60,7 +73,7 @@ test('both journeys ask for the stop between their steps, end at it through thei
         ['tests/live/rwt-open-mic-first-session.live.spec.ts', 'row 4 — fillers against the saved row and the corpus', ['row 3 — ', 'row 4 — speak', 'row 5 — ', 'next Start', 'interrupted take']],
         ['tests/live/helpers/rwtFocusPointsJourney.ts', 'Practice again — Analytics action', ['row 10', 'row 11', 'next Start']]]) {
         const text = fs.readFileSync(path.join(root, file), 'utf8');
-        const calls = [...text.matchAll(/^( *)stopAtCheckpoint\(receipt, '((?:[^'\\]|\\.)*)'\);\n( *)await test\.step\('((?:[^'\\]|\\.)*)'/gm)];
+        const calls = [...text.matchAll(/^( *)stopAtCheckpoint\(receipt, '((?:[^'\\]|\\.)*)'\);\n(?: *\/\/[^\n]*\n *receipt\.meta\.repeatEntered = true;\n)?( *)await test\.step\('((?:[^'\\]|\\.)*)'/gm)];
         assert.equal(calls.length, text.split('stopAtCheckpoint(receipt,').length - 1, 'each stop names the very step it stands before');
         assert.ok(calls.length >= 6 && calls.every(c => c[2] === c[4] && c[1] === c[3]), file);
         assert.ok(calls[0][2].startsWith(first), `${file}: nothing stops before the first take is saved`);

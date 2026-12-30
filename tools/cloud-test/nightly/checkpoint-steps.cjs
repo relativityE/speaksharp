@@ -28,18 +28,29 @@ function checkpointSteps(plan, dispatch) {
     return steps.includes(null) ? null : [...new Set(steps)].sort();
 }
 
+/** Every place J1 may stop before its repeat take, in order. The last one is the repeat itself, where J1.b begins. */
+const J1_STOPS_BEFORE_REPEAT = Object.freeze([
+    'row 4 — fillers against the saved row and the corpus',
+    'Products menu opened on the session page (inventory, recording journey)',
+    'Back from Progress restores the saved session',
+    'row 6 — Analytics action, PDF, session detail and reload',
+    'row 4 (continued) — known script retained, saved and reopened',
+    'row 7 — share feedback',
+    'row 7 — feedback diagnostic chain',
+    'Progress evaluation recorded; nothing owed',
+    'Practice again — Analytics action, then the completed review\'s repeat action',
+]);
+
 /**
- * The legs of a dispatch that its one receipt shows were never entered: the journey stopped at its checkpoint and recorded none of the steps
- * that belong to that leg alone. Empty unless the receipt itself says where it stopped.
+ * ['J1.b'] when J1's receipt says outright that its repeat take never began, else []. J1.b is the only leg a stopped journey can leave
+ * untouched. It needs the journey's own entry witness to be exactly false, a stop at one of the places before the repeat, and no step that
+ * belongs to J1.b alone. A missing, malformed, true or contradicted witness says nothing, so the leg is held.
  */
 function neverEntered(dispatch, receipt) {
-    if (!CHECKPOINT_DISPATCHES.includes(dispatch) || typeof receipt?.meta?.checkpointStoppedBefore !== 'string' || !Array.isArray(receipt.rows)) return [];
-    const stepsOf = (leg) => new Set(Object.values(RECEIPT_STEPS[leg]).flat());
-    const legs = legsOf(dispatch);
-    return legs.filter((leg) => {
-        const others = legs.filter((l) => l !== leg).map(stepsOf);
-        const own = [...stepsOf(leg)].filter((s) => !others.some((o) => o.has(s)));
-        return others.length > 0 && own.length > 0 && !receipt.rows.some((r) => own.includes(r?.step));
-    });
+    if (dispatch !== 'J1' || receipt?.meta?.repeatEntered !== false || !J1_STOPS_BEFORE_REPEAT.includes(receipt.meta.checkpointStoppedBefore)
+        || !Array.isArray(receipt.rows)) return [];
+    const shared = new Set(Object.values(RECEIPT_STEPS['J1.a']).flat());
+    const own = Object.values(RECEIPT_STEPS['J1.b']).flat().filter((s) => !shared.has(s));
+    return receipt.rows.some((r) => own.includes(r?.step)) ? [] : ['J1.b'];
 }
-module.exports = { CHECKPOINT_DISPATCHES, SETUP_ROW, checkpointSteps, neverEntered };
+module.exports = { CHECKPOINT_DISPATCHES, J1_STOPS_BEFORE_REPEAT, SETUP_ROW, checkpointSteps, neverEntered };
