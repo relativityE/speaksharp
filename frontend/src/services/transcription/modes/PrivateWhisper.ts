@@ -2510,6 +2510,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         });
       }
     } finally {
+      // This take's live drafts were only for finding its pauses, so they go however its final decode ended.
+      if (stoppingTakeSeq === this.finalizeTakeSeq) this.livePieces = [];
       // CLOSE THE ENGINE'S SESSION, after the terminal commit has finalized it. In the `finally` because
       // a stream must not be left open when the commit throws. Ordering matters: the commit is the
       // transcript authority and `finalizeSession` is idempotent, so this tears down without decoding
@@ -3254,7 +3256,6 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // SpeechRuntimeController.pushTranscriptToStore) concatenate the garbled streaming pass with this
     // clean final decode → duplicated/inflated saved transcript (regression guard for #87/#88).
     const pauses = findSpokenPauses(transcript, this.livePieces);
-    this.livePieces = []; // Their only use is over.
     this.onTranscriptUpdate?.({ transcript: { final: transcript, replacesRollingTranscript: true, ...(pauses ? { pauses } : {}) } });
   }
 

@@ -1637,6 +1637,18 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            it.each([['failed', () => Result.err(new Error('decode failed'))], ['gave no words', () => Result.ok('')], ['threw', () => { throw new Error('worker gone'); }]])('no live draft outlives Stop when the final decode %s', async (_name, final) => {
+                await begin(0);
+                const drafts = () => (privateWhisper as unknown as { livePieces: unknown[] }).livePieces;
+                frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(drafts()).toHaveLength(1);
+                mocks.transcribe.mockImplementation(async () => final());
+                const stopped = privateWhisper.stop().catch(() => undefined);
+                await vi.advanceTimersByTimeAsync(10_000); await stopped;
+                expect(drafts()).toEqual([]);
+                nowSpy?.mockRestore(); vi.useRealTimers();
+            });
+
             it('U08 Focus Points: 2.25 s pieces with no pause are decoded once, at the limit, and Stop and Retry lose and repeat nothing', async () => {
                 const said = (level: number) => new Float32Array(short().length).fill(level);
                 await begin(0);

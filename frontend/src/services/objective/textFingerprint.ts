@@ -1,4 +1,4 @@
-/** A short one-way mark of an exact text: tells two texts apart, and can't be turned back into either. */
+/** A short mark for telling two exact texts apart on this device. It holds no words, but it is not a cryptographic privacy guarantee. */
 export function textFingerprint(text: string): string {
     let a = 0xdeadbeef;
     let b = 0x41c6ce57;
