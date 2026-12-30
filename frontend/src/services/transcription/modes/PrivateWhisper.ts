@@ -47,7 +47,7 @@ import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { wordSafeCutIndex } from '../utils/wordSafeCut';
-import { emptyFocusDetectionStats, joinContinuedPieces, planFocusDetection, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
+import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -741,6 +741,8 @@ import { STTEngine } from '../../../contracts/STTEngine';
  * never hand out the same number on one page.
  */
 let privateTimingTakeSeq = 0;
+/** Never reset, so a request about an earlier take's cut can't name a later one. */
+let focusCutCount = 0;
 
 export default class PrivateWhisper extends STTEngine implements ITranscriptionEngine {
   private frameListenerDisposer: (() => void) | null = null;
@@ -808,6 +810,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    */
   private numericLoopRetry: { numbers: readonly string[]; before: string } | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
+  /** The latest cut offered to the meaning check, with its audio, and the one it asked to hear again. Both end with the take. */
+  private focusCut: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
+  private focusRereadAsked: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
   // Set by the service before each start(): true only for a Focus Points take with points. Open Mic takes never run the
@@ -1192,6 +1197,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.focusJoinPrevText = null;
     this.focusJoinPrevEndedMidSpeech = false;
     this.focusDetectTripped = false;
+    this.focusCut = null;
+    this.focusRereadAsked = null;
     this.focusDetectStats = emptyFocusDetectionStats();
     this.publishFocusDetectStats();
     this.clearSpeechStartState();
@@ -2284,8 +2291,13 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.liveIncompleteMark() } });
           if (!force) {
             focusPieceTaken = true;
+            const before = this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
+            const previous = this.focusDetectPrevPiece;
             this.emitContinuedPieceJoin(textToEmit, !focusPieceCapped, focusPieceEndedMidSpeech);
-            await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
+            const heardAcross = await this.runFocusDetectionPass(processedAudio, mainDecodeMs, !focusPieceCapped);
+            if (!heardAcross && !focusPieceCapped && before && previous && liveTakeSeq === this.finalizeTakeSeq) {
+              this.offerFocusCut(before, textToEmit, previous, processedAudio, mainDecodeMs);
+            }
           }
         }
       } else {
@@ -2315,6 +2327,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // The flag is this instance's one decode slot, not a take's: while an older take's decode still holds it, a newer
       // take's processAudio returns early, so clearing it here can never release a decode another take has in flight.
       this.isProcessing = false;
+      if (!force) void this.runAskedReread();
     }
   }
 
@@ -2379,6 +2392,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // live emits are suppressed (see emitProvisionalPartial / live-final guard).
     // Only signal when there is actually audio to decode.
     this.isStopping = true;
+    this.focusCut = null;
+    this.focusRereadAsked = null;
     const hasUtteranceToFinalize =
       this.utteranceSampleCount >= MIN_TRANSCRIPTION_SAMPLES || this.audioChunks.length > 0;
     if (hasUtteranceToFinalize) {
@@ -2568,22 +2583,22 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    * that next decode could start. Shipping transformers.js (v2) only: other engines keep per-take decoder state.
    * The decoded text leaves only as `{ focusDetectionText }`, which no transcript, history, save or coaching path reads.
    */
-  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number, complete: boolean): Promise<void> {
+  private async runFocusDetectionPass(piece: Float32Array, mainDecodeMs: number, complete: boolean): Promise<boolean> {
     // Open Mic (or a Focus take without points): no extra decode, no previous piece kept, stats untouched.
-    if (!this.focusDetectEnabled) return;
+    if (!this.focusDetectEnabled) return false;
     // A capped window dropped part of its input, so it neither follows the previous piece nor is followed by the next one.
     const previous = complete ? this.focusDetectPrevPiece : null;
     const previousVoiced = this.focusDetectPrevVoiced;
     this.focusDetectPrevPiece = complete ? piece : null;
     this.focusDetectPrevVoiced = complete && tailIsVoiced(piece);
-    if (this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping) return;
+    if (this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping) return false;
     const plan = planFocusDetection({ previousSamples: previous?.length ?? null, previousVoiced, pieceSamples: piece.length, mainDecodeMs });
     if (plan.run && this.focusDetectTripped) {
       this.focusDetectStats.skipped += 1;
       this.focusDetectStats.skippedAfterOverrun += 1;
       this.publishFocusDetectStats();
       pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: 'off_after_overrun' });
-      return;
+      return false;
     }
     if (!plan.run) {
       if (plan.reason === 'would_delay_live_decode') {
@@ -2593,7 +2608,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         pushPrivateTimeline('focus_detect_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: plan.reason,
           predictedMs: Math.round(plan.predictedMs ?? 0), budgetMs: Math.round(plan.budgetMs ?? 0) });
       }
-      return;
+      return false;
     }
     const joined = concatenateFloat32Arrays([previous!, piece]);
     this.focusDetectStats.runs += 1;
@@ -2607,7 +2622,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     if (takeSeq !== this.finalizeTakeSeq) {
       // An older take's pass: its text, its counters and its breaker must not reach the take that replaced it.
       pushPrivateTimeline('focus_detect_stale_take', { serviceId: this.serviceId, runId: this.instanceId, ms: Math.round(tookMs) });
-      return;
+      return true;
     }
     this.focusDetectStats.extraMaxMs = Math.max(this.focusDetectStats.extraMaxMs, Math.round(tookMs));
     this.publishFocusDetectStats();
@@ -2619,9 +2634,73 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     }
     pushPrivateTimeline('focus_detect_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk,
       ms: Math.round(tookMs), predictedMs: Math.round(plan.predictedMs), budgetMs: Math.round(plan.budgetMs), tripped: this.focusDetectTripped });
-    if (this.status !== 'transcribing' || this.isStopping || !result.isOk) return;
+    if (this.status !== 'transcribing' || this.isStopping || !result.isOk) return true;
     const text = (result.data || '').trim();
     if (text) this.onTranscriptUpdate?.({ transcript: { focusDetectionText: text } });
+    return true;
+  }
+
+  /** Nightly 52581830652: a cut made mid-speech that nothing has heard across. Both sides go to the meaning check, which may ask for it. */
+  private offerFocusCut(before: string, after: string, previous: Float32Array, piece: Float32Array, mainDecodeMs: number): void {
+    if (!this.focusDetectEnabled || this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping || this.status !== 'transcribing') return;
+    if (this.focusDetectTripped || predictedRereadMs(previous.length, piece.length, mainDecodeMs) > FOCUS_REREAD_MAX_MS) return;
+    const id = ++focusCutCount;
+    this.focusCut = { id, audio: concatenateFloat32Arrays([previous, piece]), pieceSamples: piece.length, pass: this.focusDetectStats.mainPasses, takeSeq: this.finalizeTakeSeq };
+    this.onTranscriptUpdate({ transcript: { focusCut: { id, before, after } } });
+  }
+
+  /** The meaning check found an open point that may lie across this cut. It is heard as soon as the engine is free, once. */
+  public requestFocusReread(cutId: number): void {
+    const cut = this.focusCut;
+    if (cut?.id !== cutId || this.isStopping || this.status !== 'transcribing') return;
+    this.focusCut = null;
+    this.focusRereadAsked = cut;
+    this.focusDetectStats.rereadsAsked += 1;
+    this.publishFocusDetectStats();
+    if (!this.isProcessing) void this.runAskedReread();
+  }
+
+  /** Holds the engine's one decode slot, like a live decode, so nothing runs beside it and Stop waits for it the same way. */
+  private async runAskedReread(): Promise<void> {
+    const asked = this.focusRereadAsked;
+    if (!asked || this.isProcessing) return;
+    this.focusRereadAsked = null;
+    const current = () => asked.takeSeq === this.finalizeTakeSeq && this.status === 'transcribing' && !this.isStopping;
+    if (!current()) return;
+    // Judged again now, not when the cut was offered: a live decode may have run since, slower than the last, and speech has gathered.
+    const predictedMs = predictedRereadMs(asked.audio.length - asked.pieceSamples, asked.pieceSamples, this.focusDetectStats.mainLastMs);
+    const waitingMs = samplesToSeconds(this.bufferedSampleCount + (this.retryAudioBuffer?.length ?? 0), PRIVATE_STT_SAMPLE_RATE) * 1000;
+    const skip = rereadSkipReason({ tripped: this.focusDetectTripped, newerPasses: this.focusDetectStats.mainPasses - asked.pass, predictedMs, waitingMs });
+    if (skip) {
+      this.focusDetectStats.rereadsSkipped += 1;
+      this.publishFocusDetectStats();
+      pushPrivateTimeline('focus_reread_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: skip, predictedMs: Math.round(predictedMs), waitingMs: Math.round(waitingMs) });
+      return;
+    }
+    this.isProcessing = true;
+    const startedAtMs = performance.now();
+    try {
+      const result = await this.privateSTT.transcribe(asked.audio, { final: false });
+      const tookMs = Math.round(performance.now() - startedAtMs);
+      pushPrivateTimeline('focus_reread_done', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk, ms: tookMs, predictedMs: Math.round(predictedMs) });
+      if (asked.takeSeq !== this.finalizeTakeSeq) return;
+      if (tookMs > FOCUS_REREAD_MAX_MS) {
+        // It can't be cancelled, so this one already held the live words back too long. No extra decode of either kind follows in this take.
+        this.focusDetectTripped = true;
+        this.focusDetectStats.overruns += 1;
+        this.publishFocusDetectStats();
+      }
+      if (!current()) return;
+      this.focusDetectStats.rereads += 1;
+      this.focusDetectStats.rereadMaxMs = Math.max(this.focusDetectStats.rereadMaxMs, tookMs);
+      this.publishFocusDetectStats();
+      const text = result.isOk ? (result.data || '').trim() : '';
+      if (text) this.onTranscriptUpdate?.({ transcript: { focusDetectionText: text } });
+    } catch (err: unknown) {
+      logger.warn({ sId: this.serviceId, rId: this.instanceId, err }, '[PrivateWhisper] Second listen failed; the live transcript is unaffected');
+    } finally {
+      this.isProcessing = false;
+    }
   }
 
   /**

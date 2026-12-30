@@ -11,6 +11,9 @@ import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptUpdate } from '@/types/transcription';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
 }));
@@ -37,6 +40,8 @@ type Internals = {
     subscriberCallbacks: Record<string, unknown>;
     handleTranscriptUpdate: (u: TranscriptUpdate) => void;
     resetAnalysisStateForNewRecording: () => void;
+    service: { requestFocusReread: (cutId: number) => void } | null;
+    requestFocusReread: (cutId: number) => void;
 };
 
 describe('J3.b — live-text-incomplete latch (controller → store)', () => {
@@ -117,6 +122,31 @@ describe('J3.b — live-text-incomplete latch (controller → store)', () => {
             expect(useSessionStore.getState().transcript).toEqual({ transcript: 'After that we will pilot the board with water.', partial: '' });
             expect(useSessionStore.getState().chunks.length).toBe(chunksBefore);
             expect(JSON.stringify(useSessionStore.getState().chunks)).not.toContain('one team');
+        });
+
+        it('a live cut is stored for the meaning check only, dropped outside RECORDING and cleared with the take; a request reaches the engine only while recording', () => {
+            const cut = () => useSessionStore.getState().focusCut ?? null;
+            const onTranscriptUpdate = vi.fn();
+            c.subscriberCallbacks = { onTranscriptUpdate };
+            useSessionStore.getState().updateTranscript('On the board. Every task has an owner.', '');
+            const requestFocusReread = vi.fn();
+            c.service = { requestFocusReread };
+            c.handleTranscriptUpdate({ transcript: { focusCut: { id: 4, before: 'On the board.', after: 'Every task has an owner.' } } });
+            expect(cut()).toEqual({ id: 4, before: 'On the board.', after: 'Every task has an owner.' });
+            expect(onTranscriptUpdate).not.toHaveBeenCalled();
+            expect(c.emissionQueue).toHaveLength(0);
+            expect(detection()).toEqual([]);
+            expect(useSessionStore.getState().transcript).toEqual({ transcript: 'On the board. Every task has an owner.', partial: '' });
+            c.requestFocusReread(4);
+            expect(requestFocusReread).toHaveBeenCalledWith(4);
+            c.resetAnalysisStateForNewRecording();
+            expect(cut()).toBeNull();
+            c.state = 'STOPPING';
+            c.requestFocusReread(4);
+            c.handleTranscriptUpdate({ transcript: { focusCut: { id: 5, before: 'a', after: 'b' } } });
+            expect(cut()).toBeNull();
+            expect(requestFocusReread).toHaveBeenCalledTimes(1);
+            c.service = null;
         });
 
         it.each(['STOPPING', 'IDLE', 'READY'])('a detection arriving in %s (outside RECORDING) is dropped', (state) => {

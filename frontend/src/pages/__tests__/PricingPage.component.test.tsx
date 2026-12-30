@@ -96,10 +96,10 @@ describe('PricingPage', () => {
             expect(screen.getByText(/first 30 days · no card required/)).toBeInTheDocument();
         });
 
-        it('should render Pro tier', () => {
+        it('should render paid membership', () => {
             renderPricingPage();
 
-            expect(screen.getByText('Pro')).toBeInTheDocument();
+            expect(screen.getByText('Membership')).toBeInTheDocument();
             expect(screen.getByText('$10')).toBeInTheDocument();
             expect(screen.getByText(/per month, after your 30-day trial/)).toBeInTheDocument();
         });
@@ -127,6 +127,8 @@ describe('PricingPage', () => {
 
             expect(screen.getByText('Start free')).toBeInTheDocument();
             expect(screen.getByText('Continue for $10/month')).toBeInTheDocument();
+            expect(screen.getByRole('heading', { name: 'Membership' })).toBeInTheDocument();
+            expect(screen.queryByText(/most popular/i)).not.toBeInTheDocument();
         });
 
         it('should render paid early-access cancellation and refund support copy', () => {
@@ -135,7 +137,7 @@ describe('PricingPage', () => {
             expect(screen.getByText(/Continue the same complete product for \$10\/month/i)).toBeInTheDocument();
             expect(screen.getByText(/cancel from billing management/i)).toBeInTheDocument();
             expect(screen.getByText(/Refund or cancellation questions/i)).toBeInTheDocument();
-            expect(screen.getAllByText(/Pro continues only after Stripe confirmation/i)).not.toHaveLength(0);
+            expect(screen.getAllByText(/Membership continues only after Stripe confirmation/i)).not.toHaveLength(0);
         });
 
         it('#1416 does not instruct the reader to pick a Share Feedback field the form no longer has', () => {
@@ -170,11 +172,11 @@ describe('PricingPage', () => {
             mockArePaymentsEnabled.mockReturnValue(false);
         });
 
-        it('shows a visible beta-unavailable notice instead of a checkout CTA, and keeps the Pro plan visible', () => {
+        it('shows a visible beta-unavailable notice instead of a checkout CTA, and keeps the membership offer visible', () => {
             renderPricingPage();
 
             // Pro plan still visible for transparency.
-            expect(screen.getByText('Pro')).toBeInTheDocument();
+            expect(screen.getByText('Membership')).toBeInTheDocument();
             expect(screen.getByText('$10')).toBeInTheDocument();
 
             // Informational, non-clickable state replaces the missing checkout CTA.
@@ -201,7 +203,7 @@ describe('PricingPage', () => {
     });
 
     describe('Stripe Checkout', () => {
-        it('should call stripe-checkout function when clicking Upgrade to Pro', async () => {
+        it('should call stripe-checkout function when clicking Subscribe', async () => {
             const user = userEvent.setup();
             mockInvoke.mockResolvedValue({
                 data: { checkoutUrl: 'https://checkout.stripe.com/test' },
@@ -304,7 +306,7 @@ describe('PricingPage', () => {
             expect(screen.getByRole('button', { name: 'Continue for $10/month' })).toBeEnabled();
         });
 
-        it('should open Stripe billing portal for paid Pro accounts', async () => {
+        it('should open Stripe billing portal for members with a paid subscription', async () => {
             const user = userEvent.setup();
             mockUseUserProfile.mockReturnValue({
                 data: {

@@ -165,4 +165,29 @@ test.describe('#1042 PR4 — Practice Home continuity (returning state)', () => 
 
     await page.screenshot({ path: `${DIR}/03-home-narrow-320.png`, fullPage: true });
   });
+
+  /*
+   * The header is fixed, so what does not fit is lost: on a 360-390px phone the TRIAL badge pushed the account button off
+   * the right edge of the recording page, while 320px on Home (above) was the only width measured. The widest badge is the
+   * countdown of a trial's last two weeks.
+   */
+  test('signed-in header: the trial countdown and the account button fit every phone width, on Home and while practising', async ({ page }) => {
+    await programmaticLoginWithRoutes(page, { userType: 'free', mockProfile: {
+      trial_active: true, trial_expires_at: new Date(Date.now() + 13.5 * 86_400_000).toISOString(),
+    } });
+    for (const route of ['/practice', '/session']) {
+      await navigateToRoute(page, route);
+      await expect(page.locator('header a[href="/account"]')).toContainText('TRIAL');
+      for (const width of [320, 360, 375, 390, 430]) {
+        await page.setViewportSize({ width, height: 800 });
+        await expect(page.locator('header a[href="/account"]')).toContainText('14d');
+        const over = await page.evaluate(() => {
+          const header = document.querySelector('header')!;
+          const account = document.querySelector('[data-testid="nav-account-avatar"]')!.getBoundingClientRect();
+          return Math.max(header.scrollWidth - header.clientWidth, Math.ceil(account.right - window.innerWidth));
+        });
+        expect(over, `${route} at ${width}px runs past the right edge`).toBeLessThanOrEqual(0);
+      }
+    }
+  });
 });

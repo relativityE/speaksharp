@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     computeMeaningCoverage,
     ENTAIL_THRESHOLD,
+    mayCrossCut,
     toHypothesis,
     WEAK_THRESHOLD,
     type NliFn,
@@ -881,5 +882,29 @@ describe('taken back in a later sentence (Sam, 2026-12-27)', () => {
         const judge = async (live: boolean) => (await computeMeaningCoverage([POINT], [seg(2, `${said} Scratch that.`)], fakeNli(rules), { live }))[0];
         expect(await judge(true)).toMatchObject({ takenBack: true });
         expect(await judge(false)).not.toHaveProperty('takenBack');
+    });
+});
+
+describe('mayCrossCut: whether the audio across a live cut is worth hearing again (nightly 52581830652)', () => {
+    const POINT = 'A shared board assigns an owner';
+    it.each([[WEAK_THRESHOLD, true], [WEAK_THRESHOLD - 0.01, false]])('the model alone decides, at the weak threshold: %d → %s', async (entail, asked) => {
+        const calls: Array<[string, string]> = [];
+        const nli = fakeNli([{ premise: /^On the board\. Every task has an owner\.$/, entail }], calls);
+        expect(await mayCrossCut([POINT], 'We talk a lot. It is late. On the board.', 'Every task has an owner. It is Monday. The end.', nli)).toBe(asked);
+        // Always words from both sides of the cut, nearest first, at most two sentences each, never the rest of the talk.
+        const all = ['On the board. Every task has an owner.', 'On the board. Every task has an owner. It is Monday.',
+            'It is late. On the board. Every task has an owner.', 'It is late. On the board. Every task has an owner. It is Monday.'];
+        expect(calls).toEqual((asked ? all.slice(0, 1) : all).map((text) => [text, toHypothesis(POINT)]));
+    });
+    it('a point whose opening is two sentences back is found', async () => {
+        const nli = fakeNli([{ premise: /^On the board\. Every task has an owner\.$/, entail: 0.5 }]);
+        expect(await mayCrossCut([POINT], 'On the board. Every task', 'has an owner.', nli)).toBe(true);
+    });
+    it('nothing to ask when there is no point or one side has no words', async () => {
+        const calls: Array<[string, string]> = [];
+        const nli = fakeNli([{ premise: /./, entail: 1 }], calls);
+        expect(await mayCrossCut([], 'On the board.', 'Every task.', nli)).toBe(false);
+        expect(await mayCrossCut([POINT], '  ', 'Every task.', nli)).toBe(false);
+        expect(calls).toEqual([]);
     });
 });

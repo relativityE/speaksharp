@@ -13,10 +13,10 @@ const guard = coverage.steps.find((step) => step.name === 'Require Upstream Succ
 describe('parallel quality preserves required merge evidence', () => {
   it('starts the identical quality command after scope, without waiting for tests', () => {
     expect(quality.needs).toBe('scope');
-    // #1837: both ordinary full and docs lanes run the identical quality gate.
+    // Every core CI run uses the full engineering quality gate.
     // Only the scope job's explicit verified reuse proof can suppress the duplicate run.
     expect(workflow.jobs.scope.outputs.base_only_proof).toBe('${{ steps.base_only.outputs.proof }}');
-    expect(quality.if).toBe("(needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true') && needs.scope.outputs.base_only_proof == ''");
+    expect(quality.if).toBe("(needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(quality.steps.filter((step) => step.run === 'pnpm quality')).toHaveLength(1);
     expect(coverage.steps.some((step) => step.run === 'pnpm quality')).toBe(false);
     expect(quality.steps.find((step) => step.uses === 'actions/checkout@v6').with?.ref).toBeUndefined();
@@ -61,10 +61,10 @@ describe('parallel quality preserves required merge evidence', () => {
     expect(step.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
     const ok = { SCOPE_RESULT: 'success', UNIT_RESULT: 'success', EDGE_RESULT: 'success', BUILD_RESULT: 'success', HEALTH_RESULT: 'success',
       E2E_RESULT: 'success', EVIDENCE_RESULT: 'success', DOCS_RESULT: 'success', DRAFT_RESULT: 'success', QUALITY_RESULT: 'success',
-        CORE_CI_REQUIRED: 'true', DOMAIN_SCAN_REQUIRED: 'true', DOMAIN_HOSTED_REQUIRED: 'false', U3_REQUIRED: 'true',
-        SCA_RESULT: 'success', DOMAIN_SCAN_RESULT: 'success', U3_PREP_RESULT: 'success', U3_RESULT: 'success', };
+        CORE_CI_REQUIRED: 'true', DOMAIN_SCAN_REQUIRED: 'true', DOMAIN_HOSTED_REQUIRED: 'false',
+        SCA_RESULT: 'success', DOMAIN_SCAN_RESULT: 'success', };
     const lane = (lanes, quality) => spawnSync('bash', ['-c', step.run], { env: { ...process.env, ...ok, ...lanes, QUALITY_RESULT: quality } }).status;
-    for (const lanes of [{ FULL_REQUIRED: 'true', DOCS_LANE: 'false' }, { FULL_REQUIRED: 'false', DOCS_LANE: 'true' }]) {
+    for (const lanes of [{ FULL_REQUIRED: 'true' }]) {
       expect(lane(lanes, 'success')).toBe(0);
       for (const result of ['failure', 'skipped', 'cancelled', '']) expect(lane(lanes, result)).not.toBe(0);
     }

@@ -54,7 +54,7 @@ describe('Membership on Account', () => {
     expect(refetch).not.toHaveBeenCalled();
     expect(profileService.getById).toHaveBeenCalledWith('owner');
     expect(setQueryData).not.toHaveBeenCalled();
-    expect(screen.getByText('Pro · Active')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Cancel membership' })).toBeEnabled();
     expect(screen.getByText(/latest confirmed membership status/)).toBeVisible();
   });
@@ -74,7 +74,7 @@ describe('Membership on Account', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(12000); });
     await act(async () => { resolve({ ...paid, stripe_cancel_at_period_end: true }); });
     expect(setQueryData).not.toHaveBeenCalled();
-    expect(screen.getByText('Pro · Active')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
   });
 
   it('rejects a different owner snapshot and ignores an in-flight response after navigation', async () => {
@@ -93,7 +93,7 @@ describe('Membership on Account', () => {
 
   it('uses only a server snapshot for ending state and never fabricates a date', () => {
     expect(membershipPresentation({ ...paid, stripe_cancel_at_period_end: true })).toEqual({
-      status: 'Ending', detail: 'Cancellation is scheduled. Pro access remains active for now.',
+      status: 'Ending', detail: 'Cancellation is scheduled. Membership access remains active for now.',
     });
     expect(membershipPresentation({ ...paid, stripe_cancel_at_period_end: true, stripe_current_period_end: '2026-10-25T00:00:00Z' }).detail).toContain('2026');
     expect(membershipPresentation({ ...paid, stripe_cancel_at_period_end: false }).status).toBe('Active');
@@ -104,7 +104,7 @@ describe('Membership on Account', () => {
     invoke.mockResolvedValue({ data: { portalUrl: 'https://billing.stripe.com/session/test' }, error: null });
     render(<AccountPage />, { route: '/account' });
     expect(screen.getByText('Membership')).toBeVisible();
-    expect(screen.getByText('Pro · Active')).toBeVisible();
+    expect(screen.getByText('Membership · Active')).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: 'Cancel membership' }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('stripe-billing-portal', { body: { flow: 'cancel' } }));
   });
@@ -119,7 +119,7 @@ describe('Membership on Account', () => {
     vi.mocked(useUserProfile).mockReturnValue({ data: { ...paid, subscription_status: 'free' }, isLoading: false } as unknown as ReturnType<typeof useUserProfile>);
     invoke.mockResolvedValue({ data: { portalUrl: 'https://billing.stripe.com/session/test' }, error: null });
     render(<AccountPage />, { route: '/account' });
-    expect(screen.getByText('Inactive')).toBeVisible();
+    expect(screen.getByText('No active membership')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Manage billing' }));
     await waitFor(() => expect(invoke).toHaveBeenCalledWith('stripe-billing-portal', { body: { flow: 'manage' } }));
@@ -142,7 +142,7 @@ describe('Membership on Account', () => {
     render(<AccountPage />, { route: '/account' });
     expect(screen.getByText('Trial')).toBeVisible();
     expect(screen.getByText(/Your trial is active/)).toBeVisible();
-    expect(screen.queryByText('Inactive')).not.toBeInTheDocument();
+    expect(screen.queryByText('No active membership')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Cancel membership' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Manage billing' })).not.toBeInTheDocument();
   });
@@ -153,7 +153,7 @@ describe('Membership on Account', () => {
   });
 
   it.each([
-    { state: 'expired', data: { trial_active: false }, isError: false, isLoading: false, label: 'Inactive' },
+    { state: 'expired', data: { trial_active: false }, isError: false, isLoading: false, label: 'No active membership' },
     { state: 'pending', data: undefined, isError: false, isLoading: true, label: 'Checking membership…' },
     { state: 'failed', data: { trial_active: true }, isError: true, isLoading: false, label: 'Membership status unavailable' },
     { state: 'absent flag', data: {}, isError: false, isLoading: false, label: 'Membership status unavailable' },

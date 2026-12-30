@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for user-visible product requirements)
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — checked against main `8deef902` and the served `8deef902` build: §2 meaning check (flag on in the served bundle, 96 MB from `meaningAssetPins.json`), §5 10-minute cap (`sttConstants.ts`), §6 30-day trial, $10/month and the expiry boundary (`20261114170000`, `20261205030000`), §8 trial-expiry row, §7.1–§7.2 privacy boundary (#1835), §10 instance rule (#2055) and §13.2 Progress route. Other sections keep their 2026-09-15 verification: recent shipped foundations and the approved-but-unshipped G10/G12, Practice Loop, progress, filler, and model requirements were reconciled.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `7ac19e0c`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** The SpeakSharp individual speaking-practice product. Enterprise expansion is future direction, not current scope.
 **Class:** Product requirement.
 **Authority:** User-visible product guarantees, failure behavior, non-goals, and the feature contract.
@@ -9,10 +9,17 @@
 **Supersedes:** Earlier multi-product, multi-engine, Free/Pro tier, and accumulated-minute-quota statements in this file are retired.
 **Evidence Sources:** Product Owner launch-contract decisions recorded on #1290; canonical owning documents listed in §12; executable repository contract guard.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!CAUTION]
-> **Shipped foundation and open product acceptance are distinct.** #1416 shipped direct product navigation, the accepted Share feedback form, corrected labels, and the red Stop control; #1466 shipped the bounded Practice Loop placement/reveal foundation. Closed #1471/#1476 retain progress implementation provenance, and closed #1473 retains automatic-review consolidation provenance; their remaining deployed journey acceptance belongs to #1258/#1593. filler-completeness persistence is not yet shipped or assigned (#1472 was transferred to #1548's register; `PROGRESS_AND_NEXT_ACTION.md` §4), #1474 the approved G10 during/after hierarchy and theme, and #1254 the existing copy/comparison contract. The Practice Loop dominates the first usable post-save viewport while metrics/transcript are secondary. #1475 owns the approved G12 landing page and its full above-fold offer: **30 days free, no card. Then $10/month. Cancel any time.** Newest-one retention is the approved policy; activation and current runtime proof belong in `RELEASE_STATUS.md`, not this requirement.
-<!-- /pm-currentization:2026-09-15 -->
+## Current user experience and scope — 29 December 2026 (source)
+
+- SpeakSharp is one private practice product: Open Mic for unstructured practice, Focus Points when specific ideas must be checked. The latter requires the user's points and both on-device models ready; it is not a separate price tier. Both start only on the user's mic action, continuing that same action after model preparation.
+- Live transcript draft stays visible while finalizing; present honest elapsed progress, ten-minute recording limit and a warning before the cap. Recover pending/failed save and the same review without fabricating success or discarding an admitted take. Stop reasons are shown accurately.
+- Focus meaning is semantic, not simple keyword matching. Only fully made points turn green live; after Stop, separate made, partly made, missed and meaning unverified. Say e.g. "2 of 4 points made, 1 partly"; never credit partial/unspoken points as complete. The same saved result drives coaching/review, not reclassification on reopen. Paraphrase, accent, room and device performance still need actual use evidence.
+- Session improvement is a personal delivery assessment: filler 30, pause 25, pace 25, transcript 20 (Focus meaning or opted-in Open Mic transcript ratings; /80 if unavailable), up to four earlier matching sessions. Show honest first baseline, signed points, component breakdown and no fabricated zero. Weekly practice goal and separately selected improvement priorities are not scores; Compare and recent saved sessions support return practice.
+- AI coaching is optional, requires save consent, and uses the saved take and measured evidence. Exactly "What went well" and "What to improve"; no invented quote, unsupported claim or duplicate generic advice accepted as useful. Actual usefulness is observed separately from functional response/availability. Raw audio is never uploaded; newest-one transcript retention does not erase saved measures/history.
+- Trial 30 days no card, $10/month same product; expiry enforcement, enrolled LIVE paid continuation, cancellation preserving remaining access, permanent account deletion (including paid customers) and no real-user/test credential mixing. Visible current header still says PRO for a confirmed payer; approved replacement Trial/Active with honest last-14-day server-derived trial countdown is in the integrated follow-up candidate, not yet deployed. No permanent feature-limited Free product.
+- Share Feedback is signed-in contact: report a problem, ask a question or share an idea. Optional reply address; a follow-up is not guaranteed. No invented session attribution, no transcript/audio in ordinary reporting. Human device/usefulness checks and go/no-go are distinct from CI; source does not establish deployed behavior. See [release status](./RELEASE_STATUS.md).
+
+
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
 
@@ -378,14 +385,14 @@ The product contract is not launch evidence by itself. Launch requires:
 
 - integrated exact-head CI, security, database, and documentation checks;
 - a deployed merge-SHA canary with the active-trial Private journey primary;
-- paid-continuation and real-device Practice Loop qualification for general release, subject to the free-pilot exception below;
+- the current required Stripe TEST journey proofs, separately verified LIVE billing/deletion readiness, an unattended 23/23 exact-release nightly and focused human/device acceptance before real-user invitations;
 - sanitized telemetry, SLO, canary, and rollback verification;
 - zero unresolved critical residue; and
 - an explicit GO decision and separately authorized release tag.
 
 **Filler checks in release gates.** Automated filler checks on scripted synthetic audio are regression checks: they catch a change that breaks counting. They are not evidence of accuracy for real speakers, which §8.1 records as a known limit. Requirement and gate therefore agree: the product shows a lower bound, and the gate protects that lower bound from regressing.
 
-**Free-pilot scope (Product Owner, 30 November 2026):** Offer Open Mic and Focus Points, one mode per take. Human/device testing and paid qualification are post-MVP for this pilot; the on-device product requirement remains. Require the approved active-trial-only canary on the exact selected setup and an explicit owner GO. No real-user charging or Claude spend is authorized.
+**Historical free-pilot scope (Product Owner, 30 November 2026; superseded by the 29 December release sequence above):** Offer Open Mic and Focus Points, one mode per take. Human/device testing and paid qualification are post-MVP for this pilot; the on-device product requirement remains. Require the approved active-trial-only canary on the exact selected setup and an explicit owner GO. No real-user charging or Claude spend is authorized.
 
 Green pull-request CI is not acceptance, deployment proof, migration proof, or launch qualification.
 

@@ -16,7 +16,6 @@ export interface PricingTier {
     features: string[];
     cta: string;
     action: 'signup' | 'checkout';
-    isPopular?: boolean;
 }
 
 export const PRICING_TIERS: readonly PricingTier[] = [
@@ -36,7 +35,7 @@ export const PRICING_TIERS: readonly PricingTier[] = [
         action: 'signup',
     },
     {
-        name: 'Pro',
+        name: 'Membership',
         plan: 'pro',
         price: '$10',
         priceDescription: 'per month, after your 30-day trial',
@@ -48,7 +47,6 @@ export const PRICING_TIERS: readonly PricingTier[] = [
         ],
         cta: 'Continue for $10/month',
         action: 'checkout',
-        isPopular: true,
     },
 ];
 
@@ -57,5 +55,5 @@ export const PRICING_HEADING = 'One product. Free for 30 days.';
 export function pricingIntro(paymentsEnabled: boolean): string {
     return paymentsEnabled
         ? 'The complete Private Practice product is free for your first 30 days — no card required. After that, continue for $10/month.'
-        : 'The complete Private Practice product is free for your first 30 days — no card required. Paid continuation ($10/month) opens when Pro enrollment is enabled.';
+        : 'The complete Private Practice product is free for your first 30 days — no card required. Paid continuation ($10/month) opens when paid memberships are enabled.';
 }

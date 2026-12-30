@@ -4,6 +4,9 @@ import { useCheckoutNotifications } from '../useCheckoutNotifications';
 import { toast } from '@/lib/toast';
 import { analyticsBuffer } from '@/services/AnalyticsBuffer';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 vi.mock('@/lib/toast', () => ({
   toast: {
     success: vi.fn(),
@@ -37,7 +40,7 @@ describe('useCheckoutNotifications', () => {
       expect(toast.success).toHaveBeenCalledWith(
         'Payment received',
         expect.objectContaining({
-          description: 'We are confirming your plan with Stripe. Pro unlocks after your account updates.',
+          description: 'We are confirming your plan with Stripe. Membership becomes active after your account updates.',
         })
       );
     });

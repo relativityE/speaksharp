@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, within } from '../../../tests/support/test-utils';
 import { OpsStatusPage } from '../OpsStatusPage';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 const now = new Date(Date.now() - 60_000).toISOString();
 const actions = 'https://github.com/relativityE/speaksharp/actions';
 const app = { name: 'App', status: 'pass', evidence: 'Production app HTTP 200', checkedAt: now,
@@ -93,7 +96,7 @@ describe('OpsStatusPage', () => {
   });
 
   it.each([
-    ['Stripe API', 'Stripe', 'fail', 'balance=200; pro=200:inactive; body=synthetic-private-value', 'Pro price: HTTP 200; price inactive'],
+    ['Stripe API', 'Stripe', 'fail', 'balance=200; pro=200:inactive; body=synthetic-private-value', 'Monthly price: HTTP 200; price inactive'],
     ['Vercel API', 'Vercel', 'fail', 'scopeSupplied=false; http=401; provider=synthetic-private-value', 'Vercel API: HTTP 401'],
     ['Supabase API', 'Supabase', 'skip', 'missing=SYNTHETIC_PRIVATE_VALUE|SYNTHETIC_ALIAS', 'Required configuration is missing'],
     ['PostHog API', 'PostHog', 'fail', 'fetch failed', 'Could not connect to the service'],

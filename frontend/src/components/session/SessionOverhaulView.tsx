@@ -77,6 +77,9 @@ const LIVE_KEYWORD_NOTE = 'Keyword-based for now: meaning-based detection isn’
 const LIVE_READY_NOTE = 'Points are checked by meaning as you speak.';
 
 const FocusMeaningOptInLazy = React.lazy(() => import('./FocusMeaningOptIn'));
+const hearFocusCutAgain = (cutId: number) => {
+    void import('@/services/SpeechRuntimeController').then(({ speechRuntimeController }) => speechRuntimeController.requestFocusReread(cutId)).catch(() => undefined);
+};
 
 /**
  * #1222 S11 — the session-overhaul VIEW: maps the live session runtime onto the fixed shell + the three
@@ -324,6 +327,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const liveTextIncomplete = useSessionStore((st) => st.liveTextIncomplete === true);
     // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
     const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
+    const focusCut = useSessionStore((st) => st.focusCut);
     const sessionState = resolveSessionState({
         // #1258 C10 — ONE definition of "recording begins": the take is live only when capture is live on real microphone
         // frames (`captureLive`), not merely when the runtime entered RECORDING. Until then the page stays in its start
@@ -918,7 +922,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // from one result. Until it has judged anything, the keyword rows stand and are labelled as keyword-based.
     const liveMeaning = useLiveFocusMeaning({
         recording: isObjective && sessionState === 'during', points: effObjectivePoints ?? [], transcript: transcriptContent,
-        elapsedSeconds: elapsedTime, detectionTexts,
+        elapsedSeconds: elapsedTime, detectionTexts, cut: focusCut, hearAgain: hearFocusCutAgain,
     });
     const meaningReady = useMeaningReady(isObjective && sessionState === 'during');
     const liveByMeaning = sessionState === 'during' && coverage !== null && liveMeaning?.length === coverage.rows.length;

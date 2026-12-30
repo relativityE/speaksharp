@@ -219,7 +219,8 @@ test('J6 maps only the strict writer: a legacy take-over receipt is not a J6 res
         assert.equal('diagnostics' in (await run('PASS',{g0Wait:wait})),false);
         const other=publishOrdinary(await executed(t,'J6',[{step:'another device is refused at the app boundary',verdict:'HOLD',detail:PLANTED[0],evidence:{g0Wait:wait}}],
             {meta:{oneInstance:'STRICT_ENFORCED'}}),'J6');
-        assert.deepEqual(other.diagnostics.byOwner.J6.notPassing,[{id:'other-device-refused',verdict:'HOLD'}]);
+        // This row publishes its own reason codes; a receipt without one says only that, never G0's wait.
+        assert.deepEqual(other.diagnostics.byOwner.J6.notPassing,[{id:'other-device-refused',verdict:'HOLD',codes:['code-unlisted']}]);
         // The publisher checks for itself: a kind planted past the reader, on this row or another, is dropped the same way.
         const planted=publishOrdinary({admitted:true,executed:true,stop:null,legs:{J6:{outcome:'HOLD'}},suites:[{suite:'one-instance-strict',assertions:[
             {assertion:g0,verdict:'HOLD',failureKind:wait},{assertion:'another device is refused at the app boundary',verdict:'HOLD',failureKind:wait}]}]},'J6');

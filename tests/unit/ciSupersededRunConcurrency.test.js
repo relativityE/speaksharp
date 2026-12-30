@@ -16,11 +16,8 @@ const load = (name) => yaml.load(readFileSync(resolve(process.cwd(), '.github/wo
 function groupKey(group, ctx) {
     const m = group.match(/^([a-z-]+)\$\{\{ (.+) \}\}$/);
     if (!m) throw new Error(`unexpected group ${group}`);
-    const u3 = "(github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '') && format('u3-{0}-{1}', inputs.pr, inputs.reviewed_sha))";
-    const expression = m[2].replace(u3, 'u3-dispatch');
+    const expression = m[2];
     const value = (term) => {
-        if (term === 'u3-dispatch') return ctx.event_name === 'workflow_dispatch' && (ctx.reviewedSha || ctx.reviewPr)
-            ? `u3-${ctx.reviewPr ?? ''}-${ctx.reviewedSha ?? ''}` : '';
         term = term.trim().replace(/^\((.*)\)$/, '$1');
         if (term.includes(' && ')) return term.split(' && ').map(value).reduce((a, b) => (a ? b : a));
         const eq = term.match(/^github\.event_name == '([a-z_]+)'$/);
@@ -58,8 +55,6 @@ describe.each(WORKFLOWS)('%s cancels superseded pull request runs and never main
         const ctx = { event_name: 'workflow_dispatch', sha: 'aaaa', ref: 'refs/heads/topic' };
         expect(groupKey(concurrency.group, ctx)).toMatch(/refs\/heads\/topic$/);
         expect(groupKey(concurrency.group, ctx)).not.toBe(groupKey(concurrency.group, pr('aaaa')));
-        expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, ctx));
-        expect(groupKey(concurrency.group, { ...ctx, reviewPr: 10, reviewedSha: 'a'.repeat(40) })).not.toBe(groupKey(concurrency.group, { ...ctx, reviewPr: 11, reviewedSha: 'a'.repeat(40) }));
     });
 });
 

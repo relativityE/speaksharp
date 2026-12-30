@@ -132,7 +132,7 @@ branch → commit → push → open PR → watch CI green → squash-merge → (
 ## Source of truth (read this before reporting a "failure")
 - **GitHub CI is authoritative.** For PR qualification, use full CI and independent reviews for the current PR head on the current base. For final release signoff, require the run's `headSha` to match current `main`: compare `gh run view <id> --json headSha` with `git ls-remote origin main`. Never report an old run as current.
 - **A local `pnpm rc:gates` failure is NOT a gate failure.** Local can't fully run: Gate 3 (`rc:dast:live`) needs live credentials + the deployed app, and the impact-detection step can hit local tooling limits (e.g. `execSync` ENOBUFS on large output). The real result is `rc-gates.yml` on `main`.
-- **"2 skipped" in a run** = environment-gated `test.skip(...)` (Pro creds / feature flags) — expected, not a failure.
+- **"2 skipped" in a run** = environment-gated `test.skip(...)` (paid-test credentials / feature flags) — expected, not a failure.
 
 ## Final-SHA gate freshness (release signoff)
 - **Every merge to `main` resets the signoff clock.** A passing RC-gate / CI run is *final-signoff* evidence only for the exact `headSha` it ran on. The moment any PR merges, `main` HEAD advances and that prior pass becomes **stale for final signoff** (it remains valid *historical* evidence). A code-readiness review ("approve with non-blocking follow-ups") clears **source posture only** — it never clears operational gates.

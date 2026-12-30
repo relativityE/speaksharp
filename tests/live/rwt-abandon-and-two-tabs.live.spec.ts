@@ -59,7 +59,7 @@ import { DISPLACED_FENCE_COLUMNS, type FenceRowRead, LOCAL_TAB_LOCK_COPY, displa
 import {
     ADMISSION_TEST_ID, AUTH_LOGOUT_PATH, AUTH_TOKEN_PATH, CLOSE_RPC, LAPSE_MARGIN_MS, OCCUPIED_COPY, SLOT_DEADLINE_MS, ONE_INSTANCE_META_KEY, ONE_INSTANCE_SUITE, OPEN_RPC,
     RENEW_RPC, SAME_BROWSER_COPY, type RefusalObservation, type RpcRead, type StartedObservation, type Verdict as OneInstanceVerdict,
-    REVOKED_SESSION_CODES, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
+    REQUEST_FAILED, REVOKED_SESSION_CODES, openLedger, type PriorLoginProbe, admittedAfterCloseVerdict, enforcementOf, readRpc, refusedAtBoundaryVerdict,
     requestInstance, sameBrowserTabVerdict, serverSignOutVerdict, staysSignedInVerdict, otherDeviceEntersAfterClose,
     type G0View, type G0ViewFacts, type InstanceCall, HANDOFF_RPC, g0Looks, INSTANCE_TRACE_CAP, RELEASE_RPC, type G0Wait, bodyTimedOut, captureG0Decision, newestOpen, settleG0Trace, settleWithin, requestHandoffTarget, requestLogin,
     type G0PageKind, g0PageKind, g0UnansweredLeave,
@@ -565,6 +565,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
     let overflowed = false;
     const answeredOpens: Array<{ at: number; instance: string | null; read?: RpcRead }> = [];
     const failedOpens: RpcRead[] = [];
+    const openRequests = openLedger<Request>();
     const waits = new Set<G0Wait>();
     // J6 G0 (Sam, 12-18): every instance call tab A SENT while tracing, until its answer or failure arrives. A call still
     // unanswered at G0 makes the capture incomplete; the set is bounded by the same cap (beyond it, also incomplete).
@@ -626,6 +627,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
             if (into === log.opens) answeredOpens.push(answer);
             log.pending.push(readRpc(response, () => answer.at, answer.instance).then((read) => {
                 into.push(read); slot.read = read; answer.read = read;
+                openRequests.answered(response.request(), read);
                 if (bodyTimedOut(read)) waits.add('g0-body-timeout');
             }));
         }
@@ -636,6 +638,7 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         const apikey = request.headers()['apikey'];
         if (at >= 0 && apikey) log.auth = { base: new URL(request.url()).origin + path.slice(0, at), apikey };
         const into = bucket(request.url());
+        if (into === log.opens) openRequests.sent(request, Date.now());
         if (tracing && into) {
             if (unanswered.size >= G0_ORDER_CAP) overflowed = true;
             else {
@@ -651,15 +654,17 @@ function recordInstanceRpc(page: Page, options: { g0Trace?: boolean } = {}) {
         unanswered.delete(request);
         sentOnDocument.delete(request);
         closeTransport.delete(request);
-        const read: RpcRead = { state: 'unobserved', reason: 'the request failed without an answer', instance: instanceOf(into, request.postData()) };
+        const read: RpcRead = { state: 'unobserved', reason: REQUEST_FAILED, instance: instanceOf(into, request.postData()) };
         into.push(read);
         if (into === log.opens) failedOpens.push(read);
+        openRequests.answered(request, read);
         order({ op: opOf(into), login: requestLogin(request.headers()['authorization']), read });
     });
     return {
         opens: log.opens, renews: log.renews, closes: log.closes, logouts: log.logouts, refreshes: log.refreshes,
         // Each handoff answer names the instance it moved the slot to (requestHandoffTarget); G4 binds A's current slot by it.
         handoffs: log.handoffs,
+        openRequests,
         auth: () => log.auth,
         settle: async (phase?: 'first' | 'final') => {
             const settled = tracing
@@ -791,13 +796,14 @@ async function startedObservation(page: Page, models: { count: number }, first: 
     return { appContentShown, micAcquisitions: mics, modelRequests: models.count, a };
 }
 
-/** G2: the admission screen and its occupied wording after the server answered, and the opens since `from`. */
+/** G2: the admission screen and its occupied wording after the server answered, and the answers to the opens sent since `from`. */
 async function refusalObservation(page: Page, rpc: ReturnType<typeof recordInstanceRpc>, models: { count: number }, from: number, first: Page): Promise<RefusalObservation> {
     const occupied = page.getByTestId(ADMISSION_TEST_ID).getByText(OCCUPIED_COPY, { exact: true });
     await occupied.waitFor({ timeout: 30_000 }).catch(() => undefined);
     await rpc.settle();
+    await expect.poll(() => rpc.openRequests.complete(from), { timeout: 15_000 }).toBe(true).catch(() => undefined);
     return {
-        opens: rpc.opens.filter((r) => r.state !== 'observed' || r.at >= from),
+        opens: rpc.openRequests.reads(from),
         admissionShown: await page.getByTestId(ADMISSION_TEST_ID).isVisible().catch(() => null),
         occupiedCopyShown: await occupied.isVisible().catch(() => null),
         ...await startedObservation(page, models, first),
@@ -1551,14 +1557,18 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const modelsB = countModelRequests(deviceB);
             if (!owner.signInOn) throw new Error('the run-owned account cannot sign in on another device');
             await owner.signInOn(deviceB);
+            // The page that sign-in lands on asks the server as well. Leaving it before that answer arrives loses the answer, and
+            // both reads below then rightly HOLD (nightly 52581830652's likely cause). So its refusal is waited for first.
+            await deviceB.getByTestId(ADMISSION_TEST_ID).getByText(OCCUPIED_COPY, { exact: true }).waitFor({ timeout: 30_000 }).catch(() => undefined);
+            await rpcB.settle();
             await deviceB.goto('/session', { waitUntil: 'domcontentloaded', timeout: 45_000 });
             const g2 = refusedAtBoundaryVerdict('another device', await refusalObservation(deviceB, rpcB, modelsB, 0, tabA));
-            receipt.row('another device is refused at the app boundary', g2.status, g2.detail);
+            receipt.row('another device is refused at the app boundary', g2.status, g2.detail, g2.reason ? { reason: g2.reason } : undefined);
             const retryAt = Date.now();
             await deviceB.getByTestId(ADMISSION_TEST_ID).getByRole('button', { name: 'Try again' }).click({ timeout: 15_000 });
             await deviceB.waitForTimeout(3_000);
             const g2b = refusedAtBoundaryVerdict('Try again while the first records', await refusalObservation(deviceB, rpcB, modelsB, retryAt, tabA));
-            receipt.row('Try again while the first browser records is still refused', g2b.status, g2b.detail);
+            receipt.row('Try again while the first browser records is still refused', g2b.status, g2b.detail, g2b.reason ? { reason: g2b.reason } : undefined);
             watch.setPage(tabA);
 
             // G3: A stops; its take saves once and reopens by id.

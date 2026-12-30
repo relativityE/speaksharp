@@ -6,8 +6,8 @@ import { trackConversionCtaClicked, trackConversionCtaViewed } from '@/services/
 import {
     LANDING_PRICING_HEADING,
     LANDING_PRICING_SUBLINE,
-    LANDING_PRO_CTA,
-    LANDING_PRO_UNAVAILABLE_LINE,
+    LANDING_MEMBERSHIP_CTA,
+    LANDING_MEMBERSHIP_UNAVAILABLE_LINE,
     LANDING_SIGNUP_ROUTE,
     LANDING_TIERS,
     LANDING_TRIAL_CTA,
@@ -29,16 +29,16 @@ const TRIAL_SIGNUP_HREF = `${LANDING_SIGNUP_ROUTE}?${new URLSearchParams({
  * `postAuthRouting` already guards against open-redirect. The visitor signs up, lands back on Pricing, and
  * starts checkout there as an authenticated user.
  */
-const PRO_SIGNUP_RETURN = { from: { pathname: '/pricing' } } as const;
+const MEMBERSHIP_SIGNUP_RETURN = { from: { pathname: '/pricing' } } as const;
 
 /**
- * One lifecycle card. G17 (Designer 2026-09-19, supersedes the 2px signature Pro border): BOTH cards take the same
+ * One lifecycle card. G17 (Designer 2026-09-19, supersedes the 2px signature paid-card border): BOTH cards take the same
  * 1px `neutral-border` token — yellow is the page's one action colour, and a yellow border on the only card you
  * cannot act on points emphasis the wrong way. The trial card is distinguished by holding the button. Equal borders
  * and equal padding also keep both 52px control slots on one baseline.
  *
  * Both lists take ONE neutral mark (the `neutral-muted` token; Designer 2026-09-19, supersedes G17's green and the
- * amber Pro marks): green is the status role, reserved for the disclosure-chip shields; amber is the action colour on
+ * amber membership marks): green is the status role, reserved for the disclosure-chip shields; amber is the action colour on
  * a mark that is not an action; and two colours for the same element would imply the lists differ in kind when both
  * describe the same product.
  */
@@ -118,19 +118,19 @@ export const LandingPricingSection = () => {
                     {paymentsEnabled ? (
                         <Link
                             to={LANDING_SIGNUP_ROUTE}
-                            state={PRO_SIGNUP_RETURN}
+                            state={MEMBERSHIP_SIGNUP_RETURN}
                             data-testid="landing-pro-continue"
                             onClick={() => trackConversionCtaClicked({ source: 'pricing_pro_card', plan: 'pro' })}
                             className="box-border flex h-[52px] w-full items-center justify-center rounded-[11px] bg-signature text-base font-extrabold text-ink hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signature-text focus-visible:ring-offset-2"
                         >
-                            {LANDING_PRO_CTA}
+                            {LANDING_MEMBERSHIP_CTA}
                         </Link>
                     ) : (
                         <p
                             data-testid="landing-pro-unavailable"
                             className="box-border flex h-[52px] w-full items-center justify-center px-3 text-center text-[15px] font-bold text-neutral-secondary"
                         >
-                            {LANDING_PRO_UNAVAILABLE_LINE}
+                            {LANDING_MEMBERSHIP_UNAVAILABLE_LINE}
                         </p>
                     )}
                 </PriceCard>

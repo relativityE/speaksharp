@@ -23,7 +23,7 @@
 import logger from '@/lib/logger';
 import { emitMeaningSetup } from '@/services/telemetry/focusMeaningTelemetry';
 import type { TalkingPointCoverage, TranscriptSegment } from '@/services/rehearsal/outcomeScorecard';
-import { computeMeaningCoverage, type LiveCoverage, type NliScores } from './meaningCoverage';
+import { computeMeaningCoverage, mayCrossCut, type LiveCoverage, type NliScores } from './meaningCoverage';
 import { MEANING_MODEL_ID, meaningModelResponsePins, meaningModelScope } from './meaningAssetPins';
 import {
     keepMeaningReceipt,
@@ -358,18 +358,33 @@ export class MeaningMatcher {
     ): Promise<LiveCoverage[] | null> {
         if (!this.isReady() || cancelled()) return null;
         try {
-            return await computeMeaningCoverage(points, segments, async (premise, hypothesis) => {
-                if (cancelled()) throw new Error('MEANING_MATCH_CANCELLED');
-                const key = `${premise}\u0000${hypothesis}`;
-                const answered = known.get(key);
-                if (answered) return answered;
-                const scores = await this.ask(premise, hypothesis);
-                known.set(key, scores);
-                return scores;
-            }, { live: true });
+            return await computeMeaningCoverage(points, segments, this.remembering(known, cancelled), { live: true });
         } catch {
             return null;
         }
+    }
+
+    /** Whether one of these points may lie across a cut in the live speech, on the same terms as `matchLive`. False when it could not finish. */
+    async mayCrossCut(points: string[], cut: { before: string; after: string },
+        { known, cancelled }: { known: Map<string, NliScores>; cancelled: () => boolean }): Promise<boolean> {
+        if (!this.isReady() || cancelled()) return false;
+        try {
+            return await mayCrossCut(points, cut.before, cut.after, this.remembering(known, cancelled));
+        } catch {
+            return false;
+        }
+    }
+
+    private remembering(known: Map<string, NliScores>, cancelled: () => boolean) {
+        return async (premise: string, hypothesis: string): Promise<NliScores> => {
+            if (cancelled()) throw new Error('MEANING_MATCH_CANCELLED');
+            const key = `${premise}\u0000${hypothesis}`;
+            const answered = known.get(key);
+            if (answered) return answered;
+            const scores = await this.ask(premise, hypothesis);
+            known.set(key, scores);
+            return scores;
+        };
     }
 }
 

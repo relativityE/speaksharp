@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 const read = (path: string) => readFileSync(resolve(process.cwd(), path), 'utf8');
 const processDoc = read('product_release/RELEASE_PROCESS.md');
-const rehearsal = read('product_release/evidence/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md');
+const rehearsal = read('tests/evidence/retained/release-documents/ISSUE_1267_PRIVATE_LAUNCH_REHEARSAL.md');
 const workingInstructions = read('AGENTS.md');
 const edgeReleaseWorkflow = read('.github/workflows/deploy-supabase-edge-release.yml');
 
@@ -86,6 +86,20 @@ describe('#1267 Private-only launch support contract', () => {
     expect(rehearsal).toMatch(/Exercise result:\*\* PASS at the source-procedure boundary/i);
     expect(rehearsal).toMatch(/No rollback\/deploy command is executed/i);
     expect(rehearsal).toMatch(/does not satisfy the conditional #1254\/product-authority prerequisites/i);
+  });
+
+  it('keeps relocated narrative evidence distinct from current release truth', () => {
+    const dir = 'tests/evidence/retained/release-documents/';
+    const protocol = read(dir + 'coaching-usefulness-protocol-2026-11-11.md');
+    const tally = read(dir + 'coaching-usefulness-tally.template.md');
+    const fixtureIndex = read(dir + 'workflow-contracts-README.md');
+    expect(protocol).toMatch(/HISTORICAL EVIDENCE[\s\S]*NOT current release truth/i);
+    expect(tally).toMatch(/HISTORICAL EVIDENCE[\s\S]*NOT current release truth/i);
+    expect(tally).toContain('./coaching-usefulness-protocol-2026-11-11.md');
+    expect(tally).toMatch(/No transcript, advice text, names or session IDs/i);
+    expect(fixtureIndex).toMatch(/inert evidence, not active workflows/i);
+    expect(fixtureIndex).toContain('SHA256SUMS');
+    expect(fixtureIndex).toMatch(/not as verified byte identity to the original archive/i);
   });
 
   it('preserves truthful human-review metadata while recording source verification separately', () => {

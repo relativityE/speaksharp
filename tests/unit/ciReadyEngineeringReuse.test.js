@@ -88,12 +88,47 @@ describe('Ready reuses only immutable engineering evidence', () => {
     });
 });
 
+describe('reopening reuses only the exact prior fully successful run', () => {
+    const reopen = { event: { action:'reopened', pull_request:pull } };
+    const green = () => {
+        const f = fixture();
+        f.source.conclusion = 'success';
+        f.jobs.forEach(job => { job.conclusion = 'success'; });
+        return f;
+    };
+    it('binds evidence to the reopened event; never treats old reviews as current', async () => {
+        const result = await green().verify(reopen);
+        expect(result).toMatchObject({ eligible:true, kind:'verified-reopened-engineering-reuse',
+            target:{head,base,checkoutHead:checkout}, source:{head,base,runId:41,attempt:1} });
+        expect(result.reviewHead).toBeUndefined();
+        const proof = { ...result, runId:'42', runAttempt:'1' };
+        const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:'reopened',
+            PR_NUMBER:'2203', GITHUB_RUN_ID:'42', GITHUB_RUN_ATTEMPT:'1', PR_HEAD_SHA:head, PR_BASE_SHA:base, GITHUB_SHA:checkout };
+        expect(acceptBaseOnlyAudit(proof,env)).toBe(true);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_ACTION:'ready_for_review'})).toBe(false);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_HEAD_SHA:sha('7')})).toBe(false);
+        expect(acceptBaseOnlyAudit(proof,{...env,PR_BASE_SHA:sha('7')})).toBe(false);
+    });
+    it.each([
+        ['prior incomplete review', f => { f.source.conclusion = 'failure'; }, 'prior-exact-full-run-not-green'],
+        ['prior required engineering skipped', f => { f.jobs.find(j => j.name === 'quality').conclusion = 'skipped'; }, 'ready-prior-engineering-check-not-green'],
+        ['later run superseded this one', f => { f.additional = [{ ...prior, id:43, created_at:completed }]; }, 'ready-run-history-unverified'],
+        ['different base', f => { f.origin.comparisonBase = sha('7'); }, 'prior-origin-identity-mismatch'],
+        ['different integration tree', f => { f.readyTree = sha('8'); }, 'prior-integration-checkout-not-exact'],
+        ['workflow changed', f => { f.workflow = sha('9'); }, 'prior-workflow-not-trusted'],
+    ])('refuses %s', async (_, change, reason) => {
+        const f = green(); change(f);
+        expect(await f.verify(reopen)).toEqual({ eligible:false, reason });
+    });
+});
+
 it('the actual workflow report reuses Ready evidence, but the merge job still requires exact review', async () => {
     const { spawnSync } = await import('node:child_process');
     const { readFileSync } = await import('node:fs');
     const { default: yaml } = await import('js-yaml');
     const wf = yaml.load(readFileSync('.github/workflows/ci.yml','utf8'));
     expect(wf.jobs.scope.steps.find(step => step.id === 'base_only').if).toContain("github.event.action == 'ready_for_review'");
+    expect(wf.jobs.scope.steps.find(step => step.id === 'base_only').if).toContain("github.event.action == 'reopened'");
     const report = wf.jobs.report.steps.find(step => step.name === 'Enforce Selected Lane').run;
     const merge = wf.jobs['merge-qualification'].steps.find(step => step.name === 'Evaluate merge qualification (fail closed)').run;
     const proof = { ...await fixture().verify(), runId:'42', runAttempt:'1' };
@@ -101,8 +136,8 @@ it('the actual workflow report reuses Ready evidence, but the merge job still re
         PR_NUMBER:'2203',PR_HEAD_SHA:head,PR_BASE_SHA:base,GITHUB_SHA:checkout,PR_ACTION:'ready_for_review',
         SCOPE_RESULT:'success',FULL_REQUIRED:'true',DOCS_LANE:'false',QUALITY_RESULT:'skipped',UNIT_RESULT:'skipped',
         EDGE_RESULT:'skipped',BUILD_RESULT:'skipped',HEALTH_RESULT:'skipped',E2E_RESULT:'skipped',EVIDENCE_RESULT:'skipped',
-        CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',DOMAIN_HOSTED_REQUIRED:'false',U3_REQUIRED:'true',
-        SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',U3_PREP_RESULT:'success',U3_RESULT:'success',BASE_ONLY_PROOF:JSON.stringify(proof) };
+        CORE_CI_REQUIRED:'true',DOMAIN_SCAN_REQUIRED:'true',DOMAIN_HOSTED_REQUIRED:'false',
+        SCA_RESULT:'success',DOMAIN_SCAN_RESULT:'success',BASE_ONLY_PROOF:JSON.stringify(proof) };
     const run = (script, extra) => spawnSync('bash',['-c',script],{env:{...env,...extra},encoding:'utf8'});
     expect(run(report,{}).status).toBe(0);
     expect(run(report,{PR_ACTION:'synchronize'}).status).not.toBe(0);
@@ -112,9 +147,14 @@ it('the actual workflow report reuses Ready evidence, but the merge job still re
     expect(refused.status).not.toBe(0);
 });
 
-it('a failed-only retry may read the same Ready scope receipt, never another run or a replaced scope', async () => {
-    const proof = { ...await fixture().verify(), runId:'42', runAttempt:'1' };
-    const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:'ready_for_review',
+it.each(['ready_for_review','reopened'])('a failed-only retry for %s may read the same scope receipt, never another run or a replaced scope', async action => {
+    const f = fixture();
+    if (action === 'reopened') {
+        f.source.conclusion = 'success';
+        f.jobs.forEach(job => { job.conclusion = 'success'; });
+    }
+    const proof = { ...await f.verify({ event:{ action,pull_request:pull } }), runId:'42', runAttempt:'1' };
+    const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:action,
         PR_NUMBER:'2203', GITHUB_RUN_ID:'42', GITHUB_RUN_ATTEMPT:'2', PR_HEAD_SHA:head, PR_BASE_SHA:base, GITHUB_SHA:checkout };
     const scope = { name:'scope', id:50, run_id:42, run_attempt:1, head_sha:head, status:'completed',
         conclusion:'success', started_at:date, completed_at:completed };
@@ -136,7 +176,9 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
         ['reissued job reported on the wrong attempt', { latest:{ ...scope,id:52,run_attempt:3,created_at:retryCreated } }, false],
         ['unverified original scope', { old:{...scope,conclusion:'failure'} }, false],
         ['a failed engineering job in the latest attempt', { latestExtra:{ ...scope,id:53,name:'unit-coverage-merge',conclusion:'failure' } }, false],
-        ['failed or re-run source', { source:{...prior,run_attempt:2} }, false],
+        ['re-run source', { source:{...f.source,run_attempt:2} }, false],
+        ['wrong lifecycle event', { environment:{...env,PR_ACTION:action === 'reopened' ? 'ready_for_review' : 'reopened'} }, false],
+        ...(action === 'reopened' ? [['previously green reopened source is no longer successful', { source:{...f.source,conclusion:'failure'} }, false]] : []),
         ['another run', { environment:{...env,GITHUB_RUN_ID:'43'} }, false],
         ['changed proof', { archived:{ ...proof, checkout:sha('9') } }, false],
         ['copied artifact', { archive:{ ...artifact, workflow_run:{id:43,head_sha:head} } }, false],
@@ -153,7 +195,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
                 return { total_count:jobs.length, jobs };
             }
             if (path.includes('/artifacts?')) return { total_count:1, artifacts:[variant.archive ?? artifact] };
-            if (path.endsWith('/runs/41')) return variant.source ?? prior;
+            if (path.endsWith('/runs/41')) return variant.source ?? f.source;
             throw Error(path);
         };
         const accepted = await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof });

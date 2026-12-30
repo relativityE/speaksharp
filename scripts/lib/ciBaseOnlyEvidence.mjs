@@ -42,18 +42,20 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
     readReadyTree = readReadyIntegrationTree } = {}) {
     const pr = event?.pull_request?.number;
     const ready = event?.action === 'ready_for_review';
-    const newHead = ready ? event?.pull_request?.head?.sha : event?.after;
-    const oldHead = ready ? newHead : event?.before;
+    const reopened = event?.action === 'reopened';
+    const sameHead = ready || reopened;
+    const newHead = sameHead ? event?.pull_request?.head?.sha : event?.after;
+    const oldHead = sameHead ? newHead : event?.before;
     const newBase = event?.pull_request?.base?.sha;
-    if (repository !== REPO || eventName !== 'pull_request' || (!ready && event?.action !== 'synchronize')
+    if (repository !== REPO || eventName !== 'pull_request' || (!sameHead && event?.action !== 'synchronize')
         || !positive(pr) || ![oldHead,newHead,newBase,checkoutHead].every(validSha)
-        || (ready ? !positive(currentRunId) : oldHead === newHead)
+        || (sameHead ? !positive(currentRunId) : oldHead === newHead)
         || event.pull_request.head?.sha !== newHead || event.pull_request.base?.ref !== 'main'
         || event.pull_request.base?.repo?.full_name !== REPO || event.pull_request.head?.repo?.full_name !== REPO
         || event.pull_request.draft !== false) return hold('not-a-bounded-same-repo-refresh');
     try {
-        const readyTree = ready ? readReadyTree(root,newBase,newHead,checkoutHead) : null;
-        if (ready ? !validSha(readyTree) : !verifyCheckout(root,newBase,newHead,checkoutHead,oldHead))
+        const readyTree = sameHead ? readReadyTree(root,newBase,newHead,checkoutHead) : null;
+        if (sameHead ? !validSha(readyTree) : !verifyCheckout(root,newBase,newHead,checkoutHead,oldHead))
             return hold('integration-checkout-not-exact');
         const endpoint = `/repos/${REPO}`;
         const pull = await read(`${endpoint}/pulls/${pr}`);
@@ -66,9 +68,9 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
             || list.workflow_runs.some(r => !positive(r.id) || !Number.isFinite(date(r.created_at)))
             || new Set(list.workflow_runs.map(r => r.id)).size !== list.workflow_runs.length) return hold('prior-run-list-incomplete');
         const candidates = list.workflow_runs.filter(r => r.head_sha === oldHead && r.event === 'pull_request');
-        // Ready is the only case where this workflow may skip its own run in the list.
-        const readyResult = ready ? priorReadyRun({ history:list, repository, head:newHead, currentRunId }) : null;
-        if (ready && !readyResult.eligible) return hold(readyResult.reason);
+        // Same-head lifecycle events may exclude only their own newest run.
+        const readyResult = sameHead ? priorReadyRun({ history:list, repository, head:newHead, currentRunId }) : null;
+        if (sameHead && !readyResult.eligible) return hold(readyResult.reason);
         const run = readyResult?.run ?? candidates.sort((a,b) => date(b.created_at)-date(a.created_at) || b.id-a.id)[0];
         if (!run || run.repository?.full_name !== REPO || run.head_repository?.full_name !== REPO
             || run.path !== CI || !positive(run.run_attempt) || run.status !== 'completed'
@@ -84,7 +86,7 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         if (!Array.isArray(jobs) || response.total_count !== jobs.length || jobs.length > 100
             || new Set(jobs.map(j => j.id)).size !== jobs.length || jobs.some(j => !positive(j.id)))
             return hold('prior-job-list-incomplete');
-        if (ready) {
+        if (sameHead) {
             const decision = verifyReadyRunJobs({ run, response });
             if (!decision.eligible) return hold(decision.reason);
         }
@@ -113,7 +115,7 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         const observed = origin?.qualityProvenance;
         const recordedCheckout = recorded?.commit;
         const oldBase = origin?.comparisonBase;
-        if (!validSha(oldBase) || (ready && oldBase !== newBase)) return hold('prior-origin-identity-mismatch');
+        if (!validSha(oldBase) || (sameHead && oldBase !== newBase)) return hold('prior-origin-identity-mismatch');
         // GitHub omits associations on some historical PR runs. If present,
         // they must agree; the independently resolved actual checkout binds the base.
         const links = run.pull_requests;
@@ -128,14 +130,14 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         const [originalCheckout, previousHead] = await Promise.all([
             read(`${endpoint}/git/commits/${recordedCheckout}`), read(`${endpoint}/git/commits/${oldHead}`),
         ]);
-        if (originalCheckout?.sha !== recordedCheckout || previousHead?.sha !== oldHead || (ready ? readyTree !== observed.tree : previousHead.tree?.sha !== observed.tree)
+        if (originalCheckout?.sha !== recordedCheckout || previousHead?.sha !== oldHead || (sameHead ? readyTree !== observed.tree : previousHead.tree?.sha !== observed.tree)
             || originalCheckout.tree?.sha !== observed.tree || originalCheckout.parents?.length !== 2
             || originalCheckout.parents[0].sha !== oldBase || originalCheckout.parents[1].sha !== oldHead)
             return hold('prior-integration-checkout-not-exact');
-        if (!ready) {
+        if (!sameHead) {
             const inputs = inspect({root,oldBase,oldHead,newBase,newHead});
             if (inputs.status !== 'INPUT_MATCH') return hold(inputs.reason);
-        } // Ready separately proved the same immutable base, head and integration tree.
+        } // Same-head lifecycle reuse separately proved the same immutable base, head and integration tree.
         // An equal PR tree is insufficient if a candidate supplied a replacement
         // workflow; compare exact GitHub-controlled Git blobs across the four refs.
         for (const file of [CI, 'scripts/production-release-policy.mjs']) {
@@ -146,14 +148,14 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
         if (stillCurrent?.id !== run.id || stillCurrent.head_sha !== oldHead || stillCurrent.run_attempt !== run.run_attempt
             || stillCurrent.status !== 'completed' || stillCurrent.conclusion !== run.conclusion || stillCurrent.updated_at !== run.updated_at)
             return hold('prior-attempt-superseded');
-        if (ready) {
+        if (sameHead) {
             const latest = priorReadyRun({ history:await read(`${endpoint}/actions/workflows/ci.yml/runs?event=pull_request&head_sha=${oldHead}&per_page=100`),
                 repository, head:newHead, currentRunId });
             if (!latest.eligible || latest.run.id !== run.id || latest.run.run_attempt !== run.run_attempt
                 || latest.run.updated_at !== run.updated_at) return hold('prior-attempt-superseded');
         }
         if (!same(await read(`${endpoint}/pulls/${pr}`))) return hold('live-pr-moved');
-        return { eligible:true, kind:ready ? 'verified-ready-engineering-reuse' : 'verified-base-only-engineering-reuse', repository, pr,
+        return { eligible:true, kind:ready ? 'verified-ready-engineering-reuse' : reopened ? 'verified-reopened-engineering-reuse' : 'verified-base-only-engineering-reuse', repository, pr,
             source:{head:oldHead,base:oldBase,checkoutHead:recordedCheckout,tree:observed.tree,artifactId:artifact.id,artifactDigest:artifact.digest,runId:run.id,attempt:run.run_attempt},
             target:{head:newHead,base:newBase,checkoutHead} };
     } catch {
@@ -163,8 +165,9 @@ export async function verifyBaseOnlyEngineering({ root, repository, eventName, e
 
 export function acceptBaseOnlyAudit(proof, env) {
     const ready = proof?.kind === 'verified-ready-engineering-reuse';
-    const boundSource = ready
-        ? env.PR_ACTION === 'ready_for_review' && proof.source?.head === proof.target?.head
+    const reopened = proof?.kind === 'verified-reopened-engineering-reuse';
+    const boundSource = ready || reopened
+        ? env.PR_ACTION === (ready ? 'ready_for_review' : 'reopened') && proof.source?.head === proof.target?.head
             && proof.source?.base === proof.target?.base && proof.source?.runId !== Number(env.GITHUB_RUN_ID)
         : proof?.kind === 'verified-base-only-engineering-reuse' && proof.source?.head === env.PR_BEFORE_SHA
             && proof.source?.head !== proof.target?.head && proof.source?.base !== proof.target?.base
@@ -188,7 +191,8 @@ export function acceptBaseOnlyAudit(proof, env) {
 export async function acceptEngineeringAudit(proof, env, { read, readArtifact } = {}) {
     if (acceptBaseOnlyAudit(proof, env)) return true;
     const from = Number(proof?.runAttempt), now = Number(env.GITHUB_RUN_ATTEMPT), id = Number(env.GITHUB_RUN_ID);
-    if (proof?.kind !== 'verified-ready-engineering-reuse' || !positive(from) || !positive(now) || from >= now
+    const reopened = proof?.kind === 'verified-reopened-engineering-reuse';
+    if ((!reopened && proof?.kind !== 'verified-ready-engineering-reuse') || !positive(from) || !positive(now) || from >= now
         || !positive(id) || !acceptBaseOnlyAudit(proof, { ...env, GITHUB_RUN_ATTEMPT: String(from) })) return false;
     const token = env.EVIDENCE_READ_TOKEN;
     if ((!read || !readArtifact) && (typeof token !== 'string' || !token || /[\r\n]/.test(token))) return false;
@@ -221,7 +225,8 @@ export async function acceptEngineeringAudit(proof, env, { read, readArtifact } 
             || pull.base?.repo?.full_name !== REPO || pull.base.ref !== 'main' || pull.head.sha !== proof.target.head
             || pull.base.sha !== proof.target.base || !exactRun(first,from) || first.status !== 'completed' || !exactRun(current,now)
             || evidence?.id !== proof.source.runId || evidence.run_attempt !== proof.source.attempt
-            || evidence.head_sha !== proof.source.head || evidence.status !== 'completed') return false;
+            || evidence.head_sha !== proof.source.head || evidence.status !== 'completed'
+            || (reopened && evidence.conclusion !== 'success')) return false;
         const original = scope(oldJobs), latest = scope(latestJobs);
         if (!original || !latest || (Object.hasOwn(original,'run_attempt') && original.run_attempt !== from)) return false;
         const scopeStart = date(original.started_at), scopeEnd = date(original.completed_at);

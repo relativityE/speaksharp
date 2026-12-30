@@ -19,8 +19,20 @@ export function readLatestScoredInPage(_arg?: unknown, doc?: Pick<Document, 'que
     return { takeId, score: score ? `${score[1]} / ${score[2]}` : null, note: /Score from .+$/.exec(text('stat-card-session_improvement-detail'))?.[0] ?? null };
 }
 
+export interface LatestScoredInput { signedIn?: boolean; saved: boolean; want: string | null; wantTake: string | null; card: LatestScoredCard | null }
+
+/** The leg before this ends signed out (nightly 52581830652), so: sign in again, record the short take, then read Progress. */
+export async function latestScoredAfterShortTake(o: { signIn: () => Promise<void>; recordShort: () => Promise<string | null>; readCard: () => Promise<LatestScoredCard | null>;
+    want: string | null; wantTake: string | null }): Promise<LatestScoredInput> {
+    const { want, wantTake } = o;
+    try { await o.signIn(); } catch { return { signedIn: false, saved: false, want, wantTake, card: null }; }
+    const saved = (await o.recordShort()) !== null;
+    return { signedIn: true, saved, want, wantTake, card: saved ? await o.readCard() : null };
+}
+
 /** `want`, `wantTake`: the score the last full take showed when it was recorded, and that take's saved id. `card`: null when Progress was not read. */
-export function latestScoredVerdict(o: { saved: boolean; want: string | null; wantTake: string | null; card: LatestScoredCard | null } | null | undefined): { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string } {
+export function latestScoredVerdict(o: LatestScoredInput | null | undefined): { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string } {
+    if (o?.signedIn === false) return { status: 'HOLD', reason: 'not_signed_in_again', detail: 'the sign-in before the short take did not complete, so it was not recorded' };
     if (!o?.saved) return { status: 'HOLD', reason: 'short_take_not_saved', detail: 'the short take after the scored one did not save, so Progress had nothing new to handle' };
     if (!o.want || !o.wantTake) return { status: 'HOLD', reason: 'no_earlier_score', detail: 'the last full take showed no score to compare with' };
     if (!o.card) return { status: 'HOLD', reason: 'card_unread', detail: 'the Session improvement card was not read on Progress' };

@@ -102,7 +102,7 @@ const bindOf = (run, extra = {}) => ({ runId: run.runId, runAttempt: run.runAtte
 const set = (jobs, name, patch) => jobs.map((j) => (j.name === name ? { ...j, ...patch } : j));
 
 /** The jobs the old full-evidence `needs:` waited on, other than scope (whose outputs it still reads). */
-const PREVIOUS_UPSTREAM = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', 'e2e', 'lighthouse-advisory', 'j1d-smoke'];
+const PREVIOUS_UPSTREAM = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', 'e2e', 'lighthouse-advisory'];
 /** The jobs whose results the old "Require Upstream Success" step required to be success. */
 const PREVIOUS_MUST_SUCCEED = ['unit-coverage-merge', 'edge-tests', 'build', 'health-check', 'e2e'];
 
@@ -164,7 +164,6 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     expect(steps[wait].env).toEqual({
       GITHUB_TOKEN: '${{ github.token }}',
       EXPECTED_HEAD_SHA: '${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}',
-      SMOKE_EXPECTED: '${{ needs.scope.outputs.j1d_smoke_required }}',
       UPSTREAM_PROVE_SUITE: '1',
     });
     // No step before the wait reads downloaded evidence, build output or test results.
@@ -200,7 +199,10 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     expect(E2E_SHARDS).toEqual(workflow.jobs.e2e.strategy.matrix.shard);
     expect(UNIT_SHARDS).toEqual(workflow.jobs['unit-shard'].strategy.matrix.shard);
     expect(UPSTREAM_POLICY.jobs.find((e) => e.job === 'lighthouse-advisory').must).toBe('finished');
-    expect(UPSTREAM_POLICY.jobs.find((e) => e.job === 'j1d-smoke')).toMatchObject({ must: 'success', onlyWhen: 'smokeRequired' });
+    expect(UPSTREAM_POLICY.jobs.find((e) => e.job === 'j1d-smoke')).toBeUndefined();
+    const manual = yaml.load(readFileSync('.github/workflows/j1d-reserved-namespace-smoke.yml', 'utf8'));
+    expect(Object.keys(manual.on)).toEqual(['workflow_dispatch']);
+    expect(workflow.jobs['j1d-smoke']).toBeUndefined();
   });
 
   it('negative controls: a dropped job, a weakened rule or a stale graph is caught', () => {

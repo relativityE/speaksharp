@@ -2,12 +2,12 @@
 
 Routine deletion is account-scoped, as confirmed in [#1643 policy6251767298](https://github.com/relativityE/speaksharp/issues/1643#issuecomment-6251767298). Page navigation or email issuance is not destructive confirmation. Verified explicit confirmation records durable pending intent for that account, prevents new admission, and allows already accepted saves, coaching and billing work to finish and reconcile. Unknown outcomes remain pending: neither elapsed timeout nor an accepted request establishes settlement or deletion. Only verified DB/storage/Auth final state supports a deleted result. Other users continue normally; routine deletion requires no global shutdown.
 
-Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. The bounded legacy direct-checkout cutover still needs its own reconciliation. Backend staging or `202` pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
+Cancellation is distinct: preserve account/login/history and verified remaining access while stopping renewal under the actual provider outcome. Cancellation alone schedules no deletion. Existing runtime generation/configuration and operational guards remain implementation prerequisites until a reviewed replacement is integrated; this policy does not remove them or invent global worker termination. Earlier legacy direct-checkout cutover records are historical. Current live admission and billing-operation fences are specified below. Backend staging or `202` pending is not a completed customer journey, and source preparation authorizes no account/provider operation.
 
 **Status:** Authoritative product contract
 **Owner:** Product Owner (relativityE)
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — the expiry boundary checked against migrations `20261114170000` (#1863) and `20261205030000` (#1900) on main `8deef902`, and the 30-day window against `20260812042000`. Otherwise as of 2026-09-15: the 30-day/$10 single-product contract remains unchanged; #1475 is the sole landing-page implementation owner.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `7ac19e0c`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** Private Practice Loop commercial launch
 **Class:** Entitlement and billing policy
 **Authority:** Product terms, commercial access, expiry permissions, Private-only customer entitlement, and activation boundaries.
@@ -15,10 +15,17 @@ Cancellation is distinct: preserve account/login/history and verified remaining 
 **Supersedes:** The former Free/Pro feature-tier, external-transcription, one-shot, and accumulated-minute policy in this file.
 **Evidence Sources:** Product Owner contract for #1266/#1282/#1290; executable proof remains required before release acceptance.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!IMPORTANT]
-> **Currentized 15 Sep 2026 — no policy change.** SpeakSharp remains one complete product free for 30 days, then $10/month. Candidate selection, AI-review recovery, filler completeness, and RWT work may not create a customer tier or quota gate. #1475 is the sole implementation owner for the approved landing/pricing presentation; payment activation and any live commercial action remain separately authorized.
-<!-- /pm-currentization:2026-09-15 -->
+## Current commercial and deletion contract — 29 December 2026
+
+**One product:** 30-day free trial without card; $10 USD monthly thereafter, same capabilities. Trial access expires by server time; no recurring minute quota. While trial is active checkout creation is refused, even from an old UI. A recording admitted before expiry may finish/save strictly under the #2079 bound; new work and guarded history/export are denied until paid access is restored. Billing and account management remain reachable. The source still uses `pro` as an internal entitlement/wire value; the customer product is SpeakSharp. The owner-approved Trial/Active header badge and removal of visible Pro branding are part of the integrated candidate, not the currently served R6 wording.
+
+**Stripe:** SDK `npm:stripe@23.4.0`, `2026-12-16.endive`, classic subscription billing, explicit card payment method and exact active $10 USD monthly Price with interval count one. The price ID is configured explicitly; the product's default price is not checkout configuration. In LIVE only confirmed, server-enrolled customers are eligible; test-marked/reserved accounts cannot enter LIVE billing. TEST-only qualification uses a disposable stack, CLI 1.57.0 with snapshot events. Missing mode, customer/subscription/price or invoice-payment evidence fails closed; no grant on uncertain period evidence. Refund linkage must uniquely match the paid invoice payment and amount/currency/mode; ambiguous records require operator review, never guessed mutation. Full refund schedules cancellation at period end and preserves paid access until then.
+
+**Paid deletion:** cancellation alone keeps the account, saved sessions and remaining access. Deliberate verified permanent deletion ends access immediately and does not promise a refund. It must settle per-account billing first, end subscription, delete Stripe customer and remove the app account, saved data and sign-in. Checkout and portal creation are mutually excluded with closure through the durable per-account operation journal; unknown outcomes remain held for reconciliation. The former never-billed-only restriction is superseded in source by #2327; activation is still separate.
+
+The pre-release TEST proof `paid_account_deletion` verifies the provider's documented customer deletion contract: a deleted customer readback, canceled subscription/event, prior app session refused new billing, complete scoped invoice/payment intent/charge and money-event comparison, original open portal action refused, and a single new-subscription request against the deleted TEST customer explicitly rejected. Reopening the issued URL is an advisory page observation; do not infer session revocation from HTTP or wording. The direct API refusal proves no new operation was accepted on that customer, not expiry or general billing-data visibility. [Stripe customer deletion](https://docs.stripe.com/api/customers/delete). All test fixtures must be destroyed. This is separate from the 23-leg unattended nightly. Actual LIVE activation and served proof remain separate; R6 config and deletion activated, but no signed LIVE billing event observed. The candidate header is TRIAL (with verified last-14-day countdown) or ACTIVE; expired and unknown accounts have no badge. Stored `pro` and Stripe configuration names remain stable; current served R6 still has prior PRO copy. See [release status](./RELEASE_STATUS.md).
+
+
 
 # SpeakSharp Entitlements and Billing
 
@@ -37,7 +44,7 @@ trial stamp, payment activation, production mutation, or charge.
 SpeakSharp is one Private Practice product:
 
 - every customer recording uses on-device Private STT;
-- Open Mic is primary and Focus Points is optional guidance;
+- Open Mic is unstructured practice and Focus Points checks user-supplied ideas;
 - Native is an isolated internal deterministic E2E hook, never a customer entitlement;
 - no external transcription provider is a customer entitlement or fallback.
 

@@ -22,10 +22,10 @@ describe('ci.yml runs the full lane when a draft is marked Ready', () => {
         for (const id of ['scope', 'sca-osv', 'merge-qualification']) {
             expect(evaluate(ci.jobs[id].if, pr('main'))).toBe(true);
             expect(evaluate(ci.jobs[id].if, pr('another-branch'))).toBe(false);
-            expect(evaluate(ci.jobs[id].if, {event_name:'workflow_dispatch'}, {pr:'42', reviewed_sha:'a'.repeat(40)})).toBe(false);
+            expect(evaluate(ci.jobs[id].if, {event_name:'workflow_dispatch'})).toBe(true);
         }
-        for (const id of ['domain-zero-reference', 'u3-deps-prep']) {
-            expect(evaluate(ci.jobs[id].if, pr('another-branch'))).toBe(true);
+        for (const id of ['domain-zero-reference']) {
+            expect(ci.jobs[id].if).toBeUndefined();
             expect(ci.jobs[id].permissions).toEqual({contents:'read'});
             expect(ci.jobs[id].env.VITE_SUPABASE_ANON_KEY).toBe('');
         }
@@ -35,9 +35,9 @@ describe('ci.yml runs the full lane when a draft is marked Ready', () => {
 
     it('classifies the run from the live draft flag, so a Ready PR takes the full lane', () => {
         const steps = ci.jobs.scope.steps;
-        for (const id of ['candidate', 'classify']) {
-            expect(steps.find((s) => s.id === id).env.IS_DRAFT).toBe('${{ github.event.pull_request.draft || false }}');
-        }
+        const classifier = steps.find((s) => s.id === 'classify');
+        expect(classifier.env.IS_DRAFT).toBe('${{ github.event.pull_request.draft || false }}');
+        expect(classifier.env.FORCE_FULL).toBe('true');
     });
 
     it('a Ready flip shares the PR concurrency group, so it supersedes the draft run instead of running beside it', () => {

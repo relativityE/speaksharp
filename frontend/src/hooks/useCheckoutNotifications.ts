@@ -55,7 +55,7 @@ export function useCheckoutNotifications() {
                 void queryClient.invalidateQueries({ queryKey: ['userProfile'] });
                 void queryClient.invalidateQueries({ queryKey: ['usageLimit'] });
                 toast.success('Payment received', {
-                    description: 'We are confirming your plan with Stripe. Pro unlocks after your account updates.',
+                    description: 'We are confirming your plan with Stripe. Membership becomes active after your account updates.',
                     icon: React.createElement(CheckCircle2, { className: "h-5 w-5 text-status" }),
                     duration: 7000,
                 });

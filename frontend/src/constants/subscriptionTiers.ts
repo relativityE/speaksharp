@@ -19,11 +19,10 @@ export function normalizeSubscriptionTier(subscriptionStatus: string | undefined
 }
 
 /**
- * Check if a subscription status indicates Pro tier
+ * Read the legacy entitlement status (pro)
  */
 export function isPro(_subscriptionStatus: string | undefined | null): boolean {
     return _subscriptionStatus === SUBSCRIPTION_TIERS.PRO;
-    // return true; // FORCE PRO FOR TESTING (Unblocking Private STT)
 }
 
 type TierProfile = {
@@ -44,7 +43,7 @@ export function hasPaidProEntitlement(profile: TierProfile): boolean {
         return false;
     }
 
-    // Production Pro requires the canonical stripe_subscription_id. The legacy subscription_id
+    // Paid membership requires the canonical stripe_subscription_id. The legacy subscription_id
     // column is deprecated and intentionally NOT read here (see migration deprecating it).
     return Boolean(profile?.stripe_subscription_id?.trim());
 }
@@ -59,11 +58,11 @@ export function getEffectiveSubscriptionStatus(
         return normalizeSubscriptionTier(usageLimitStatus);
     }
 
-    // Profile fallback (usage limit not loaded yet): a profile is Pro ONLY with real Stripe
+    // Profile fallback (usage limit not loaded yet): a profile is treated as entitled only with real Stripe
     // evidence. A stale subscription_status='pro' with no stripe_subscription_id must read Free —
-    // matching the server effective tier — otherwise it briefly flashes Pro UI/policy during the
+    // matching the server effective tier — otherwise it briefly flashes paid UI/policy during the
     // usage-limit load window. Mirrors hasPaidProEntitlement so the frontend never trusts the bare
-    // status string for Pro.
+    // legacy entitlement status string.
     const profileTier = normalizeSubscriptionTier(profile?.subscription_status);
     if (profileTier === SUBSCRIPTION_TIERS.PRO && !hasPaidProEntitlement(profile)) {
         return SUBSCRIPTION_TIERS.FREE;
@@ -79,7 +78,7 @@ export function isFree(subscriptionStatus: string | undefined | null): boolean {
  * Get tier label for display
  */
 export function getTierLabel(subscriptionStatus: string | undefined | null): string {
-    if (isPro(subscriptionStatus)) return 'Pro';
+    if (isPro(subscriptionStatus)) return 'Membership';
     return 'Free';
 }
 

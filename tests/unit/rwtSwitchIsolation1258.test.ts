@@ -7,12 +7,12 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { labelHeardIn, switchIsolationVerdict, type SwitchIsolationObservation } from '../live/helpers/rwtOracles';
+import { SENTENCE_HEARD_SHARE, labelHeardIn, shortSwitchTake, switchIsolationVerdict, type SwitchIsolationObservation } from '../live/helpers/rwtOracles';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
 
 const clean: SwitchIsolationObservation = {
     railPendingBefore: true, openMicId: 'om', focusId: 'fp', savedProduct: 'focus_points',
-    finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true],
+    finalStatuses: ['covered', 'missing', 'missing', 'missing'], staleCoachingBeforeStart: false, markerSupport: [true, true, true], heardPoints: [0],
     openMicBefore: { product: 'open_mic', digest: 'd1' }, openMicAfter: { product: 'open_mic', digest: 'd1' },
 };
 const verdict = (o: Partial<SwitchIsolationObservation>) => switchIsolationVerdict({ ...clean, ...o }).verdict;
@@ -74,6 +74,46 @@ describe('take after switching products is clean', () => {
         const observed = step.indexOf('staleCoachingBeforeStart =');
         const started = step.indexOf('startBenchmarkRecording(page, `${suite}-switch-focus`, undefined, switchClick)');
         expect([observed > 0, started > observed, /staleCoachingShown/.test(step)]).toEqual([true, true, false]);
+    });
+    // Nightly 52581830652: the new recording says point 3 first, and the row still expected point 1.
+    describe('the points the short take hears come from the recording itself', () => {
+        const fixtures = (JSON.parse(readFileSync(resolve(__dirname, '../fixtures/rwt/rwt-fixtures.manifest.json'), 'utf8')) as
+            { fixtures: Record<string, { pointAudioWindows: ([number, number] | null)[]; pointSentences: string[]; points: string[] }> }).fixtures;
+        const entry = fixtures.focus_points_tts;
+        const plan = shortSwitchTake(entry.pointAudioWindows);
+        const now = { ...clean, heardPoints: plan!.heardPoints, markerSupport: [true, true] };
+        it('the shipped recording: points 1 and 3 whole, points 2 and 4 never started', () => {
+            expect(plan).toEqual({ heardPoints: [0, 2], seconds: 12.92 });
+            const whole = entry.pointAudioWindows.map((w) => w![1] < plan!.seconds);
+            const neverStarted = entry.pointAudioWindows.map((w) => w![0] > plan!.seconds + 2);
+            expect({ whole, neverStarted }).toEqual({ whole: [true, false, true, false], neverStarted: [false, true, false, true] });
+        });
+        it('PASS only when both points it heard are detected and the others are absent', () => {
+            expect(switchIsolationVerdict({ ...now, finalStatuses: ['covered', 'missing', 'covered', 'missing'] })).toMatchObject({ verdict: 'PASS' });
+            expect(switchIsolationVerdict({ ...now, finalStatuses: ['covered', 'missing', 'missing', 'missing'] })).toMatchObject({ verdict: 'FAIL', reason: 'heard_point_not_detected' });
+            expect(switchIsolationVerdict({ ...now, finalStatuses: ['missing', 'missing', 'covered', 'missing'] })).toMatchObject({ verdict: 'FAIL', reason: 'heard_point_not_detected' });
+            for (const old of ['covered', 'partial']) for (const at of [1, 3]) {
+                const finalStatuses = ['covered', 'missing', 'covered', 'missing'].map((s, i) => (i === at ? old : s));
+                expect(switchIsolationVerdict({ ...now, finalStatuses })).toMatchObject({ verdict: 'FAIL', reason: 'unheard_point_detected' });
+            }
+        });
+        it('HOLD when the earlier take did not hear both markers, or the plan names no valid points', () => {
+            const finalStatuses = ['covered', 'missing', 'covered', 'missing'];
+            for (const markerSupport of [[true, false], [true], [true, true, true]]) expect(switchIsolationVerdict({ ...now, finalStatuses, markerSupport })).toMatchObject({ verdict: 'HOLD', reason: 'marker_not_heard_before' });
+            for (const heardPoints of [[], [0, 1, 2, 3], [0, 0], [4]]) expect(switchIsolationVerdict({ ...now, finalStatuses, heardPoints })).toMatchObject({ verdict: 'HOLD', reason: 'plan_invalid' });
+        });
+        it('no plan when a point would be cut part-way, or too few points are spoken', () => {
+            expect(shortSwitchTake([[2, 5], [6, 9], [10, 12], null])).toBeNull();
+            expect(shortSwitchTake([[2, 5], [6, 9], null, null])).toBeNull();
+            expect(shortSwitchTake([])).toBeNull();
+        });
+        it('a marker is looked for by the sentence spoken: one misheard word still counts, another point or silence never does', () => {
+            const heard = (i: number, text: string) => labelHeardIn(entry.pointSentences[i], text, SENTENCE_HEARD_SHARE);
+            expect(labelHeardIn(entry.points[1], entry.pointSentences[1]), 'the typed label is not what is said').toBe(false);
+            expect(heard(1, 'On the board, every task has an honor and a due date.')).toBe(true);
+            entry.pointSentences.forEach((_, i) => entry.pointSentences.forEach((said, j) => expect(heard(i, said), `${i} in ${j}`).toBe(i === j)));
+            expect(heard(1, '')).toBe(false);
+        });
     });
     // PO 2026-10-10: the full Focus suite gains ~115 s of takes and three coaching requests; its limit is 35 min, inside the
     // 45-min gate-3-dast job so the receipt and run-owned cleanup still finish before the job is killed.

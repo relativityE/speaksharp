@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { latestScoredVerdict, readLatestScoredInPage } from '../live/helpers/rwtLatestScored';
+import { latestScoredAfterShortTake, latestScoredVerdict, readLatestScoredInPage } from '../live/helpers/rwtLatestScored';
 import { focusToOpenMicVerdict, openMicAfterFocus, readProductScreenInPage } from '../live/helpers/rwtFocusToOpenMic';
 
 describe('PO human test 2026-12-27: Progress after a take too short to score', () => {
@@ -26,6 +26,20 @@ describe('PO human test 2026-12-27: Progress after a take too short to score', (
     });
     it('FAIL: a score whose session the page does not name', () => {
         expect(latestScoredVerdict({ saved: true, want: '48 / 80', wantTake: 'take-c', card: { score: '48 / 80', note: NOTE, takeId: null } }).reason).toBe('score_of_another_take');
+    });
+    it('signs in again before the short take, because the leg before it ends signed out (nightly 52581830652)', async () => {
+        let signedIn = false;
+        const order: string[] = [];
+        const run = (signIn: () => Promise<void>) => latestScoredAfterShortTake({ signIn, want: '48 / 80', wantTake: 'take-c',
+            recordShort: async () => { order.push('record'); return signedIn ? 'take-short' : null; }, readCard: async () => { order.push('read'); return card; } });
+        expect(latestScoredVerdict(await run(async () => { order.push('sign-in'); signedIn = true; })).status).toBe('PASS');
+        expect(order).toEqual(['sign-in', 'record', 'read']);
+        order.length = 0;
+        expect(latestScoredVerdict(await run(async () => { throw new Error('form not shown'); }))).toMatchObject({ status: 'HOLD', reason: 'not_signed_in_again' });
+        expect(order).toEqual([]);
+        // Signed in, but the short take did not save: held for that, and Progress is not read as if it had.
+        expect(latestScoredVerdict(await run(async () => { order.push('sign-in'); signedIn = false; }))).toMatchObject({ status: 'HOLD', reason: 'short_take_not_saved' });
+        expect(order).toEqual(['sign-in', 'record']);
     });
     it('HOLD: no short take, or no earlier score', () => {
         expect(latestScoredVerdict(null).reason).toBe('short_take_not_saved');

@@ -8,7 +8,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    # Domain and U3 used to run on PRs to any branch; core CI and SCA still select main below.
+    # Domain scanning runs on PRs to any branch; core CI and SCA still select main below.
     # Ready runs the full lane for an untested draft, or verifies exact prior engineering without rerunning it.
     # Both paths still require current review and the same protected report.
     types: [opened, synchronize, reopened, ready_for_review]
@@ -27,19 +27,11 @@ on:
         type: boolean
         required: false
         default: true
-      pr:
-        description: 'Optional U3 evidence PR number; use only with reviewed_sha'
-        required: false
-        type: string
-      reviewed_sha:
-        description: 'Optional exact U3 reviewed head SHA; use only with pr'
-        required: false
-        type: string
 
 # A pull request's newer push cancels its older run. Each push to main gets its own group keyed on its commit, so a
 # later merge never cancels main's run (a release needs main's own run at that commit to pass).
 concurrency:
-  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '') && format('u3-{0}-{1}', inputs.pr, inputs.reviewed_sha)) || github.ref }}
+  group: ci-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -50,9 +42,9 @@ jobs:
   # Replaces the ~79s serial `prepare` barrier. Runs no install (node is preinstalled on the runner)
   # and only classifies the change. scripts/ci-change-scope.mjs is unit-tested and FAILS SAFE: any
   # control path (CI, deps, build/test config, migrations) or unrecognised path selects the full lane,
-  # as does any push, any force_full dispatch, any non-draft PR, and any unresolvable diff.
+  # the sole core lane is full engineering, with exact verified reuse only.
   scope:
-    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     name: scope
     permissions:
       actions: read
@@ -64,12 +56,10 @@ jobs:
     outputs:
       full_required: ${{ steps.classify.outputs.full_required }}
       base_only_proof: ${{ steps.base_only.outputs.proof }}
-      docs_lane: ${{ steps.classify.outputs.docs_lane }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
       edge_changed: ${{ steps.classify.outputs.edge_changed }}
       e2e_required: ${{ steps.classify.outputs.e2e_required }}
-      j1d_smoke_required: ${{ steps.smoke_scope.outputs.required }}
       comparison_base: ${{ steps.smoke_scope.outputs.base }}
       comparison_head: ${{ steps.smoke_scope.outputs.head }}
     steps:
@@ -93,7 +83,7 @@ jobs:
           SQUASH_TRUST_TOKEN: ${{ github.event_name == 'push' && github.event.forced == true && github.token || '' }}
         run: node scripts/check-docs-currency.mjs --mode=pr
 
-      - name: Bind disposable smoke scope and quality comparison to this checkout
+      - name: Bind exact quality comparison to this checkout
         id: smoke_scope
         env:
           TEST_EFFICACY_EVENT_BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
@@ -106,7 +96,6 @@ jobs:
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, writeFileSync } from 'node:fs';
           import { resolveCiComparison } from './scripts/lib/testExecutionEvidence.mjs';
-          import { smokeAffected } from './scripts/j1d-smoke/smokeEvidence.mjs';
           const git = (...args) => execFileSync('git', args, {encoding:'utf8'}).trim();
           const { resolveVerifiedSquashComparison } = await import('./scripts/lib/ciManualSquashComparison.mjs');
           const {base,head} = await resolveVerifiedSquashComparison(process.cwd()) ?? resolveCiComparison(process.cwd());
@@ -114,12 +103,12 @@ jobs:
           const changed = git('diff','--no-renames','--name-only','-z',base,head).split('\0').filter(Boolean);
           if (changed.some(file => /[\r\n]/.test(file))) throw new Error('Unsafe CI comparison path');
           writeFileSync(`${process.env.RUNNER_TEMP}/changed.txt`, changed.join('\n') + '\n');
-          appendFileSync(process.env.GITHUB_OUTPUT,`base=${base}\nhead=${head}\nrequired=${smokeAffected(changed)}\n`);
+          appendFileSync(process.env.GITHUB_OUTPUT,`base=${base}\nhead=${head}\n`);
           NODE
 
       - name: Verify exact prior full evidence for an unchanged-tree base refresh
         id: base_only
-        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+        if: github.event_name == 'pull_request' && (github.event.action == 'synchronize' || github.event.action == 'ready_for_review' || github.event.action == 'reopened') && github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
         env:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -144,8 +133,8 @@ jobs:
             currentRunId:Number(env.GITHUB_RUN_ID), read,
             readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
           console.log(result.eligible ? 'Verified unchanged-tree prior CI evidence.' : `Keep full CI: ${result.reason}`);
-          if (result.eligible && result.kind === 'verified-ready-engineering-reuse') {
-            // Ready itself triggers review. The review job below must qualify it independently;
+          if (result.eligible && ['verified-ready-engineering-reuse', 'verified-reopened-engineering-reuse'].includes(result.kind)) {
+            // Ready or reopening still requires the independent exact-head review job below;
             // a review still running here is not a reason to discard already tested engineering.
             const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
             writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
@@ -182,172 +171,15 @@ jobs:
           path: ${{ runner.temp }}/base-only-evidence.json
           if-no-files-found: error
 
-      # #1837 docs lane (drafts only): a DRAFT PR that changes only docs-lane Markdown is a CANDIDATE. It takes
-      # the docs lane only if the guard below shows, on this checkout, that no job the docs lane skips reads a
-      # changed file. A candidate the guard does not confirm (including any guard error) stays on the affected
-      # draft lane. A non-draft PR is a merge candidate and always takes the full lane, docs-only or not.
-      - name: Detect Docs Lane Candidate
-        id: candidate
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
-        run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-
-      - name: Setup Environment (docs-lane guard)
-        if: steps.candidate.outputs.docs_lane_candidate == 'true'
-        uses: ./.github/actions/setup-environment
-        with:
-          install-native-deps: 'false'
-          install-playwright: 'false'
-
-      - name: Check No Skipped Job Names The Changed Files (Static)
-        id: docs_guard
-        if: steps.candidate.outputs.docs_lane_candidate == 'true'
-        shell: bash
-        run: |
-          set -uo pipefail
-          if node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"; then
-            echo "confirmed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::docs-lane guard did not confirm this change; taking the affected draft lane"
-            echo "confirmed=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Classify Change
         id: classify
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          FORCE_FULL: ${{ steps.smoke_scope.outputs.required == 'true' || github.event.inputs.force_full || false }}
-          DOCS_LANE_CONFIRMED: ${{ steps.docs_guard.outputs.confirmed == 'true' }}
+          # One engineering lane for all core CI events, including draft PRs.
+          FORCE_FULL: 'true'
         run: node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-
-  # ---- Affected draft lane (NEW, non-required names; drafts cannot merge) ------------------------
-  draft-checks:
-    name: draft-checks
-    needs: scope
-    if: needs.scope.outputs.full_required != 'true' && needs.scope.outputs.docs_lane != 'true'
-    permissions:
-      actions: read # earlier runs' per-test receipts (Affected Unit Tests)
-      contents: read
-    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
-    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          # Every draft runs the affected unit tests, docs-only included, and some of them load canvas/sharp.
-          install-native-deps: 'true'
-          install-playwright: ${{ needs.scope.outputs.e2e_required }}
-
-      - name: Validate Environment Variables
-        run: node scripts/validate-env.mjs
-
-      - name: Diff Check
-        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
-
-      - name: Typecheck
-        if: needs.scope.outputs.docs_only != 'true'
-        run: pnpm typecheck
-
-      - name: Collect Changed Files
-        shell: bash
-        run: |
-          set -euo pipefail
-          git diff --name-only --diff-filter=ACMR ${{ github.event.pull_request.base.sha }}...HEAD \
-            | grep -E '\.(js|jsx|ts|tsx)$' > "$RUNNER_TEMP/changed-code.txt" || true
-          echo "changed code=$(wc -l < "$RUNNER_TEMP/changed-code.txt")"
-
-      - name: Lint Changed Files
-        if: needs.scope.outputs.docs_only != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          if [[ -s "$RUNNER_TEMP/changed-code.txt" ]]; then
-            xargs pnpm exec eslint --max-warnings 0 < "$RUNNER_TEMP/changed-code.txt"
-          else
-            echo "No JS/TS files changed."
-          fi
-
-      - name: Documentation Contracts
-        if: needs.scope.outputs.docs_only == 'true'
-        run: |
-          pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false \
-            tests/config/documentationContract.test.ts tests/deps/docs-integrity.test.js \
-            tests/release/tester-instructions.test.ts
-
-      # Draft feedback only (merge candidates run the complete suite in the full lane). `vitest related` saw only
-      # tests that IMPORT a changed file, and a docs-only draft ran only the three documentation contracts; tests
-      # that read changed files at run time (workflow, doc, migration and cloud-test contracts, repository scans,
-      # scripts run with spawn) were skipped. scripts/ci-draft-affected-tests.mjs also selects those, for every
-      # draft, and writes FULL (whole suite) when a file every test loads changes or when it cannot decide.
-      #
-      # #8 pilot: a few named tests may be covered by their own pass in an earlier successful draft run of this pull
-      # request, only while nothing they depend on changed (receiptRefusal). Everything else runs as before.
-      - name: Affected Unit Tests
-        shell: bash
-        env:
-          VITEST_MAX_FORKS: '2'
-          GH_TOKEN: ${{ github.token }}
-          PILOT_PR: ${{ github.event.pull_request.number }}
-          PILOT_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          token="$GH_TOKEN"; unset GH_TOKEN # for the receipt lookup only, never the tests
-          git diff --no-renames --name-only ${{ github.event.pull_request.base.sha }}...HEAD > "$RUNNER_TEMP/changed-all.txt"
-          node scripts/ci-draft-affected-tests.mjs "$RUNNER_TEMP/changed-all.txt" "$RUNNER_TEMP/affected-tests.txt"
-          if [[ "$(head -n 1 "$RUNNER_TEMP/affected-tests.txt")" == "FULL" ]]; then
-            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false
-          elif [[ -s "$RUNNER_TEMP/affected-tests.txt" ]]; then
-            GH_TOKEN="$token" bash scripts/ci/draft-test-reuse.sh ci.yml "$RUNNER_TEMP/affected-tests.txt"
-            [[ -s "$RUNNER_TEMP/affected-tests.txt" ]] || { echo "Every affected test was handled above."; exit 0; }
-            mapfile -t files < "$RUNNER_TEMP/affected-tests.txt"
-            pnpm exec vitest run --config frontend/vitest.config.mjs --coverage.enabled=false --passWithNoTests "${files[@]}"
-          else
-            echo "No unit test can be affected by this change."
-          fi
-
-      - name: Keep this run's per-test receipts
-        uses: actions/upload-artifact@v6
-        with:
-          name: draft-test-receipts-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/draft-receipts-fresh/*.json
-          if-no-files-found: ignore
-          retention-days: 3
-
-      - name: Build (frontend/e2e-affecting changes only)
-        if: needs.scope.outputs.frontend_changed == 'true' || needs.scope.outputs.e2e_required == 'true'
-        run: pnpm ci:build
-
-      - name: Setup Deno (Edge and billing qualification)
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Edge Tests
-        if: needs.scope.outputs.edge_changed == 'true'
-        run: pnpm test:edge
-
-      # #1294 — the weekly billing qualification's executable proof: the REAL stripe-webhook handler driven
-      # against an ephemeral migrated PGlite DB with a fake Stripe (asserts lifecycle entitlement + request
-      # shapes/ordering + fail-closed). Runs every CI so the canary-critical logic is proven at exact head.
-      - name: Billing Qualification Contract (Deno + PGlite)
-        run: pnpm test:billing-qualification
-
-      - name: Browser Infrastructure Probe
-        if: needs.scope.outputs.e2e_required == 'true'
-        env:
-          STT_ENGINE: mock
-        run: pnpm exec playwright test --config=playwright.config.ts --project=infra-probe
 
   # #1311 prefetch experiment: download the COMPLETE Canvas/Sharp + Playwright apt dependency bundle ONCE
   # (from the standard Ubuntu archive, not the degraded Azure primary), so every unit/e2e shard installs
@@ -355,8 +187,7 @@ jobs:
   deps-prep:
     name: deps-prep
     needs: scope
-    # #1837: the docs lane runs the complete unit suite too, so it needs the shards' apt bundle.
-    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -410,7 +241,7 @@ jobs:
     # installs its prebuilt binary (bundled cairo/pango, libc-only links), as the build and quality jobs already show
     # by installing the same lockfile with no apt step. Waiting on the bundle cost every PR run ~35 s plus the install.
     needs: [scope]
-    if: (always() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -532,7 +363,7 @@ jobs:
   quality:
     name: quality
     needs: scope
-    if: (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true') && needs.scope.outputs.base_only_proof == ''
+    if: (needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -556,7 +387,7 @@ jobs:
   unit-coverage-merge:
     name: unit-coverage-merge
     needs: [scope, unit-shard, quality]
-    if: (always() && !cancelled() && (needs.scope.outputs.full_required == 'true' || needs.scope.outputs.docs_lane == 'true')) && needs.scope.outputs.base_only_proof == ''
+    if: (always() && !cancelled() && (needs.scope.outputs.full_required == 'true')) && needs.scope.outputs.base_only_proof == ''
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -643,67 +474,6 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           if-no-files-found: warn
 
-  # #1837 — THE DOCS LANE'S OWN EVIDENCE. Runs beside the unit shards. It re-derives the lane on its own
-  # checkout instead of trusting `scope`'s outputs, re-proves that no skipped job reads a changed file, runs the
-  # draft docs lane's remaining checks so the docs lane is never weaker than it, and uploads a receipt.
-  docs-evidence:
-    name: docs-evidence
-    needs: scope
-    if: needs.scope.outputs.docs_lane == 'true'
-    # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
-    # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          install-native-deps: 'false'
-          install-playwright: 'false'
-
-      - name: Re-derive The Docs Lane On This Checkout
-        shell: bash
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EVENT_NAME: ${{ github.event_name }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          DOCS_LANE_CONFIRMED: 'true'
-          REQUIRE_DOCS_LANE: 'true'
-          DOCS_LANE_RECEIPT: ${{ runner.temp }}/docs-lane-evidence.json
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no pull request base; refusing docs-lane evidence"; exit 1; }
-          git diff --no-renames --name-only "$BASE_SHA"...HEAD > "$RUNNER_TEMP/changed.txt"
-          node scripts/ci-change-scope.mjs "$RUNNER_TEMP/changed.txt"
-          node scripts/ci-docs-lane-guard.mjs "$RUNNER_TEMP/changed.txt"
-
-      - name: Validate Environment Variables
-        run: node scripts/validate-env.mjs
-
-      - name: Diff Check
-        run: git diff --check ${{ github.event.pull_request.base.sha }}...HEAD
-
-      - name: Setup Deno (billing qualification)
-        uses: denoland/setup-deno@v2
-        with:
-          deno-version: v2.x
-
-      - name: Billing Qualification Contract (Deno + PGlite)
-        run: pnpm test:billing-qualification
-
-      - name: Upload Docs Lane Evidence
-        uses: actions/upload-artifact@v6
-        with:
-          name: docs-lane-evidence
-          path: ${{ runner.temp }}/docs-lane-evidence.json
-          retention-days: 7
-          if-no-files-found: error
-
   edge-tests:
     name: edge-tests
     needs: scope
@@ -727,6 +497,9 @@ jobs:
 
       - name: Run Edge Function Tests
         run: pnpm test:edge
+
+      - name: Run Billing Qualification Contract Tests
+        run: pnpm test:billing-qualification
 
   build:
     name: build
@@ -903,7 +676,7 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
           if-no-files-found: warn
 
-      # UX review screenshots (post-save consolidation + mode selector). ONE uploader, both paths.
+      # UX review screenshots: one uploader for the E2E shard that produced them.
       # Uploaded on whichever shard ran the producing spec; empty on the others.
       # Reviewers: download "ux-review-screenshots-*".
       - name: Upload UX Review Screenshots
@@ -922,6 +695,7 @@ jobs:
             test-results/session-shell-responsive
             test-results/fp-g6g7-widths
             test-results/theme-matrix-1480
+            test-results/1047-u3-cross-page/*.png
           retention-days: 1
           if-no-files-found: ignore
 
@@ -974,13 +748,8 @@ jobs:
   # Heavy evidence generation for the FULL lane. It installs dependencies because it genuinely needs
   # them (playwright merge-reports, ci:report:github, aggregate-ci, report-ci-timing). Splitting this
   # out keeps the required `report` gate thin AND keeps evidence inside the acceptance result.
-  j1d-smoke:
-    needs: scope
-    if: (needs.scope.outputs.j1d_smoke_required == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && needs.scope.outputs.base_only_proof == ''
-    permissions:
-      contents: read
-    uses: ./.github/workflows/j1d-reserved-namespace-smoke.yml
-
+  # The isolated J1.d/J1.e/J1.f smoke remains available by manual workflow dispatch.
+  # Ordinary CI consumes no receipt from that separate disposable run.
   full-evidence:
     permissions:
       actions: read
@@ -992,7 +761,7 @@ jobs:
     # when runners are scarce. Before any upstream evidence is downloaded, "Wait for required upstream results" still
     # verifies those results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head); with needs met it
     # finds them all finished on its first read.
-    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory, j1d-smoke]
+    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory]
     if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # The cloud-test browser baseline is Chrome >=156 with no download/install.
     # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
@@ -1106,7 +875,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
-          SMOKE_EXPECTED: ${{ needs.scope.outputs.j1d_smoke_required }}
           UPSTREAM_PROVE_SUITE: '1'
         run: node scripts/ci-await-upstream-jobs.mjs
 
@@ -1114,7 +882,7 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           path: artifacts
-          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report,j1d-smoke-evidence-${{ github.run_id }}-${{ github.run_attempt }}}'
+          pattern: '{unit-artifacts,build-artifacts,shard-report-*,health-check-report,ux-review-screenshots-shard-*,lighthouse-report}'
 
       - name: Summarise Downloaded Artifacts
         run: find artifacts -maxdepth 2 -type d -print
@@ -1292,7 +1060,7 @@ jobs:
 
   # Former standalone PR/push checks, with their own original evidence and boundaries.
   sca-osv:
-    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    if: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     name: sca-osv
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1316,7 +1084,6 @@ jobs:
         run: node scripts/sca-osv-gate.mjs
 
   domain-zero-reference:
-    if: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
     permissions:
       contents: read
     env:
@@ -1346,7 +1113,7 @@ jobs:
     # `workflow_dispatch`, or a `push` to the default branch (post-merge). The zero-reference `scan` job
     # above stays on pull_request precisely because it carries NO secrets. The first run necessarily happens
     # post-merge via the default-branch push; `workflow_dispatch` covers on-demand reruns thereafter.
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     name: hosted ALLOWED_ORIGIN read-only check
     runs-on: ubuntu-latest
     # Credential boundary: read-only, main-only environment.
@@ -1376,179 +1143,6 @@ jobs:
             "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_ID}/secrets")"
           printf '%s' "$response" | node scripts/check-hosted-allowed-origin.mjs
 
-  # Reuse CI's image/lock/prefetch-bound bundle producer in this same run.
-  # Both jobs check out the reviewed SHA; the consumer never borrows another run's artifact.
-  u3-deps-prep:
-    name: deps-prep (U3 reviewed head)
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
-    permissions:
-      contents: read
-    env:
-      VITE_SUPABASE_URL: ''
-      VITE_SUPABASE_ANON_KEY: ''
-    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
-    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Validate U3 PR number and reviewed SHA pair
-        shell: bash
-        env:
-          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
-          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$REVIEW_PR" =~ ^[1-9][0-9]*$ && "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "::error::U3 requires a PR number and a 40-character reviewed SHA"
-            exit 1
-          }
-      - name: Checkout reviewed commit
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-
-      - name: Validate exact reviewed SHA
-        shell: bash
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
-            exit 1
-          }
-          ACTUAL_SHA="$(git rev-parse HEAD)"
-          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
-            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
-            exit 1
-          }
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          install-dependencies: 'false'
-          install-native-deps: 'false'
-          install-playwright: 'false'
-          apt-bundle: 'false'
-      - name: Capture runner image version
-        id: img
-        shell: bash
-        run: |
-          [ -n "${ImageVersion:-}" ] || { echo "::error::ImageVersion empty — cannot version the bundle cache"; exit 1; }
-          echo "version=${ImageOS:-unknown}-${ImageVersion}" >> "$GITHUB_OUTPUT"
-      - name: Cache prefetched apt bundle
-        id: apt-bundle-cache
-        uses: actions/cache@v4
-        with:
-          path: apt-bundle
-          key: apt-deps-${{ runner.os }}-${{ runner.arch }}-${{ steps.img.outputs.version }}-noble-${{ hashFiles('pnpm-lock.yaml') }}-${{ hashFiles('scripts/ci/apt-prefetch.sh') }}
-      - name: Prefetch apt dependency bundle (download-only, one retry)
-        if: steps.apt-bundle-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: bash scripts/ci/apt-prefetch.sh apt-bundle
-      - name: Upload apt dependency bundle
-        uses: actions/upload-artifact@v6
-        with:
-          name: u3-apt-deps-bundle
-          path: apt-bundle
-          if-no-files-found: error
-          retention-days: 1
-
-  cross-page-evidence:
-    needs: [u3-deps-prep]
-    permissions:
-      contents: read
-    # As in the standalone workflow, only the two explicit build/test steps get client-public values.
-    env:
-      VITE_SUPABASE_URL: ''
-      VITE_SUPABASE_ANON_KEY: ''
-    # Pinned with ci.yml and rc-gates (#1839): pinned Playwright 1.57 has no Chromium build for ubuntu-26.04, and this
-    # deps-prep/consumer pair must share one image for its apt bundle. Remove with the Playwright upgrade (#1840).
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout reviewed commit
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-
-      - name: Validate exact reviewed SHA
-        shell: bash
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          [[ "$REVIEWED_SHA" =~ ^[0-9a-f]{40}$ ]] || {
-            echo "reviewed_sha must be a lowercase 40-character commit SHA" >&2
-            exit 1
-          }
-          ACTUAL_SHA="$(git rev-parse HEAD)"
-          test "$ACTUAL_SHA" = "$REVIEWED_SHA" || {
-            echo "checked-out HEAD $ACTUAL_SHA does not match reviewed SHA $REVIEWED_SHA" >&2
-            exit 1
-          }
-
-      - name: Setup Environment
-        uses: ./.github/actions/setup-environment
-        with:
-          install-playwright: 'true'
-          apt-bundle: 'true'
-          apt-bundle-manifest: 'playwright'
-          apt-bundle-artifact: u3-apt-deps-bundle
-
-      - name: Build production app
-        env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-        run: pnpm ci:build
-
-      - name: Run U3 evidence matrix
-        env:
-          VITE_SUPABASE_URL: ${{ vars.SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
-          STT_ENGINE: mock
-        run: pnpm exec playwright test tests/e2e/progress-cross-page.e2e.spec.ts --project=full-suite --reporter=line
-
-      - name: Collect approved screenshots and sanitized manifest
-        if: always()
-        shell: bash
-        env:
-          REVIEWED_SHA: ${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}
-          REVIEW_PR: ${{ inputs.pr || github.event.pull_request.number }}
-        run: |
-          set -euo pipefail
-          mkdir -p evidence
-          mapfile -t SCREENSHOTS < <(find test-results/1047-u3-cross-page -maxdepth 1 -type f -name '*.png' | sort)
-          ((${#SCREENSHOTS[@]} > 0)) || {
-            echo "No approved U3 screenshots were produced" >&2
-            exit 1
-          }
-          cp "${SCREENSHOTS[@]}" evidence/
-          node -e '
-            const fs = require("node:fs");
-            const crypto = require("node:crypto");
-            const files = fs.readdirSync("evidence").filter((name) => name.endsWith(".png")).sort();
-            const manifest = {
-              schema: "speaksharp.review-evidence.v1",
-              pr: process.env.REVIEW_PR,
-              reviewedSha: process.env.REVIEWED_SHA,
-              files: files.map((name) => ({
-                name,
-                sha256: crypto.createHash("sha256").update(fs.readFileSync(`evidence/${name}`)).digest("hex"),
-              })),
-            };
-            fs.writeFileSync("evidence/manifest.json", JSON.stringify(manifest, null, 2) + "\n");
-          '
-
-      - name: Upload U3 review evidence
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: pr${{ inputs.pr || github.event.pull_request.number }}-${{ inputs.reviewed_sha || github.event.pull_request.head.sha }}-1047-u3-cross-page
-          path: evidence/
-          retention-days: 1
-          if-no-files-found: error
-
   # ---- Thin aggregate status --------------------------------------------------------------------
   # Required aggregate status. No checkout unless the unchanged-tree evidence path needs its verifier.
   # no setup action, no dependency install, no cache restore. It evaluates the conclusions of
@@ -1563,7 +1157,7 @@ jobs:
     env:
       VITE_SUPABASE_URL: ''
       VITE_SUPABASE_ANON_KEY: ''
-    needs: [scope, draft-checks, quality, unit-coverage-merge, docs-evidence, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config, u3-deps-prep, cross-page-evidence]
+    needs: [scope, quality, unit-coverage-merge, edge-tests, build, health-check, e2e, full-evidence, sca-osv, domain-zero-reference, domain-hosted-config]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
@@ -1581,10 +1175,7 @@ jobs:
           PR_BEFORE_SHA: ${{ github.event.before }}
           PR_ACTION: ${{ github.event.action }}
           FULL_REQUIRED: ${{ needs.scope.outputs.full_required }}
-          DOCS_LANE: ${{ needs.scope.outputs.docs_lane }}
-          DOCS_RESULT: ${{ needs.docs-evidence.result }}
           SCOPE_RESULT: ${{ needs.scope.result }}
-          DRAFT_RESULT: ${{ needs.draft-checks.result }}
           QUALITY_RESULT: ${{ needs.quality.result }}
           UNIT_RESULT: ${{ needs.unit-coverage-merge.result }}
           EDGE_RESULT: ${{ needs.edge-tests.result }}
@@ -1592,15 +1183,12 @@ jobs:
           HEALTH_RESULT: ${{ needs.health-check.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
           EVIDENCE_RESULT: ${{ needs.full-evidence.result }}
-          CORE_CI_REQUIRED: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
-          DOMAIN_SCAN_REQUIRED: ${{ github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '') }}
+          CORE_CI_REQUIRED: ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') }}
+          DOMAIN_SCAN_REQUIRED: 'true'
           SCA_RESULT: ${{ needs.sca-osv.result }}
           DOMAIN_SCAN_RESULT: ${{ needs.domain-zero-reference.result }}
-          DOMAIN_HOSTED_REQUIRED: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.pr == '' && inputs.reviewed_sha == '')) }}
+          DOMAIN_HOSTED_REQUIRED: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
           DOMAIN_HOSTED_RESULT: ${{ needs.domain-hosted-config.result }}
-          U3_REQUIRED: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && (inputs.pr != '' || inputs.reviewed_sha != '')) }}
-          U3_PREP_RESULT: ${{ needs.u3-deps-prep.result }}
-          U3_RESULT: ${{ needs.cross-page-evidence.result }}
         run: |
           set -euo pipefail
           if [[ ($CORE_CI_REQUIRED == true && "$SCA_RESULT" != success) || ($DOMAIN_SCAN_REQUIRED == true && "$DOMAIN_SCAN_RESULT" != success) ]]; then
@@ -1609,10 +1197,6 @@ jobs:
           fi
           if [[ "$DOMAIN_HOSTED_REQUIRED" == true && "$DOMAIN_HOSTED_RESULT" != success ]]; then
             echo "::error::Required hosted origin readback did not pass"
-            exit 1
-          fi
-          if [[ "$U3_REQUIRED" == true && ("$U3_PREP_RESULT" != success || "$U3_RESULT" != success) ]]; then
-            echo "::error::Required exact-head U3 evidence did not pass"
             exit 1
           fi
           if [[ "$CORE_CI_REQUIRED" != true ]]; then
@@ -1635,18 +1219,9 @@ jobs:
               [[ "$r" == "success" ]] || { echo "::error::full lane failed"; exit 1; }
             done
             echo "Full merge-candidate lane passed."
-          elif [[ "$DOCS_LANE" == "true" ]]; then
-            # #1837: complete unit suite + coverage + quality + partition proof (unit-coverage-merge), and the
-            # docs lane's own re-derivation, reader guard and receipt (docs-evidence). Both must pass.
-            echo "Docs lane: quality=$QUALITY_RESULT unit=$UNIT_RESULT docs-evidence=$DOCS_RESULT"
-            for r in "$QUALITY_RESULT" "$UNIT_RESULT" "$DOCS_RESULT"; do
-              [[ "$r" == "success" ]] || { echo "::error::docs lane failed"; exit 1; }
-            done
-            echo "Docs lane passed."
           else
-            echo "Affected draft lane: draft-checks=$DRAFT_RESULT"
-            [[ "$DRAFT_RESULT" == "success" ]] || { echo "::error::draft lane failed"; exit 1; }
-            echo "Affected draft lane passed."
+            echo "::error::core CI requires its full engineering lane; refusing partial evidence."
+            exit 1
           fi
 
   # On a verified reuse the in-CI review still runs. The separate default-branch
@@ -1725,16 +1300,9 @@ jobs:
           if-no-files-found: warn
 
   # ---- CI-GATE (#1328): fail-closed merge qualification ------------------------------------------
-  # `report` above enforces whichever lane was SELECTED, which is why a draft lane can conclude the
-  # workflow as success: the draft lane passing is a legitimate result for that lane. That is exactly
-  # the ambiguity that merged #1306 at d89213f4 on run 32686056839 — workflow success, every
-  # substantive job skipped, no test executed, main red on merge.
-  #
-  # This job answers a different and narrower question: did the work required to MERGE actually run
-  # and pass? It never reports success for a partial lane, so a draft run can still give diagnostic
-  # feedback without ever looking merge-qualified. The decision itself lives in a pure module so all
-  # seven rejection paths are falsified in tests/unit/ciMergeQualification.test.js without burning a
-  # CI cycle per case.
+  # The full engineering report remains distinct from merge authority.
+  # Even a fully tested draft cannot merge: exact current review and the protected
+  # candidate qualification are required. Historical partial lanes never qualify.
   merge-qualification:
     name: merge-qualification
     permissions:
@@ -1743,11 +1311,11 @@ jobs:
       pull-requests: read
     # Ready reuse retries audit these supplemental checks as well. Wait for their final results so
     # review qualification cannot race a still-running supplemental retry.
-    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, sca-osv, domain-zero-reference, u3-deps-prep, cross-page-evidence, full-evidence, review-qualification]
+    needs: [scope, build, quality, edge-tests, unit-shard, unit-coverage-merge, e2e, health-check, sca-osv, domain-zero-reference, full-evidence, review-qualification]
     # always(), NOT always() && !cancelled(): a cancelled upstream job must be REPORTED as unqualified
-    # rather than skipping the gate that would have caught it. U3-only dispatches and non-main PRs
+    # rather than skipping the gate that would have caught it. Non-main PRs
     # never select the core scope; selected-core failures still report unqualified; it has no merge authorization context.
-    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

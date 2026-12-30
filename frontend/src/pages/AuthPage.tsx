@@ -257,7 +257,7 @@ export default function AuthPage() {
                     <p className="text-xs font-medium leading-relaxed text-foreground/70">
                       {paymentsEnabled
                         ? 'The complete product is free for your first 30 days; continue for $10/month after that. Every session uses on-device Private transcription — no card required to start.'
-                        : 'The complete product is free for your first 30 days — no card required. Every session uses on-device Private transcription; paid continuation ($10/month) opens when Pro enrollment is enabled.'}
+                        : 'The complete product is free for your first 30 days — no card required. Every session uses on-device Private transcription; paid continuation ($10/month) opens when paid memberships are enabled.'}
                     </p>
                     {inlineError && (
                       <p

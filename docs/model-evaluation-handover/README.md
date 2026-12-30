@@ -201,7 +201,7 @@ and launcher. Do not reuse an expired approval or invent compatible backend rece
 The known account factory is `pnpm make:test-user free|pro` → scripts/make-test-user.sh →
 .github/workflows/setup-test-users.yml. It needs separate mutation approval. Its newest-run
 selection can race: correlate exact dispatch/run/source, actual login, effective entitlement,
-history and usage. Free local consumer keys are FREE_TEST_EMAIL/PASSWORD; Pro E2E_PRO_EMAIL/PASSWORD.
+history and usage. Free local consumer keys are FREE_TEST_EMAIL/PASSWORD; paid-member fixture keys E2E_PRO_EMAIL/PASSWORD.
 Map only the authorized disposable identity into EVAL_TEST_EMAIL/PASSWORD securely. Never print
 passwords, use --print-password, rotate/delete/recreate maintained users or export protected
 secrets. The create-only setup-throwaway-test-user.yml route is an alternative only when selected;

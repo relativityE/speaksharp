@@ -7,7 +7,7 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const review = new Set(['exact-head-review-qualification', 'merge-qualification']);
 export const READY_REUSE_REQUIRED = Object.freeze([
     ...REQUIRED_RELEASE_JOBS.filter(name => !review.has(name)),
-    'scope', 'report', 'quality', 'sca-osv', 'zero-reference scan', 'deps-prep (U3 reviewed head)', 'cross-page-evidence',
+    'scope', 'report', 'quality', 'sca-osv', 'zero-reference scan',
 ]);
 const WORKFLOW = '.github/workflows/ci.yml';
 const newestFirst = (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id;

@@ -23,9 +23,9 @@ export default function AccountPage() {
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const returned = new URLSearchParams(location.search).get('billing') === 'returned';
-  const membership = membershipPresentation(profile, trialPresentationState(usage));
+  const membership = membershipPresentation(profile, trialPresentationState(usage), usage.data?.trial_expires_at);
   const membershipLabel = membership.status === 'Active' || membership.status === 'Ending'
-    ? `Pro · ${membership.status}` : membership.status === 'Free' ? 'Inactive'
+    ? 'Membership · Active' : membership.status === 'Free' ? 'No active membership'
       : membership.status === 'Checking' ? 'Checking membership…'
         : membership.status === 'Unavailable' ? 'Membership status unavailable' : 'Trial';
   const hasPaidAccount = hasPaidProEntitlement(profile);
@@ -96,7 +96,7 @@ export default function AccountPage() {
         <Card>
           <CardHeader>
             <CardTitle>Membership</CardTitle>
-            <CardDescription>View your plan and manage your billing in one place.</CardDescription>
+            <CardDescription>View your membership and manage your billing in one place.</CardDescription>
           </CardHeader>
           <CardContent className="space-y-5">
             {isLoading ? <p role="status">Loading membership…</p> : isError || !profile ? (
@@ -106,6 +106,11 @@ export default function AccountPage() {
                 <div className="rounded-xl border border-border bg-muted/30 p-4" data-testid="membership-status">
                   <p className="font-semibold">{membershipLabel}</p>
                   <p className="mt-1 text-sm text-muted-foreground">{membership.detail}</p>
+                  {membership.status === 'Trial' && <p className="mt-1 text-sm text-muted-foreground">
+                    Continue for $10/month after your trial.{!arePaymentsEnabled() && ' Paid membership is not available yet.'}
+                  </p>}
+                  {membership.status === 'Free' && !canManage && arePaymentsEnabled() && <Link to="/pricing"
+                    className="mt-2 inline-block text-sm font-medium underline underline-offset-4">Subscribe for $10/month</Link>}
                 </div>
                 {returned && <p className="text-sm text-muted-foreground" role="status">
                   {refreshing ? 'Checking for billing changes…' : 'Changes can take a minute to appear. This is your latest confirmed membership status.'}

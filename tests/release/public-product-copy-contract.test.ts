@@ -53,7 +53,7 @@ describe('Private-only public product copy contract (#1254)', () => {
     // no $9.99, no feature-tiered Private, no invented fair-use numbers.
     expect(surfaces.signup).toContain('Free for 30 days — no card required');
     expect(surfaces.signup).toContain('continue for $10/month');
-    expect(surfaces.signup).toContain('paid continuation ($10/month) opens when Pro enrollment is enabled');
+    expect(surfaces.signup).toContain('paid continuation ($10/month) opens when paid memberships are enabled');
     expect(surfaces.practice).toContain('See which points were detected — and what to retry');
     expect(surfaces.pricing).toContain('One product. Free for 30 days.');
     expect(surfaces.pricing).toContain('The complete Private Practice product is free for your first 30 days');

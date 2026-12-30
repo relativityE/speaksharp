@@ -55,6 +55,18 @@ const REPEAT_REASONS = Object.freeze(new Set(['clarity_shown_as_progress', 'disc
     'no_stored_comparison', 'own_repeat_attempt_unread', 'own_repeat_not_comparable', 'own_repeat_not_compared', 'own_repeat_unobserved', 'repeat_attempt_unresolved', 'repeat_block_twice', 'repeat_original_differs', 'repeat_original_unknown', 'repeat_unread', 'repeat_without_saved_attempt', 'saved_attempt_unread', 'saved_repeat_block_missing',
     'signal_without_evidence', 'target_not_saved', 'tip_not_original']));
 const J1D_SUITE = 'returning-signout-j1d';
+/** rwtLatestScored.ts: why J1.d's score-after-a-short-take row failed or held (nightly 52581830652: it held with no published reason). */
+const LATEST_SCORED_REASONS = Object.freeze(new Set(['not_signed_in_again', 'short_take_not_saved', 'no_earlier_score', 'card_unread', 'score_lost',
+    'score_of_another_take', 'score_differs', 'no_reason_shown']));
+/** rwtOracles.ts SwitchIsolationReason and rwtOneInstance.ts RefusalReason: nightly 52581830652 failed the first and held the second with no published reason. */
+const SWITCH_REASONS = Object.freeze(new Set(['rail_not_pending_before', 'no_open_mic_take', 'stale_coaching', 'focus_take_not_saved', 'saved_as_other_product',
+    'rail_incomplete', 'heard_point_not_detected', 'unheard_point_detected', 'open_mic_contradictory', 'open_mic_changed', 'open_mic_unread',
+    'marker_not_heard_before', 'saving_state_wrong', 'expiry_unproven', 'plan_invalid']));
+const REFUSAL_REASONS = Object.freeze(new Set(['no_answer_seen', 'request_failed', 'answer_body_unread', 'answer_body_late', 'admitted', 'enforcement_off',
+    'answer_not_boolean', 'page_unread', 'refusal_screen_missing', 'app_shown', 'start_activity_unread', 'microphone_used', 'model_requested',
+    'first_browser_unread', 'first_browser_stopped']));
+const J6_SUITES = new Set(['one-instance-strict']);
+const oneReason = (e) => (typeof e.reason === 'string' ? [e.reason] : []);
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
 const csv = (v) => (typeof v === 'string' && v.length <= 2000 ? v.split(',').filter(Boolean) : []);
 const { ROW_CAUSES } = require('./row-causes.cjs');
@@ -68,6 +80,11 @@ const MORE = Object.freeze([
         vocabulary: VISIBLE_SAVED_CODES },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:repeat-page-shows-saved-target-no-clarity', id: 'repeat-page-shows-saved-target-no-clarity',
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: REPEAT_REASONS },
+    { suites: new Set([J1D_SUITE]), step: 'J1.d:progress-keeps-latest-score-after-short-take', id: 'progress-keeps-latest-score-after-short-take',
+        read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: LATEST_SCORED_REASONS },
+    { suites: FOCUS_SUITES, step: 'take after switching products is clean', id: 'take-after-switching-products-is-clean', read: oneReason, vocabulary: SWITCH_REASONS },
+    { suites: J6_SUITES, step: 'another device is refused at the app boundary', id: 'other-device-refused', read: oneReason, vocabulary: REFUSAL_REASONS },
+    { suites: J6_SUITES, step: 'Try again while the first browser records is still refused', id: 'try-again-still-refused', read: oneReason, vocabulary: REFUSAL_REASONS },
     ...ROW_CAUSES,
 ]);
 const BAR_STEP = 'download bar shows only what has arrived, to 100%';
@@ -110,4 +127,4 @@ function publishedFailCodes(id, codes, suite) {
     return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= (vocabulary === DOWNLOAD_BAR_CODES ? BAR_MAX : MAX)
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
 }
-module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };
+module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, LATEST_SCORED_REASONS, SWITCH_REASONS, REFUSAL_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };

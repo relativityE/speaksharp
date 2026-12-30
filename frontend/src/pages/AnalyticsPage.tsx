@@ -94,11 +94,11 @@ const PageHeader: React.FC<{ isPro: boolean; sessionId?: string; upgradeLoading:
                         className="flex w-full items-center justify-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground transition-colors hover:bg-primary/90 sm:w-auto"
                         data-testid="analytics-page-upgrade-button"
                     >
-                        {upgradeLoading ? 'Starting checkout...' : 'Upgrade to Pro'}
+                        {upgradeLoading ? 'Starting checkout...' : 'Subscribe'}
                     </button>
                 </div>
             )}
-            {/* #G4 chunk 3: the "Pro active" status pill is removed — entitlement is not a headline the
+            {/* #G4 chunk 3: the paid-active status pill is removed — entitlement is not a headline the
                 analytics page needs to shout, and it competed with the page's actual job (progress). */}
         </div>
     );

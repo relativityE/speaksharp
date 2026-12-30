@@ -1069,7 +1069,7 @@ class SandboxJourney {
 
       this.stage = 'entitlement_kept';
       await other.goto('/account');
-      await expect(other.getByTestId('membership-status')).toContainText('Pro · Active');
+      await expect(other.getByTestId('membership-status')).toContainText('Membership · Active');
       await this.entitlement(true);
       this.steps.add('entitlement_kept');
 
@@ -1184,9 +1184,9 @@ class SandboxJourney {
     if (this.journey === 'conversion') {
       requireFact(new URL(this.page.url()).origin === this.targets.app, 'return_missing');
       this.steps.add('returned_to_app');
-      await this.account(/Pro · Active/); this.steps.add('paid_ui');
+      await this.account(/Membership · Active/); this.steps.add('paid_ui');
       await this.page.reload();
-      await expect(this.page.getByTestId('membership-status')).toContainText('Pro · Active');
+      await expect(this.page.getByTestId('membership-status')).toContainText('Membership · Active');
       await this.entitlement(true); this.steps.add('reload');
       // A fresh browser context proves a real new sign-in instead of clearing selected storage keys.
       const fresh = await this.page.context().browser()!.newContext({ baseURL: this.targets.app });
@@ -1198,7 +1198,7 @@ class SandboxJourney {
         await other.getByTestId('sign-in-submit').click();
         await expect(other.getByTestId('nav-account-avatar')).toBeVisible();
         await other.goto('/account');
-        await expect(other.getByTestId('membership-status')).toContainText('Pro · Active');
+        await expect(other.getByTestId('membership-status')).toContainText('Membership · Active');
       } finally { await fresh.close(); }
       this.steps.add('sign_in_again');
       await this.record(); this.steps.add('next_recording');
@@ -1232,7 +1232,7 @@ class SandboxJourney {
         { customer: this.customer, invoiceCharge: firstInvoiceCharge(invoice, { firstInvoice: this.firstInvoice, customer: this.customer,
           subscription: this.subscription }, await this.invoiceCharge(this.firstInvoice)) });
       this.steps.add('single_charge');
-      await this.account(/Pro · Active/); this.steps.add('paid_ui');
+      await this.account(/Membership · Active/); this.steps.add('paid_ui');
       // The same take, unchanged, back in the member's own read and on Progress (read before the next take adds a row).
       assertHistoryRestored(this.trialHistory, await this.history(this.member), this.trialTake);
       requireFact(await this.progressLists(this.trialTake), 'progress_did_not_list_restored_take');
@@ -1286,7 +1286,7 @@ class SandboxJourney {
       await this.stoppedWithSubscriber();
     } else if (this.journey === 'portal_expiry') {
       await this.record();
-      await this.account(/Pro · Active/);
+      await this.account(/Membership · Active/);
       await this.page.getByRole('button', { name: 'Cancel membership', exact: true }).click();
       await this.page.waitForURL(url => url.origin === 'https://billing.stripe.com', { timeout: 60_000 });
       await expect(this.page.getByRole('button', { name: /Cancel (plan|subscription)/i }).last()).toBeVisible();
@@ -1348,14 +1348,16 @@ class SandboxJourney {
     assertInvoice(invoice, this.customer, this.subscription, 'subscription_cycle');
     this.steps.add('recovery_paid');
     await this.delivery('invoice.payment_succeeded', failedInvoice); this.steps.add('recovery_delivery');
-    await this.entitlement(true); await this.account(/Pro · Active/); this.steps.add('access_restored');
+    await this.entitlement(true); await this.account(/Membership · Active/); this.steps.add('access_restored');
   }
 
   /** A scheduled cancellation: Pro to the end of the paid period, then the period ends. */
   async paidUntilPeriodEnd(ending: Obj): Promise<void> {
     await this.delivery('customer.subscription.updated', this.subscription, e => e.data.object.cancel_at_period_end === true);
     this.steps.add('cancellation_delivery');
-    await this.entitlement(true); await this.account(/Pro · Ending/); this.steps.add('paid_until_period_end');
+    await this.entitlement(true); await this.account(/Membership · Active/);
+    await expect(this.page.getByTestId('membership-status')).toContainText(/Membership access is scheduled to end on|Cancellation is scheduled/);
+    this.steps.add('paid_until_period_end');
     await this.periodEnd(ending);
   }
 
@@ -1466,7 +1468,7 @@ class SandboxJourney {
     await this.refusedCheckout();
     this.steps.add('stopped_with_subscriber');
     await this.entitlement(true);
-    await this.account(/Pro · Active/);
+    await this.account(/Membership · Active/);
     this.steps.add('subscriber_access_kept');
     const manage = this.page.getByRole('button', { name: 'Manage billing', exact: true });
     await expect(manage).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:manage_billing_unavailable'); });

@@ -34,8 +34,8 @@ vi.mock('@/services/conversionFunnel', async (importOriginal) => {
     };
 });
 
-const proCheckout = vi.hoisted(() => ({ start: vi.fn() }));
-vi.mock('@/services/proCheckout', () => ({ startProCheckout: proCheckout.start }));
+const membershipCheckout = vi.hoisted(() => ({ start: vi.fn() }));
+vi.mock('@/services/membershipCheckout', () => ({ startMembershipCheckout: membershipCheckout.start }));
 
 const browserSupport = vi.fn(() => ({ isSupported: true, error: null as string | null }));
 vi.mock('@/hooks/useBrowserSupport', () => ({ useBrowserSupport: () => browserSupport() }));
@@ -230,7 +230,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
         expect(norm(pricing)).toContain('The trial is the complete product. Nothing is held back.');
         expect(norm(pricing)).not.toContain('One product. Free for 30 days.');
         const trial = within(pricing).getByRole('heading', { name: 'Free trial' }).closest('article') as HTMLElement;
-        const pro = within(pricing).getByRole('heading', { name: 'Pro' }).closest('article') as HTMLElement;
+        const pro = within(pricing).getByRole('heading', { name: 'Membership' }).closest('article') as HTMLElement;
         expect(norm(trial)).toContain('First 30 days');
         expect(norm(trial)).toContain('$0');
         expect(norm(pro)).toContain('Per month, after trial');
@@ -274,7 +274,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
         expect(notice.hasAttribute('role')).toBe(false);
         // No ground, no border (`box-border` is box-sizing, not a border).
         expect(notice.className.split(/\s+/).filter((c) => /^(border|bg-|rounded)/.test(c))).toEqual([]);
-        const pro = within(pricing).getByRole('heading', { name: 'Pro' }).closest('article') as HTMLElement;
+        const pro = within(pricing).getByRole('heading', { name: 'Membership' }).closest('article') as HTMLElement;
         expect(pro.querySelectorAll('a, button, [role="button"], [tabindex]')).toHaveLength(0);
         expect(within(pricing).queryByRole('button')).toBeNull();
         expect(viewedSources()).not.toContain('pricing_pro_card');
@@ -297,7 +297,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
 
     it.each([
         [false, FACTUAL_CHIPS],
-        [true, [...FACTUAL_CHIPS, 'Pro continues only after Stripe confirmation']],
+        [true, [...FACTUAL_CHIPS, 'Membership continues only after Stripe confirmation']],
     ])('payments enabled=%s: the two factual chips, and a payment chip only when there is a payment', (enabled, expected) => {
         paymentsEnabled.mockReturnValue(enabled);
         render(<PracticePage />);
@@ -323,7 +323,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
         expect(rendered).not.toContain('Paid continuation opens later');
         expect(rendered).not.toContain('nothing is charged');
         expect(rendered).not.toMatch(/nothing (is|will be) charged/i);
-        expect(rendered).not.toContain('Pro continues only after Stripe confirmation');
+        expect(rendered).not.toContain('Membership continues only after Stripe confirmation');
     });
 });
 
@@ -380,7 +380,7 @@ describe('#1475 G12 Rev 2 — shell preserved (ruling A1 default)', () => {
 });
 
 /**
- * #1487 P1 casualty. The landing page is signed-out only, but its paid control called `startProCheckout`, which
+ * #1487 P1 casualty. The landing page is signed-out only, but its paid control called `startMembershipCheckout`, which
  * emits `checkout_started` and invokes the AUTHENTICATED `stripe-checkout` Edge Function. An anonymous visitor
  * therefore got an error where they expected checkout. These assertions fail if that path is ever restored.
  *
@@ -415,7 +415,7 @@ describe('#1487 P1 casualty — the signed-out paid CTA reaches signup and makes
 
     it('makes no Stripe request and emits no checkout_started while signed out', () => {
         clickPaidCta();
-        expect(proCheckout.start).not.toHaveBeenCalled();
+        expect(membershipCheckout.start).not.toHaveBeenCalled();
         expect(funnel.checkout).not.toHaveBeenCalled();
     });
 

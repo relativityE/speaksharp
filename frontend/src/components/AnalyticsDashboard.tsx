@@ -1123,7 +1123,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                     // Subtle upgrade option for Free users — only when payments are live (no dead button)
                     secondaryAction={!isProUser && arePaymentsEnabled() ? {
                         prefix: "Need more recording time?",
-                        label: "Upgrade to Pro",
+                        label: "Subscribe",
                         onClick: onUpgrade,
                         testId: TEST_IDS.ANALYTICS_UPGRADE_BUTTON
                     } : undefined}

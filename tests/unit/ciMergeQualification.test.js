@@ -167,7 +167,7 @@ describe('CI-GATE merge qualification', () => {
     expect(evaluator.env.RESULTS).toBe('${{ toJSON(needs) }}');
     expect(gate.needs).toEqual(expect.arrayContaining(REQUIRED_JOBS));
     // A selected lane still checks failed/skipped/cancelled upstream jobs, while no supplemental run can qualify.
-    expect(gate.if).toBe("${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') && (github.event_name != 'workflow_dispatch' || (inputs.pr == '' && inputs.reviewed_sha == '')) }}");
+    expect(gate.if).toBe("${{ always() && (github.event_name != 'pull_request' || github.base_ref == 'main') }}");
   });
 
   // #1313 — the image-skew failure presented as shards dying in Setup Environment before any test ran.

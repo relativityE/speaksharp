@@ -89,14 +89,44 @@ export function enforcementVerdict(first: RpcRead | null): Verdict & { mode: Enf
     }
 }
 
-/** Every open a refused page sent must have been answered `false`; one `true` is an admission, anything else is unknown. */
-function opensRefused(opens: readonly RpcRead[]): Verdict | null {
-    if (opens.length === 0) return { status: 'HOLD', detail: 'no open answer was observed on the refused page' };
+/**
+ * Why a refusal row did not pass, as one fixed code (nightly 52581830652: both second-device rows held with no published reason).
+ * An answer that never came, one whose body was lost and a real admission are different causes, and none of them is a refusal.
+ */
+export type RefusalReason = 'no_answer_seen' | 'request_failed' | 'answer_body_unread' | 'answer_body_late' | 'admitted' | 'enforcement_off' | 'answer_not_boolean'
+    | 'page_unread' | 'refusal_screen_missing' | 'app_shown' | 'start_activity_unread' | 'microphone_used' | 'model_requested' | 'first_browser_unread'
+    | 'first_browser_stopped';
+type ReasonedVerdict = Verdict & { reason?: RefusalReason };
+export const REQUEST_FAILED = 'the request failed without an answer';
+const UNANSWERED = 'the request has no answer yet';
+const unreadReason = (read: RpcRead): RefusalReason => (read.state === 'observed' ? 'answer_not_boolean' : read.reason === UNANSWERED ? 'no_answer_seen'
+    : read.reason === REQUEST_FAILED ? 'request_failed' : read.reason === BODY_LATE ? 'answer_body_late' : 'answer_body_unread');
+
+/**
+ * Every open one page SENT, each bound to its own answer. A phase (first load, Try again) is judged by the requests it sent, not
+ * by when answers arrive: a late answer to an earlier request is never a fresh refusal, and a request without an answer is unknown.
+ */
+export function openLedger<K extends object>() {
+    const sent: Array<{ at: number; read?: RpcRead }> = [];
+    const byRequest = new WeakMap<K, { at: number; read?: RpcRead }>();
+    const since = (from: number) => sent.filter((o) => o.at >= from);
+    return {
+        sent: (request: K, at: number): void => { const open = { at }; sent.push(open); byRequest.set(request, open); },
+        answered: (request: K, read: RpcRead): void => { const open = byRequest.get(request); if (open) open.read = read; },
+        /** At least one open was sent from then on, and each of them has its answer. */
+        complete: (from: number): boolean => since(from).length > 0 && since(from).every((o) => o.read !== undefined),
+        reads: (from: number): RpcRead[] => since(from).map((o) => o.read ?? { state: 'unobserved', reason: UNANSWERED }),
+    };
+}
+
+/** Every open a refused page sent must have been answered `false`; one `true` is an admission whatever else is unknown, in any order. */
+function opensRefused(opens: readonly RpcRead[]): ReasonedVerdict | null {
+    if (opens.length === 0) return { status: 'HOLD', reason: 'no_answer_seen', detail: 'no open answer was observed on the refused page' };
+    if (opens.some((read) => enforcementOf(read) === 'STRICT_ENFORCED')) return { status: 'FAIL', reason: 'admitted', detail: 'the server admitted the second place while the first held the account' };
     for (const read of opens) {
         const mode = enforcementOf(read);
-        if (mode === 'STRICT_ENFORCED') return { status: 'FAIL', detail: 'the server admitted the second place while the first held the account' };
-        if (mode === 'OFF') return { status: 'HOLD', detail: 'the server answered the second place that enforcement is OFF' };
-        if (mode === 'UNVERIFIED') return { status: 'HOLD', detail: 'an open answer on the refused page was not observed or not an exact boolean' };
+        if (mode === 'OFF') return { status: 'HOLD', reason: 'enforcement_off', detail: 'the server answered the second place that enforcement is OFF' };
+        if (mode === 'UNVERIFIED') return { status: 'HOLD', reason: unreadReason(read), detail: 'an open answer on the refused page was not observed or not an exact boolean' };
     }
     return null;
 }
@@ -111,14 +141,14 @@ export interface StartedObservation {
 }
 
 /** Shared by G1 and G2: nothing started behind the refusal, and the first browser untouched. */
-function nothingStarted(place: string, o: StartedObservation): Verdict | null {
-    if (o.appContentShown === null) return { status: 'HOLD', detail: `${place}: the page could not be read, so what it showed is unknown` };
-    if (o.appContentShown) return { status: 'FAIL', detail: `${place}: app controls rendered behind the refusal` };
-    if (o.micAcquisitions === null || o.modelRequests === null) return { status: 'HOLD', detail: `${place}: microphone or model activity was not observed` };
-    if (o.micAcquisitions > 0) return { status: 'FAIL', detail: `${place}: the microphone was acquired while refused` };
-    if (o.modelRequests > 0) return { status: 'FAIL', detail: `${place}: model files were requested while refused` };
-    if (o.a.recording === null || o.a.liveTracks === null) return { status: 'HOLD', detail: `${place}: the first browser's recording could not be read` };
-    if (!o.a.recording || o.a.liveTracks < 1) return { status: 'FAIL', detail: `${place}: the first browser stopped recording` };
+function nothingStarted(place: string, o: StartedObservation): ReasonedVerdict | null {
+    if (o.appContentShown === null) return { status: 'HOLD', reason: 'page_unread', detail: `${place}: the page could not be read, so what it showed is unknown` };
+    if (o.appContentShown) return { status: 'FAIL', reason: 'app_shown', detail: `${place}: app controls rendered behind the refusal` };
+    if (o.micAcquisitions === null || o.modelRequests === null) return { status: 'HOLD', reason: 'start_activity_unread', detail: `${place}: microphone or model activity was not observed` };
+    if (o.micAcquisitions > 0) return { status: 'FAIL', reason: 'microphone_used', detail: `${place}: the microphone was acquired while refused` };
+    if (o.modelRequests > 0) return { status: 'FAIL', reason: 'model_requested', detail: `${place}: model files were requested while refused` };
+    if (o.a.recording === null || o.a.liveTracks === null) return { status: 'HOLD', reason: 'first_browser_unread', detail: `${place}: the first browser's recording could not be read` };
+    if (!o.a.recording || o.a.liveTracks < 1) return { status: 'FAIL', reason: 'first_browser_stopped', detail: `${place}: the first browser stopped recording` };
     return null;
 }
 
@@ -139,20 +169,20 @@ export function sameBrowserTabVerdict(o: SameBrowserObservation): Verdict {
 }
 
 export interface RefusalObservation extends StartedObservation {
-    /** Every `open_app_instance` answer this page received in the window (initial load, or after Try again). */
+    /** The answer to every `open_app_instance` this page sent in the phase (first load, or after Try again); see openLedger. */
     opens: readonly RpcRead[];
     admissionShown: boolean | null;
     occupiedCopyShown: boolean | null;
 }
 
 /** G2: refused at the server boundary, nothing started, and the first browser untouched. */
-export function refusedAtBoundaryVerdict(place: string, o: RefusalObservation): Verdict {
+export function refusedAtBoundaryVerdict(place: string, o: RefusalObservation): ReasonedVerdict {
     const opens = opensRefused(o.opens);
-    if (opens) return { status: opens.status, detail: `${place}: ${opens.detail}` };
+    if (opens) return { ...opens, detail: `${place}: ${opens.detail}` };
     if (o.admissionShown === null || o.occupiedCopyShown === null) {
-        return { status: 'HOLD', detail: `${place}: the page could not be read, so what it showed is unknown` };
+        return { status: 'HOLD', reason: 'page_unread', detail: `${place}: the page could not be read, so what it showed is unknown` };
     }
-    if (!o.admissionShown || !o.occupiedCopyShown) return { status: 'FAIL', detail: `${place}: refused by the server but not shown that SpeakSharp is open elsewhere` };
+    if (!o.admissionShown || !o.occupiedCopyShown) return { status: 'FAIL', reason: 'refusal_screen_missing', detail: `${place}: refused by the server but not shown that SpeakSharp is open elsewhere` };
     return nothingStarted(place, o) ?? { status: 'PASS', detail: `${place}: refused at the app boundary with nothing started, and the first browser kept recording` };
 }
 

@@ -53,7 +53,7 @@ export const TermsPage = () => {
         heading: 'Accounts and Access',
         body: paymentsEnabled
           ? 'SpeakSharp is one product: the complete Private Practice experience is free for your first 30 days, then $10/month to continue. Every customer recording uses Private on-device transcription; Private is never a paid add-on and there is no feature-limited tier.'
-          : 'SpeakSharp is one product: the complete Private Practice experience is free for your first 30 days — no card required. Paid continuation is $10/month and opens when Pro enrollment is enabled. Every customer recording uses Private on-device transcription; Private is never a paid add-on and there is no feature-limited tier.',
+          : 'SpeakSharp is one product: the complete Private Practice experience is free for your first 30 days — no card required. Paid continuation is $10/month and opens when paid memberships are enabled. Every customer recording uses Private on-device transcription; Private is never a paid add-on and there is no feature-limited tier.',
       },
       {
         heading: 'Payments',

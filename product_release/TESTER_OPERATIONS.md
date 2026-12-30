@@ -1,7 +1,7 @@
 **Status:** Authoritative (SSOT for internal tester administration and evidence handling)
 **Owner:** Product Operations / Quality
-**Last Reviewed:** 2026-09-15
-**Last Verified:** 2026-12-07 (partial) — §2 expiry checks (#1863, #1900), §4 post-MVP timing and the then-current §6 selector checked against main `8deef902`. Otherwise as of 2026-09-16: the two-candidate procedure (v4 provisional primary against v2 fallback, Moonshine deferred until after RWT or MVP), managed-account read-only verification path, and filler completeness were reconciled.
+**Last Reviewed:** 2026-12-29 (source reconciliation; independent review pending)
+**Last Verified:** 2026-12-29 (bounded source reconciliation at `7ac19e0c`; deployed status and actual evidence remain in RELEASE_STATUS.md).
 **Applies To:** Internal release operators, invited testers, synthetic qualification accounts, and evidence handling.
 **Class:** Procedure.
 **Authority:** Tester preparation, scope verification, real-device execution, cleanup, and evidence recording.
@@ -25,10 +25,13 @@
 > - **Never ask the Product Owner to choose Preview, local, or internal testing.** The customer
 >   surface is the only one their judgment is being asked about.
 
-<!-- pm-currentization:2026-09-15 -->
-> [!IMPORTANT]
-> **Procedure currentized 15 Sep 2026.** Human qualification uses the canonical Production app only and remains governed by `RELEASE_STATUS.md`. Current-model qualification requires requested/observed identity equality, one word-count authority, filler completeness, WER, long-form repetition/tail/stability checks, and received-event receipts. Moonshine activation remains deferred pending qualification and is not a required row in the current matrix. Use the #1468 read-only verifier before declaring managed identities usable; account repair is a separate authorized write. Never run a Production take merely because CI or a local probe passed.
-<!-- /pm-currentization:2026-09-15 -->
+## Current operator scope — 29 December 2026
+
+The 23 automated nightly legs are entirely unattended after the approved launch: no manual click, screenshot, provider judgment or per-leg approval. J2 and J9.a use the updated isolated Stripe TEST snapshot listener; the paid customer deletion pre-release proof is separate. Match the exact deployed app/worker identities, admission inputs and cleanup state; previous run evidence cannot establish a newly deployed identity. Preserve Gemini-first and existing bounded 4/4/4/2 fallback grants; no new quotas or vendor spend. The production test-account roster is checked explicitly; absent configured accounts are not silently provisioned. Marking/reviewer reset is an individually authorized operation. Never reuse a real customer or LIVE key in synthetic tests.
+
+Human acceptance begins only after verified exact release and 23/23. Exercise current Private Open Mic and Focus Points (both models required), natural speech and rewording, two comparable takes, saved return/Progress, honest partial meaning, finalization, privacy choices, per-account deletion/access, and feedback. The PO tests the canonical live customer surface, not implementation internals. No human speech/coaching content in ordinary telemetry or receipts. Test findings and advisory coaching usefulness remain separate; human tests do not gate the automated nightly itself. No invitation or production mutation without owner authority.
+
+
 
 **Model evaluation and current release boundaries.** Private v2 may complete MVP. Model evaluation and fallback work require a separate current selection and acknowledged file ownership. Preserved #1567/#1568 source and unresolved model obligations remain provenance, not an active writer assignment or a prerequisite for v2 MVP acceptance. Evaluation is not promotion: v4 and any fallback configuration require comparable real evidence and explicit Product Owner selection. One producer remains locked for a take; full useful Open Mic/Focus and applicable device acceptance remain required for the selected customer configuration. This document grants no model acquisition, live execution or activation authority. A fallback is not "second-lowest WER"; it must be dependable across more devices and fail differently from the primary.
 

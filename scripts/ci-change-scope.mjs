@@ -72,7 +72,8 @@ const E2E_PATTERNS = [
 ];
 
 /**
- * #1837 — THE DOCS LANE: a NON-DRAFT pull request whose every changed file is prose.
+ * Historical #1837 docs-only draft classifier, retained for existing diagnostic callers.
+ * Current core CI forces the full lane; no docs-only job or reader guard executes.
  *
  * Narrower than DOCS_PATTERNS on purpose. Only Markdown qualifies, and only outside the app (`frontend/`), the backend
  * and edge functions (`backend/`), the cloud-test tooling (`tools/`) and everything under `product_release/`, whose
@@ -81,7 +82,7 @@ const E2E_PATTERNS = [
  *
  * The docs lane still runs the COMPLETE unit suite with coverage, the quality gate and the shard partition proof,
  * because unit tests are where documentation is read. It skips every other job, and only after
- * scripts/ci-docs-lane-guard.mjs has shown on the same checkout that none of those jobs reads a changed file
+ * the former static reader guard had shown on the same checkout that none of those jobs reads a changed file
  * (`docsLaneConfirmed`). Pushes to main, merge-queue candidates and unconfirmed candidates take the full lane.
  */
 export const DOCS_LANE_EXCLUDED = [/^frontend\//, /^backend\//, /^tools\//, /^product_release\//];
@@ -112,7 +113,7 @@ const matches = (path, patterns) => patterns.some((re) => re.test(path));
 /**
  * @param {string[]} changedFiles repo-relative paths
  * @param {{isDraft?: boolean, eventName?: string, forceFull?: boolean, docsLaneConfirmed?: boolean}} ctx
- *   `docsLaneConfirmed` is true only when scripts/ci-docs-lane-guard.mjs has shown, on this checkout, that no job the
+ *   `docsLaneConfirmed` is true only when the former static reader guard had shown, on this checkout, that no job the
  *   docs lane skips reads a changed file. Without it a docs-lane candidate takes the full lane.
  */
 export function classifyChanges(changedFiles, ctx = {}) {
@@ -148,7 +149,7 @@ export function classifyChanges(changedFiles, ctx = {}) {
     }
 
     // #1837 docs lane (drafts only): a draft `pull_request` whose resolved diff is entirely docs-lane prose takes
-    // the docs lane once scripts/ci-docs-lane-guard.mjs has confirmed it on this checkout. An unconfirmed
+    // the former docs lane once its historical static reader guard had confirmed it. An unconfirmed
     // candidate stays on the affected draft lane below, exactly as before the docs lane existed.
     const docsLaneCandidate = eventName === 'pull_request' && isDocsLaneChange(changedFiles);
     if (docsLaneCandidate && docsLaneConfirmed === true) {
