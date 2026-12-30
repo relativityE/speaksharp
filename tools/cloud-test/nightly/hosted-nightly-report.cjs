@@ -19,6 +19,7 @@ const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadback
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {ISOLATED_ROWS,ROW_VERDICT_LEGS,plannedCheckLines,validOwnStackRows,validPlannedRows}=require('./planned-checks.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
+const {SETUP_IDS}=require('./coaching-row-allowlist.cjs');
 const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
  * PO 12-25 09:29Z ("ALL NIGHTLY TESTS MUST RUN"; NOT RUN is banned) and review (fail closed, never PASS): every leg the plan
@@ -109,13 +110,14 @@ function invalidLegs({plan,plannedFor,received,jobResults,execution,jobOf}){
 }
 /**
  * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS. A
- * leg with no such check records nothing separate about its setup, so there the whole leg must have passed. J5.c's checks on their own
+ * leg with no such check either publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), each a PASS, or must have passed
+ * as a whole. J5.c's checks on their own
  * disposable stack prove their own.
  */
-function setupProven(id,picked,evaluated,leg){
+function setupProven(id,picked,evaluated,leg,published){
     if(id==='J5.c'&&picked.every(row=>Object.hasOwn(ISOLATED_ROWS,row)))return true;
     const setup=selectionCatalog().catalog.legs[id].tests.map(t=>t.split('::')[1]).filter(row=>/(^|:)owner-bound$/.test(row));
-    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):leg.status==='PASS';
+    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):leg.status==='PASS'||SETUP_IDS.every(row=>published?.[row]==='PASS');
 }
 function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ownStack}){
     const problem=planProblem(plan,pins);
@@ -215,7 +217,7 @@ function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ow
         // observed FAIL (above) or unproven cleanup does.
         if(plan.reportFilters.includes(id)&&leg.launched===true&&leg.reason!=='cleanup-unproven'&&required.every(x=>x.status==='PASS')){
             // Each picked check keeps its own result, but the leg passes only if the setup it rests on was proven too.
-            const setup=setupProven(id,plan.tests.filter(t=>t.split('::')[0]===id).map(t=>t.split('::')[1]),evaluated[id],leg);
+            const setup=setupProven(id,plan.tests.filter(t=>t.split('::')[0]===id).map(t=>t.split('::')[1]),evaluated[id],leg,plannedFor(id)?.setup);
             return [id,setup?{status:'PASS',reason:'every-selected-check-passed',launched:true}:{status:NOT_SET,reason:'shared-setup-not-proven',launched:true}];
         }
         // A whole leg with no row adapter keeps the full nightly's strict verdict: some of its rows can never be proven by its journey.
@@ -285,7 +287,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
             !VERDICTS.has(row.outcome)||!SAFE_REASON.test(row.reason??'')||
             typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
-            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||
+            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||(row.setup!==undefined&&!rowsValid(row.setup))||
             (row.plannedRows!==undefined&&!validPlannedRows(row.id,row.plannedRows))) continue;
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);
@@ -331,7 +333,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
         return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:'HOLD',
             cleanupVerified:proof.cleanupVerified,
             ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
-            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),
+            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),...(proof.setup!==undefined?{setup:proof.setup}:{}),
             ...(proof.plannedRows!==undefined?{plannedRows:proof.plannedRows}:{})};
     };
     const journeys=JOURNEY_IDS.map(journey=>{

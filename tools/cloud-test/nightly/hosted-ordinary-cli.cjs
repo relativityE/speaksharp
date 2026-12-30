@@ -9,7 +9,7 @@ const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,SETUP_STEPS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./approved-admin-origin.cjs');
 const {BLOCKED_CLAIMS,BLOCKED_PHASE_LEGS,RECONNECT_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
@@ -178,6 +178,19 @@ function evaluatedRows(suites, dispatchId) {
         .map(([id, vs]) => [id, vs.includes('FAIL') ? 'FAIL' : vs.every(v => v === 'PASS') ? 'PASS' : null])
         .filter(([, v]) => v !== null))]).filter(([, rows]) => Object.keys(rows).length > 0));
 }
+/**
+ * The setup rows (SETUP_STEPS) the leg's one scored suite recorded exactly once, as PASS: `{[id]: 'PASS'}`. A missing, repeated, held or failed one
+ * is simply absent, so a reader that needs all of them never takes silence for proof.
+ */
+function setupRows(suites, dispatchId) {
+    const names = Object.keys((typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined)?.suites ?? {});
+    const scored = Array.isArray(suites) ? suites.filter(x => names.includes(x?.suite)) : [];
+    if (names.length !== 1 || scored.length !== 1 || !Array.isArray(scored[0].assertions)) return {};
+    return Object.fromEntries(Object.entries(SETUP_STEPS).filter(([, step]) => {
+        const verdicts = scored[0].assertions.filter(a => a?.assertion === step).map(a => a.verdict);
+        return verdicts.length === 1 && verdicts[0] === 'PASS';
+    }).map(([id]) => [id, 'PASS']));
+}
 /** Whether every reviewed product row of `leg` was evaluated PASS (a leg with no reviewed list never is). */
 function productRowsProven(rows, dispatchId) {
     const dispatch = typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined;
@@ -245,7 +258,7 @@ function publishOrdinary(result,dispatchId) {
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
             :witnessBlocked?'saved-take-witness-not-verified'
             :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
-        ...(result.executed === true ? {product,telemetry,rows} : {}),
+        ...(result.executed === true ? {product,telemetry,rows,setup:setupRows(result.suites,dispatchId)} : {}),
         ...publishedRefusal(result,telemetry),
         // Sam 12-17 19:52: J7.b's five review-reopen booleans, re-reduced here to exactly those booleans. Evidence only.
         ...(publishedReopen(result,dispatchId)),

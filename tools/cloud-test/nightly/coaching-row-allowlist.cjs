@@ -499,6 +499,12 @@ const REQUIRED_PRODUCT_IDS = new Map([...REQUIRED_PRODUCT_STEPS].map(([suite, li
     const map = ORDINARY_ROW_ALLOWLIST.get(suite);
     return [suite, Object.freeze(list.map(step => map.get(step).id))];
 }));
+/**
+ * The setup every check of an ordinary leg rests on, by reviewed id: the run's own account signed up, signed in fresh with its canary claim, and
+ * made its privacy choice. Published beside the leg's product rows and never among them.
+ */
+const SETUP_STEPS = Object.freeze({ 'run-owned-signup': 'run-owned signup', 'canary-claim-in-fresh-login': 'canary claim in fresh login', 'privacy-choice': 'practice privacy choice' });
+const SETUP_IDS = Object.freeze(Object.keys(SETUP_STEPS));
 const VERDICTS = new Set(['FAIL', 'HOLD', 'HUMAN', 'NOT RUN', 'NOT_RUN', 'EXTERNAL']);
 const MAX_IDS = 20;
 const PUBLISHED_FAILURE_KINDS = new Map([
@@ -687,4 +693,4 @@ const HARNESS_STEPS = Object.freeze({
     focus: Object.freeze(FOCUS_HARNESS.map(([step]) => step)),
 });
 
-module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SHARED, HARNESS_STEPS, latePoints, markerTiming, coachingQuality, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };
+module.exports = { ROW_ALLOWLIST, ORDINARY_ROW_ALLOWLIST, REQUIRED_PRODUCT_STEPS, REQUIRED_PRODUCT_IDS, SETUP_IDS, SETUP_STEPS, SHARED, HARNESS_STEPS, latePoints, markerTiming, coachingQuality, rowDiagnostics, readDiagnostics, bareDiagnostics, hasDiagnostics };

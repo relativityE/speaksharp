@@ -4,7 +4,7 @@ const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
 const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
-const {REQUIRED_PRODUCT_IDS} = require('./coaching-row-allowlist.cjs');
+const {REQUIRED_PRODUCT_IDS, SETUP_IDS} = require('./coaching-row-allowlist.cjs');
 const {TELEMETRY_REFUSALS, READBACK_CAUSES, readbackCodes} = require('./telemetry-refusals.cjs');
 
 const sha = /^[a-f0-9]{40}$/;
@@ -84,6 +84,9 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         const evaluated = own !== null && typeof own === 'object' && !Array.isArray(own) &&
             Object.entries(own).every(([k, v]) => allowed.includes(k) && (v === 'PASS' || v === 'FAIL'))
             ? Object.fromEntries(Object.entries(own)) : {};
+        // The leg's own setup rows (SETUP_IDS), only as an exact PASS each; anything else in the field discards all of it.
+        const setup = parsed.setup !== null && typeof parsed.setup === 'object' && !Array.isArray(parsed.setup) &&
+            Object.entries(parsed.setup).every(([k, v]) => SETUP_IDS.includes(k) && v === 'PASS') ? {...parsed.setup} : {};
         const isolatedOnly = id === 'J5.c' && cleanup === 'verified' && isDeepStrictEqual(parsed.legs, {[id]:'HOLD'})
             && isDeepStrictEqual(parsed.product, {[id]:'HOLD'}) && witnessed && heldOnlyForIsolatedRows(parsed)
             && isDeepStrictEqual(own, J5C_LIVE_ROWS);
@@ -94,7 +97,7 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
                 && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause,
                     ...(readbackCodes(parsed.telemetryReadbackCodes) ? {telemetryReadbackCodes:readbackCodes(parsed.telemetryReadbackCodes)} : {})} : {})}
             : {};
-        rows.push({id, executed:true, cleanup, rows:evaluated, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
+        rows.push({id, executed:true, cleanup, rows:evaluated, setup, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
             telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,
             outcome:fail?'FAIL':pass?'PASS':'HOLD',
             reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'

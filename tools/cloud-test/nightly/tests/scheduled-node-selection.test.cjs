@@ -12,6 +12,7 @@ const S = require('../test-selection.cjs');
 const { createHash } = require('node:crypto');
 const { selectionCatalog } = require('../receipt-subtests.cjs');
 const { ISOLATED_ROWS, LEGS, ORDINARY_LEGS, UNAVAILABLE } = require('../planned-checks.cjs');
+const { SETUP_IDS } = require('../coaching-row-allowlist.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
 
 const SRC = '4'.repeat(40);
@@ -248,6 +249,24 @@ test('12. a whole leg in a subset keeps the full nightly\'s strict leg verdict, 
     // The full nightly reads no per-check results for this leg, so nothing about its verdict moved.
     const full = rec({ ...RUN }).plan;
     assert.equal(judge(full, [held('J3.a', { [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).parents['J3.a'].status, 'PASS');
+});
+
+test("13a. an ordinary leg's three published setup rows stand in for a whole-leg pass, only all together, and never over a failure or unproven cleanup", () => {
+    const legs = ORDINARY_LEGS.filter(id => id !== 'J5.c' && !selectionCatalog().catalog.legs[id].tests.some(isSetup));
+    assert.deepEqual([...legs].sort(), ['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+    for (const leg of legs) {
+        const check = selectionCatalog().catalog.legs[leg].tests.find(t => UNAVAILABLE[leg]?.[rowOf(t).split(':').pop()] === undefined), plan = planOf([check]);
+        const run = (setup, over = {}) => judge(plan, [held(leg, { [check]: PASSED }, { setup, ...over })]);
+        const proven = Object.fromEntries(SETUP_IDS.map(id => [id, 'PASS']));
+        assert.deepEqual([run(proven).verdict, run(proven).parents[leg].reason, run(proven).fullPass], ['PASS', 'every-selected-check-passed', false], leg);
+        for (const id of SETUP_IDS) for (const bad of [undefined, 'FAIL']) {
+            const setup = Object.fromEntries(Object.entries({ ...proven, [id]: bad }).filter(([, v]) => v));
+            assert.deepEqual([run(setup).verdict, run(setup).parents[leg].reason], ['NOT_SET', 'shared-setup-not-proven'], `${leg} ${id} ${bad}`);
+        }
+        assert.equal(run(proven, { outcome: 'FAIL' }).verdict, 'FAIL', leg);
+        assert.equal(run(proven, { cleanupVerified: false }).verdict, 'INVALID', leg);
+        assert.equal(run({ ...proven, extra: 'HOLD' }).verdict, 'INVALID', `${leg}: a malformed setup field discards the receipt`);
+    }
 });
 
 test('13. the setup a picked check rests on must itself be proven, once: a missing, held or repeated account check keeps the run from passing', () => {
