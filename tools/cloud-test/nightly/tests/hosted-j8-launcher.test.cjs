@@ -202,3 +202,16 @@ test('J8 passes its bound fallback grant to the parent, refuses a malformed one,
     assert.deepEqual([r.executed,r.reason],[false,'j8-protected-launch-inputs-unverified']);
     assert.equal(bad.observed.length,0);
 });
+
+test('J8 gets the steps it may stop after only when some were named, and an unusable list launches nothing',async t=>{
+    const f=await fixture(t),steps=['J8.a: no coaching before any take'];
+    assert.equal((await launchJ8({...f.input,checkpointSteps:steps})).executed,true);
+    assert.equal(f.observed[0].env.RWT_CHECKPOINT_STEPS,JSON.stringify(steps));
+    const plain=await fixture(t);
+    await launchJ8({...plain.input,jobEnv:{...plain.input.jobEnv,RWT_CHECKPOINT_STEPS:'["from the job"]'}});
+    assert.equal(plain.observed[0].env.RWT_CHECKPOINT_STEPS,undefined,'never taken from the job');
+    for(const checkpointSteps of [[],'x',{}]){
+        const bad=await fixture(t);
+        assert.deepEqual([(await launchJ8({...bad.input,checkpointSteps})).reason,bad.observed.length],['j8-protected-launch-inputs-unverified',0]);
+    }
+});

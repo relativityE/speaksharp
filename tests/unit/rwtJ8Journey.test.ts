@@ -498,7 +498,7 @@ describe('the J8 spec writes the three former gaps on their own legs', () => {
         expect(finish).toContain("{ fromMs: finalB?.fromMs ?? Number.POSITIVE_INFINITY, toMs: windows[leg]?.toMs ?? Number.NEGATIVE_INFINITY }");
         expect(finish).toContain("excludeJourneys: leg === 'J8.b' ? faultLegJourneys : []");
         expect(finish).toContain("legSink(receipt, 'J8.b').row('final feedback pair sent', sent.verdict, sent.detail, sent.evidence);");
-        expect(body).toContain('finishJ8Receipt(receipt, testInfo, tap, claimed, steps, windows, faultLegJourneys, storedProof, finalB);');
+        expect(body).toContain('finishJ8Receipt(receipt, testInfo, tap, claimed, steps, windows, faultLegJourneys, storedProof, finalB, stoppedBeforeTakes());');
         // No J8.b row may claim RECEIVED from the browser's own sent events.
         expect(spec).not.toContain("steps.step('J8.b received feedback'");
     });

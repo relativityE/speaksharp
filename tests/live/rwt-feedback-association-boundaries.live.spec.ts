@@ -48,6 +48,7 @@ import { type J8TelemetryDiagnosticFile, j8TelemetryDiagnostic } from './helpers
 import { captureConsentGate, settleFixedConsentOnPractice, type CaptureConsentGate } from './helpers/rwtPracticeConsent';
 import { currentRunBinding } from './helpers/runBinding';
 import { openProductsItem } from './helpers/productsMenu';
+import { CheckpointReached, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { FINALIZE_CLEANUP_MS, FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import {
     expectBenchmarkRecordingStarted, preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecording,
@@ -586,7 +587,7 @@ async function finishJ8Receipt(
     receipt: RwtReceipt, testInfo: TestInfo, tap: AnalyticsTap, claimed: boolean, steps: FinalizationSteps,
     windows: Partial<Record<J8Leg, { fromMs: number; toMs: number }>>, faultLegJourneys: readonly string[],
     storedProof: Partial<Record<J8Leg, { storedRows: number; insertKeys: number }>>,
-    finalB: { fromMs: number; submitAt?: number } | null,
+    finalB: { fromMs: number; submitAt?: number } | null, onlyJ8a: boolean,
 ): Promise<void> {
     await steps.step('telemetry rows', () => telemetryClassRows(receipt, tap, claimed, true));
     steps.report(receipt);
@@ -598,6 +599,9 @@ async function finishJ8Receipt(
         return [leg, legReadback(tap.events, { ...w, bindings: tap.actionBindings, captures: tap.actionCaptures,
             excludeJourneys: leg === 'J8.b' ? faultLegJourneys : [], stored: storedProof[leg] ?? null }, ctx)];
     })) as Record<J8Leg, ReturnType<typeof legReadback>>;
+    // A journey that stopped before its takes owes only J8.a's binding: J8.b and J8.c sent nothing that could be bound.
+    const entered: readonly J8Leg[] = onlyJ8a ? ['J8.a'] : J8_LEGS;
+    for (const leg of J8_LEGS) if (!entered.includes(leg)) plans[leg] = { journeys: [], reportedJourneyIds: [], missingBindings: [] };
     const merged = mergeLegReadback(plans);
     if (finalB) {
         const sent = j8bFinalSentFeedbackVerdict(tap.sent('feedback_submit'), merged.legJourneys['J8.b'], finalB.submitAt,
@@ -605,9 +609,9 @@ async function finishJ8Receipt(
         legSink(receipt, 'J8.b').row('final feedback pair sent', sent.verdict, sent.detail, sent.evidence);
     }
     // The leg -> journey map the nine-journey splitter reads to scope each leg's received readback (the readback itself is per journey).
-    const oneEach = J8_LEGS.every((leg) => merged.legJourneys[leg].length === 1);
+    const oneEach = entered.every((leg) => merged.legJourneys[leg].length === 1);
     receipt.row('J8 leg readback bindings', oneEach ? 'PASS' : 'HOLD',
-        oneEach ? 'each leg is bound to exactly one journey of its own' : 'a leg has no journey of its own bound (see readback journey binding)',
+        oneEach ? onlyJ8a ? 'J8.a is bound to exactly one journey of its own; J8.b and J8.c were not entered' : 'each leg is bound to exactly one journey of its own' : 'a leg has no journey of its own bound (see readback journey binding)',
         Object.fromEntries(J8_LEGS.map((leg) => [leg, merged.legJourneys[leg].join(',')])));
     receipt.write(testInfo, merged, tap.trafficTypes());
     writeJ8TelemetryDiagnostic(receipt, tap, merged.legJourneys);
@@ -851,6 +855,9 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
         // The nightly entry maps this receipt only when it names the entry's own run-bound create attempt (Sam: the receipt and
         // cleanup bind to the same run and attempt). The attempt id is the runner's own label, never an account identifier.
         receipt.meta.runnerAttempt = admission.attemptId;
+        // Set true only where the takes begin, so a journey that stopped before them says so itself (j8-receipt-mapping.cjs takesNeverBegan).
+        receipt.meta.takesEntered = false;
+        const stoppedBeforeTakes = () => receipt.meta.takesEntered === false && typeof receipt.meta.checkpointStoppedBefore === 'string';
         const tap = new AnalyticsTap();
         const generations = new CoachingGenerationTap();
         tap.attach(page); generations.attach(page);
@@ -904,7 +911,7 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
             await steps.step('coaching budget', () => coachingRequestBudgetRow(receipt, generations, { maximum: 2, oneRequestPerSession: takes }));
             await steps.step('harness parity counts', (alive) => {
                 parity.noCloudSttRow(aliveReceipt(receipt, alive));
-                parity.startPressRow(aliveReceipt(receipt, alive), AHT07_START_PRESS_BUDGET);
+                parity.startPressAfterStartRow(aliveReceipt(receipt, alive), AHT07_START_PRESS_BUDGET, !stoppedBeforeTakes());
             });
             await steps.step('owned pages closed', (alive) => parity.ownedPagesClosedRow(aliveReceipt(receipt, alive)), PARITY_CLOSE_STEP_MS);
             ledger.endWindow();
@@ -922,6 +929,7 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                         refused === 0 ? 'every feedback write fell inside its own leg window, within its own bounds'
                             : `${refused} write(s) refused (between windows, unresolved prior write, or over a leg's own bounds)`,
                         { refusedBetweenWindows: gate.refused.none, refusedJ8a: gate.refused['J8.a'], refusedJ8b: gate.refused['J8.b'], refusedJ8c: gate.refused['J8.c'] });
+                    if (stoppedBeforeTakes()) return;
                     const b = legSink(sink, 'J8.b');
                     writeFeedbackAttemptRows(b, ledger.attempts, observedLedger);
                     const isolation = finalIsolationVerdict({
@@ -947,7 +955,7 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                     FINALIZE_CLEANUP_MS);
                 if (written !== true) receipt.row(ZERO_RESIDUE_ROW, 'FAIL', 'the fence cleanup step did not finish; the recovery dispatch closes and cleans it by run key');
             }
-            await finishJ8Receipt(receipt, testInfo, tap, claimed, steps, windows, faultLegJourneys, storedProof, finalB);
+            await finishJ8Receipt(receipt, testInfo, tap, claimed, steps, windows, faultLegJourneys, storedProof, finalB, stoppedBeforeTakes());
         });
         try {
             await parity.attach(page.context());
@@ -987,6 +995,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                 generations.exchanges.length === 0 ? 'no coaching request was sent before the first take' : 'a coaching request was sent before any take existed',
                 { coachingRequests: generations.exchanges.length });
 
+            stopAtCheckpoint(receipt, 'J8.b — two saved takes');
+            receipt.meta.takesEntered = true;
             // J8.b — two saved takes, the AHT-07 fault legs, then the older-take submit.
             const b = legSink(receipt, 'J8.b');
             await page.goto('/practice');
@@ -1097,6 +1107,8 @@ test.describe('RWT — Share Feedback association boundaries @live', () => {
                 extraStarts === 0 && extraCoaching === 0 ? 'the No-session submit pressed no Start and sent no coaching request'
                     : 'the No-session submit was followed by a Start press or a coaching request', { extraStarts, extraCoaching });
         } catch (error) {
+            // A selected nightly's stop is the journey's normal end; the finalization below still settles and cleans everything.
+            if (error instanceof CheckpointReached) return;
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;
         } finally {

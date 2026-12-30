@@ -41,6 +41,14 @@
 const { rowsForLeg } = require('./journey-plan.cjs');
 
 const J8_SUITE = 'feedback-association-boundaries-j8';
+/** The one place J8 may stop early (a selected nightly that picked only J8.a's own checks): after J8.a's last step, before any take. */
+const J8_STOP_BEFORE_TAKES = 'J8.b — two saved takes';
+/**
+ * Whether the receipt says outright that J8's takes never began, so J8.b and J8.c were never entered. It needs the journey's own witness to
+ * be exactly false, that one stop, and no J8.b or J8.c step. Anything missing, malformed, true or contradicted is no.
+ */
+const takesNeverBegan = (receipt) => receipt?.meta?.takesEntered === false && receipt.meta.checkpointStoppedBefore === J8_STOP_BEFORE_TAKES
+    && Array.isArray(receipt.rows) && !receipt.rows.some((r) => /^J8\.[bc]: /.test(String(r?.step)));
 const LEGS = Object.freeze(['J8.a', 'J8.b', 'J8.c']);
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
@@ -264,9 +272,10 @@ function mergeAgreesWithLegs(rows, received) {
 
 /**
  * The J8 invocation's case result from its receipt body. Throws on a receipt that is not J8's or is malformed (the runner then
- * records every J8 leg FAIL with the reason). Returns { caseId: 'J8', assertions: [{ id, leg, result, sources }], unmapped }.
+ * records every J8 leg FAIL with the reason). `neverBegan` is `takesNeverBegan` of the receipt as the spec wrote it: J8.b and J8.c are then
+ * NOT RUN, as a leg that never opened. Returns { caseId: 'J8', assertions: [{ id, leg, result, sources }], unmapped }.
  */
-function mapJ8Receipt(receipt, readback) {
+function mapJ8Receipt(receipt, readback, { neverBegan = false } = {}) {
     if (!receipt || typeof receipt !== 'object' || receipt.suite !== J8_SUITE)
         throw new Error(`expected the ${J8_SUITE} receipt, got ${receipt?.suite ?? 'nothing'}`);
     if (!Array.isArray(receipt.rows) || receipt.rows.length === 0) throw new Error('the J8 receipt has no rows');
@@ -303,7 +312,7 @@ function mapJ8Receipt(receipt, readback) {
     }
     const assertions = [];
     for (const leg of LEGS) {
-        const prerequisites = steps.has(`${leg}: prerequisites`) ? steps.get(`${leg}: prerequisites`) : 'PASS';
+        const prerequisites = neverBegan && leg !== 'J8.a' ? 'NOT RUN' : steps.has(`${leg}: prerequisites`) ? steps.get(`${leg}: prerequisites`) : 'PASS';
         for (const [row, sources] of Object.entries(MAP[leg])) {
             let outcome = 'PASS';
             const used = [];
@@ -366,4 +375,4 @@ function rowLettersAgree(rows, legs, reasons) {
 }
 
 module.exports = { rowLettersAgree, rowLettersOf, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
-    J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
+    J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_STOP_BEFORE_TAKES, J8_RECEIPT_MAP: MAP, mapJ8Receipt, takesNeverBegan };

@@ -6,11 +6,18 @@
 const { verifyPlan, isFailedLegsPlan, TEST_SEP } = require('./test-selection.cjs');
 const { sourcesOf, RECEIPT_STEPS, unavailableReason } = require('./planned-checks.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
+const { J8_RECEIPT_MAP, takesNeverBegan } = require('./j8-receipt-mapping.cjs');
 
 /** The dispatches whose journey calls stopAtCheckpoint between its steps. Every other leg always runs its whole journey. */
-const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b']);
+const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8']);
 /** The account and first save that every check of a leg rests on, under this assertion in each leg's own list. */
 const SETUP_ROW = 'owner-bound';
+/** J8.a's last step. J8 has one stop, right after it, and only J8.a's own checks may ask for it. */
+const J8A_LAST_STEP = 'J8.a: no coaching before any take';
+/** Journey-wide end checks: they speak for the journey that ran, so a pick of one keeps the whole journey. */
+const J8_WHOLE_JOURNEY_ROWS = Object.freeze(['no-cloud-stt', 'owned-pages-closed']);
+const j8Steps = (picked, rows) => (picked.length === 1 && picked[0] === 'J8.a' && rows.every((r) => Object.hasOwn(J8_RECEIPT_MAP['J8.a'], r)
+    && !J8_WHOLE_JOURNEY_ROWS.includes(r.split(':').pop())) ? [J8A_LAST_STEP] : null);
 const legsOf = (dispatch) => Object.values(DISPATCHES.find((d) => d.id === dispatch)?.suites ?? {}).flat();
 
 /**
@@ -22,6 +29,7 @@ function checkpointSteps(plan, dispatch) {
     const legs = legsOf(dispatch);
     const picked = legs.filter((leg) => plan.reportFilters.includes(leg));
     if (picked.length === 0 || legs.some((leg) => !picked.includes(leg) && !plan.companions?.includes(leg))) return null;
+    if (dispatch === 'J8') return j8Steps(picked, plan.tests.filter((t) => t.split(TEST_SEP)[0] === 'J8.a').map((t) => t.split(TEST_SEP)[1]));
     const steps = picked.flatMap((leg) => [SETUP_ROW, ...plan.tests.filter((t) => t.split(TEST_SEP)[0] === leg).map((t) => t.split(TEST_SEP)[1])]
         .flatMap((row) => (unavailableReason(leg, row) ? [null] : sourcesOf(leg, row) ?? [null])));
     // A check with no listed step cannot be waited for, so nothing is stopped early on its account.
@@ -42,15 +50,16 @@ const J1_STOPS_BEFORE_REPEAT = Object.freeze([
 ]);
 
 /**
- * ['J1.b'] when J1's receipt says outright that its repeat take never began, else []. J1.b is the only leg a stopped journey can leave
- * untouched. It needs the journey's own entry witness to be exactly false, a stop at one of the places before the repeat, and no step that
+ * ['J1.b'] when J1's receipt says outright that its repeat take never began, ['J8.b', 'J8.c'] when J8's says the same of its takes
+ * (takesNeverBegan), else []. No other leg can be left untouched by a stopped journey. J1.b needs the journey's own entry witness to be exactly false, a stop at one of the places before the repeat, and no step that
  * belongs to J1.b alone. A missing, malformed, true or contradicted witness says nothing, so the leg is held.
  */
 function neverEntered(dispatch, receipt) {
+    if (dispatch === 'J8') return takesNeverBegan(receipt) ? ['J8.b', 'J8.c'] : [];
     if (dispatch !== 'J1' || receipt?.meta?.repeatEntered !== false || !J1_STOPS_BEFORE_REPEAT.includes(receipt.meta.checkpointStoppedBefore)
         || !Array.isArray(receipt.rows)) return [];
     const shared = new Set(Object.values(RECEIPT_STEPS['J1.a']).flat());
     const own = Object.values(RECEIPT_STEPS['J1.b']).flat().filter((s) => !shared.has(s));
     return receipt.rows.some((r) => own.includes(r?.step)) ? [] : ['J1.b'];
 }
-module.exports = { CHECKPOINT_DISPATCHES, J1_STOPS_BEFORE_REPEAT, SETUP_ROW, checkpointSteps, neverEntered };
+module.exports = { CHECKPOINT_DISPATCHES, J8A_LAST_STEP, J1_STOPS_BEFORE_REPEAT, SETUP_ROW, checkpointSteps, neverEntered };
