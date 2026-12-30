@@ -445,6 +445,7 @@ async function releaseModelFromFillerPass(): Promise<void> {
 /**
  * The take decoded again, window by window, after a prompt of fillers. Its words are only ever compared (fillerHintMerge.ts); then the
  * model is asked about the gaps that comparison can't settle (fillerPreference.ts). Neither changes an ordinary word.
+ * The second step takes about a quarter of the time of the first, so on a take too long for both it reads the whole take by itself.
  * `complete` is false when any part of the take was left out: the caller then keeps the ordinary transcript as it is.
  */
 async function transcribeFillers(
@@ -486,36 +487,40 @@ async function transcribeFillers(
     } catch (error) {
         if (!(error instanceof FillerPassStopped)) throw error;
     }
-    const complete = agreed.length === windows.length;
-    let text = complete ? joinWindows(agreed) : '';
-    if (complete) {
-        try {
-            // All windows or none, like the pass above: a count must cover the whole take the same way.
-            const settled: string[] = [];
-            let more = 0;
-            for (const [index, input_features] of features.entries()) {
-                let encoded: unknown;
-                const result = await addPreferredFillers({
-                    encode,
-                    decode: (ids) => tokenizer.decode(ids, { skip_special_tokens: false }),
-                    scores: async (ids) => {
-                        await letMessagesIn();
-                        const Tensor = (input_features as ModelTensor).constructor;
-                        const decoder_input_ids = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]);
-                        const { logits, encoder_outputs } = await model({ ...(encoded ? { encoder_outputs: encoded } : { input_features }), decoder_input_ids });
-                        encoded = encoder_outputs;
-                        return { data: logits.data, vocabulary: logits.dims[2] };
-                    },
-                }, prompt, agreed[index]);
-                more += result.added;
-                settled.push(result.text);
-            }
-            text = joinWindows(settled);
-            added += more;
-        } catch (error) {
-            // The agreed fillers above already cover the whole take, so they stand.
-            if (!(error instanceof FillerPassStopped)) throw error;
+    const decodedAgain = agreed.length === windows.length;
+    const from = decodedAgain ? agreed : texts;
+    if (!decodedAgain) added = 0;
+    let text = decodedAgain ? joinWindows(agreed) : '';
+    let complete = decodedAgain;
+    try {
+        // All windows or none, like the pass above: a count must cover the whole take the same way.
+        const settled: string[] = [];
+        let more = 0;
+        for (const [index, window] of windows.entries()) {
+            await letMessagesIn();
+            const input_features = features[index] ?? (await processor(window)).input_features;
+            let encoded: unknown;
+            const result = await addPreferredFillers({
+                encode,
+                decode: (ids) => tokenizer.decode(ids, { skip_special_tokens: false }),
+                scores: async (ids) => {
+                    await letMessagesIn();
+                    const Tensor = (input_features as ModelTensor).constructor;
+                    const decoder_input_ids = new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]);
+                    const { logits, encoder_outputs } = await model({ ...(encoded ? { encoder_outputs: encoded } : { input_features }), decoder_input_ids });
+                    encoded = encoder_outputs;
+                    return { data: logits.data, vocabulary: logits.dims[2] };
+                },
+            }, prompt, from[index]);
+            more += result.added;
+            settled.push(result.text);
         }
+        text = joinWindows(settled);
+        added += more;
+        complete = true;
+    } catch (error) {
+        // The agreed fillers above, when they cover the whole take, stand.
+        if (!(error instanceof FillerPassStopped)) throw error;
     }
     post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()) });
 }

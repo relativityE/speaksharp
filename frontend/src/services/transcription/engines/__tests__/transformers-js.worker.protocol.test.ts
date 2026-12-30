@@ -191,12 +191,23 @@ describe('transformers-js.worker protocol contract', () => {
             expect(clock.ms).toBeLessThanOrEqual(36_000);
         });
 
-        it('gives up after the first window when the take cannot be finished in time', async () => {
+        it('a take too long to decode again is still read whole for fillers, by the quicker step alone', async () => {
             const { log, clock, reply, pass } = await start({ tokenMs: 2_000 });
-            pass(2, 300); // ten windows of 8 s each
-            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '' });
+            pass(2, 300); // ten windows or more, of 8 s each to decode again
+            const answer = await reply(2);
+            const windows = pauseWindows(speech(300), 30)!.length;
+            expect(answer).toMatchObject({ complete: true, added: 0, text: Array(windows).fill(said).join(' ') });
             expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
-            expect(clock.ms).toBe(8_000);
+            expect(log.filter((l) => l === 'gaps')).toHaveLength(windows);
+            expect(clock.ms).toBe(8_000 + windows * 10);
+        });
+
+        it('gives up, with no text of a part, when neither step can finish in time', async () => {
+            const { log, clock, reply, pass } = await start({ tokenMs: 2_000, gapMs: 8_000 });
+            pass(2, 300);
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: false, text: '', added: 0 });
+            expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
+            expect(clock.ms).toBeLessThanOrEqual(38_000);
         });
 
         it.each([true, false])('the next take never runs while a pass has the model, and stops it (asked to stop first: %s)', async (askedToStop) => {
