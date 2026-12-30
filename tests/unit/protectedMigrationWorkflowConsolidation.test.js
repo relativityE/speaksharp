@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
+import { projectReviewedActionPins } from '../../scripts/lib/workflowConsolidationSourceEvidence.mjs';
 import {readFileSync, existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {runInNewContext} from 'node:vm';

@@ -1,4 +1,4 @@
-import { projectReviewedActionPins } from '../../scripts/lib/githubActionPins.mjs';
+import { projectReviewedActionPins } from '../../scripts/lib/workflowConsolidationSourceEvidence.mjs';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

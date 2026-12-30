@@ -157,6 +157,11 @@ describe('#40 next-step rules (A, B, C)', () => {
 
 describe('wiring', () => {
     const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+
+    it('the session PDF row also judges the browser\'s own name for the download', () => {
+        expect(spec).toContain('const plainName = pdfFileNameIsPlain(download.suggestedFilename());');
+        expect(spec).toContain("receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',");
+    });
     it('the new and strengthened rows are written from the saved row, and the new rows are required', () => {
         expect(REVIEW_WORD_COUNT_ROW).toBe('review word count matches saved');
         expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')");
