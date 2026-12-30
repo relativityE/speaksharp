@@ -507,7 +507,7 @@ describe('return-signed-out also reads the pages a visitor without an account ne
         ['$10 per month, after your 30-day trial', true], ['Continue for $10/month', true],
         ['$100 per month', false], ['$10.99 per month', false], ['$1,000 per month', false], ['$12 per month', false], ['$10 once', false],
         ['Save $10 today. Other plans are billed per month.', false], ['$10 a session, $25/month', false],
-    ])('price in "%s": %s', (text, stated) => { expect(statesThePrice(text)).toBe(stated); });
+    ])('price wording, case %#', (text, stated) => { expect(statesThePrice(text)).toBe(stated); });
     it.each([
         ['SpeakSharp Pro', true], ['PRO plan', true], ['Most popular', true],
         ['The complete product', false], ['Your Progress', false], ['pros and cons', false],
