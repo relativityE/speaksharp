@@ -444,6 +444,12 @@ describe('#1390 RETURN — the deployment is bound to one project in one organiz
         expect(deployStep.env, 'the deploy step must declare an environment').toBeTruthy();
         expect(JSON.stringify(deployStep.env)).toMatch(/VERCEL_ORG_ID/);
         expect(JSON.stringify(deployStep.env)).toMatch(/VERCEL_PROJECT_ID/);
+        expect(deployStep.env.VERCEL_PROJECT_ID).toBe('${{ vars.VERCEL_PROJECT_ID }}');
+        expect(receiptStep.env.VERCEL_PROJECT_ID).toBe(deployStep.env.VERCEL_PROJECT_ID);
+        expect(deployStep.env.VERCEL_ORG_ID).toBe('${{ secrets.VERCEL_ORG_ID }}');
+        expect(receiptStep.env.VERCEL_ORG_ID).toBe(deployStep.env.VERCEL_ORG_ID);
+        expect(deployStep.env.VERCEL_ACCESS_TOKEN).toBe('${{ secrets.VERCEL_ACCESS_TOKEN }}');
+        expect(receiptStep.env.VERCEL_ACCESS_TOKEN).toBe(deployStep.env.VERCEL_ACCESS_TOKEN);
     });
 
     it('CASUALTY: the deploy FAILS CLOSED when either identity is absent', () => {

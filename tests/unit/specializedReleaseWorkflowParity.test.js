@@ -268,6 +268,15 @@ describe('specialized release proofs consolidated without running on ordinary CI
             const original = read('product_release/evidence/retained/workflow-contracts/' + mode + '.yml');
             for (const [id, source] of Object.entries(original.jobs)) {
                 const { if: oldGuard, 'runs-on': oldRunner, permissions: oldPermissions, ...oldJob } = source;
+                // Intentionally project only the historical nonsecret price-ID binding onto the
+                // owner-selected repository variable. Keep all other retained proof fields exact.
+                if (id === 'service-level-evidence') {
+                    const snapshot = oldJob.steps.find(step => step.name === 'Collect ops health snapshot');
+                    if (snapshot?.env?.STRIPE_PRO_PRICE_ID !== '${{ secrets.STRIPE_LIVE_PRO_PRICE_ID }}') {
+                        throw new Error('Historical service-level price binding differs from reviewed input');
+                    }
+                    snapshot.env.STRIPE_PRO_PRICE_ID = '${{ vars.STRIPE_LIVE_PRICE_ID }}';
+                }
                 const { if: guard, needs, permissions, concurrency, ...activeJob } = structuredClone(rc.jobs[id]);
                 // R8: the one step a dispatch may leave out is the shared-account smoke, and only when asked.
                 const optional = activeJob.steps.filter((step) => 'FREE_TEST_EMAIL' in (step.env ?? {}) && id === 'private-recording-proof');
