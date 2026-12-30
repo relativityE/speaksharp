@@ -10,7 +10,7 @@ import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntent
   APP_MIN_SESSION_DURATION_SECONDS, RECORDING_HOLD_MS, recordingHoldRemainingMs, holdThenStop, observeCaptureLive, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, takeOutcome, optInThroughPrompt,
   privacyOptInFact, PRIVACY_PROMPT, privacyBuildState, PRIVACY_MIGRATION, privacyAnswerRecorded, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_POLICY_VERSION, type RetentionRowFacts,
-  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS, ownerBoundVerdict, startPressInstallScript, START_PRESS_READ_SCRIPT, pageScript, type OwnerReads } from './contract';
+  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS, ownerBoundVerdict, listedIds, STRIPE_ID, startPressInstallScript, START_PRESS_READ_SCRIPT, pageScript, type OwnerReads } from './contract';
 import { HarnessParityTap, START_CONTROL } from '../../live/helpers/rwtHarnessParity';
 import { finaliseLocalStackReceipt, RECEIPT_KEYS } from './localStackReceipt.mjs';
 import { stackIdentitySha256 } from './localStackResources.mjs';
@@ -1310,6 +1310,22 @@ test('J2 and J9.a settle their shared checks last, and an unread check never nam
   assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join());
 });
 
+test('J2: a partial Stripe list, or one with a missing, malformed or repeated id, is unread and never a count', () => {
+  const read = (listed: unknown) => listedIds(listed, STRIPE_ID.checkoutSession, 'checkout_session_list_unreadable');
+  assert.deepEqual(read({ data: [], has_more: false }), []);
+  assert.deepEqual(read({ data: [{ id: 'cs_test_a1' }, { id: 'cs_test_b2' }], has_more: false }), ['cs_test_a1', 'cs_test_b2']);
+  for (const listed of [null, {}, { data: null, has_more: false }, { data: [{ id: 'cs_test_a1' }] }, { data: [{ id: 'cs_test_a1' }], has_more: true },
+    { data: [{}], has_more: false }, { data: [null], has_more: false }, { data: [{ id: 7 }], has_more: false }, { data: [{ id: '' }], has_more: false },
+    { data: [{ id: 'cs_live_a1' }], has_more: false }, { data: [{ id: 'cs_test_a1' }, {}], has_more: false },
+    { data: [{ id: 'cs_test_a1' }, { id: 'cs_test_a1' }], has_more: false }]) {
+    assert.throws(() => read(listed), /checkout_session_list_unreadable/, JSON.stringify(listed));
+  }
+  // The journey reads both lists this way, so neither can name its check on an unread one.
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  assert.match(spec, /return listedIds\(listed, STRIPE_ID\.checkoutSession, 'checkout_session_list_unreadable'\);/);
+  assert.match(spec, /listedIds\(subscriptions, STRIPE_ID\.subscription, 'cancelled_checkout_subscriptions_unreadable'\)/);
+});
+
 test('J2: a read that fails before the facts are in never names the check; only a complete contradiction does', async () => {
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const start = spec.indexOf("      this.observing('abandoned_checkout_stays_walled');");
@@ -1317,8 +1333,9 @@ test('J2: a read that fails before the facts are in never names the check; only 
   assert.ok(start > 0 && stop > start);
   const body = ts.transpile(`(async function (this: any) {${spec.slice(start, stop)}})`, { target: ts.ScriptTarget.ES2022 });
   const fact = (value: unknown, code: string) => { if (!value) throw new Error(code); };
-  const run = new Function('requireFact', `return ${body}`)(fact) as (this: unknown) => Promise<void>;
-  const good = { subscriptions: { data: [] as unknown[] } as unknown, usage: { can_start: false } as unknown, profile: { subscription_status: 'free' } as unknown };
+  const run = new Function('requireFact', 'listedIds', 'STRIPE_ID', `return ${body}`)(fact, listedIds, STRIPE_ID) as (this: unknown) => Promise<void>;
+  const list = (...data: unknown[]) => ({ data, has_more: false });
+  const good = { subscriptions: list() as unknown, usage: { can_start: false } as unknown, profile: { subscription_status: 'free' } as unknown };
   const drive = async (over: Partial<typeof good>) => {
     const has = { ...good, ...over };
     const read = (value: unknown) => async () => { if (value instanceof Error) throw value; return value; };
@@ -1330,11 +1347,13 @@ test('J2: a read that fails before the facts are in never names the check; only 
   };
   const step = 'abandoned_checkout_stays_walled';
   assert.deepEqual(await drive({}), { stage: step, error: null, proven: true });
-  for (const over of [{ subscriptions: new Error('read') }, { usage: new Error('read') }, { profile: new Error('read') }, { subscriptions: {} }, { usage: {} }, { profile: {} }]) {
+  for (const over of [{ subscriptions: new Error('read') }, { usage: new Error('read') }, { profile: new Error('read') }, { subscriptions: {} }, { usage: {} }, { profile: {} },
+    { subscriptions: { data: [] } }, { subscriptions: { data: [], has_more: true } }, { subscriptions: { data: [{ id: 'sub_1' }], has_more: true } }, { subscriptions: list({}) },
+    { subscriptions: list(null) }, { subscriptions: list({ id: 'other' }) }, { subscriptions: list({ id: 'sub_1' }, { id: 'sub_1' }) }]) {
     const out = await drive(over);
     assert.deepEqual([out.stage, out.proven], [`${step}_unobserved`, false], JSON.stringify(over));
   }
-  for (const over of [{ subscriptions: { data: [{}] } }, { usage: { can_start: true } }, { profile: { subscription_status: 'pro' } }]) {
+  for (const over of [{ subscriptions: list({ id: 'sub_1' }) }, { usage: { can_start: true } }, { profile: { subscription_status: 'pro' } }]) {
     const out = await drive(over);
     assert.deepEqual([out.stage, out.proven], [step, false], JSON.stringify(over));
   }

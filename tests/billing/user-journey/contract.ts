@@ -735,6 +735,20 @@ export function assertNoSecondCharge(listed: unknown, expected: { customer: stri
   requireFact(invoices.every(i => i.id === expected.firstInvoice || i.amount_paid === 0), 'second_charge_after_refund');
 }
 
+/** The ids Stripe issues in TEST mode for the two lists J2 judges. */
+export const STRIPE_ID = Object.freeze({ checkoutSession: /^cs_test_[A-Za-z0-9]+$/, subscription: /^sub_[A-Za-z0-9]+$/ });
+/**
+ * Every id on a complete Stripe list. A partial page, or an entry whose id is missing, malformed or repeated, is an unread list: it
+ * throws `code` and is never taken for what the customer has.
+ */
+export function listedIds(listed: unknown, id: RegExp, code: string): string[] {
+  const page = (listed ?? {}) as { data?: unknown; has_more?: unknown };
+  requireFact(Array.isArray(page.data) && page.has_more === false, code);
+  const ids = (page.data as ({ id?: unknown } | null)[]).map(entry => entry?.id);
+  requireFact(ids.every(value => typeof value === 'string' && id.test(value)) && new Set(ids).size === ids.length, code);
+  return ids as string[];
+}
+
 /** A declined or abandoned Checkout grants nothing: no subscription, no payment, the session not complete. */
 /**
  * J2 after a DECLINED card. From Stripe 2025-03-31.basil Checkout creates the subscription only once payment succeeds, so nothing is

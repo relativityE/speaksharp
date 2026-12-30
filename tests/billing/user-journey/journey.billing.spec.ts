@@ -18,7 +18,7 @@ import { assertTrialCheckoutRefused, BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selec
   observeCaptureLive, holdThenStop, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, pageScript, takeOutcome,
   type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts,
-  ownerBoundVerdict, startPressInstallScript, START_PRESS_READ_SCRIPT } from './contract';
+  ownerBoundVerdict, startPressInstallScript, START_PRESS_READ_SCRIPT, listedIds, STRIPE_ID } from './contract';
 import { HarnessParityTap, START_CONTROL, type StartControl, type StartPressBudget } from '../../live/helpers/rwtHarnessParity';
 import { sessionUid } from '../../smoke/smokePage';
 import { fillHostedEmail } from './hostedEmail';
@@ -812,8 +812,7 @@ class SandboxJourney {
     const sessionOf = (raw: string) => new URL(raw).pathname.match(/cs_test_[A-Za-z0-9]+/)?.[0] ?? '';
     const customerSessions = async (): Promise<string[]> => {
       const listed = await this.stripe(`checkout/sessions?${new URLSearchParams({ customer: this.customer, limit: '10' })}`);
-      requireFact(Array.isArray(listed.data) && listed.has_more === false, 'checkout_session_list_unreadable');
-      return (listed.data as Obj[]).map(session => String(session.id));
+      return listedIds(listed, STRIPE_ID.checkoutSession, 'checkout_session_list_unreadable');
     };
     let checkoutUrl: string | null;
     if (this.journey === 'conversion') {
@@ -860,8 +859,9 @@ class SandboxJourney {
       const subscriptions = await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`);
       const usage = await this.usage();
       const profile = await this.profile();
-      requireFact(Array.isArray(subscriptions.data) && typeof usage.can_start === 'boolean' && typeof profile.subscription_status === 'string', 'cancelled_checkout_access_unreadable');
-      this.observed('abandoned_checkout_stays_walled', (subscriptions.data as Obj[]).length === 0, 'cancelled_checkout_subscribed');
+      const subscribed = listedIds(subscriptions, STRIPE_ID.subscription, 'cancelled_checkout_subscriptions_unreadable');
+      requireFact(typeof usage.can_start === 'boolean' && typeof profile.subscription_status === 'string', 'cancelled_checkout_access_unreadable');
+      this.observed('abandoned_checkout_stays_walled', subscribed.length === 0, 'cancelled_checkout_subscribed');
       this.observed('abandoned_checkout_stays_walled', usage.can_start === false && profile.subscription_status !== 'pro', 'cancelled_checkout_granted_access');
       // Nightly audit Dec 23 (J2): back in the app after the cancelled Checkout, the member is still walled on screen.
       await this.walledOnScreen('abandoned_checkout_stays_walled');
