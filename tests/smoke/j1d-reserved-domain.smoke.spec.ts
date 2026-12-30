@@ -15,7 +15,7 @@ import { expect, test, type BrowserContext, type Page, type Response } from '@pl
 import { createClient } from '@supabase/supabase-js';
 import { cleanupRunOwnedAccount } from '../live/helpers/runOwnedCleanup';
 import {
-    confirmationLink, confirmationMessage, loopbackTargets, quietReturnVerdict, receiptLeaks, sameAccountVerdict, signedOutRedirectVerdict,
+    confirmationLink, confirmationMessage, loopbackTargets, quietReturnVerdict, receiptLeaks, sameAccountVerdict, signedOutRedirectVerdict, unconfirmedSignupVerdict,
     smokeIdentity, type MailSummary, type SmokeVerdict,
 } from './j1dSmokeChecks';
 import { openFromHomepage, sessionUid, signInThroughForm, signOutThroughApp, signedOutLinks } from './smokePage';
@@ -119,13 +119,10 @@ test('J1.d smoke: a disposable speaksharp.test account confirms, signs out, is r
             const checkEmail = page.getByRole('status').filter({ hasText: 'Please check your email for a confirmation link' });
             const problem = page.getByTestId('signup-inline-error').or(page.getByTestId('auth-error-message'));
             await checkEmail.or(problem).first().waitFor({ state: 'visible', timeout: 30_000 });
-            if (await problem.count() !== 0) return { status: 'FAIL', reason: 'signup_showed_an_error' };
+            const shown = { checkEmail: await checkEmail.count() === 1, problem: await problem.count() > 0 };
             const created = await userByEmail(email);
-            if (!created) return { status: 'FAIL', reason: 'account_not_created' };
-            uid = created.id;
-            if (created.email_confirmed_at) return { status: 'FAIL', reason: 'confirmed_without_link' };
-            if (await sessionUid(page)) return { status: 'FAIL', reason: 'session_before_confirmation' };
-            return { status: 'PASS', reason: 'created_unconfirmed' };
+            uid = created?.id ?? '';
+            return unconfirmedSignupVerdict({ ...shown, created: Boolean(created), confirmed: Boolean(created?.email_confirmed_at), session: Boolean(await sessionUid(page)) });
         });
         // 2. Sign-in is refused before confirmation.
         await step(rows, 'sign-in is refused before confirmation', async () => {

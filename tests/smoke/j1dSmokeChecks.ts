@@ -74,6 +74,16 @@ export function sameAccountVerdict(o: { createdUid: string; sessionUid: string |
     return { status: 'PASS', reason: 'same_account_and_owned_detail' };
 }
 
+/** Signup with email confirmation on: the app says to check the email and shows no error, and the account exists unconfirmed with no session. */
+export function unconfirmedSignupVerdict(o: { checkEmail: boolean; problem: boolean; created: boolean; confirmed: boolean; session: boolean }): SmokeVerdict {
+    if (o.problem) return { status: 'FAIL', reason: 'signup_showed_an_error' };
+    if (!o.checkEmail) return { status: 'FAIL', reason: 'check_email_message_missing' };
+    if (!o.created) return { status: 'FAIL', reason: 'account_not_created' };
+    if (o.confirmed) return { status: 'FAIL', reason: 'confirmed_without_link' };
+    if (o.session) return { status: 'FAIL', reason: 'session_before_confirmation' };
+    return { status: 'PASS', reason: 'created_unconfirmed' };
+}
+
 /** Returning signed in must not open the microphone or create a recording/session. */
 export function quietReturnVerdict(o: { micAcquisitions: number; sessionsBefore: number | null; sessionsAfter: number | null }): SmokeVerdict {
     if (o.sessionsBefore === null || o.sessionsAfter === null) return { status: 'HOLD', reason: 'sessions_unread' };
