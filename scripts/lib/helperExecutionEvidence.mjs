@@ -612,7 +612,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // The early stop of a selected nightly's journey.
   helperFile:'tests/live/helpers/rwtCheckpointStop.ts',testFile:'tests/unit/rwtCheckpointStop.test.ts',
-  callables:['atCheckpoint','checkpointSteps','endAtCheckpoint','stopAtCheckpoint'],
+  callables:['atCheckpoint','checkpointSteps','endAtCheckpoint','leaseGoneForCheckpoint','leftTakeSettledForCheckpoint','stopAtCheckpoint'],
 }, {
   // F9: Open Mic first, then Focus Points for the first time (J1.a): the Cache Storage marker, the verdict and the live step.
   helperFile:'tests/live/helpers/rwtColdSwitch.ts',testFile:'tests/unit/rwtFinalization1532.test.ts',

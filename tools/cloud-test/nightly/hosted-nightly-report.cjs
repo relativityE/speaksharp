@@ -112,14 +112,14 @@ function invalidLegs({plan,plannedFor,received,jobResults,execution,jobOf}){
 }
 /**
  * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS. A
- * leg with no such check either publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), each a PASS, or must have passed
- * as a whole. J5.c's checks on their own
- * disposable stack prove their own.
+ * leg with no such check publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), and each must be a PASS: once a job
+ * publishes them they alone decide, because a leg's own PASS does not always need them (J6's rows do not). A receipt that publishes none must have
+ * passed as a whole. J5.c's checks on their own disposable stack prove their own.
  */
 function setupProven(id,picked,evaluated,leg,published){
     if(id==='J5.c'&&picked.every(row=>Object.hasOwn(ISOLATED_ROWS,row)))return true;
     const setup=selectionCatalog().catalog.legs[id].tests.map(t=>t.split('::')[1]).filter(row=>/(^|:)owner-bound$/.test(row));
-    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):leg.status==='PASS'||SETUP_IDS.every(row=>published?.[row]==='PASS');
+    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):published===undefined?leg.status==='PASS':SETUP_IDS.every(row=>published[row]==='PASS');
 }
 function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ownStack}){
     const problem=planProblem(plan,pins);

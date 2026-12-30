@@ -15,7 +15,7 @@ import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import type { BrowserContext, Dialog, Page, Request, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
-import { CHECKPOINT_STEPS_ENV, CheckpointReached, checkpointSteps, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
+import { CheckpointReached, leaseGoneForCheckpoint, leftTakeSettledForCheckpoint, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
 import { applyRwtIdentity, rwtIdentityFor, rwtPageReady } from './helpers/rwtBrowserIdentity';
@@ -1170,9 +1170,8 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         if (shown) await returned.getByTestId('session-recovery-dismiss').click();
         // A selected nightly may end here (J5.b), only with the left take saved, nothing resumed, and the server's own answer that the take's lease
         // is released. Asked only when checks were picked, so a full nightly waits for nothing new.
-        if (variant === 'navigate-away' && checkpointSteps(process.env[CHECKPOINT_STEPS_ENV]) !== null && noResume.status === 'PASS'
-            && receipt.rows.some((r) => r.step === 'leaving saved the left take' && r.verdict === 'PASS')
-            && await creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS)) stopAtCheckpoint(receipt, 'the next take starts');
+        if (variant === 'navigate-away' && await leftTakeSettledForCheckpoint(receipt, noResume.status === 'PASS',
+            () => creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS))) stopAtCheckpoint(receipt, 'the next take starts');
 
         // The next take: the person presses Start; if the product says why it refused, they wait as it says and press once more.
         const rowsBeforeNext = await readRows(owner.uid);
@@ -1612,6 +1611,10 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             const reopen = reviewReopenVerdict({ ...seen, savedId, savedDigest: saved.digest });
             receipt.row('the first browser\'s take reopens by id', reopen.status, reopen.detail, { listed: seen.listed, detailShown: seen.detailShown, reloadShown: seen.reloadShown });
 
+            // A selected nightly may end here (J6), before anything of G4: only with A's take saved once and the server holding no lease for the owner.
+            if (saved.status === 'PASS' && await leaseGoneForCheckpoint(admin as never, owner.uid, LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS))
+                stopAtCheckpoint(receipt, 'the first browser signs out');
+
             // G4: A signs out through the product (its close of its own instance is the release); only then does B enter, and
             // early enough that A's slot could not have lapsed by itself. B enters by its Try again, or by its own 15 s re-check
             // if that lands first. Hypothesis, not yet proven: in nightly 50909366995 the re-check won and the click timed out.
@@ -1693,6 +1696,8 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             // Only here, after the last step: a throw records FAIL below and an early return records nothing.
             receipt.row('scenario execution', 'PASS', 'every step of this journey ran');
         } catch (error) {
+            // A reached checkpoint is the journey's normal end: no `scenario execution` row, and `finish` below still settles and cleans up.
+            if (error instanceof CheckpointReached) return;
             receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
             throw error;
         } finally {

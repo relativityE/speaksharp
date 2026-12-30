@@ -146,7 +146,7 @@ describe('nightly failing-step ids stay in step with the reviewed acceptance row
         // The PASS is the strict test's last step: after every other row, before its `catch`, so a throw or an early return never writes it.
         const strict = strictTest(SPEC), pass = strict.indexOf("receipt.row('scenario execution', 'PASS'");
         expect(pass).toBeGreaterThan(strict.indexOf("receipt.row('another window keeps the privacy choice and the saved take'"));
-        expect(strict.slice(pass)).toMatch(/^receipt\.row\([^\n]+\);\n {8}\} catch \(error\) \{\n {12}receipt\.row\('scenario execution', 'FAIL'/);
+        expect(strict.slice(pass)).toMatch(/^receipt\.row\([^\n]+\);\n {8}\} catch \(error\) \{\n {12}\/\/[^\n]+\n {12}if \(error instanceof CheckpointReached\) return;\n {12}receipt\.row\('scenario execution', 'FAIL'/);
         // Negative control: without it, the row can only ever fail.
         expect(failOnlyRows(from(SPEC.replace(/ *receipt\.row\('scenario execution', 'PASS'[^\n]+\n/, '')))).toEqual(['J6: scenario-execution']);
     });

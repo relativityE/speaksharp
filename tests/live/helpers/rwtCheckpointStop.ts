@@ -39,6 +39,35 @@ export function stopAtCheckpoint(receipt: CheckpointReceipt, nextStep: string, r
     throw new CheckpointReached(nextStep);
 }
 
+interface LeaseReader {
+    from(table: 'active_recording_lease'): { select(columns: 'lease_id'): { eq(column: 'user_id', value: string): PromiseLike<{ data: unknown; error: unknown }> } };
+}
+
+/**
+ * Whether the server itself answers, within `boundMs`, that the owner holds no recording lease: a stop is never taken on a lease still held. An
+ * unreadable answer is not an empty one. False with no list named, without asking, so a full nightly reads and waits for nothing new.
+ */
+export async function leaseGoneForCheckpoint(client: LeaseReader | null, ownerId: string, boundMs: number, stepMs = 500, raw = process.env[CHECKPOINT_STEPS_ENV]): Promise<boolean> {
+    if (checkpointSteps(raw) === null || client === null || ownerId === '') return false;
+    const deadline = Date.now() + boundMs;
+    for (;;) {
+        const rows = await client.from('active_recording_lease').select('lease_id').eq('user_id', ownerId)
+            .then(({ data, error }) => (error || !Array.isArray(data) ? null : data), () => null);
+        if (rows !== null && rows.length === 0) return true;
+        if (Date.now() >= deadline) return false;
+        await new Promise((resolve) => setTimeout(resolve, stepMs));
+    }
+}
+
+/**
+ * J5.b's own proof for its stop: the take the person left is saved (its row is a PASS), nothing resumed on return, and `released` answers that the
+ * server released that take's lease. `released` is asked last, and never in a full nightly.
+ */
+export async function leftTakeSettledForCheckpoint(receipt: { readonly rows: ReadonlyArray<{ readonly step: string; readonly verdict: string }> }, noResume: boolean,
+    released: () => Promise<boolean>, raw = process.env[CHECKPOINT_STEPS_ENV]): Promise<boolean> {
+    return checkpointSteps(raw) !== null && noResume && receipt.rows.some((r) => r.step === 'leaving saved the left take' && r.verdict === 'PASS') && await released();
+}
+
 /** For the journey body's `catch`: a reached checkpoint is its normal end, and anything else is still thrown. */
 export function endAtCheckpoint(error: unknown): void {
     if (!(error instanceof CheckpointReached)) throw error;

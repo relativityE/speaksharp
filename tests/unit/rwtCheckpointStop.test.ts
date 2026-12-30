@@ -1,6 +1,6 @@
 /** The early stop of a selected nightly's journey: when it stops, what it never hides, and that a full nightly is untouched. */
 import { describe, expect, it } from 'vitest';
-import { atCheckpoint, checkpointSteps, CheckpointReached, endAtCheckpoint, stopAtCheckpoint } from '../live/helpers/rwtCheckpointStop';
+import { atCheckpoint, checkpointSteps, CheckpointReached, endAtCheckpoint, leaseGoneForCheckpoint, leftTakeSettledForCheckpoint, stopAtCheckpoint } from '../live/helpers/rwtCheckpointStop';
 
 const receiptOf = (...steps: string[]) => ({ rows: steps.map((step) => ({ step })), meta: {} as Record<string, string | number | boolean | null> });
 const LIST = JSON.stringify(['sign-in', 'session PDF']);
@@ -28,6 +28,41 @@ describe('the early stop of a selected nightly', () => {
             expect(() => checkpointSteps(raw)).toThrow(/^HOLD checkpoint:/);
             expect(() => stopAtCheckpoint(receiptOf('a'), 'next', raw)).toThrow(/^HOLD checkpoint:/);
         }
+    });
+
+    it('takes a lease for gone only on the server\'s own empty answer, however late, and never asks for a full nightly', async () => {
+        const reader = (...answers: Array<{ data: unknown; error: unknown } | Error>) => {
+            const asked: string[] = [];
+            const client = { from: () => ({ select: () => ({ eq: async (_column: 'user_id', value: string) => {
+                asked.push(value);
+                const answer = answers[Math.min(asked.length, answers.length) - 1];
+                if (answer instanceof Error) throw answer;
+                return answer;
+            } }) }) };
+            return { asked, gone: (boundMs: number, raw: string | undefined = LIST, owner = 'owner-1') => leaseGoneForCheckpoint(client, owner, boundMs, 5, raw) };
+        };
+        const none = { data: [], error: null }, held = { data: [{ lease_id: 'l' }], error: null };
+        expect(await reader(none).gone(5_000)).toBe(true);
+        const late = reader(held, new Error('network'), { data: null, error: { message: 'x' } }, none);
+        expect([await late.gone(5_000), late.asked]).toEqual([true, ['owner-1', 'owner-1', 'owner-1', 'owner-1']]);
+        for (const never of [held, new Error('network'), { data: null, error: null }, { data: [], error: { message: 'x' } }]) expect(await reader(never).gone(30)).toBe(false);
+        for (const [raw, owner] of [['', 'owner-1'], [LIST, '']]) {
+            const unasked = reader(none);
+            expect([await unasked.gone(5_000, raw, owner), unasked.asked]).toEqual([false, []]);
+        }
+        expect(await leaseGoneForCheckpoint(null, 'owner-1', 30, 5, LIST)).toBe(false);
+    });
+
+    it('asks for J5.b\'s lease release last, only with the left take saved and nothing resumed, and never in a full nightly', async () => {
+        const ask = async (rows: Array<{ step: string; verdict: string }>, noResume: boolean, released: boolean, raw: string) => {
+            let asked = 0;
+            return [await leftTakeSettledForCheckpoint({ rows }, noResume, async () => { asked += 1; return released; }, raw), asked];
+        };
+        const saved = [{ step: 'leaving saved the left take', verdict: 'PASS' }];
+        expect(await ask(saved, true, true, LIST)).toEqual([true, 1]);
+        expect(await ask(saved, true, false, LIST)).toEqual([false, 1]);
+        for (const [rows, noResume, raw] of [[saved, true, ''], [saved, false, LIST], [[], true, LIST], [[{ ...saved[0], verdict: 'HOLD' }], true, LIST]] as const)
+            expect(await ask([...rows], noResume, true, raw)).toEqual([false, 0]);
     });
 
     it('ends the body quietly only for the stop itself, and still finalizes', async () => {

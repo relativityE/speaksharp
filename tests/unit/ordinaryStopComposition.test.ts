@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * J4.b, J5.a and J5.b stopped once their picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
+ * J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
  * browser launcher, the readback port, the published disposition and the nightly report. Only the browser is a fake: it writes the journey's rows in the
  * journey's own order and asks the real checkpoint helper at the journey's own stops. No disposition or verdict is written by hand.
  */
@@ -28,28 +28,41 @@ const { reportFromHostedArtifacts } = load(`${NIGHTLY}hosted-nightly-report-cli.
 
 const REPO = 'relativityE/speaksharp', WORKFLOW = '.github/workflows/nightly-node.yml';
 const SOURCE = 'a'.repeat(40), SERVED = 'b'.repeat(40), RUN_ID = '131';
-interface Leg { suite: string; spec: string; /** Each stop, with the rows recorded since the one before it, in the journey's order. */ stops: { before: string; rows: string[] }[];
+interface Leg { suite: string; /** The journey's file, and the part of it that is this leg's own. */ spec: string; from: string; to?: string; meta?: Record<string, string>; /** Each stop, with the rows recorded since the one before it, in the journey's order. */ stops: { before: string; rows: string[] }[];
     /** The stop's own proof: with any of these not PASS the journey goes on. */ guard: string[]; /** Rows of this leg written by the finalization. */ final: string[];
     /** The first thing after the last stop, and the code each stop is asked with. */ next: string; asks: string[] }
 const SAVED = ['Retry Save leaves one saved session', 'Retry Save saved the exact payload once'];
 const LEGS: Record<string, Leg> = {
-    'J4.b': { suite: 'save-retry-recovery-response-lost', spec: 'rwt-save-retry-recovery', guard: SAVED, final: ['completion attempts are the fault and one Retry', 'J4.b: cleanup removed the privacy choice'],
+    'J4.b': { suite: 'save-retry-recovery-response-lost', spec: 'rwt-save-retry-recovery.live.spec', from: 'async function runVariant(', guard: SAVED, final: ['completion attempts are the fault and one Retry', 'J4.b: cleanup removed the privacy choice'],
         stops: [{ before: 'the Retry Save take reopens and the next take starts', rows: ['completion request altered once', 'recovery banner is truthful', 'no Discard after the save resolves', ...SAVED] },
             { before: 'the next take records', rows: ['the Open Mic start shows no clarity score or unkept comparison'] }],
         next: 'startBenchmarkRecording(page, `save-retry-${variant}-2`',
         asks: ["const retrySaved = saved.status === 'PASS' && exact.status === 'PASS';", "if (retrySaved) stopAtCheckpoint(receipt, 'the next take records');"] },
-    'J5.a': { suite: 'pending-start-navigation', spec: 'rwt-pending-start-navigation', guard: ['abandoned Start settles after leaving', 'return does not resume abandoned recording'], final: [],
+    'J5.a': { suite: 'pending-start-navigation', spec: 'rwt-pending-start-navigation.live.spec', from: "test('leaving during a cold Start", guard: ['abandoned Start settles after leaving', 'return does not resume abandoned recording'], final: [],
         stops: [{ before: 'the deliberate recovery take', rows: ['cold Start is pending', 'Start transition observed', 'leaving pending Start releases microphone', 'leaving pending Start creates no session',
             'abandoned Start settles after leaving', 'return to Open Mic exposes truthful Start state', 'return does not resume abandoned recording'] }],
         next: 'const pressed = await driveRecoveryPress(',
-        asks: ["watch.setFaultPhase(false);\n        // A selected nightly may end here (J5.a)", "if (cancelled.status === 'PASS' && noUnexpectedResume) stopAtCheckpoint("] },
-    'J5.b': { suite: 'abandon-and-two-tabs-navigate-away', spec: 'rwt-abandon-and-two-tabs', guard: ['leaving saved the left take', 'return does not resume the abandoned take'], final: ['no Cloud STT request'],
+        asks: ["watch.setFaultPhase(false);\n        // A selected nightly may end here (J5.a)", "if (cancelled.status === 'PASS' && noUnexpectedResume && await leaseGoneForCheckpoint(admin as never, uid, 0)) stopAtCheckpoint("] },
+    'J5.b': { suite: 'abandon-and-two-tabs-navigate-away', spec: 'rwt-abandon-and-two-tabs.live.spec', from: 'async function abandonAndReturn(', to: 'test.describe(', guard: ['leaving saved the left take', 'return does not resume the abandoned take'], final: ['no Cloud STT request'],
         stops: [{ before: 'the next take starts', rows: ['cold first press keeps the mic disabled while the model loads', 'take is recording before leaving',
             'a muted microphone is said on screen and clears when sound returns', 'leave prompt answered Leave', 'leaving mid-recording releases the microphone',
             'return does not resume the abandoned take', 'leaving saved the left take', 'recovery notice is truthful'] }],
         next: "creations.arm('B');",
-        asks: ["if (variant === 'navigate-away' && checkpointSteps(process.env[CHECKPOINT_STEPS_ENV]) !== null && noResume.status === 'PASS'",
-            "&& receipt.rows.some((r) => r.step === 'leaving saved the left take' && r.verdict === 'PASS')", "&& await creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS)) stopAtCheckpoint("] },
+        asks: ["if (variant === 'navigate-away' && await leftTakeSettledForCheckpoint(receipt, noResume.status === 'PASS',\n"
+            + "            () => creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS))) stopAtCheckpoint("] },
+    'J6': { suite: 'one-instance-strict', spec: 'rwt-abandon-and-two-tabs.live.spec', from: "test('one account, one open app:", meta: { oneInstance: 'STRICT_ENFORCED' },
+        guard: ["the first browser's take saved once"], final: ['no Cloud STT request'],
+        stops: [{ before: 'the first browser signs out', rows: ['one-instance enforcement is on for this run', 'a second tab of the same browser is refused at the app boundary',
+            'another device is refused at the app boundary', 'Try again while the first browser records is still refused', "the first browser's take saved once",
+            "the first browser's review shows its saved words and pace", "the first browser's take reopens by id"] }],
+        next: 'await signOutThroughProduct(tabA',
+        asks: ["if (saved.status === 'PASS' && await leaseGoneForCheckpoint(admin as never, owner.uid, LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS))\n                stopAtCheckpoint("] },
+    'J7.a': { suite: 'adverse-mic-model-mic-denied', spec: 'helpers/rwtAdverseJourney', from: 'export async function runVariant(',
+        guard: ['blocked microphone is stated truthfully', 'no take is saved after the blocked Start'], final: ['no Cloud STT request'],
+        stops: [{ before: 'the microphone is allowed and a take saves', rows: ['blocked microphone is stated truthfully', 'no take is saved after the blocked Start'] }],
+        next: 'const allowError = await allowSiteMicrophone(site);',
+        asks: ["watch.setForbidRecording(false);\n            watch.setFaultPhase(false);\n            // A selected nightly may end here (J7.a)",
+            "if (denied.status === 'PASS' && noTake.status === 'PASS' && await leaseGoneForCheckpoint(admin as never, owner.uid, CHECKPOINT_LEASE_MS))\n                stopAtCheckpoint("] },
 };
 const NAMES = Object.keys(LEGS);
 const SETUP = Object.values(SETUP_STEPS) as string[];
@@ -60,7 +73,7 @@ const FINAL = ['no Cloud speech-to-text request', 'Start presses within budget',
     'signup-stage telemetry (user class)', 'signup-stage telemetry received', 'receipt content-free', 'run-owned cleanup'];
 const earlyOf = (leg: string) => LEGS[leg].stops.flatMap((s) => s.rows);
 /** What the journey records only after its last stop. */
-const lateOf = (leg: string): string[] => [...new Set([...REGISTERED_ROWS[LEGS[leg].suite], ...REQUIRED_PRODUCT_STEPS.get(LEGS[leg].suite)] as string[])]
+const lateOf = (leg: string): string[] => [...new Set([...(REGISTERED_ROWS[LEGS[leg].suite] ?? []), ...REQUIRED_PRODUCT_STEPS.get(LEGS[leg].suite)] as string[])]
     .filter((s) => ![...SETUP, ...earlyOf(leg), ...FINAL, ...LEGS[leg].final].includes(s));
 
 interface Row { step: string; verdict: string }
@@ -71,7 +84,7 @@ const put = (dir: string, name: string, value: unknown) => { mkdirSync(dir, { re
 
 /** The journey's receipt under `steps`: `set` gives a step another verdict, or none ('missing') or two rows ('repeated'). */
 function journey(leg: string, steps: string | undefined, set: Record<string, string> = {}) {
-    const { suite, stops, guard, final } = LEGS[leg], rows: Row[] = [], meta: Record<string, string | number | boolean | null> = {};
+    const { suite, stops, guard, final } = LEGS[leg], rows: Row[] = [], meta: Record<string, string | number | boolean | null> = { ...LEGS[leg].meta };
     const write = (names: string[]) => { for (const step of names) {
         const v = set[step] ?? 'PASS';
         if (v !== 'missing') rows.push({ step, verdict: v === 'repeated' ? 'PASS' : v });
@@ -125,10 +138,10 @@ async function run(leg: string, ids: string[] | null, set: Record<string, string
 }
 const check = (leg: string, id: string) => `${leg}::${id}`;
 const PICKS = NAMES.flatMap((leg) => (ORDINARY_STOP_ROWS[leg] as string[]).map((id) => [leg, id] as const));
-/** An early row that is no part of the stop's own proof, so a changed proof row can be told from a changed picked row. */
-const plain = (leg: string) => idOf(leg, earlyOf(leg).find((s) => !LEGS[leg].guard.includes(s))!);
+/** An early row other than `not`, and no part of the stop's own proof where the leg has one, so a changed proof row can be told from the picked row. */
+const plain = (leg: string, not = '') => idOf(leg, earlyOf(leg).find((s) => !LEGS[leg].guard.includes(s)) ?? earlyOf(leg).find((s) => s !== not)!);
 
-describe('J4.b, J5.a and J5.b stopped once their picked checks are recorded, from the plan to the report', () => {
+describe('J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, from the plan to the report', () => {
     it('covers every leg with an early stop, and each of its checks is one the journey records before a stop', () => {
         expect(Object.keys(ORDINARY_STOP_ROWS).sort()).toEqual([...NAMES].sort());
         for (const leg of NAMES) expect([leg, ORDINARY_STOP_ROWS[leg].map((id: string) => stepOf(leg, id)).sort()]).toEqual([leg, earlyOf(leg).sort()]);
@@ -149,14 +162,14 @@ describe('J4.b, J5.a and J5.b stopped once their picked checks are recorded, fro
         expect([later.length > 0, lateOf(leg).length > 0]).toEqual([true, true]);
         for (const ids of [null, [leg], ...later.map((t) => [t]), [check(leg, plain(leg)), later[0]]]) {
             const { seen } = await run(leg, ids);
-            expect([seen.steps, seen.receipt!.meta, lateOf(leg).every((s) => seen.receipt!.rows.some((r) => r.step === s)), String(ids)]).toEqual([undefined, {}, true, String(ids)]);
+            expect([seen.steps, seen.receipt!.meta, lateOf(leg).every((s) => seen.receipt!.rows.some((r) => r.step === s)), String(ids)]).toEqual([undefined, { ...LEGS[leg].meta }, true, String(ids)]);
         }
     });
 
     it.each(NAMES)('%s never stops on its own unproven state, and never credits it', async (leg) => {
         for (const step of LEGS[leg].guard) for (const verdict of ['HOLD', 'FAIL', 'missing']) {
-            const { seen, selection } = await run(leg, [check(leg, plain(leg))], { [step]: verdict });
-            expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === lateOf(leg)[0])]).toEqual([step, verdict, {}, true]);
+            const { seen, selection } = await run(leg, [check(leg, plain(leg, step))], { [step]: verdict });
+            expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === lateOf(leg)[0])]).toEqual([step, verdict, { ...LEGS[leg].meta }, true]);
             expect([step, verdict, selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'PASS']);
             const own = await run(leg, [check(leg, idOf(leg, step))], { [step]: verdict });
             expect([step, verdict, own.selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'NOT_SET']);
@@ -181,10 +194,12 @@ describe('J4.b, J5.a and J5.b stopped once their picked checks are recorded, fro
     });
 
     it.each(NAMES)('the %s journey records those rows before each stop, asks only on its own proof, and never after its next Start', (leg) => {
-        const { spec, stops, next, asks } = LEGS[leg], source = readFileSync(path.resolve(__dirname, `../live/${spec}.live.spec.ts`), 'utf8');
+        const { spec, from, to, stops, next, asks } = LEGS[leg], file = readFileSync(path.resolve(__dirname, `../live/${spec}.ts`), 'utf8');
+        const source = file.slice(file.indexOf(from), to ? file.indexOf(to) : undefined);
+        const written = (r: string) => (r === 'no take is saved after the blocked Start' ? 'receipt.row(NO_TAKE_SAVED_ROW' : `receipt.row('${r.replaceAll("'", "\\'")}'`);
         const at = (text: string) => { const i = source.indexOf(text); if (i < 1) throw new Error(`not in the journey: ${text}`); return i; };
         expect(source.split('stopAtCheckpoint(receipt,')).toHaveLength(stops.length + 1);
-        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(`receipt.row('${r}'`))), at(`stopAtCheckpoint(receipt, '${s.before}');`)]);
+        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(written(r)))), at(`stopAtCheckpoint(receipt, '${s.before}');`)]);
         expect([...order, at(next)]).toEqual([...order, at(next)].sort((a, b) => a - b));
         for (const text of asks) expect(source).toContain(text);
         expect(source).toMatch(/if \(error instanceof CheckpointReached\) (?:return;|\{ watch\.setFaultPhase\(false\); return; \})\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);/);
