@@ -998,6 +998,11 @@ describe('rwtDownloadBar.ts: the first-use download bars against the bytes', () 
             };
             expect(await seen({ 'speech-download-size': told })).toBe(false);
             expect(await seen({ 'speech-download-size': told, 'status-message-text': { text: 'Downloading Private model… 12 of 78 MB' } })).toBe(true);
+            // Nightly 52797861259 (J3.a): the Focus journey starts watching on Practice, whose first-visit line tells both sizes.
+            const home = { text: 'Your audio never leaves this browser. First-time setup downloads about 78 MB of speech model files. Focus Points needs about 96 MB more for meaning detection, plus supporting runtime files.' };
+            expect(await seen({ 'home-first-run': home })).toBe(false);
+            expect(await seen({ 'home-first-run': home, 'focus-meaning-progress': { text: 'Downloading meaning-based detection… 12 of 96 MB' } })).toBe(true);
+            expect(source('components/practice/AuthenticatedHome.tsx')).toMatch(/\{last\.state === 'empty' && \(\s*<p data-testid="home-first-run"[^>]*>[^<]*SPEECH_MODEL_DOWNLOAD_MB/);
             // The card shows that line only while the download has not been asked for.
             expect(source('components/session/MicCard.tsx')).toContain('{isColdStart && <span data-testid="speech-download-size"');
         });
