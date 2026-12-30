@@ -306,6 +306,31 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             vi.useRealTimers();
         });
 
+        it.each(['an error', 'out of time', 'words'] as const)('OVERLAP (result): an older take that ends late in %s leaves the newer take\'s words and failure state alone', async (ending) => {
+            const { FinalDecodeTimeoutError } = await import('../types');
+            vi.useFakeTimers();
+            await privateWhisper.init();
+            let finishDecode: (v: unknown) => void = () => undefined;
+            mocks.transcribe.mockImplementationOnce(() => new Promise((resolve) => { finishDecode = resolve; }));
+            const older = speakingMic();
+            await privateWhisper.start(older.mic);
+            older.speak();
+            const stopping = privateWhisper.stop();
+            await vi.advanceTimersByTimeAsync(0);
+            const newer = speakingMic();
+            await privateWhisper.start(newer.mic);
+            newer.speak();
+            mocks.transcribe.mockClear();
+            finishDecode(ending === 'words' ? Result.ok('late text') : Result.err(ending === 'an error' ? new Error('worker transcription failed') : new FinalDecodeTimeoutError(1)));
+            await stopping;
+
+            expect(mocks.transcribe, 'the newer take\'s audio is not decoded for the older one').not.toHaveBeenCalled();
+            expect(await privateWhisper.getTranscript()).toBe('');
+            expect(privateWhisper.didFinalDecodeFail()).toBe(false);
+            expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
+            vi.useRealTimers();
+        });
+
         it('OVERLAP (engine start pending): the take is current from the start call, not from the engine\'s reply', async () => {
             vi.useFakeTimers();
             await privateWhisper.init();

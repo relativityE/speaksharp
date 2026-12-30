@@ -2499,7 +2499,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       this.publishPrivateTiming();
 
       // Out of time, there is none left for another decode and no worker to run it: what was decoded while speaking is kept.
-      if (!this.wholeUtteranceTranscript.trim() && !this.finalDecodeTimedOut) {
+      // Nor is a newer take's audio decoded for the older one.
+      if (stoppingTakeSeq === this.finalizeTakeSeq && !this.wholeUtteranceTranscript.trim() && !this.finalDecodeTimedOut) {
         pushPrivateTimeline('stop_force_tail_fallback', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2510,7 +2511,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         pushPrivateTimeline('stop_force_tail_skipped', {
           serviceId: this.serviceId,
           runId: this.instanceId,
-          reason: this.finalDecodeTimedOut ? 'final_decode_timed_out' : 'whole_utterance_commit_succeeded',
+          reason: stoppingTakeSeq !== this.finalizeTakeSeq ? 'stale_take' : this.finalDecodeTimedOut ? 'final_decode_timed_out' : 'whole_utterance_commit_succeeded',
         });
       }
     } finally {
@@ -3207,6 +3208,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         if (result.isOk) captured.transcript = rawText;
         else captured.error = result.error?.message;
       }
+    }
+
+    // A newer take has started on this instance: this answer belongs to the older one, so neither its words nor its failure land here.
+    if (takeSeq !== this.finalizeTakeSeq) {
+      pushPrivateTimeline('whole_utterance_commit_ignored_stale_take', { serviceId: this.serviceId, runId: this.instanceId, ok: result.isOk });
+      return;
     }
 
     if (!result.isOk) {
