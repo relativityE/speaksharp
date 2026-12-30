@@ -77,7 +77,7 @@ export function useCheckoutNotifications() {
             const search = newParams.toString();
 
             setTimeout(() => {
-                navigate({
+                void navigate({
                     pathname: location.pathname,
                     search: search ? `?${search}` : ''
                 }, { replace: true });

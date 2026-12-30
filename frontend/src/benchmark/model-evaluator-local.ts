@@ -1,4 +1,5 @@
 /** Raw-decode diagnostic seam only. Product evaluation uses the real session lifecycle driver. */
+import '@/config/appRelease';
 import { PrivateSTT } from '@/services/transcription/engines/PrivateSTT';
 import { CANDIDATES, type CandidateId } from '@/services/transcription/candidateRegistry';
 import { privatePreparationBudgetMs } from '@/services/transcription/preparationBudget';

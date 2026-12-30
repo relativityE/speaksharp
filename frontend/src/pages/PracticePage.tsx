@@ -131,8 +131,8 @@ export default function PracticePage() {
     trackPracticeModeSelected('quick', 'landing_card');
     trackFreeformPracticeStarted('landing_card');
     // Open Mic is a product choice, not just a route: a Focus Points brief saved earlier must not ride into it.
-    if (isAuthed) { chooseOpenMic(); navigate('/session'); }
-    else navigate('/auth/signup', { state: { from: { pathname: '/session' } } });
+    if (isAuthed) { chooseOpenMic(); void navigate('/session'); }
+    else void navigate('/auth/signup', { state: { from: { pathname: '/session' } } });
   };
 
   // #1046 slice 5b: Focus Points is ACTIVATED. Authed users set their points in a modal, then route
@@ -143,7 +143,7 @@ export default function PracticePage() {
     if (isAuthed) {
       setObjectiveSetupOpen(true);
     } else {
-      navigate('/auth/signup', { state: { from: { pathname: '/practice' } } });
+      void navigate('/auth/signup', { state: { from: { pathname: '/practice' } } });
     }
   };
 
@@ -158,7 +158,7 @@ export default function PracticePage() {
     // #1258 PM RETURN 5901196048: saving COMPLETES the url-held intent. One navigation that REPLACES the
     // ?product=focus-points entry, so Back from the session never reopens a blank setup for a brief already saved. The
     // card path (no url intent) keeps its normal history entry.
-    navigate('/session', { replace: searchParams.get('product') === 'focus-points' });
+    void navigate('/session', { replace: searchParams.get('product') === 'focus-points' });
   };
 
   if (isAuthed) {
@@ -181,8 +181,8 @@ export default function PracticePage() {
             streakLoading={homeStreakLoading}
             onStartFreeform={startFreeform}
             onStartObjective={startObjective}
-            onReviewLastSession={() => { if (lastSession) navigate(`/progress/${lastSession.id}`); }}
-            onViewAnalytics={() => navigate('/progress')}
+            onReviewLastSession={() => { if (lastSession) void navigate(`/progress/${lastSession.id}`); }}
+            onViewAnalytics={() => { void navigate('/progress'); }}
           />
         </div>
         <ObjectiveSetupDialog

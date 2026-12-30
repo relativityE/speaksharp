@@ -52,7 +52,7 @@ const PricingCard: React.FC<{ tier: Tier }> = ({ tier }) => {
           utm_medium: source,
           utm_campaign: 'start_free',
         });
-        navigate(`/auth/signup?${params.toString()}`);
+        void navigate(`/auth/signup?${params.toString()}`);
         return;
       }
 

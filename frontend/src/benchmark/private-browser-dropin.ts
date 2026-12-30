@@ -1,4 +1,5 @@
 /** Bare-runtime scientific control. Does not qualify the SpeakSharp product recording/save path. */
+import '@/config/appRelease';
 import { TransformersJSEngine } from '@/services/transcription/engines/TransformersJSEngine';
 import logger from '@/lib/logger';
 

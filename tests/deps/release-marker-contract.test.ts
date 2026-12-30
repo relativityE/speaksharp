@@ -52,6 +52,11 @@ describe('#1314 — the build still injects the marker the guard reads', () => {
     expect(imports.slice(0, 2)).toEqual(["import './services/accountDeletionVerification';", "import './config/appRelease';"]);
   });
 
+  it.each(['private-browser-dropin.ts', 'model-evaluator-local.ts'])('the other page the build makes, %s, reads it first too', (entry) => {
+    // Their evidence runs compare this global with the commit they test.
+    expect(/^import .*$/m.exec(readFileSync(path.join(REPO_ROOT, 'frontend/src/benchmark', entry), 'utf8'))?.[0]).toBe("import '@/config/appRelease';");
+  });
+
   it('keeps the release OUT of a JS define, so the marker cannot be stale-cached with a chunk', () => {
     // A `define`-inlined SHA would rotate chunk hashes AND ship the id inside the very bundle whose freshness
     // we are testing — the check would then compare a stale value against itself.

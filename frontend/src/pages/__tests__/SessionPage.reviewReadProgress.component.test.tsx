@@ -187,11 +187,11 @@ describe('#1835 — an unsaved transcript belongs only to its original completed
             return <>
                 <output data-testid="review-location">{location.search}</output>
                 <output data-testid="navigation-state">{JSON.stringify(location.state)}</output>
-                <button type="button" onClick={() => navigate(location.pathname + location.search, { state: location.state })}>
+                <button type="button" onClick={() => { void navigate(location.pathname + location.search, { state: location.state }); }}>
                     Push same URL with copied state
                 </button>
-                <button type="button" onClick={() => navigate(-1)}>Back one entry</button>
-                <button type="button" onClick={() => navigate(1)}>Forward one entry</button>
+                <button type="button" onClick={() => { void navigate(-1); }}>Back one entry</button>
+                <button type="button" onClick={() => { void navigate(1); }}>Forward one entry</button>
                 <Routes location={location}><Route path="/session" element={<SessionPage />} /></Routes>
             </>;
         };
@@ -246,8 +246,8 @@ describe('#1835 — an unsaved transcript belongs only to its original completed
         const Controls = () => {
             const navigate = useNavigate();
             return <>
-                <button type="button" onClick={() => navigate('/history')}>Leave the practice page</button>
-                <button type="button" onClick={() => navigate(-1)}>Return to the practice page</button>
+                <button type="button" onClick={() => { void navigate('/history'); }}>Leave the practice page</button>
+                <button type="button" onClick={() => { void navigate(-1); }}>Return to the practice page</button>
             </>;
         };
         const ui = <><SessionPage /><Controls /></>;

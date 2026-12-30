@@ -134,7 +134,7 @@ describe('#1548 logged-out deep link → sign-in → the exact destination (cons
     return (
       <div data-testid="history-probe" data-path={location.pathname} data-state={JSON.stringify(location.state ?? null)}
         data-navigation={navigationType}>
-        <button type="button" data-testid="history-back" onClick={() => navigate(-1)}>Back</button>
+        <button type="button" data-testid="history-back" onClick={() => { void navigate(-1); }}>Back</button>
       </div>
     );
   }

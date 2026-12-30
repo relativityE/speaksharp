@@ -23,7 +23,7 @@ import { __resetJourneyBoundaryForTests } from '@/hooks/useJourneyBoundary';
 
 function Navigator({ to }: { to: string }) {
     const navigate = useNavigate();
-    return <button data-testid="go" onClick={() => navigate(to)}>go</button>;
+    return <button data-testid="go" onClick={() => { void navigate(to); }}>go</button>;
 }
 
 /** The journey in force AT THE MOMENT the emitter ran — which is the whole question. */

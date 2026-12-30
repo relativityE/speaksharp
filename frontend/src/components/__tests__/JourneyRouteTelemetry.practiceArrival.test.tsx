@@ -30,7 +30,7 @@ beforeEach(() => {
 
 function Go({ id, to, state }: { id: string; to: string | number; state?: unknown }) {
     const navigate = useNavigate();
-    return <button data-testid={id} onClick={() => (typeof to === 'number' ? navigate(to) : navigate(to, state === undefined ? undefined : { state }))}>{id}</button>;
+    return <button data-testid={id} onClick={() => { void (typeof to === 'number' ? navigate(to) : navigate(to, state === undefined ? undefined : { state })); }}>{id}</button>;
 }
 const mount = (buttons: Array<{ id: string; to: string | number; state?: unknown }>, from = '/analytics/s1') => render(
     <MemoryRouter initialEntries={[from]}>

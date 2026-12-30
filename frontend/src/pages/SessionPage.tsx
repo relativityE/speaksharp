@@ -1075,7 +1075,7 @@ export const SessionPage: React.FC = () => {
                     <TrialEndedPanel paymentsEnabled={arePaymentsEnabled()} />
                 ) : restoreId ? (
                     restoredSession
-                        ? <SavedSessionReturn session={restoredSession} onSeeAllSessions={() => navigate('/progress')} ownerId={authUserId} />
+                        ? <SavedSessionReturn session={restoredSession} onSeeAllSessions={() => { void navigate('/progress'); }} ownerId={authUserId} />
                         : <div className="h-40 animate-pulse rounded-2xl bg-muted/60" aria-hidden="true" data-testid="saved-session-return-loading" />
                 ) : (
                 <SessionOverhaulView
@@ -1194,7 +1194,7 @@ export const SessionPage: React.FC = () => {
                         // replacement read by itself, and the chained refetch was a second request.
                         void queryClient.resetQueries({ queryKey: ['session', reviewSessionId] });
                     }}
-                    onSeeAllSessions={() => navigate('/progress')}
+                    onSeeAllSessions={() => { void navigate('/progress'); }}
                     interimTranscript={interimTranscript}
                     isFinalizing={isTranscriptFinalizing && !leftTakeStillSaving}
                     startBlockedNotice={leftTakeNotice}

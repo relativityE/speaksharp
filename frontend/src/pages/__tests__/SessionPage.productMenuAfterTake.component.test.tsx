@@ -54,7 +54,7 @@ const useLifecycle = ({ beginLocalTranscriptReview }: { beginLocalTranscriptRevi
 };
 const Address = () => {
     const l = useLocation(); const navigate = useNavigate();
-    url = l.pathname + l.search; entryState = l.state; back = () => navigate(-1);
+    url = l.pathname + l.search; entryState = l.state; back = () => { void navigate(-1); };
     return null;
 };
 const finishTake = async (id: string, product: 'open_mic' | 'focus_points', localText = false) => {
