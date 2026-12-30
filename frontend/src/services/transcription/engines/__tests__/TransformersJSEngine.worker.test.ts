@@ -47,6 +47,7 @@ type FakeWorkerMessage = {
     audio?: Float32Array;
     decodeOptions?: Record<string, unknown>;
     captureEvidence?: boolean;
+    finalWindowSeconds?: number;
     setupFiles?: readonly string[];
     setupFileBytes?: Readonly<Record<string, number>>;
 };
@@ -67,6 +68,7 @@ class FakeWorker {
                         latencyMs: 42,
                         audioLengthSeconds: 1,
                         resultShape: 'text',
+                        ...(message.finalWindowSeconds ? { parts: [fakeTranscript] } : {}),
                         inputEvidence: message.captureEvidence ? {
                             sha256: 'a'.repeat(64), samples: 16_000, bytes: 64_000,
                         } : undefined,
@@ -80,7 +82,7 @@ class FakeWorker {
                 this.onmessage?.({
                     data: fakeFillers === 'error'
                         ? { id: message.id, type: 'error', errorName: 'Error', errorMessage: 'filler pass failed' }
-                        : { id: message.id, type: 'fillers', text: fakeFillers.text, complete: fakeFillers.complete ?? true, latencyMs: 5 },
+                        : { id: message.id, type: 'fillers', text: fakeFillers.text, added: 1, complete: fakeFillers.complete ?? true, latencyMs: 5 },
                 } as MessageEvent);
                 return;
             }
@@ -292,6 +294,9 @@ describe('TransformersJSEngine worker message contract', () => {
             const engine = await ready();
             expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerPass: true });
             expect(asked()).toBe(1);
+            const [take, fillers] = fakeWorkerInstances[0]!.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'transcribe' || m.type === 'fillers');
+            expect(take).toMatchObject({ finalWindowSeconds: 30 });
+            expect(fillers, 'the pass gets the text of each window').toMatchObject({ parts: [spoken], windowSeconds: 30 });
             await engine.destroy();
         });
 
@@ -299,6 +304,7 @@ describe('TransformersJSEngine worker message contract', () => {
             fakeFillers = { text: hinted };
             const engine = await ready();
             expect(await engine.transcribe(new Float32Array(16_000))).toEqual({ isOk: true, data: spoken });
+            expect(fakeWorkerInstances[0]!.postMessage.mock.calls.find(([m]) => m.type === 'transcribe')![0]).not.toHaveProperty('finalWindowSeconds');
             expect(asked()).toBe(0);
             await engine.destroy();
         });
