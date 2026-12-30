@@ -20,7 +20,7 @@ const { JOURNEYS } = require('./journey-plan.cjs');
 const { NIGHTLY, STRICT, preflightMatches, trustedNightlyKickoff } = require('./release-binding-policy.cjs');
 const { VerdictLedger, runVerdict } = require('./leg-verdicts.cjs');
 const { outcomeOf } = require('./case-results.cjs');
-const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt, rowLettersAgree } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { NO_READBACK_STAGE_SUITES, ownRowsProven } = require('./no-readback-stage.cjs');
 const { OPTIONAL_HUMAN_ROW, REVIEW_SUITES } = require('./human-review-evidence.cjs');
@@ -528,6 +528,8 @@ function scoreJ8Runner(d, files, expectedSha) {
     // but keeps any leg the runner observed FAIL (with its error); every other leg is HOLD, and nothing passes on it.
     const blocker = sum.cleanup !== 'complete' ? `cleanup not proven: the parent runner reported cleanup ${String(sum.cleanup)}`
         : sum.createJournal !== 'resolved' ? `the run's create journal is ${String(sum.createJournal)}, so the account is not proven gone` : null;
+    // Each leg's own per-check letters, evidence beside its verdict: absent or disagreeing letters are carried as none.
+    const letters = rowLettersAgree(sum.rows, sum.legs) ? sum.rows : null;
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {
@@ -535,6 +537,8 @@ function scoreJ8Runner(d, files, expectedSha) {
         }
         const failed = [...res.legs].filter(([, v]) => v.outcome === 'FAIL').map(([l]) => l);
         res.suites = [{ suite, outcome: failed.length ? 'FAIL' : 'HOLD', reason: `J8 parent runner (exit ${sum.exitCode}); ${blocker}`, legs: res.legs,
+            // Nothing passes past an unproven cleanup, so a passed row is held here; a failed one stays failed.
+            ...(letters ? { rowLetters: Object.fromEntries(Object.entries(letters).map(([l, v]) => [l, v.replaceAll('P', 'H')])) } : {}),
             firstError: failed.length ? `${failed.join(', ')} FAIL (see the J8 runner receipt)` : null, checks: null, notes: [],
             cleanup: `J8 parent runner: cleanup ${String(sum.cleanup)}, create journal ${String(sum.createJournal)}` }];
         return res;
@@ -548,7 +552,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     }
     const reason = `J8 parent runner (exit ${sum.exitCode}): ${[...legs].map(([l, v]) => `${l} ${v.outcome}`).join(', ')}`;
     const firstError = outcome === 'PASS' ? null : `${[...legs].find(([, v]) => v.outcome === outcome)[0]} ${outcome} (see the J8 runner receipt)`;
-    return { stop: null, legs, suites: [{ suite, outcome, reason, legs, firstError, checks: null, notes: [], assertions: observedAssertions(r.json.rows, r.json.nonGating, { suite }), cleanup: `J8 parent runner: cleanup ${sum.cleanup}, create journal ${sum.createJournal}` }] };
+    return { stop: null, legs, suites: [{ suite, outcome, reason, legs, ...(letters ? { rowLetters: letters } : {}), firstError, checks: null, notes: [], assertions: observedAssertions(r.json.rows, r.json.nonGating, { suite }), cleanup: `J8 parent runner: cleanup ${sum.cleanup}, create journal ${sum.createJournal}` }] };
 }
 
 /** Score one dispatch's downloaded artifact. Returns { stop, suites, legs }: stop is the run-stopping reason or null. */

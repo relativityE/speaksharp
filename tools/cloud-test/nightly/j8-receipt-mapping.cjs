@@ -327,5 +327,26 @@ function mapJ8Receipt(receipt, readback) {
     return { caseId: 'J8', assertions, unmapped };
 }
 
-module.exports = { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
+/**
+ * J8's per-check results as the run summary carries them: one letter per plan row, in the plan's own order (`rowsForLeg`). H is held, N is
+ * not run. Letters only, so no row text, id or receipt content travels with them.
+ */
+const ROW_LETTER = Object.freeze({ PASS: 'P', FAIL: 'F', HOLD: 'H', NOT_RUN: 'N' });
+/** One leg's letters from the case result. A row the case does not carry exactly once is held, never passed. */
+function rowLettersOf(leg, assertions) {
+    return rowsForLeg(leg).map((row) => {
+        const own = (Array.isArray(assertions) ? assertions : []).filter((a) => a?.leg === leg && a.id === reportedId(row));
+        return own.length === 1 && Object.hasOwn(ROW_LETTER, own[0].result) ? ROW_LETTER[own[0].result] : 'H';
+    }).join('');
+}
+/** Whether a summary's letters are one per plan row of every leg and say exactly what that leg's own verdict says. */
+function rowLettersAgree(rows, legs) {
+    return rows !== null && typeof rows === 'object' && !Array.isArray(rows) && sameSet(Object.keys(rows), LEGS) && LEGS.every((leg) => {
+        const s = rows[leg];
+        return typeof s === 'string' && s.length === rowsForLeg(leg).length && /^[PFHN]+$/.test(s)
+            && legs?.[leg] === (s.includes('F') ? 'FAIL' : /^P+$/.test(s) ? 'PASS' : 'HOLD');
+    });
+}
+
+module.exports = { rowLettersAgree, rowLettersOf, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
     J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };

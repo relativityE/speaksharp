@@ -124,8 +124,11 @@ const ORDINARY_LEGS = Object.freeze(['J1.d', 'J4.a', 'J5.c', 'J6']);
 const ISOLATED_ROWS = Object.freeze({ 'late-retry-save-saves-once': 'late_retry_save', 'never-return-take-keeps-nothing-past-its-keep': 'never_return' });
 
 const MAPPED_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
+/** J8's rows are scored by its own reviewed mapping (j8-receipt-mapping.cjs) in the job that holds the receipt; only its letters travel. */
+const SCORED_LEGS = Object.freeze(['J8.a', 'J8.b', 'J8.c']);
+const SCORED = Object.freeze({ P: { result: PASS }, F: { result: FAIL, reason: 'check-failed' }, H: { result: NOT_PROVEN, reason: 'check-held' }, N: { result: NOT_PROVEN, reason: 'leg-not-executed' } });
 /** Every leg this module reports, in plan order. */
-const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => MAPPED_LEGS.includes(id) || ORDINARY_LEGS.includes(id)));
+const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => MAPPED_LEGS.includes(id) || SCORED_LEGS.includes(id) || ORDINARY_LEGS.includes(id)));
 const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
 /**
  * Planned rows that nothing in the leg's journey can prove, each with its named reason. Always NOT_PROVEN, whatever the run recorded.
@@ -179,10 +182,15 @@ function stepOutcome(suite, assertions, step) {
 }
 
 // ---- J1, in the job that holds the receipts ---------------------------------------------------------------------------
-const dispatchLegs = (dispatchId) => Object.values(DISPATCHES.find((d) => d.id === dispatchId)?.suites ?? {}).flat().filter((leg) => RECEIPT_STEPS[leg]);
+const dispatchLegs = (dispatchId) => Object.values(DISPATCHES.find((d) => d.id === dispatchId)?.suites ?? {}).flat().filter((leg) => RECEIPT_STEPS[leg] || SCORED_LEGS.includes(leg));
 /** `{ leg: [result per plan row] }` for one coaching dispatch from its scored suites. `{}` for any other. */
 function dispatchChecks({ dispatchId, suites } = {}) {
     return Object.fromEntries(dispatchLegs(dispatchId).map((leg) => {
+        if (SCORED_LEGS.includes(leg)) {
+            const own = (Array.isArray(suites) ? suites : []).filter((s) => s?.legs instanceof Map && s.legs.has(leg)), letters = own.length === 1 ? own[0].rowLetters?.[leg] : undefined;
+            const plan = rowsForLeg(leg), readable = typeof letters === 'string' && letters.length === plan.length && /^[PFHN]+$/.test(letters);
+            return [leg, plan.map((_, i) => (readable ? { ...SCORED[letters[i]] } : notProven('row-not-recorded')))];
+        }
         const suite = suiteOfLeg(leg), scored = (Array.isArray(suites) ? suites : []).filter((s) => s?.suite === suite);
         const assertions = scored.length === 1 && Array.isArray(scored[0].assertions) ? scored[0].assertions : [];
         return [leg, rowsForLeg(leg).map((row) => unavailableReason(leg, row) ? notProven(unavailableReason(leg, row)) : worstOf(sourcesOf(leg, row).map((step) => stepOutcome(suite, assertions, step))))];
@@ -336,5 +344,5 @@ function plannedCheckLines(report) {
         `${tally[PASS]} of ${tally.planned} passed on their own checks, ${tally[FAIL]} failed, ${tally[NOT_PROVEN]} not proven. A leg never passes on these alone.`, ...lines, ...questions];
 }
 
-module.exports = { ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
+module.exports = { ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, SCORED_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
     plannedRowsOf, publishedChecks, readChecks, sourcesOf, unavailableReason, validOwnStackRows, validPlannedRows };

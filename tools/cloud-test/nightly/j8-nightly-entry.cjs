@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AdmissionRefused, admitRun, beginRun, journeyCreateRecord, recordCreateAttempt, writeCleanupEvidence } = require('./cleanup-evidence.cjs');
-const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt, rowLettersOf } = require('./j8-receipt-mapping.cjs');
 const { j8ParentRecovery } = require('./j8-parent-recovery.cjs');
 const { FILE_NAME: TELEMETRY_DIAGNOSTIC_FILE, readBrowserDiagnostic, telemetryDiagnostic } = require('./j8-telemetry-diagnostic.cjs');
 
@@ -644,12 +644,15 @@ function j8OpsTransport(fetchImpl = globalThis.fetch) {
  * PASSed, else HOLD), the cleanup result, the create journal and the exit code. A refusal names no leg. No email, id, row or free text.
  * #10: each leg also carries `reasons`, the fixed J8_REASON_CODES labels of its non-PASS rows: empty for a PASS leg, and
  * `case-unsettled` for a non-PASS leg whose rows name no known label.
+ * `rows` is each leg's own per-check results, one letter per plan row (j8-receipt-mapping.cjs rowLettersOf).
  */
 function j8RunSummary(r) {
     if (!r?.caseResult) return { exitCode: r?.exitCode ?? 78, refused: true };
     const legs = {};
     const reasons = {};
+    const letters = {};
     for (const leg of Object.keys(J8_RECEIPT_MAP)) {
+        letters[leg] = rowLettersOf(leg, r.caseResult.assertions);
         const mine = r.caseResult.assertions.filter((a) => a.leg === leg);
         const rows = mine.map((a) => a.result);
         legs[leg] = rows.includes('FAIL') ? 'FAIL' : rows.length > 0 && rows.every((x) => x === 'PASS') ? 'PASS' : 'HOLD';
@@ -657,7 +660,7 @@ function j8RunSummary(r) {
         const labels = J8_REASON_CODES.filter((c) => named.has(c));
         reasons[leg] = legs[leg] === 'PASS' ? [] : labels.length > 0 ? labels : ['case-unsettled'];
     }
-    return { exitCode: r.exitCode, legs, reasons, cleanup: r.cleanup?.result ?? null, createJournal: r.createJournal ?? null, stepDeadline: r.stepDeadline ?? null };
+    return { exitCode: r.exitCode, legs, reasons, rows: letters, cleanup: r.cleanup?.result ?? null, createJournal: r.createJournal ?? null, stepDeadline: r.stepDeadline ?? null };
 }
 
 module.exports = {
