@@ -335,7 +335,8 @@ async function reviewJourney(page: Page): Promise<Record<ReviewState, Layout>> {
 test.describe('#1474 G10 — the saved review, rendered, at 1280×800', () => {
     test('isolation guard: an external request issued during the initial login is blocked before it leaves the browser', async ({ page }) => {
         test.setTimeout(60_000);
-        const PROBE = 'https://isolation-probe.invalid';
+        // An address the site's own policy allows, so only this guard can stop it. The policy would block any other first.
+        const PROBE = 'https://isolation-probe.supabase.co';
         const isolation = isolateFromExternalNetwork(page);
         // The blocked probe's own console line is the only console error this test may see.
         page.removeAllListeners('console');
