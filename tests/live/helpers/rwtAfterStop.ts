@@ -104,13 +104,14 @@ const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 /** HOLD only when the page was never watched. Everything a person would see wrong is a FAIL that names it. */
 export function afterStopVerdict(r: AfterStopRecord | null | undefined): AfterStopVerdict {
     if (!r) return v('HOLD', 'after_stop_unread', 'the screen between Stop and the saved take was not watched');
+    // First: an estimate is wrong however short the wait was.
+    if (r.estimateShown) return v('FAIL', 'estimate_shown', 'the finalizing line promised how long it would take, not only the time so far');
     if (!r.settled) return v('FAIL', 'never_settled', `the take had not finished saving when the screen was read (${s(r.waitMs)} after Stop)`);
     if (r.draftWords === 0) return v('FAIL', 'no_draft_at_stop', 'no live words were on screen when the take was stopped');
     if (r.longestWithoutDraftMs > GAP_MS) return v('FAIL', 'draft_gone', `the ${r.draftWords}-word draft was off the screen for ${s(r.longestWithoutDraftMs)} before the final transcript`);
     if (r.waitMs < TICK_MS) return v('PASS', 'finished_at_once', `the final transcript came ${s(r.waitMs)} after Stop, before a counter was needed`);
     if (r.finalizingMs === 0) return v('FAIL', 'no_finalizing_status', `nothing on screen said the transcript was being finalized for ${s(r.waitMs)}`);
     if (r.finalizingMs >= TICK_MS && (r.lastClock === null || r.firstClock === null)) return v('FAIL', 'no_clock', `no running time was shown during ${s(r.finalizingMs)} of finalizing`);
-    if (r.estimateShown) return v('FAIL', 'estimate_shown', 'the finalizing line promised how long it would take, not only the time so far');
     if (r.wentBack) return v('FAIL', 'clock_went_back', 'the finalizing time ran backwards');
     if (r.finalizingMs >= TICK_MS && r.lastClock === r.firstClock) return v('FAIL', 'clock_stood_still', `the finalizing time did not move in ${s(r.finalizingMs)}`);
     return v('PASS', 'draft_and_clock_shown', `the ${r.draftWords}-word draft stayed on screen and the finalizing time ran for ${s(r.finalizingMs)}`);

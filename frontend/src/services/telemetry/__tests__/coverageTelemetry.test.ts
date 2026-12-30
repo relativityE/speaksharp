@@ -232,6 +232,26 @@ describe('F06 — the verdict beside the numbers that produced it', () => {
         expect(rows('coverage_point').map((r) => [r.point_position, r.verdict, r.meaning_verified])).toEqual([[0, 'covered', true], [1, 'covered', false]]);
     });
 
+    it('reports the finalized verdict, not the word match or an earlier mark it replaced', () => {
+        const points = ['quarterly revenue growth', 'cut the budget', 'hire two people'];
+        const earlier = new Map([[1, { label: points[1], status: 'covered' as const, meaningVerified: true, covered: true, coveredAtSec: 9, quote: null }]]);
+        deriveFocusCoverage(points, 'quarterly revenue growth is up', 60, earlier, true, [
+            { id: 'p0', label: points[0], status: 'missing', meaningVerified: true },   // the words matched; the meaning model says it was not made
+            { id: 'p1', label: points[1], status: 'missing', meaningVerified: true },   // marked during the take; the final check reversed it
+            { id: 'p2', label: points[2], status: 'covered', meaningVerified: false },  // finalized without the meaning model
+        ]);
+        drain();
+        expect(rows('coverage_point').map((r) => [r.verdict, r.meaning_verified, r.latched])).toEqual([['missing', true, false], ['missing', true, false], ['covered', false, false]]);
+        expect(rows('coverage_point')[0].match_ratio).toBe(1); // the ratio still describes the words only
+        expect(rows('coverage_evaluation')[0]).toMatchObject({ covered_count: 1, partial_count: 0, retry_target_count: 2 });
+    });
+
+    it.each([['missing', null], ['for other points', [{ id: 'p0', label: 'another point', status: 'covered' as const, meaningVerified: true }]]])('reports no verdict when the finalized result is %s', (_case, finalized) => {
+        deriveFocusCoverage(['quarterly revenue growth'], 'quarterly revenue growth is up', 60, undefined, true, finalized);
+        drain();
+        expect([...rows('coverage_evaluation'), ...rows('coverage_point')]).toEqual([]);
+    });
+
     it('CASUALTY: a LIVE evaluation emits nothing — only the settled verdict is a receipt', () => {
         // The evaluator runs on every render of a growing transcript. Emitting from those produced
         // O(updates x points) rows that were shape-identical to the final verdict, so readback could not

@@ -918,6 +918,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
         const liveLatch = inAfter ? coveredLatch.current : mergeDetectionLatch(coveredLatch.current, detectionLatch.current);
         const derived = deriveFocusCoverage(
             effObjectivePoints ?? [], transcriptSource, effElapsed, liveLatch, reviewSettled,
+            terminalAuthorityExpected ? objectiveCoverage : undefined,
         );
         coverage = terminalAuthorityExpected
             ? applyFinalizedCoverageAuthority(derived, effObjectivePoints ?? [], objectiveCoverage ?? null)

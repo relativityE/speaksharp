@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { afterStopVerdict, armAfterStopInPage, armAfterStopWatch, readAfterStopInPage, type AfterStopRecord } from '../live/helpers/rwtAfterStop';
 
@@ -36,6 +38,14 @@ describe('PO human test 2026-12-27: from Stop to the final transcript', () => {
     });
     it('PASS: a take that is final almost at once needs no counter', () => {
         expect(play([live, { banner: true, content: WORDS, clock: clock(0) }, done])).toMatchObject({ status: 'PASS', reason: 'finished_at_once' });
+    });
+    it('FAIL: an estimate is named even when the take is final almost at once', () => {
+        expect(play([live, { banner: true, content: WORDS, clock: `${clock(0)} (about 00:15)` }, done])).toMatchObject({ status: 'FAIL', reason: 'estimate_shown' });
+    });
+    it('every reason it can fail or hold with may be published', () => {
+        const { AFTER_STOP_REASONS } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/fail-codes.cjs') as { AFTER_STOP_REASONS: Set<string> };
+        const source = readFileSync('tests/live/helpers/rwtAfterStop.ts', 'utf8');
+        expect([...source.matchAll(/v\('(?:FAIL|HOLD)', '([a-z_]+)'/g)].map((m) => m[1]).sort()).toEqual([...AFTER_STOP_REASONS].sort());
     });
     it.each(([
         ['draft_gone', (i) => ({ banner: true, clock: clock(i), content: 'Loading your transcript…' })],

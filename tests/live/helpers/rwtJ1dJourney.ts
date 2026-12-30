@@ -392,8 +392,8 @@ export interface PublicPagesRead {
 export const EXAMPLE_LABEL = 'Illustrative example · Focus Points';
 export const EMAIL_REFUSAL = 'Email not valid';
 export const PASSWORD_REFUSAL = 'Your password must be at least 15 characters long.';
-/** The price as the pricing page states it: ten dollars, per month. */
-export const statesThePrice = (text: string): boolean => /\$10(?![\d.,]*\d)/.test(text) && /per month|\/month/.test(text);
+/** The price as the pricing page states it, in one phrase: "$10/month" or "$10 per month". */
+export const statesThePrice = (text: string): boolean => /\$10(?:\s*\/\s*|\s+per\s+)month\b/.test(text);
 /** Wording retired with the old plans. "Pro" only as a word of its own: "product" and "Progress" are ordinary copy. */
 export const hasRetiredPlanWords = (text: string): boolean => /\bP(?:ro|RO)\b/.test(text) || /most popular/i.test(text);
 export const SHARE_ORIGIN = 'https://speaksharp-public.vercel.app';

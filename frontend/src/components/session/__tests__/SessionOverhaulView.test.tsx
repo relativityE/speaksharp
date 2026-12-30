@@ -11,6 +11,7 @@ import type { SttStatus } from '@/types/transcription';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import { deriveFocusCoverage } from '@/utils/focusCoverage';
+import * as coverageTelemetry from '@/services/telemetry/coverageTelemetry';
 
 // #1258 C10 — these cases model a LIVE take ("listening"), which under the one-live definition also means capture is live on
 // real microphone frames. The C10 suite covers the RECORDING-without-frames start state separately.
@@ -438,6 +439,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
     });
 
     it('terminal coverage uses the stop-seam authority, not a weaker transcript re-score', () => {
+        const reported = vi.spyOn(coverageTelemetry, 'emitCoverageEvaluation');
         render(
             <SessionOverhaulView
                 {...base}
@@ -457,6 +459,11 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(screen.getByTestId('coverage-pace-count')).toHaveTextContent('1/2');
         expect(screen.getByTestId('focus-point-1')).toHaveAttribute('data-status', 'covered');
         expect(screen.queryByTestId('focus-point-1-not-detected')).toBeNull();
+        // What is reported is what is shown, not the weaker word match.
+        expect(reported.mock.calls.map(([input]) => input.observations.map((o) => [o.verdict, o.meaningVerified])))
+            .toEqual(reported.mock.calls.map(() => [['missing', true], ['covered', true]]));
+        expect(reported).toHaveBeenCalled();
+        reported.mockRestore();
     });
 
     it('withholds terminal claims when SessionPage supplies no stop-seam result', () => {

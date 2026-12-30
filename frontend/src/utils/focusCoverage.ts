@@ -200,6 +200,8 @@ export function deriveFocusCoverage(
      * claim it did not mean to make.
      */
     settled = false,
+    /** The take's finalized results, when the caller shows those instead of these rows: a settled read reports what is shown. */
+    finalized?: Array<CoverageRailPoint & { meaningVerified?: boolean }> | null,
 ): FocusCoverage {
     const cleanPoints = (points ?? []).filter((p) => (p ?? '').trim() !== '');
     const total = cleanPoints.length;
@@ -233,7 +235,9 @@ export function deriveFocusCoverage(
     // #1259 F06/F14/F18 — emitted HERE, where the ratio, the thresholds and the keyword count are all
     // in scope. Downstream only the verdict survives, and the verdict is precisely what is disputed.
     // Only for the SETTLED evaluation: see `settled`.
-    if (settled) emitCoverageEvaluation({
+    // The verdict reported is the one shown: the finalized result when there is one. If it cannot be used, no verdict is reported.
+    const reported = finalized === undefined ? rows : applyFinalizedCoverageAuthority(null, cleanPoints, finalized)?.rows;
+    if (settled && reported) emitCoverageEvaluation({
         pointsSupplied: (points ?? []).length,
         pointsEvaluated: total,
         coveredThreshold: COVERED_RATIO,
@@ -244,9 +248,9 @@ export function deriveFocusCoverage(
             matchRatio: typeof c.matchRatio === 'number' ? c.matchRatio : 0,
             // Zero keywords means this point could never match anything the user said.
             keywordCount: extractKeywords(briefPoints[i].label).length,
-            verdict: rows[i].status,
-            latched: latched?.has(i) ?? false,
-            meaningVerified: isMeaningVerifiedFocusRow(rows[i]),
+            verdict: reported[i].status,
+            latched: finalized === undefined && (latched?.has(i) ?? false),
+            meaningVerified: isMeaningVerifiedFocusRow(reported[i]),
         })),
     });
 
