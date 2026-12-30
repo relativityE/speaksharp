@@ -47,7 +47,7 @@ import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
-import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn } from '../utils/quietSpeech';
+import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn, softSpeechSpan } from '../utils/quietSpeech';
 import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -3156,9 +3156,14 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // plus a 0.5s keep-margin, so opening WORDS are never trimmed (under-trim bias). Trailing uses the
     // existing real-speech bound. Mid-utterance soft speech is fully retained.
     const fullUtteranceAudio = inheritPcmConcat(concatenateFloat32Arrays(this.utteranceAudioChunks), this.utteranceAudioChunks, 'utterance-concat');
-    const trailingCap = this.utteranceLastRealSpeechSamples > 0
-      ? Math.min(fullUtteranceAudio.length, this.utteranceLastRealSpeechSamples + UTTERANCE_SILENCE_TAIL_SAMPLES)
-      : fullUtteranceAudio.length;
+    // U09: "real speech" here means loud. On a soft microphone one louder moment used to cut everything said more than a second
+    // after it, so an ending that still holds soft speech is kept to its own end.
+    let trailingCap = fullUtteranceAudio.length;
+    if (this.utteranceLastRealSpeechSamples > 0) {
+      const loudEnd = Math.min(fullUtteranceAudio.length, this.utteranceLastRealSpeechSamples + UTTERANCE_SILENCE_TAIL_SAMPLES);
+      const softEnd = softSpeechSpan(fullUtteranceAudio, loudEnd, fullUtteranceAudio.length)?.end;
+      trailingCap = softEnd === undefined ? loudEnd : Math.min(fullUtteranceAudio.length, softEnd + UTTERANCE_SILENCE_TAIL_SAMPLES);
+    }
     let leadStartRaw = this.utteranceFirstAudibleSamples >= 0
       ? Math.max(0, this.utteranceFirstAudibleSamples - PRIV_STT_DERIVED.LEADING_TRIM_KEEP_MARGIN_SAMPLES)
       : 0;
@@ -3167,7 +3172,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // longest observed soft onset), trim it to ~1s before that onset so Whisper does not hallucinate
     // a prefix on extended low-energy audio. Verified: 30s room tone hallucinated "(crowd murmuring)".
     if (this.utteranceFirstLoudSamples > PRIV_STT_DERIVED.LEADING_MAX_QUIET_SAMPLES) {
-      leadStartRaw = Math.max(leadStartRaw, this.utteranceFirstLoudSamples - PRIV_STT_DERIVED.LEADING_QUIET_KEEP_SAMPLES);
+      // U09: the same for the opening. Only the room before the first soft words is trimmed, never the words themselves.
+      const quietEnd = this.utteranceFirstLoudSamples - PRIV_STT_DERIVED.LEADING_QUIET_KEEP_SAMPLES;
+      const softStart = softSpeechSpan(fullUtteranceAudio, leadStartRaw, quietEnd)?.start;
+      leadStartRaw = Math.max(leadStartRaw, softStart === undefined ? quietEnd : softStart - PRIV_STT_DERIVED.LEADING_QUIET_KEEP_SAMPLES);
     }
     // Defensive: never let the leading trim cross the trailing bound.
     const leadStart = leadStartRaw < trailingCap ? leadStartRaw : 0;

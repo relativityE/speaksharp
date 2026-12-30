@@ -6,7 +6,8 @@ import { PRIV_CLOUD_AUDIO, SESSION_PAUSE } from '../sttConstants';
  * A soft sentence is far above the room it is spoken in, but averaged with the pauses around it, it is under the loudness the
  * live gates ask for, so it was held back and then thrown away at the next pause. Each 10 ms frame is compared with the
  * quietest part of the same audio. Speech keeps dropping back to that level between words and syllables; a steady noise
- * (a fan, a hum, hiss) never rises clear of its own, however loud it is. Live text only: Stop decodes the whole take.
+ * (a fan, a hum, hiss) never rises clear of its own, however loud it is. Used for live text, and at Stop so that a quiet
+ * opening or ending is not trimmed from the take as silence.
  */
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
 const FRAME = Math.round(SR * 0.01);
@@ -61,4 +62,24 @@ export function isLoneWordAudio(audio: Float32Array): boolean {
   const frames = speechFrames(audio);
   const edge = Math.round((LONE_WORD_QUIET_SECONDS * SR) / FRAME);
   return seconds(frames) >= LONE_WORD_SECONDS && !frames.slice(0, edge).some(Boolean) && !frames.slice(-edge).some(Boolean);
+}
+
+const SPAN_WINDOW = SR * 2;
+const SPAN_STEP = SR;
+
+/**
+ * Where the soft speech between `from` and `to` starts and ends, to the nearest second, or null when that stretch is only a room.
+ * Used at Stop: a quiet opening or ending is part of the take, however loud some other moment of it was.
+ */
+export function softSpeechSpan(audio: Float32Array, from: number, to: number): { start: number; end: number } | null {
+  let first = -1;
+  let last = -1;
+  for (let at = from; at < to; at += SPAN_STEP) {
+    const end = Math.min(to, at + SPAN_WINDOW);
+    const part = audio.subarray(at, end);
+    if (!holdsSoftSpeech(part) && !isLoneWordAudio(part)) continue;
+    if (first < 0) first = at;
+    last = end;
+  }
+  return first < 0 ? null : { start: first, end: last };
 }
