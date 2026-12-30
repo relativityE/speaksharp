@@ -46,8 +46,23 @@ describe('local stack Auth settings', () => {
         expect(auth).toContain('minimum_password_length = 15');
     });
     it('stops, unchanged, unless there is exactly one [auth] table', () => {
-        for (const content of ['project_id = "x"\n', '[auth]\na = 1\n[auth]\nb = 2\n']) {
+        for (const content of ['project_id = "x"\n', '[auth]\na = 1\n[auth]\nb = 2\n', '[auth]\na = 1\n  [auth] # again\n']) {
             expect(redirect(content)).toEqual({ status: 1, out: content });
         }
+    });
+    it.each(['site_url = "http://old"', 'additional_redirect_urls = []', '  site_url="http://old"', '"site_url" = "http://old"'])(
+        'stops, unchanged, when [auth] already has: %s', line => {
+            const content = `[auth]\nminimum_password_length = 15\n${line}\n[db.seed]\nenabled = false\n`;
+            expect(redirect(content)).toEqual({ status: 1, out: content });
+        });
+    it('a repeated call stops and leaves the first result unchanged', () => {
+        const first = redirect();
+        expect(redirect(first.out)).toEqual({ status: 1, out: first.out });
+    });
+    it('the same key in another table, or commented out, does not stop it', () => {
+        const { status, out } = redirect('[auth]\n# site_url = "x"\n[other]\nsite_url = "y"\n');
+        expect(status).toBe(0);
+        expect(out).toBe('[auth]\nsite_url = "http://localhost:5173"\nadditional_redirect_urls = ["http://localhost:5173", "http://localhost:5173/**"]\n'
+            + '# site_url = "x"\n[other]\nsite_url = "y"\n');
     });
 });
