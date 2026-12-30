@@ -10,7 +10,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
   ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION } from './exactMigrationGate.mjs';
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -705,6 +705,10 @@ const STRIPE_REFUND_FOLLOWUPS_SUCCESSOR = [STRIPE_REFUND_FOLLOWUPS_MIGRATION, {
   'table:public.stripe_refund_followups': 'ad638beed8acff0682c23bbeb2d4a025',
 }];
 
+// The service-only grants change permissions on seven functions, none of them in this catalog, so no fingerprint moves here; the exact
+// apply's own before/after check proves those permissions. Admitted only as the ledger's last row, directly after paid account deletion.
+const SERVICE_ONLY_RPC_GRANTS_SUCCESSOR = [SERVICE_ONLY_RPC_GRANTS_MIGRATION, {}];
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -743,8 +747,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const paidDeletion = observedAfter.at(-1) === PAID_ACCOUNT_DELETION_MIGRATION.version;
-  const beforePaid = paidDeletion ? observedAfter.slice(0, -1) : observedAfter;
+  const serviceOnlyGrants = observedAfter.at(-1) === SERVICE_ONLY_RPC_GRANTS_MIGRATION.version;
+  const beforeGrants = serviceOnlyGrants ? observedAfter.slice(0, -1) : observedAfter;
+  const paidDeletion = beforeGrants.at(-1) === PAID_ACCOUNT_DELETION_MIGRATION.version;
+  const beforePaid = paidDeletion ? beforeGrants.slice(0, -1) : beforeGrants;
   const feedbackReply = beforePaid.at(-1) === FEEDBACK_REPLY_EMAIL_MIGRATION.version;
   const beforeReply = feedbackReply ? beforePaid.slice(0, -1) : beforePaid;
   const transcriptPoints = beforeReply.at(-1) === TRANSCRIPT_POINTS_MIGRATION.version;
@@ -772,6 +778,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
     || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
+    || (serviceOnlyGrants && !paidDeletion)
     || (paidDeletion && [NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].some(({ version }) => !observedSuccessors.includes(version)))
     || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
     throw new Error(observerMessage);
@@ -783,6 +790,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(transcriptPoints ? [TRANSCRIPT_POINTS_SUCCESSOR] : []),
     ...(feedbackReply ? [FEEDBACK_REPLY_EMAIL_SUCCESSOR] : []),
     ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : []),
+    ...(serviceOnlyGrants ? [SERVICE_ONLY_RPC_GRANTS_SUCCESSOR] : []),
     ...(refundFollowups ? [STRIPE_REFUND_FOLLOWUPS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
