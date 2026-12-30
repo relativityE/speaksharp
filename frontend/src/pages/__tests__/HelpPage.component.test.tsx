@@ -1,9 +1,12 @@
 import { render, screen, within } from '../../../tests/support/test-utils';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SPEECH_MODEL_DOWNLOAD_MB, FOCUS_MEANING_DOWNLOAD_MB } from '@/lib/localModelDownloadSize';
 import HelpPage from '../HelpPage';
 import { LandingFooter } from '@/components/landing/LandingFooter';
 import { PrivateRepeatSection } from '@/components/landing/PrivateRepeatSection';
+
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 
 describe('public help and sample review', () => {
     it('offers unauthenticated sign-in recovery, account deletion and policy routes', () => {

@@ -4,6 +4,9 @@ import { SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOv
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { SttStatus } from '@/types/transcription';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 // #1354 CASE 4/6 — the RENDERED gate, for both entry points.
 //
 // A disabled button is a cue, never the gate: `startRecording` re-reads the durable queue on every
