@@ -325,7 +325,8 @@ const Navigation = () => {
             )}
 
             {/* User Actions */}
-            <div className="flex min-w-0 items-center gap-1 sm:gap-4">
+            {/* Below 360px the actions sit edge to edge: the trial countdown is text, and a wider system font needs that room. */}
+            <div className="flex min-w-0 items-center gap-0 min-[360px]:gap-1 sm:gap-4">
               {session ? (
                 <>
                   {/* Header-actions order (PO 2026-08-09): Report issue · FAQ · subscription badge · avatar.
