@@ -451,6 +451,7 @@ export const EVENT_SCHEMAS = Object.freeze({
         keyword_count: { kind: 'int', min: 0, max: 1_000 } as FieldRule,
         verdict: enumOf(['covered', 'partial', 'missing']),
         latched: { kind: 'bool' } as FieldRule,
+        meaning_verified: { kind: 'bool' } as FieldRule,
     },
     /** #14 — each time the Focus Points meaning model is loaded: when it started, from where, and how it ended. */
     focus_meaning_setup: {

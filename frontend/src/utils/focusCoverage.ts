@@ -246,6 +246,7 @@ export function deriveFocusCoverage(
             keywordCount: extractKeywords(briefPoints[i].label).length,
             verdict: rows[i].status,
             latched: latched?.has(i) ?? false,
+            meaningVerified: isMeaningVerifiedFocusRow(rows[i]),
         })),
     });
 

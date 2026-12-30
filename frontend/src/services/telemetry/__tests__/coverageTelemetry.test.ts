@@ -225,6 +225,13 @@ describe('F06 — the verdict beside the numbers that produced it', () => {
         expect(rows('coverage_point')[0].keyword_count).toBeGreaterThan(0);
     });
 
+    it('says which points the meaning model decided and which the words did', () => {
+        const byMeaning = new Map([[0, { label: 'cut the budget', status: 'covered' as const, meaningVerified: true, covered: true, coveredAtSec: 9, quote: null }]]);
+        deriveFocusCoverage(['cut the budget', 'quarterly revenue growth'], 'we are spending less, and quarterly revenue growth is up', 60, byMeaning, true);
+        drain();
+        expect(rows('coverage_point').map((r) => [r.point_position, r.verdict, r.meaning_verified])).toEqual([[0, 'covered', true], [1, 'covered', false]]);
+    });
+
     it('CASUALTY: a LIVE evaluation emits nothing — only the settled verdict is a receipt', () => {
         // The evaluator runs on every render of a growing transcript. Emitting from those produced
         // O(updates x points) rows that were shape-identical to the final verdict, so readback could not
@@ -260,7 +267,7 @@ describe('F06 — the verdict beside the numbers that produced it', () => {
         }).dropped).toEqual([]);
         expect(projectEventProps('coverage_point', {
             evaluator_version: EVALUATOR_VERSION, point_position: 0, match_ratio: 0.5,
-            keyword_count: 4, verdict: 'partial', latched: false,
+            keyword_count: 4, verdict: 'partial', latched: false, meaning_verified: true,
         }).dropped).toEqual([]);
     });
 });
