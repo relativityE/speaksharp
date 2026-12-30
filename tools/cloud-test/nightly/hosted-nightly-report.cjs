@@ -2,7 +2,7 @@
 const {isDeepStrictEqual}=require('node:util');
 const {ALL_LEGS,JOURNEY_IDS}=require('./journey-plan.cjs');
 const {REQUIRED}=require('./schedule-node-contract.cjs');
-const {verifyPlan,reconcile,FAILED_LEGS,NOT_SELECTED}=require('./test-selection.cjs');
+const {verifyPlan,reconcile,FAILED_LEGS}=require('./test-selection.cjs');
 const {failedLegsPlanProblem,failedLegsQuota}=require('./failed-legs-diagnostic.cjs');
 const {cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const SHA=/^[a-f0-9]{40}$/;
@@ -75,18 +75,11 @@ function planProblem(plan,pins){
  * next_safe), from toJSON(needs), are read only to name the job whose shared-resource proof refused a skipped job, with the
  * generator's own gate terms (nightly-job-gates.cjs refusedBy).
  */
-/**
- * A companion leg (test-selection.cjs) that has no result, in a job where a leg the plan needed ran with verified cleanup. Nobody asked for it
- * and it left nothing behind: the legs of one job share its account or its disposable stack, and so its cleanup.
- */
-const quietCompanion=(plan,plannedFor,leg)=>plan.companions?.includes(leg)===true&&!plannedFor(leg)&&
-    plan.runs.find(r=>r.legs.includes(leg))?.legs.some(id=>!plan.companions.includes(id)&&plannedFor(id)?.cleanupVerified===true)===true;
 function invalidLegs({plan,plannedFor,jobResults,execution,jobOf}){
     const out=[];
     const given=execution?.notExecuted&&typeof execution.notExecuted==='object'?execution.notExecuted:{};
     for(const leg of plan.legs){
         const p=plannedFor(leg);
-        if(quietCompanion(plan,plannedFor,leg))continue;
         if(p){if(!p.cleanupVerified)out.push({leg,reason:'cleanup-unproven'});continue;}
         const job=jobOf(leg);
         const result=jobResults?.[job];
@@ -155,9 +148,6 @@ function selectionVerdict({plan,pins,plannedFor,jobResults,execution,ownStack}){
                 // The product verdict in the selected output uses the same contract: PASS / FAIL, otherwise NOT_SET.
                 product[leg]=p.product==='PASS'||p.product==='FAIL'?p.product:NOT_SET;
             }
-        }else if(quietCompanion(plan,plannedFor,leg)){
-            results.push({runId:pins.runId,attempt:1,leg,outcome:NOT_SELECTED,cleanup:'complete'});
-            legState[leg]={status:NOT_SET,reason:'not-selected',launched:null};
         }else if(plan.legs.includes(leg)){
             const result=jobResults?.[jobOf(leg)];
             const skipped=result==='skipped';

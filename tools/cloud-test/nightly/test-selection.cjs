@@ -27,8 +27,6 @@ const RUN = /^[1-9]\d{0,15}$/;
 const LEG_ID = /^J[1-9](\.[a-z])?$/;
 const TEST_SEP = '::';
 const OUTCOMES = new Set(['PASS', 'FAIL', 'HOLD', 'NOT RUN']);
-/** Only a companion leg may read this: nothing asked for it, so it has no result, but its runner's cleanup is still owed. */
-const NOT_SELECTED = 'NOT SELECTED';
 const CLEARED = new Set(['complete', 'no-effects']);
 /** Legs that are never selectable by this runner (post-MVP live-paid proof). */
 const NEVER_SELECTABLE = Object.freeze(['J9.b']);
@@ -371,8 +369,7 @@ function reconcile(plan, results) {
     const testSeen = new Map();
     for (const r of results) {
         if (r?.runId !== plan.run.runId || r.attempt !== plan.run.attempt) { anomalies.push({ kind: 'wrong-run', leg: r?.leg }); continue; }
-        const companion = plan.companions?.includes(r.leg) === true;
-        if (!OUTCOMES.has(r.outcome) && !(companion && r.test === undefined && r.outcome === NOT_SELECTED)) { anomalies.push({ kind: 'outcome-invalid', leg: r.leg }); continue; }
+        if (!OUTCOMES.has(r.outcome)) { anomalies.push({ kind: 'outcome-invalid', leg: r.leg }); continue; }
         if (!plan.legs.includes(r.leg)) { anomalies.push({ kind: 'unknown-launch', leg: r.leg }); continue; }
         if (r.test !== undefined) {
             if (r.test.split(TEST_SEP)[0] !== r.leg || (!plan.tests.includes(r.test) && !plan.incidental.includes(r.test))) {
@@ -413,10 +410,21 @@ function reconcile(plan, results) {
     const incidentalLegs = plan.legs.filter(id => !plan.requestedLegs.includes(id));
     const outcomes = Object.values(tests).map(t => t.outcome);
     const cleaned = Object.values(legs).every(l => CLEARED.has(l.cleanup));
-    // A companion's own result blocks nothing: no requested check rests on it. Its cleanup is owed like any other leg's (above).
+    // A companion need not PASS: no requested check rests on its result. It still owes its own receipt and its own cleanup, like
+    // any launched leg (above). A failure in one that ran before a needed leg of the same job blocks the pass, because the
+    // setup they share may be what failed; one that ran after every needed leg cannot have affected them.
     const companions = plan.companions ?? [];
-    const incidentalOk = incidentalLegs.every(id => companions.includes(id) || legs[id].outcome === 'PASS') &&
-        plan.incidental.every(t => companions.includes(t.split(TEST_SEP)[0]) || testSeen.get(t) === undefined || testSeen.get(t) === 'PASS');
+    const ranBeforeNeeded = id => {
+        const order = plan.runs.find(r => r.legs.includes(id)).legs;
+        return order.slice(order.indexOf(id) + 1).some(other => !companions.includes(other));
+    };
+    const legOk = id => legs[id].outcome === 'PASS' ||
+        (companions.includes(id) && (legs[id].outcome === 'HOLD' || (legs[id].outcome === 'FAIL' && !ranBeforeNeeded(id))));
+    const rowOk = t => {
+        const seen = testSeen.get(t), id = t.split(TEST_SEP)[0];
+        return seen === undefined || seen === 'PASS' || (companions.includes(id) && (seen !== 'FAIL' || !ranBeforeNeeded(id)));
+    };
+    const incidentalOk = incidentalLegs.every(legOk) && plan.incidental.every(rowOk);
     // A leg asked for by some of its rows is held whenever its other rows are not all there, so its picked rows decide: each
     // needs its own recorded PASS (never the leg's), and an observed FAIL of the leg still fails the plan.
     const pickedOnly = id => plan.reportFilters.includes(id) && legs[id].outcome === 'HOLD' &&
@@ -430,5 +438,5 @@ function reconcile(plan, results) {
         legs: credited, incidental, tests, anomalies };
 }
 
-module.exports = { FAILED_LEGS, NOT_SELECTED, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
+module.exports = { FAILED_LEGS, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
     previewLaunch, nextRelease, buildPlan, verifyPlan, expectedLegsFor, reconcile };
