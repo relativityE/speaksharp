@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { CloudOff } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScoreBreakdown } from './ScoreBreakdown';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
@@ -68,7 +69,9 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coa
                     : sessionImprovementChangeLabel(query.data) ?? sessionImprovementReason(query.data)}
             </p>
             {query.data?.status === 'baseline' && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="baseline-assessment-explainer">{BASELINE_ASSESSMENT_COPY}</p>}
-            {note && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="score-partial-total">{note}</p>}
+            {note && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="score-partial-total">
+                {coachingUnavailable && <CloudOff className="mr-1.5 inline-block h-4 w-4 align-[-3px] text-state-error" aria-hidden="true" />}{note}
+            </p>}
         </section>
     );
 }

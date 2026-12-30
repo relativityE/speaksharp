@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Mail } from 'lucide-react';
 import logger from '../lib/logger';
-import { AuthProblem } from '@/components/auth/AuthProblem';
+import { AuthProblem, AuthSuccess } from '@/components/auth/AuthProblem';
 import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED, SIGN_IN_DOWN } from '@/lib/authOutage';
 
 const getSafeSignInError = (err: unknown): string => {
@@ -222,7 +222,7 @@ export default function SignInPage() {
                             )}
                             {message && (
                                 <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium" data-testid="auth-message">
-                                    {message}
+                                    <AuthSuccess message={message} />
                                 </div>
                             )}
                             <Button type="submit" className="w-full h-11 text-base font-semibold" disabled={isSubmitting} data-testid="sign-in-submit">

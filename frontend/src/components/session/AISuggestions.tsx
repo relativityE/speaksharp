@@ -244,7 +244,7 @@ const COACHING_UNAVAILABLE_REASONS: ReadonlySet<PracticeLoopReviewFailureReason>
   'service_configuration', 'unavailable', 'network', 'rate_limited', 'invalid_response',
 ]);
 
-/** PO 2026-12-30: a picture before the words. A reason without one shows the words alone. */
+/** PO 2026-12-30: a picture and a color before the words. Down is red; the daily limit is no fault, so it stays neutral. */
 const FAILURE_ICONS: Partial<Record<PracticeLoopReviewFailureReason, LucideIcon>> = {
   service_configuration: CloudOff, unavailable: CloudOff, invalid_response: CloudOff, network: WifiOff, rate_limited: Clock,
 };
@@ -1286,7 +1286,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {!offBand && stillComing && !inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
-            {FailureIcon && <FailureIcon className="mr-2.5 inline-block h-5 w-5 align-[-3px] text-ink-muted" aria-hidden="true" />}{error}
+            {FailureIcon && <FailureIcon className={`mr-2.5 inline-block h-5 w-5 align-[-3px] ${FailureIcon === Clock ? 'text-ink-muted' : 'text-state-error-border'}`} aria-hidden="true" />}{error}
           </p>
           {manualRetryOffered && (
             <button

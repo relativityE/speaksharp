@@ -125,7 +125,8 @@ describe('#51 — Session improvement right after recording', () => {
             const { rerender } = render(card('take-1'));
             await settle();
             expect(value()).toHaveTextContent('80 / 80');
-            expect(note()).toHaveTextContent('Out of 80: AI coaching unavailable.');
+            expect(note()?.textContent).toBe('Out of 80: AI coaching unavailable.');
+            expect(note()?.querySelector('svg.lucide-cloud-off[aria-hidden="true"]')).not.toBeNull();
             rerender(card('take-2'));
             await settle();
             expect(value()).toHaveTextContent('96 / 100');
@@ -138,6 +139,7 @@ describe('#51 — Session improvement right after recording', () => {
             await settle();
             expect(value()).toHaveTextContent('80 / 80');
             expect(note()).toHaveTextContent('Out of 80: AI feedback has not scored this transcript.');
+            expect(note()?.querySelector('svg'), 'nothing is down, so no fault icon').toBeNull();
             rerender(show('take-1', 'owner-1', true));
             await settle();
             expect(value()).toHaveTextContent('96 / 100');

@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
-import { AuthProblem } from '@/components/auth/AuthProblem';
+import { AuthProblem, AuthSuccess } from '@/components/auth/AuthProblem';
 import { ACCOUNT_SERVICE_DOWN, AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
 import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
@@ -287,8 +287,8 @@ export default function AuthPage() {
                 )}
 
                 {message && (
-                  <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50 text-center">
-                    {message}
+                  <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium animate-in fade-in-50">
+                    <AuthSuccess message={message} />
                   </div>
                 )}
 
