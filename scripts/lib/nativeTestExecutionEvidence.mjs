@@ -79,6 +79,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/paid-account-deletion.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql',
       'scripts/account-deletion-db-postflight.sql'])}),
+  // Service-only grants: the exact migration and its read-only check (with negative controls) run in PGlite on the shipped chain, over
+  // Supabase's default function grants. The native PostgreSQL replay is goal-sync-fresh-stack-replay-realpg. No live database.
+  Object.freeze({consumer:'tests/db/service-only-rpc-grants.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261229210000_service_only_rpc_grants.sql',
+      'scripts/service-only-rpc-grants-db-verify.sql'])}),
   // Enrolling one invited person for LIVE Stripe: the script itself runs in PGlite and the Edge function's own rule judges the row.
   Object.freeze({consumer:'tests/db/enroll-live-customer.integration.test.ts',
     files:Object.freeze(['scripts/enroll-live-customer.sql'])}),
