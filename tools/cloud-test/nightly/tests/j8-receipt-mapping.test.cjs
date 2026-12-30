@@ -532,6 +532,11 @@ describe('J8 receipt mapping', () => {
             expect(letters(out)['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('F');
             expect(agrees(out)).toBe(true);
         }
+        // The same step recorded twice as passed proves the leg as before, but not the selected check; a failed copy stays its failure.
+        const twice = (verdict) => map(passingReceipt([{ step, verdict, detail: '' }]));
+        expect(summary(twice('PASS')).legs['J8.b']).toBe('PASS');
+        expect(letters(twice('PASS'))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('H');
+        expect(letters(twice('FAIL'))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('F');
         // A check with no recorded step is held, and a held shared step holds the leg without holding its checks.
         expect(letters(map(without(passingReceipt(), step)))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('H');
         const held = map(passingReceipt([{ step: 'something nobody mapped', verdict: 'HOLD', detail: '' }]));

@@ -317,7 +317,9 @@ function mapJ8Receipt(receipt, readback) {
             }
             // The row's own observed result, before anything that belongs to other steps: a failed step elsewhere fails the leg, never this
             // row. Only its own source can say FAIL; a leg whose setup failed or never opened did not run it.
-            const own = outcome === 'FAIL' ? 'FAIL' : prerequisites === 'FAIL' ? 'HOLD' : prerequisites !== 'PASS' ? 'NOT RUN' : outcome;
+            // A step written more than once is never extra proof here: which copy is this check's cannot be told, so it is held.
+            const repeated = sources.some((s) => s.scope !== 'readback' && (written.get(stepName(leg, s))?.length ?? 0) > 1);
+            const own = outcome === 'FAIL' ? 'FAIL' : repeated && prerequisites === 'PASS' ? 'HOLD' : prerequisites === 'FAIL' ? 'HOLD' : prerequisites !== 'PASS' ? 'NOT RUN' : outcome;
             for (const f of [floor.journey, floor[leg]]) if (f !== 'PASS') causes.add(f === 'FAIL' ? 'unmapped-step-failed' : 'unmapped-step-held');
             outcome = worse(worse(outcome, floor.journey), floor[leg]);
             if (prerequisites !== 'PASS') used.push(`${leg}: prerequisites`);
