@@ -25,7 +25,7 @@ const letterOf = (r) => Object.keys(LETTER).find((k) => LETTER[k] === r);
 /** Every reason a row can publish, all written here. */
 const REASONS = Object.freeze(['check-failed', 'check-held', 'row-not-recorded', 'row-recorded-more-than-once', 'row-results-conflict', 'provider-unavailable', 'human-check-open', 'reason-not-published', 'results-not-published', 'leg-not-executed',
     // A row this leg's journey never exercises (UNAVAILABLE below).
-    'no-comparable-repeat-in-journey',
+    'no-comparable-repeat-in-journey', 'leg-never-records', 'release-proof-only',
     'isolated-check-not-run', 'isolated-check-held', 'isolated-check-cleanup-unproven',
     // Why a leg has no executed receipt (hosted-nightly-report-cli.cjs notExecuted).
     'coaching-refused-before-launch', 'not-reached-setup-dependency', 'no-own-evaluated-row', 'job-skipped']);
@@ -127,8 +127,37 @@ const MAPPED_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
 /** J8's rows are scored by its own reviewed mapping (j8-receipt-mapping.cjs) in the job that holds the receipt; only its letters travel. */
 const SCORED_LEGS = Object.freeze(['J8.a', 'J8.b', 'J8.c']);
 const SCORED = Object.freeze({ P: { result: PASS }, F: { result: FAIL, reason: 'check-failed' }, H: { result: NOT_PROVEN, reason: 'check-held' }, N: { result: NOT_PROVEN, reason: 'leg-not-executed' } });
+/**
+ * The legs that run outside the browser dispatches: the trial leg and the local-stack legs. Each planned row rests on named facts of that
+ * leg's own receipt (hosted-nightly-report-cli.cjs trialFacts, deletionFacts and billingFacts read them). J2 and J9.a facts are the billing
+ * journeys' own steps (journeySteps.mjs).
+ */
+const SHARED_STEPS = Object.freeze({ 'start-press-budget': ['start_presses_within_budget'], 'no-cloud-stt': ['no_cloud_speech_request'], 'owned-pages-closed': ['owned_pages_closed'] });
+const DELETION = Object.freeze({ 'owner-bound': ['owner'], 'owned-pages-closed': ['pages'], 'start-press-budget': [], 'no-cloud-stt': [] });
+const FACT_ROWS = Object.freeze({
+    'J1.e': Object.freeze({
+        // The account, and the deletion that names it: a cleanup alone never proves whose take it was.
+        'owner-bound': ['ownerBound', 'cleanup'], 'start-press-budget': ['startPresses'], 'no-cloud-stt': ['noCloudSpeech'], 'owned-pages-closed': ['pagesClosed'],
+        'trial-expired-wall-on-open-session': ['openSession'],
+        'trial-expired-payment-wall': ['freshSignIn', 'subscribeBeforeWall', 'accountActions'],
+        'trial-expired-server-refuses': ['startRefusal', 'saveRefusal', 'coachingRefusal'],
+    }),
+    'J1.f': Object.freeze({ ...DELETION, 'account-delete-from-wall': ['owner', 'deletion'] }),
+    'J7.d': Object.freeze({ ...DELETION, 'account-delete-during-trial': ['owner', 'deletion', 'resignup'] }),
+    'J2': Object.freeze({
+        // The account that signs in again after paying is the one the journey began with, so both identity steps are needed.
+        ...SHARED_STEPS, 'owner-bound': ['owner_bound', 'sign_in_again'], 'paid-wall-before-payment': ['paid_wall_before_payment'],
+        'checkout-opens-for-expired-user': ['trial_expired', 'checkout_opened'], 'abandoned-checkout-stays-walled': ['checkout_cancelled', 'abandoned_checkout_stays_walled'],
+        'deployed-webhook-ready': [],
+    }),
+    'J9.a': Object.freeze({
+        ...SHARED_STEPS, 'owner-bound': ['sign_in_again', 'owner_bound'], 'entitlement-survives-upgrade': ['paid_entitlement', 'entitlement_kept'],
+        'pre-upgrade-history-opens': ['history_opens'], 'pre-upgrade-progress-opens': ['progress_opens'], 'old-sessions-no-new-coaching': ['no_new_coaching'],
+    }),
+});
+const FACT_LEGS = Object.freeze(Object.keys(FACT_ROWS));
 /** Every leg this module reports, in plan order. */
-const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => MAPPED_LEGS.includes(id) || SCORED_LEGS.includes(id) || ORDINARY_LEGS.includes(id)));
+const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => [MAPPED_LEGS, SCORED_LEGS, ORDINARY_LEGS, FACT_LEGS].some((legs) => legs.includes(id))));
 const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
 /**
  * Planned rows that nothing in the leg's journey can prove, each with its named reason. Always NOT_PROVEN, whatever the run recorded.
@@ -138,10 +167,15 @@ const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
 const UNAVAILABLE = Object.freeze({
     'J3.a': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
     'J3.b': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
+    // The deletion legs never record, so nothing is there to observe; and a TEST stack cannot show that the deployed webhook is ready.
+    'J1.f': Object.freeze({ 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }),
+    'J7.d': Object.freeze({ 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }),
+    'J2': Object.freeze({ 'deployed-webhook-ready': 'release-proof-only' }),
 });
 const unavailableReason = (leg, row) => (Object.hasOwn(UNAVAILABLE, leg) ? UNAVAILABLE[leg][assertionOf(row)] : undefined);
 /** What a plan row rests on for `leg`, or undefined when no reviewed entry exists. */
 const sourcesOf = (leg, row) => RECEIPT_STEPS[leg]?.[assertionOf(row)];
+const factsOf = (leg, row) => FACT_ROWS[leg]?.[assertionOf(row)];
 /** A question for a person (rwtJourney.ts humanObservation). It is recorded beside the automated checks and never stands for one. */
 const isHumanStep = (step) => step.startsWith('human: ');
 /** A plan row with no reviewed entry, or an entry with no plan row, stops the module from loading, so neither can go unnoticed. */
@@ -152,6 +186,11 @@ for (const leg of MAPPED_LEGS) {
     for (const row of rows) if (sourcesOf(leg, row) && (sourcesOf(leg, row).length === 0) !== (unavailableReason(leg, row) !== undefined)) throw new Error(`planned-checks: ${leg} ${row} must rest on a step or be unavailable, not both`);
     // No automated row may rest on a person's open question, so binding a check can never turn a pending judgement into a PASS.
     if (Object.values(RECEIPT_STEPS[leg]).flat().some(isHumanStep)) throw new Error(`planned-checks: ${leg} maps a row to a human question`);
+    if (missing.length || extra.length) throw new Error(`planned-checks: ${leg} does not match its plan rows (${[...missing, ...extra].join(', ')})`);
+}
+for (const leg of FACT_LEGS) {
+    const rows = rowsForLeg(leg), extra = Object.keys(FACT_ROWS[leg]).filter((k) => !rows.some((r) => assertionOf(r) === k));
+    const missing = rows.filter((row) => factsOf(leg, row) === undefined || (factsOf(leg, row).length === 0) !== (unavailableReason(leg, row) !== undefined));
     if (missing.length || extra.length) throw new Error(`planned-checks: ${leg} does not match its plan rows (${[...missing, ...extra].join(', ')})`);
 }
 
@@ -255,6 +294,16 @@ function isolatedCheck(found) {
     return found[0].outcome === 'PASS' ? { result: PASS } : found[0].outcome === 'FAIL' ? failed() : notProven('isolated-check-held');
 }
 
+/**
+ * A trial or local-stack leg's rows from its own facts, `{ fact: 'PASS' | 'FAIL' | anything else }`. A fact that is absent or not exactly
+ * one of those two words was not recorded, and is never a PASS.
+ */
+function factChecks(leg, facts) {
+    const known = facts !== null && typeof facts === 'object' && !Array.isArray(facts) ? facts : {};
+    const one = (name) => (Object.hasOwn(known, name) && known[name] === PASS ? { result: PASS } : Object.hasOwn(known, name) && known[name] === FAIL ? failed() : notProven('row-not-recorded'));
+    return rowsForLeg(leg).map((row) => (unavailableReason(leg, row) ? notProven(unavailableReason(leg, row)) : worstOf(factsOf(leg, row).map(one))));
+}
+
 /** J5.c's two own-stack rows by themselves, `{ row: { result, reason? } }`, whatever the leg's live run recorded. */
 const ownStackRows = (isolated) => Object.fromEntries(Object.entries(ISOLATED_ROWS).map(([row, check]) => [row, isolatedCheck((Array.isArray(isolated) ? isolated : []).filter((c) => c?.check === check))]));
 /** Exactly those two rows with listed values: what the report may take beside J5.c's own receipt. */
@@ -344,5 +393,5 @@ function plannedCheckLines(report) {
         `${tally[PASS]} of ${tally.planned} passed on their own checks, ${tally[FAIL]} failed, ${tally[NOT_PROVEN]} not proven. A leg never passes on these alone.`, ...lines, ...questions];
 }
 
-module.exports = { ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, SCORED_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
+module.exports = { FACT_LEGS, FACT_ROWS, ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, SCORED_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, factChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
     plannedRowsOf, publishedChecks, readChecks, sourcesOf, unavailableReason, validOwnStackRows, validPlannedRows };

@@ -13,6 +13,14 @@ const SPEC='tests/live/rwt-trial-expiry-crossing.live.spec.ts';
 const SELECTOR='J1[.]e: an owned take spans expiry and a fresh login sees the wall$';
 const {cleanupReceiptPhase,trialObservedStatus}=require('./leg-proof.cjs');
 const {REFUSAL_HOLD_CODES}=require('./hold-codes.cjs');
+/** The receipt step behind each fact this leg's planned checks rest on. */
+const FACT_STEPS=Object.freeze({
+    ownerBound:'owner bound',pagesClosed:'owned pages closed',noCloudSpeech:'no Cloud speech-to-text request',startPresses:'Start presses within budget',
+    openSession:'J1.e: payment wall in the open session',freshSignIn:'J1.e: payment wall after fresh sign-in',
+    subscribeBeforeWall:'J1.e: subscribe message before wall',accountActions:'J1.e: billing deletion and sign-out available',
+    startRefusal:'J1.e: server refuses new start',saveRefusal:'J1.e: server refuses new save',coachingRefusal:'J1.e: server refuses coaching',
+    cleanup:'run-owned cleanup',
+});
 const runQuiet=spawnRunner({stderr:'ignore'});
 
 /** Starts the reviewed UI, expiry and new-start/new-save checks. No provider calls. */
@@ -85,6 +93,12 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
             accountActions:get('J1.e: billing deletion and sign-out available'),
             cleanup:cleanupRow?.verdict,
         };
+        // One fact per check for the per-check report (planned-checks.cjs FACT_ROWS). It proves something only when recorded exactly once.
+        const once=label=>{
+            const verdicts=raw.rows.filter(row=>row.step===label).map(row=>row.verdict);
+            return verdicts.includes('FAIL')?'FAIL':verdicts.length===1&&verdicts[0]==='PASS'?'PASS':'NOT RUN';
+        };
+        const facts=Object.fromEntries(Object.entries(FACT_STEPS).map(([fact,label])=>[fact,once(label)]));
         const knownCopy=[
             'Your account cannot request a new review right now. Your saved session is unchanged.',
             "The review didn't load. Your session is saved.",
@@ -99,7 +113,7 @@ async function trialBrowserCli({env=process.env,cwd=process.cwd(),preflight=fals
         const coachingHold=held.length===1&&held[0].verdict==='HOLD'&&REFUSAL_HOLD_CODES.includes(held[0].detail)?held[0].detail:null;
         const executed=Object.values(rows).some(v=>v!=='NOT RUN');
         return {admitted:true,executed,browserObserved:executed,binding:auth.binding,
-            stop:!cleanupVerified,cleanupVerified,rows,observedCopy,observedProduct,cleanupFailurePhase:failurePhase,...(coachingHold?{coachingHold}:{}),
+            stop:!cleanupVerified,cleanupVerified,rows,facts,observedCopy,observedProduct,cleanupFailurePhase:failurePhase,...(coachingHold?{coachingHold}:{}),
             reason:cleanupVerified?'trial-browser-and-new-work-checks':'trial-run-owned-cleanup-unproven'};
     }catch{return out('trial-browser-runtime-unreadable');}
 }
@@ -113,4 +127,4 @@ if(require.main===module){
         process.exitCode=trialExitCode(r,preflight);
     });
 }
-module.exports={trialBrowserCli,trialExitCode};
+module.exports={FACT_STEPS,trialBrowserCli,trialExitCode};

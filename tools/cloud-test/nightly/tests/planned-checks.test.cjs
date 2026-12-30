@@ -24,12 +24,34 @@ const J1_LEGS = ['J1.a', 'J1.b'];
 const j1 = (change) => P.dispatchChecks({ dispatchId: 'J1', suites: scored(J1, J1_LEGS, change) });
 const at = (leg, checks, row) => checks[leg][rowsForLeg(leg).indexOf(row)];
 
-test('the module lists eighteen legs and all 272 of their planned rows: 101 of J1.a, J1.b, J3.a and J3.b mapped to receipt steps, 37 scored by J8 own mapping, 134 their own receipt rows', () => {
-    assert.deepEqual(P.LEGS, ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J8.a', 'J8.b', 'J8.c']);
-    assert.deepEqual(P.LEGS.map((l) => rowsForLeg(l).length), [17, 15, 8, 28, 36, 33, 14, 16, 8, 11, 15, 14, 7, 7, 6, 13, 19, 5]);
+test('the module lists all 23 legs and all 305 of their planned rows: 101 of J1.a, J1.b, J3.a and J3.b mapped to receipt steps, 37 scored by J8 own mapping, 134 their own receipt rows, 33 on facts of the trial and local-stack receipts', () => {
+    assert.deepEqual(P.LEGS, ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J1.f', 'J2', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J7.d', 'J8.a', 'J8.b', 'J8.c', 'J9.a']);
+    assert.deepEqual(P.LEGS.map((l) => rowsForLeg(l).length), [17, 15, 8, 28, 7, 5, 8, 36, 33, 14, 16, 8, 11, 15, 14, 7, 7, 6, 5, 13, 19, 5, 8]);
     assert.ok(P.MAPPED_LEGS.every((leg) => rowsForLeg(leg).every((row) => P.sourcesOf(leg, row).length > 0 || P.unavailableReason(leg, row))));
-    assert.deepEqual(P.UNAVAILABLE, { 'J3.a': { 'same-target-numeric': 'no-comparable-repeat-in-journey' }, 'J3.b': { 'same-target-numeric': 'no-comparable-repeat-in-journey' } });
+    assert.deepEqual(P.UNAVAILABLE, { 'J3.a': { 'same-target-numeric': 'no-comparable-repeat-in-journey' }, 'J3.b': { 'same-target-numeric': 'no-comparable-repeat-in-journey' },
+        'J1.f': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }, 'J7.d': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' },
+        'J2': { 'deployed-webhook-ready': 'release-proof-only' } });
     assert.deepEqual(Object.keys(P.ISOLATED_ROWS), [...J5C_ISOLATED_ROWS]);
+});
+
+test('a trial or local-stack row rests on its own named facts: each fact moves only its rows, and an unrecorded or unknown one never passes', () => {
+    for (const leg of P.FACT_LEGS) {
+        const factsOf = (row) => P.FACT_ROWS[leg][row.split(':')[1]], names = [...new Set(rowsForLeg(leg).flatMap(factsOf))];
+        const clean = Object.fromEntries(names.map((name) => [name, 'PASS'])), read = (facts) => P.factChecks(leg, facts);
+        rowsForLeg(leg).forEach((row, i) => assert.deepEqual(read(clean)[i], P.unavailableReason(leg, row) ? { result: 'NOT_PROVEN', reason: P.unavailableReason(leg, row) } : { result: 'PASS' }, `${leg} ${row}`));
+        for (const name of names) for (const [value, result] of [['FAIL', 'FAIL'], ['NOT RUN', 'NOT_PROVEN'], ['HOLD', 'NOT_PROVEN'], [true, 'NOT_PROVEN'], [undefined, 'NOT_PROVEN']]) {
+            read({ ...clean, [name]: value }).forEach((r, i) => assert.equal(r.result, factsOf(rowsForLeg(leg)[i]).includes(name) ? result : read(clean)[i].result, `${leg} ${name} ${value}`));
+        }
+        for (const nothing of [undefined, null, [], 'PASS', {}, Object.create(clean)]) assert.ok(read(nothing).every((r) => r.result === 'NOT_PROVEN'), leg);
+    }
+    // A cleanup or a second sign-in alone never says whose account it was.
+    assert.deepEqual(P.FACT_ROWS['J1.e']['owner-bound'], ['ownerBound', 'cleanup']);
+    assert.deepEqual(P.FACT_ROWS.J2['owner-bound'], ['owner_bound', 'sign_in_again']);
+    // Every fact is something its leg really records: J2 and J9.a by their journeys' required steps, J1.e by the runner's own labels.
+    const { REQUIRED_STEPS } = require('../../../../tests/billing/user-journey/journeySteps.mjs');
+    for (const [leg, journey] of [['J2', 'conversion'], ['J9.a', 'paid_account_kept']]) assert.ok(Object.values(P.FACT_ROWS[leg]).flat().every((step) => REQUIRED_STEPS[journey].includes(step)), leg);
+    const { FACT_STEPS } = require('../hosted-trial-browser-cli.cjs');
+    assert.deepEqual([...new Set(Object.values(P.FACT_ROWS['J1.e']).flat())].sort(), Object.keys(FACT_STEPS).sort());
 });
 
 test('J3: every check has its own result, one step moves only its own rows, and J3 is still judged on its strict leg verdict', () => {
@@ -164,7 +186,7 @@ test('the report lists every planned row once, from this run\'s own files, and n
     const write = async (artifact, file, body) => { await fs.mkdir(path.join(root, artifact), { recursive: true }); await fs.writeFile(path.join(root, artifact, file), JSON.stringify(body)); };
     const report = () => reportFromHostedArtifacts({ root, binding });
     const empty = (await report()).supplemental.plannedChecks;
-    assert.deepEqual(empty.tally, { planned: 272, PASS: 0, FAIL: 0, NOT_PROVEN: 272 });
+    assert.deepEqual(empty.tally, { planned: 305, PASS: 0, FAIL: 0, NOT_PROVEN: 305 });
     assert.ok(Object.values(empty.legs).flatMap(Object.values).every((r) => r.reason === 'leg-not-executed'));
     const j1Disposition = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, executedLegs: J1_LEGS, legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' }, binding };
     const plannedChecks = P.publishedChecks(j1({ 'session PDF': 'FAIL' }));
@@ -172,14 +194,14 @@ test('the report lists every planned row once, from this run\'s own files, and n
     const j4a = { ...ORDINARY('J4.a', { [rowsForLeg('J4.a')[3]]: 'HOLD' }), identity: { runId: '126', attempt: 1, orchestrationSha, servedSha, dispatchId: 'J4.a' } };
     await write('nightly-disposition-J4.a-126-1', 'nightly-disposition.json', j4a);
     const full = await report(), { legs, tally } = full.supplemental.plannedChecks;
-    assert.equal(tally.planned, 272);
+    assert.equal(tally.planned, 305);
     assert.equal(full.journeys.find((j) => j.journey === 'J4').subtests[0].executed, true);
     assert.deepEqual(Object.values(legs['J4.a']).map((r) => r.reason ?? r.result), rowsForLeg('J4.a').map((_, i) => (i === 3 ? 'check-held' : 'PASS')));
     assert.ok(Object.values(legs['J6']).every((r) => r.reason === 'leg-not-executed'));
     assert.equal(tally.FAIL, 1);
     assert.equal(legs['J1.a'][rowsForLeg('J1.a').find((r) => r.endsWith(':pdf-owner-take'))].from, 'session-pdf');
     const summary = renderHostedNightlySummary(full);
-    assert.match(summary, new RegExp(`${tally.PASS} of 272 passed on their own checks, 1 failed, ${tally.NOT_PROVEN} not proven`));
+    assert.match(summary, new RegExp(`${tally.PASS} of 305 passed on their own checks, 1 failed, ${tally.NOT_PROVEN} not proven`));
     assert.match(summary, /pdf-owner-take FAIL \(check-failed: session-pdf\)/);
     // Without the results, every verdict and count is the same.
     await write('nightly-coaching-J1-126-1', 'nightly-coaching-disposition.json', j1Disposition);
@@ -302,7 +324,7 @@ test('missing, duplicate or malformed row results never stop the report and neve
         await write(artifact, file, text);
         const report = await reportFromHostedArtifacts({ root, binding, planDigest: plan.digest }).catch((e) => assert.fail(`${why}: ${e.message}`));
         assert.ok(renderHostedNightlySummary(report).includes('### Planned checks, one by one'), why);
-        assert.equal(report.supplemental.plannedChecks.tally.planned, 272, why);
+        assert.equal(report.supplemental.plannedChecks.tally.planned, 305, why);
         return report.selection.parents;
     };
     const held = rowDiagnostics([{ suite: J1, assertions: [{ assertion: 'session PDF', verdict: 'HOLD' }] }], { dispatchSuites: DISPATCHES.find((d) => d.id === 'J1').suites });
