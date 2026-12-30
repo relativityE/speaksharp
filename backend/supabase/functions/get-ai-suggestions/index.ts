@@ -1097,6 +1097,7 @@ export async function handler(
     const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
       const first = await readAppAdmission();
       const answer = first === 'no_answer' ? await readAppAdmission() : first;
+      if (answer === 'no_answer') console.error('The active-instance check did not answer within its bound.');
       return answer === 'no_answer' ? 'unavailable' : answer;
     };
     // The entitlement read before the 45 s budget: new coaching and a saved pair's replay ask it the same way.

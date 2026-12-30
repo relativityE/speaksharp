@@ -4954,12 +4954,13 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     }
   });
   await t.step('live, Dec 30 (503 after 1.46 s): one account check that gives no answer is asked once more, and the review is written', async () => {
-    for (const [label, slow, checks] of [
+    const cases: Array<[string, MockOptions['slow'], number[]]> = [
       ['the signed-in user', { getUser: [STALL_MS] }, [2, 1, 2]],
       ['the active instance', { appInstance: [STALL_MS] }, [1, 2, 2]],
       ['the entitlement', { entitlement: [STALL_MS] }, [1, 1, 3]],
-    ] as const) {
-      const r = await preClockRun({ slow: slow as MockOptions['slow'] });
+    ];
+    for (const [label, slow, checks] of cases) {
+      const r = await preClockRun({ slow });
       assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, READ], label);
       assertEquals([r.state.userChecks, r.state.instanceChecks, r.state.entitlementChecks], checks, label);
       assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
