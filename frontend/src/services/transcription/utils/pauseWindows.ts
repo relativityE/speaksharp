@@ -14,8 +14,8 @@ export const PAUSE_SEARCH_SECONDS = 8;
 const PAUSE_SECONDS = 0.3;
 const STEP = Math.round(SR * 0.01);
 const FRAME = Math.round(SR * 0.02);
-/** A frame this far below the take's loud speech holds no speech, even soft speech. */
-export const SILENCE_RATIO = 0.02;
+/** A frame this far (-46 dB) below the take's loud speech holds no speech, even a phrase said under the breath. */
+export const SILENCE_RATIO = 0.005;
 /** A take whose loudest speech is below this (-66 dB) is silence: a very soft microphone is still well above it. */
 const NO_SOUND_LEVEL = 0.0005;
 /** Kept after the last sound, so a soft final consonant is not lost. */
@@ -31,11 +31,43 @@ function frameLevels(audio: Float32Array): Float32Array {
     return levels;
 }
 
+const hasSound = (part: Float32Array, silence: number) => frameLevels(part).some((level) => level > silence);
+
 /** The end of the last frame with sound in it, plus a short tail. */
 function endOfSound(levels: Float32Array, silence: number, samples: number): number {
     let last = levels.length - 1;
     while (last >= 0 && levels[last] <= silence) last -= 1;
     return Math.min(samples, (last + 1) * FRAME + Math.round(SR * KEEP_AFTER_SPEECH_SECONDS));
+}
+
+/** Soft speech is raised to this share of the take's loud level, by at most `MAX_GAIN` (20 dB). */
+const LEVEL_SHARE = 0.5;
+const MAX_GAIN = 10;
+/** Loudness is judged over this many frames (0.4 s) to each side, so a word keeps its shape. */
+const LEVEL_FRAMES = 20;
+
+/**
+ * The take with its soft speech raised. The model treats soft words after loud ones as the end of the speech and drops them; at an
+ * even volume it writes them down. Loud speech and silence are left as they are.
+ */
+function evenVolume(audio: Float32Array, levels: Float32Array, loud: number, silence: number): Float32Array {
+    const power = new Float64Array(levels.length + 1);
+    for (let i = 0; i < levels.length; i++) power[i + 1] = power[i] + levels[i] ** 2;
+    const gains = levels.map((_, i) => {
+        const from = Math.max(0, i - LEVEL_FRAMES);
+        const to = Math.min(levels.length, i + LEVEL_FRAMES + 1);
+        const around = Math.sqrt((power[to] - power[from]) / (to - from));
+        return around <= silence ? 1 : Math.min(MAX_GAIN, Math.max(1, (LEVEL_SHARE * loud) / around));
+    });
+    const even = new Float32Array(audio.length);
+    for (let k = 0; k < audio.length; k++) {
+        // Between the middles of two frames the gain changes smoothly, so no step is heard.
+        const at = Math.min(levels.length - 1, Math.max(0, k / FRAME - 0.5));
+        const i = Math.floor(at);
+        const next = gains[Math.min(levels.length - 1, i + 1)];
+        even[k] = Math.max(-1, Math.min(1, audio[k] * (gains[i] + (next - gains[i]) * (at - i))));
+    }
+    return even;
 }
 
 function quietestCut(audio: Float32Array, from: number, limit: number): number {
@@ -56,7 +88,7 @@ function quietestCut(audio: Float32Array, from: number, limit: number): number {
 }
 
 /**
- * The windows to decode, in order, as views on `audio`. The silence after the last sound is left out, and so is a window with no
+ * The windows to decode, in order, with soft speech raised (`evenVolume`). The silence after the last sound is left out, and so is a window with no
  * sound in it: the model writes words of its own over silence. Null for a take that is silent throughout, so the
  * caller decodes it the ordinary way.
  */
@@ -66,16 +98,17 @@ export function pauseWindows(audio: Float32Array, windowSeconds: number): Float3
     if (loud < NO_SOUND_LEVEL) return null;
     const silence = loud * SILENCE_RATIO;
     const end = endOfSound(levels, silence, audio.length);
+    const even = evenVolume(audio, levels, loud, silence);
     const size = Math.round(SR * windowSeconds);
     const windows: Float32Array[] = [];
     let from = 0;
     while (end - from > size) {
         const cut = quietestCut(audio, from, from + size);
-        windows.push(audio.subarray(from, cut));
+        if (hasSound(audio.subarray(from, cut), silence)) windows.push(even.subarray(from, cut));
         from = cut;
     }
-    windows.push(audio.subarray(from, end));
-    return windows.filter((part) => frameLevels(part).some((level) => level > silence));
+    if (hasSound(audio.subarray(from, end), silence)) windows.push(even.subarray(from, end));
+    return windows;
 }
 
 /** The text of each window. No overlap to join, and no timestamps: with them on, the model could end a window before its last sentence. */

@@ -36,6 +36,25 @@ describe('a finished take is cut at its pauses', () => {
         expect(seconds(pauseWindows(take([10, 0.2], [5, 0.01], [12, 0]), 30))).toEqual([15.3]);
     });
 
+    const peak = (audio: Float32Array, from: number, to: number) => audio.slice(from * SR, to * SR).reduce((most, x) => Math.max(most, Math.abs(x)), 0);
+
+    it.each([26, 38])('keeps a last phrase %s dB softer than the speech before it, and raises it so the model hears it', (db) => {
+        const soft = 0.2 * 10 ** (-db / 20);
+        const windows = pauseWindows(take([20, 0.2], [6, soft], [10, 0]), 30)!;
+        expect(seconds(windows)).toEqual([26.3]);
+        expect(peak(windows[0], 22, 25)).toBeGreaterThan(soft * 7);
+        expect(peak(windows[0], 22, 25), 'never above the loud speech').toBeLessThanOrEqual(0.2);
+        expect(peak(windows[0], 5, 15), 'loud speech is left as it is').toBeCloseTo(0.2, 3);
+    });
+
+    it('never raises a silence between words, and leaves the recording itself unchanged', () => {
+        const audio = take([10, 0.2], [4, 0.0005], [10, 0.2]);
+        const before = audio.slice();
+        const [window] = pauseWindows(audio, 30)!;
+        expect(peak(window, 11, 13)).toBeLessThanOrEqual(0.0005);
+        expect(audio).toEqual(before);
+    });
+
     it('leaves out a window with no sound in it, and keeps the speech after a long silence', () => {
         const windows = pauseWindows(take([10, 0.2], [60, 0], [5, 0.2]), 30)!;
         expect(windows).toHaveLength(2);
