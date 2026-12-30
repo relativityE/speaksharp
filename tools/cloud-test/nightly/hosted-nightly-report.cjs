@@ -19,7 +19,8 @@ const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadback
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {ISOLATED_ROWS,ROW_VERDICT_LEGS,plannedCheckLines,validOwnStackRows,validPlannedRows}=require('./planned-checks.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
-const {SETUP_IDS}=require('./coaching-row-allowlist.cjs');
+const {ORDINARY_ROW_ALLOWLIST,SETUP_IDS,SETUP_STEPS}=require('./coaching-row-allowlist.cjs');
+const {DISPATCHES}=require('./regression-sequence.cjs');
 const {witnessesOf,witnessesProven}=require('./ordinary-take-witness.cjs');
 const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
@@ -110,16 +111,22 @@ function invalidLegs({plan,plannedFor,received,jobResults,execution,jobOf}){
     const order=leg=>plan.legs.indexOf(leg);
     return out.sort((a,b)=>order(a.leg)-order(b.leg));
 }
+/** Whether the leg's own suite records the three setup rows, so that its job can publish them. */
+function publishesSetup(id){
+    const suite=DISPATCHES.flatMap(d=>Object.entries(d.suites)).find(([,legs])=>legs.length===1&&legs[0]===id)?.[0];
+    return Object.values(SETUP_STEPS).every(step=>ORDINARY_ROW_ALLOWLIST.get(suite)?.has(step)===true);
+}
 /**
- * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS. A
- * leg with no such check publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), and each must be a PASS: once a job
- * publishes them they alone decide, because a leg's own PASS does not always need them (J6's rows do not). A receipt that publishes none must have
- * passed as a whole. J5.c's checks on their own disposable stack prove their own.
+ * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS, and,
+ * where the leg's job publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), each of those a PASS too: a leg's own PASS
+ * does not always need them (J6's rows do not). With neither, the leg must have passed as a whole. J5.c's checks on their own disposable stack prove their own.
  */
 function setupProven(id,picked,evaluated,leg,published){
     if(id==='J5.c'&&picked.every(row=>Object.hasOwn(ISOLATED_ROWS,row)))return true;
     const setup=selectionCatalog().catalog.legs[id].tests.map(t=>t.split('::')[1]).filter(row=>/(^|:)owner-bound$/.test(row));
-    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):published===undefined?leg.status==='PASS':SETUP_IDS.every(row=>published[row]==='PASS');
+    if(!setup.every(row=>evaluated?.[row]==='PASS'))return false;
+    if(published===undefined||!publishesSetup(id))return setup.length>0||leg.status==='PASS';
+    return SETUP_IDS.every(row=>published[row]==='PASS');
 }
 function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ownStack}){
     const problem=planProblem(plan,pins);

@@ -10,12 +10,14 @@ const { DISPATCHES } = require('./regression-sequence.cjs');
 const { J8_RECEIPT_MAP, takesNeverBegan } = require('./j8-receipt-mapping.cjs');
 
 /** The dispatches whose journey calls stopAtCheckpoint between its steps. Every other leg always runs its whole journey. */
-const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8', 'J4.b', 'J5.a', 'J5.b', 'J6', 'J7.a']);
+const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J1.c', 'J1.d', 'J3.a', 'J3.b', 'J8', 'J4.b', 'J5.a', 'J5.b', 'J6', 'J7.a']);
 /**
  * The checks of an ordinary leg that its journey records before a place it can stop at. Every other check of the leg (its finalization's own rows
  * included) keeps the whole journey.
  */
 const ORDINARY_STOP_ROWS = Object.freeze({
+    'J1.c': Object.freeze(['j1c-fixture-first-take-saved']),
+    'J1.d': Object.freeze(['j1d-fixture-three-takes-saved']),
     'J4.b': Object.freeze(['completion-request-altered-once', 'recovery-banner-is-truthful', 'no-discard-after-the-save-resolves',
         'retry-save-leaves-one-saved-session', 'retry-save-saved-the-exact-payload-once', 'open-mic-start-no-clarity-score']),
     'J5.a': Object.freeze(['cold-start-is-pending', 'start-transition-observed', 'abandoned-start-settles-after-leaving', 'leaving-pending-start-releases-microphone',

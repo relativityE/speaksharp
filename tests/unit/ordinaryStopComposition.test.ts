@@ -1,6 +1,6 @@
 // @vitest-environment node
 /**
- * J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
+ * J1.c, J1.d, J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
  * browser launcher, the readback port, the published disposition and the nightly report. Only the browser is a fake: it writes the journey's rows in the
  * journey's own order and asks the real checkpoint helper at the journey's own stops. No disposition or verdict is written by hand.
  */
@@ -32,7 +32,16 @@ interface Leg { suite: string; /** The journey's file, and the part of it that i
     /** The stop's own proof: with any of these not PASS the journey goes on. */ guard: string[]; /** Rows of this leg written by the finalization. */ final: string[];
     /** The first thing after the last stop, and the code each stop is asked with. */ next: string; asks: string[] }
 const SAVED = ['Retry Save leaves one saved session', 'Retry Save saved the exact payload once'];
+const J1C_FIXTURE = 'J1.c fixture: a normal take saved before the short Stop', J1D_FIXTURE = 'J1.d fixture: its own three takes saved';
 const LEGS: Record<string, Leg> = {
+    'J1.c': { suite: 'short-stop-own-account-j1c', spec: 'helpers/rwtJ1OwnAccount', from: 'export async function runJ1cOwnAccount(', to: "J1.d's Practice-again options",
+        guard: [J1C_FIXTURE], final: ['no Cloud STT request', 'owner bound', 'probe saves isolated'], stops: [{ before: 'the short Stop', rows: [J1C_FIXTURE] }],
+        next: 'const obs = await shortStopEvidence(',
+        asks: ["if (await leaseGoneForCheckpoint(admin as never, j.owner.uid, CHECKPOINT_LEASE_MS)) {\n            j.probe = j1cProbeOf(first.savedId, 'not-reached');\n            stopAtCheckpoint("] },
+    'J1.d': { suite: 'returning-signout-j1d', spec: 'helpers/rwtJ1OwnAccount', from: 'export async function runJ1dOwnAccount(',
+        guard: [J1D_FIXTURE], final: ['no Cloud STT request', 'owner bound'], stops: [{ before: 'the return and sign-out leg', rows: [J1D_FIXTURE] }],
+        next: 'const obs = await runJ1dLeg(',
+        asks: ["{ holdAll(fx.reason); return; }\n", "if (await leaseGoneForCheckpoint(admin as never, j.owner.uid, CHECKPOINT_LEASE_MS)) stopAtCheckpoint("] },
     'J4.b': { suite: 'save-retry-recovery-response-lost', spec: 'rwt-save-retry-recovery.live.spec', from: 'async function runVariant(', guard: SAVED, final: ['completion attempts are the fault and one Retry', 'J4.b: cleanup removed the privacy choice'],
         stops: [{ before: 'the Retry Save take reopens and the next take starts', rows: ['completion request altered once', 'recovery banner is truthful', 'no Discard after the save resolves', ...SAVED] },
             { before: 'the next take records', rows: ['the Open Mic start shows no clarity score or unkept comparison'] }],
@@ -64,6 +73,8 @@ const LEGS: Record<string, Leg> = {
         asks: ["watch.setForbidRecording(false);\n            watch.setFaultPhase(false);\n            // A selected nightly may end here (J7.a)",
             "if (denied.status === 'PASS' && noTake.status === 'PASS' && await leaseGoneForCheckpoint(admin as never, owner.uid, CHECKPOINT_LEASE_MS))\n                stopAtCheckpoint("] },
 };
+/** The rows a journey names by a constant. */
+const NAMED: Record<string, string> = { 'no take is saved after the blocked Start': 'NO_TAKE_SAVED_ROW', [J1C_FIXTURE]: 'J1C_FIXTURE_ROW', [J1D_FIXTURE]: 'J1D_FIXTURE_ROW' };
 const NAMES = Object.keys(LEGS);
 const SETUP = Object.values(SETUP_STEPS) as string[];
 const stepOf = (leg: string, id: string): string => [...ORDINARY_ROW_ALLOWLIST.get(LEGS[leg].suite)].find(([, of]: [string, { id: string }]) => of.id === id)![0];
@@ -98,6 +109,11 @@ function journey(leg: string, steps: string | undefined, set: Record<string, str
         }
         write(lateOf(leg));
     } catch (error) { if (!(error instanceof CheckpointReached)) throw error; }
+    // What two of J1.c's and J1.d's end rows say: the probe pair is held once the short Stop was not reached, and the owner is bound by its own signup and sign-in.
+    const said = (step: string) => rows.find((r) => r.step === step)?.verdict;
+    const ends: Record<string, string> = { ...(meta.checkpointStoppedBefore ? { 'probe saves isolated': 'HOLD' } : {}),
+        ...(SETUP.slice(0, 2).every((step) => said(step) === 'PASS') ? {} : { 'owner bound': 'HOLD' }) };
+    set = { ...ends, ...set };
     write([...final, ...FINAL]);
     // The journeys' own declaration: these specs bind no journey to read back, so the leg's telemetry is not declared rather than unverified.
     const { journeys, missingBindings } = bindReadbackJourneys([], { recording: [], feedback: false });
@@ -139,9 +155,9 @@ async function run(leg: string, ids: string[] | null, set: Record<string, string
 const check = (leg: string, id: string) => `${leg}::${id}`;
 const PICKS = NAMES.flatMap((leg) => (ORDINARY_STOP_ROWS[leg] as string[]).map((id) => [leg, id] as const));
 /** An early row other than `not`, and no part of the stop's own proof where the leg has one, so a changed proof row can be told from the picked row. */
-const plain = (leg: string, not = '') => idOf(leg, earlyOf(leg).find((s) => !LEGS[leg].guard.includes(s)) ?? earlyOf(leg).find((s) => s !== not)!);
+const plain = (leg: string, not = '') => idOf(leg, earlyOf(leg).find((s) => !LEGS[leg].guard.includes(s)) ?? earlyOf(leg).find((s) => s !== not) ?? earlyOf(leg)[0]);
 
-describe('J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, from the plan to the report', () => {
+describe('J1.c, J1.d, J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are recorded, from the plan to the report', () => {
     it('covers every leg with an early stop, and each of its checks is one the journey records before a stop', () => {
         expect(Object.keys(ORDINARY_STOP_ROWS).sort()).toEqual([...NAMES].sort());
         for (const leg of NAMES) expect([leg, ORDINARY_STOP_ROWS[leg].map((id: string) => stepOf(leg, id)).sort()]).toEqual([leg, earlyOf(leg).sort()]);
@@ -168,10 +184,14 @@ describe('J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are rec
 
     it.each(NAMES)('%s never stops on its own unproven state, and never credits it', async (leg) => {
         for (const step of LEGS[leg].guard) for (const verdict of ['HOLD', 'FAIL', 'missing']) {
-            const { seen, selection } = await run(leg, [check(leg, plain(leg, step))], { [step]: verdict });
-            expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === lateOf(leg)[0])]).toEqual([step, verdict, { ...LEGS[leg].meta }, true]);
-            expect([step, verdict, selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'PASS']);
+            // Another early check of the leg, where it has one (J1.c's and J1.d's only one is the stop's own proof).
+            for (const other of earlyOf(leg).filter((s) => s === stepOf(leg, plain(leg, step)) && s !== step)) {
+                const { seen, selection } = await run(leg, [check(leg, idOf(leg, other))], { [step]: verdict });
+                expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === lateOf(leg)[0])]).toEqual([step, verdict, { ...LEGS[leg].meta }, true]);
+                expect([step, verdict, selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'PASS']);
+            }
             const own = await run(leg, [check(leg, idOf(leg, step))], { [step]: verdict });
+            expect([step, verdict, own.seen.receipt!.meta]).toEqual([step, verdict, { ...LEGS[leg].meta }]);
             expect([step, verdict, own.selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'NOT_SET']);
         }
     });
@@ -196,12 +216,12 @@ describe('J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked checks are rec
     it.each(NAMES)('the %s journey records those rows before each stop, asks only on its own proof, and never after its next Start', (leg) => {
         const { spec, from, to, stops, next, asks } = LEGS[leg], file = readFileSync(path.resolve(__dirname, `../live/${spec}.ts`), 'utf8');
         const source = file.slice(file.indexOf(from), to ? file.indexOf(to) : undefined);
-        const written = (r: string) => (r === 'no take is saved after the blocked Start' ? 'receipt.row(NO_TAKE_SAVED_ROW' : `receipt.row('${r.replaceAll("'", "\\'")}'`);
+        const written = (r: string) => (NAMED[r] ? `receipt.row(${NAMED[r]}` : `receipt.row('${r.replaceAll("'", "\\'")}'`);
         const at = (text: string) => { const i = source.indexOf(text); if (i < 1) throw new Error(`not in the journey: ${text}`); return i; };
-        expect(source.split('stopAtCheckpoint(receipt,')).toHaveLength(stops.length + 1);
-        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(written(r)))), at(`stopAtCheckpoint(receipt, '${s.before}');`)]);
+        expect(source.split(/stopAtCheckpoint\((?:j\.)?receipt,/)).toHaveLength(stops.length + 1);
+        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(written(r)))), at(`receipt, '${s.before}');`)]);
         expect([...order, at(next)]).toEqual([...order, at(next)].sort((a, b) => a - b));
         for (const text of asks) expect(source).toContain(text);
-        expect(source).toMatch(/if \(error instanceof CheckpointReached\) (?:return;|\{ watch\.setFaultPhase\(false\); return; \})\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);/);
+        expect(source).toMatch(/if \(error instanceof CheckpointReached\) (?:return;|\{ watch\.setFaultPhase\(false\); return; \})\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);|\} catch \(error\) \{\n *endAtCheckpoint\(error\);\n *\} finally \{\n *await finish\(\);/);
     });
 });

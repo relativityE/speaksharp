@@ -30,27 +30,55 @@ describe('the early stop of a selected nightly', () => {
         }
     });
 
-    it('takes a lease for gone only on the server\'s own empty answer, however late, and never asks for a full nightly', async () => {
-        const reader = (...answers: Array<{ data: unknown; error: unknown } | Error>) => {
-            const asked: string[] = [];
-            const client = { from: () => ({ select: () => ({ eq: async (_column: 'user_id', value: string) => {
-                asked.push(value);
-                const answer = answers[Math.min(asked.length, answers.length) - 1];
-                if (answer instanceof Error) throw answer;
-                return answer;
-            } }) }) };
-            return { asked, gone: (boundMs: number, raw: string | undefined = LIST, owner = 'owner-1') => leaseGoneForCheckpoint(client, owner, boundMs, 5, raw) };
-        };
+    describe('the owner\'s recording lease before a stop', () => {
+        type Answer = { data: unknown; error: unknown } | Error | 'never' | { afterMs: number };
         const none = { data: [], error: null }, held = { data: [{ lease_id: 'l' }], error: null };
-        expect(await reader(none).gone(5_000)).toBe(true);
-        const late = reader(held, new Error('network'), { data: null, error: { message: 'x' } }, none);
-        expect([await late.gone(5_000), late.asked]).toEqual([true, ['owner-1', 'owner-1', 'owner-1', 'owner-1']]);
-        for (const never of [held, new Error('network'), { data: null, error: null }, { data: [], error: { message: 'x' } }]) expect(await reader(never).gone(30)).toBe(false);
-        for (const [raw, owner] of [['', 'owner-1'], [LIST, '']]) {
-            const unasked = reader(none);
-            expect([await unasked.gone(5_000, raw, owner), unasked.asked]).toEqual([false, []]);
-        }
-        expect(await leaseGoneForCheckpoint(null, 'owner-1', 30, 5, LIST)).toBe(false);
+        const reader = (...answers: Answer[]) => {
+            const asked: string[] = [], ended: boolean[] = [];
+            const client = { from: () => ({ select: () => ({ eq: (_column: 'user_id', value: string) => ({ abortSignal: (signal: AbortSignal) => {
+                asked.push(value);
+                const n = asked.length - 1, answer = answers[Math.min(n, answers.length - 1)];
+                ended[n] = false;
+                signal.addEventListener('abort', () => { ended[n] = true; });
+                if (answer instanceof Error) return Promise.reject(answer);
+                if (answer === 'never') return new Promise<never>(() => undefined);
+                if ('afterMs' in answer) return new Promise<typeof none>((resolve) => { setTimeout(() => resolve(none), answer.afterMs); });
+                return Promise.resolve(answer);
+            } }) }) }) };
+            return { asked, ended, gone: async (boundMs: number, o: { raw?: string; owner?: string; readMs?: number } = {}) => {
+                const from = Date.now(), gone = await leaseGoneForCheckpoint(client, o.owner ?? 'owner-1', boundMs, o.raw ?? LIST, { stepMs: 5, readMs: o.readMs ?? 5_000 });
+                return { gone, inTime: Date.now() - from < 2_000 };
+            } };
+        };
+
+        it('is gone only on the server\'s own empty answer, asked again until then', async () => {
+            expect((await reader(none).gone(5_000)).gone).toBe(true);
+            const later = reader(held, new Error('network'), { data: null, error: { message: 'x' } }, none);
+            expect([(await later.gone(5_000)).gone, later.asked]).toEqual([true, ['owner-1', 'owner-1', 'owner-1', 'owner-1']]);
+            for (const never of [held, new Error('network'), { data: null, error: null }, { data: [], error: { message: 'x' } }]) expect((await reader(never).gone(30)).gone).toBe(false);
+        });
+
+        it('ends a read that never answers, and takes no answer that comes too late', async () => {
+            for (const slow of ['never', { afterMs: 80 }] as const) for (const boundMs of [0, 30]) {
+                const r = reader(slow);
+                expect(await r.gone(boundMs, { readMs: 30 })).toEqual({ gone: false, inTime: true });
+                expect([r.ended.length > 0, r.ended.every(Boolean)]).toEqual([true, true]);
+            }
+            // One hung read does not use up the whole wait.
+            const hung = reader('never', none);
+            expect([await hung.gone(5_000, { readMs: 20 }), hung.ended]).toEqual([{ gone: true, inTime: true }, [true, false]]);
+        });
+
+        it('asks exactly once with no wait allowed, and never in a full nightly or with no owner', async () => {
+            const once = reader(held, none);
+            expect([(await once.gone(0)).gone, once.asked.length]).toEqual([false, 1]);
+            expect((await reader(none).gone(0)).gone).toBe(true);
+            for (const o of [{ raw: '' }, { owner: '' }]) for (const boundMs of [0, 5_000]) {
+                const unasked = reader(none);
+                expect([(await unasked.gone(boundMs, o)).gone, unasked.asked]).toEqual([false, []]);
+            }
+            expect(await leaseGoneForCheckpoint(null, 'owner-1', 30, LIST)).toBe(false);
+        });
     });
 
     it('asks for J5.b\'s lease release last, only with the left take saved and nothing resumed, and never in a full nightly', async () => {
@@ -61,7 +89,8 @@ describe('the early stop of a selected nightly', () => {
         const saved = [{ step: 'leaving saved the left take', verdict: 'PASS' }];
         expect(await ask(saved, true, true, LIST)).toEqual([true, 1]);
         expect(await ask(saved, true, false, LIST)).toEqual([false, 1]);
-        for (const [rows, noResume, raw] of [[saved, true, ''], [saved, false, LIST], [[], true, LIST], [[{ ...saved[0], verdict: 'HOLD' }], true, LIST]] as const)
+        for (const [rows, noResume, raw] of [[saved, true, ''], [saved, false, LIST], [[], true, LIST], [[{ ...saved[0], verdict: 'HOLD' }], true, LIST],
+            [[saved[0], saved[0]], true, LIST], [[saved[0], { ...saved[0], verdict: 'FAIL' }], true, LIST], [[{ ...saved[0], verdict: 'FAIL' }, saved[0]], true, LIST]] as const)
             expect(await ask([...rows], noResume, true, raw)).toEqual([false, 0]);
     });
 
