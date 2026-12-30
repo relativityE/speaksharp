@@ -11,6 +11,7 @@ const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs'
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
+const {DELETION_FILES,deletionFacts}=require('./j1f-j7d-sandbox-receipt.cjs');
 const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,factChecks,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
@@ -66,25 +67,6 @@ async function readPlan(root,runId,digest){
             return plan?.digest===digest?plan:null;
         }finally{await f.close();}
     }catch{return null;}
-}
-
-/**
- * One deletion leg's facts from the combined receipt's own reasons (deletionReceipt.mjs), which name every requirement it did not meet.
- * A wrong answer is a FAIL. A PASS also needs the whole run to be sound: any run-level defect (a failed test step, another release or stack)
- * leaves it unproven. `resignup` is the second account after the deletion; the receipt's `resignupProof` says how that account was made.
- */
-const OWN_DEFECTS=Object.freeze({owner:['owner_not_this_account','owner_unread'],pages:['pages_left_open','pages_unread'],
-    resignup:['resignup_failed','resignup_not_proven','resignup_shape','resignup_cleanup_unverified','resignup_path_unrecorded']});
-const WRONG_DEFECTS=Object.freeze(['owner_not_this_account','pages_left_open','resignup_failed']);
-const UNREADABLE_ACCOUNT=Object.freeze(['leg_account_count','account_shape','route_mismatch','account_ref']);
-function deletionFacts(deleted,id,failedDeletion){
-    const defects=Array.isArray(deleted.defects?.[id])?deleted.defects[id]:UNREADABLE_ACCOUNT;
-    const sound=deleted.defects.run.length===0&&!defects.some(d=>UNREADABLE_ACCOUNT.includes(d));
-    const named=Object.values(OWN_DEFECTS).flat();
-    const fact=(own,wrong)=>own.some(wrong)?'FAIL':own.length||!sound?'NOT RUN':'PASS';
-    const rest=defects.filter(d=>!named.includes(d));
-    return {...Object.fromEntries(Object.entries(OWN_DEFECTS).map(([k,codes])=>[k,fact(defects.filter(d=>codes.includes(d)),d=>WRONG_DEFECTS.includes(d))])),
-        deletion:fact(rest,d=>!rest.includes('verification_not_observed')&&failedDeletion.has(d))};
 }
 
 async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,jobNextSafe,jobOutputs}={}){
@@ -299,8 +281,13 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 !defects.some(defect=>unwitnessedDeletionLeg.has(defect)))addSandbox(id,deleted,deleted.legs[id],
                 !defects.includes('verification_not_observed')&&defects.some(defect=>failedDeletion.has(defect)));
             else notExecuted[id]='sandbox-leg-entry-not-reached';
-            facts[id]=deletionFacts(deleted,id,failedDeletion);
         }
+        const files=new Map();
+        for(const file of Object.values(DELETION_FILES)){
+            const bytes=await exactFile(root,'account-deletion-local-stack-'+binding.runId,file,65536);
+            if(bytes)files.set(file,bytes);
+        }
+        Object.assign(facts,{'J1.f':{},'J7.d':{}},await deletionFacts({files,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix}));
     }
     for(const x of (ordinary?.rows??[]).filter(x=>x.executed&&ORDINARY_LEGS.includes(x.id)))
         checks[x.id]=ordinaryChecks(x.id,{rows:x.rows,isolated:closedTabRetention,diagnostics:ordinaryDiagnostics.get(x.id)});
