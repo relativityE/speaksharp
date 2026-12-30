@@ -488,6 +488,7 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J4.b'].pair }}
       journey_dispatch: J4.b
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}

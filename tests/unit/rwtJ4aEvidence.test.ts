@@ -198,7 +198,10 @@ describe('J4.a bounds (Sam, Nov 19; PO: one take, coaching off): stop after the 
         expect(spec).not.toContain('J4A_COACHING_MAXIMUM : 2,');
     });
     it('fails before (Sam, Nov 19): J4.a returns right after its Retry readback, before the second take and the Analytics reopen', () => {
-        const ret = spec.indexOf('            return;\n        }\n\n        // The next Start');
+        const ret = spec.indexOf('            return;\n        }\n\n        // A selected nightly may end here (J4.b)');
+        // J4.b's two early stops, and the next Start they come before, all follow J4.a's return.
+        expect(ret).toBeLessThan(spec.indexOf('stopAtCheckpoint(receipt,'));
+        expect(ret).toBeLessThan(spec.indexOf('        // The next Start. First the ORIGINAL Retry Save take reopens'));
         expect(ret).toBeGreaterThan(spec.indexOf("receipt.row('J4.a: Retry Save saved one take for this account only'"));
         expect(ret).toBeLessThan(spec.indexOf("await startBenchmarkRecording(page, `save-retry-${variant}-2`"));
         expect(ret).toBeLessThan(spec.indexOf('await reopenFromAnalytics('));

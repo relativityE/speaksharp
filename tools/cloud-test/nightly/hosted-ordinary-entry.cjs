@@ -15,7 +15,7 @@ const hold = (reason) => ({admitted:false, executed:false, reason, qualification
  * the protected, reviewed authority, reservation and separate readback ports.
  * Failed assertions do not block the next test when cleanup was proven.
  */
-async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId, ports } = {}) {
+async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId, ports, checkpointSteps } = {}) {
     if (!['readGithub','discoverServed','isAncestor','readServedSha','readAdmission','reserve','settle']
         .every(name => typeof ports?.[name] === 'function')) return hold('hosted-nightly-ports-not-installed');
     // Sam, 15 Dec: hosted J7.b/c start recovery only on the parent's verified zero. Without a take-witness port the launch would
@@ -32,6 +32,7 @@ async function runHostedOrdinary({ env, cwd, checkoutSha, servedSha, dispatchId,
             occurrence:result.occurrence, dispatchId, servedSha, cwd, jobEnv:env,
             readAdmission:ports.readAdmission, readServedSha:ports.readServedSha,
             reserve:ports.reserve, launch:ports.launch,
+            ...(checkpointSteps !== undefined ? {checkpointSteps} : {}),
             ...(ports.takeWitness !== undefined ? {takeWitness:ports.takeWitness} : {}),
         });
         // No receipts: carry the launcher's content-free facts (as the coaching path does) so a wrapper timeout can be

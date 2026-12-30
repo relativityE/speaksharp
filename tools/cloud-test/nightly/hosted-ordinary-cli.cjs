@@ -16,6 +16,9 @@ const {BLOCKED_CLAIMS,BLOCKED_PHASE_LEGS,RECONNECT_LEGS,WITNESS_LABELS,WITNESS_R
 /** The reasons only a verified witness carries (ordinary-take-witness.cjs VERIFIED_REASONS); a refusal naming one is malformed. */
 const VERIFIED_CLAIMS=Object.freeze(['one_saved_take','no_take_while_blocked','held_lease_while_offline','lease_cleared_online']);
 const {ordinaryReadback}=require('./ordinary-readback.cjs');
+const {ORDINARY_STOP_ROWS,checkpointSteps}=require('./checkpoint-steps.cjs');
+const {verifyPlan}=require('./test-selection.cjs');
+const {readPlan}=require('./hosted-nightly-report-cli.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
@@ -69,6 +72,20 @@ async function takeWitnessPort(id,env,{createClient,now=Date.now,fetchImpl=globa
     } catch { return undefined; }
 }
 
+/**
+ * `{steps}` for a leg whose journey can stop early, from the issuer's own plan, pinned to its digest output and launching exactly this leg; null
+ * steps run the whole journey. No plan, or one that is not this run's, is null: the leg is then refused before anything is reserved, so an
+ * unreadable selection is never quietly widened. Every other leg reads no plan.
+ */
+async function selectedSteps({env,id,checkoutSha,servedSha},read=readPlan) {
+    if (!Object.hasOwn(ORDINARY_STOP_ROWS,id)) return {steps:null};
+    const plan=await read(path.join(env.RUNNER_TEMP??'','nightly-plan-input'),env.GITHUB_RUN_ID,env.NIGHTLY_PLAN_DIGEST);
+    const run=plan?.run;
+    if (!verifyPlan(plan)||run.runId!==env.GITHUB_RUN_ID||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha||
+        plan.runs.filter(r=>r.dispatch===id).length!==1) return null;
+    return {steps:checkpointSteps(plan,id)};
+}
+
 async function runCli(env=process.env,cwd=process.cwd()) {
     const id=env.NIGHTLY_JOURNEY_DISPATCH;
     const checkoutSha=env.NIGHTLY_ORCHESTRATION_SHA;
@@ -83,6 +100,8 @@ async function runCli(env=process.env,cwd=process.cwd()) {
     if (!isDeepStrictEqual(artifact.pair,{schema:'nightly-browser-spec-pair/v1', ...pair, dispatchId:id, command})) {
         return refused('nightly-reviewed-browser-command-mismatch');
     }
+    const selected=await selectedSteps({env,id,checkoutSha,servedSha});
+    if (!selected) return refused('ordinary-nightly-plan-unverified');
     const release=await import('../../../scripts/production-release-policy.mjs');
     const ports={
         readGithub:release.readGithub,
@@ -116,7 +135,7 @@ async function runCli(env=process.env,cwd=process.cwd()) {
     };
     const takeWitness=await takeWitnessPort(id,env);
     if (takeWitness) ports.takeWitness=takeWitness;
-    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}),id);
+    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports,...(selected.steps?{checkpointSteps:selected.steps}:{})}),id);
 }
 
 /**
@@ -276,4 +295,4 @@ if (require.main===module) runCli().then(r=>{
     process.exitCode=78;
 });
 
-module.exports={runCli,publishOrdinary,takeWitnessPort,evaluatedRows};
+module.exports={runCli,publishOrdinary,selectedSteps,takeWitnessPort,evaluatedRows};

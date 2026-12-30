@@ -55,6 +55,15 @@ test('exact reviewed spec receives its run identity and reports a failure receip
 });
 test('no admission, provider scope, URL drift, replay or unsafe checkout launches a browser',async t=>{
     const input=await setup(t);
+    // A selected leg's steps reach the browser only as the caller's own list: never from the job, and a malformed one reserves nothing.
+    const given=[];
+    const steps=async over=>executeRunOwnedBrowser({...input,reserve:async()=>{given.push('reserve');return true;},...over,
+        launch:async({env})=>{given.push(env.RWT_CHECKPOINT_STEPS);await receipt(input.cwd);return {code:1,drained:true};}});
+    for(const checkpointSteps of [null,[],'x',{},[1],['']])
+        assert.equal((await steps({checkpointSteps})).reason,'run-owned-browser-input-unverified');
+    assert.deepEqual(given,[]);
+    await steps({jobEnv:{...input.jobEnv,RWT_CHECKPOINT_STEPS:'["from the job"]'}});
+    assert.deepEqual(given,['reserve',undefined]);
     let calls=0;
     for(const p of [
         {dispatchId:'J1'},

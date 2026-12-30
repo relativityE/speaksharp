@@ -86,7 +86,7 @@ async function readExactReceipt(dir, expected, servedSha) {
  * independently reviewed authorization and an atomic, once-only budget reservation.
  */
 async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, jobEnv = {}, readAdmission, readServedSha,
-    reserve, coaching, takeWitness, launch = runBrowser } = {}) {
+    reserve, coaching, takeWitness, checkpointSteps, launch = runBrowser } = {}) {
     const plan=coaching?.plan;
     const reservation=coaching?.reservation;
     const exactCoaching=!!plan&&plan.launcher==='protected-browser'&&
@@ -123,6 +123,9 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
     if (witnessing && (exactCoaching || !Object.hasOwn(WITNESS_LABELS, dispatchId) || !/^\d{13}$/.test(takeWitness?.stamp ?? '') ||
         !path.isAbsolute(takeWitness.dir ?? '') || typeof takeWitness.admin?.from !== 'function' ||
         typeof takeWitness.pause !== 'function')) return failure('run-owned-browser-input-unverified');
+    // An ordinary leg's selected steps (hosted-ordinary-cli.cjs selectedSteps). A coaching leg carries its own in `coaching.extra`.
+    if (checkpointSteps !== undefined && (exactCoaching || !Array.isArray(checkpointSteps) || checkpointSteps.length === 0 ||
+        !checkpointSteps.every(s => typeof s === 'string' && s !== ''))) return failure('run-owned-browser-input-unverified');
     let env, dir, reserved = null;
     try {
         const reviewed = await readAdmission(identity);
@@ -154,6 +157,7 @@ async function executeRunOwnedBrowser({ occurrence, servedSha, dispatchId, cwd, 
             // A coaching leg's fallback grant: only on its Gemini-first route, only a v4 grant id (the budget row's guard reads it).
             ...(exactCoaching&&plan.provider==='gemini'&&CLAUDE_GRANT_ID.test(coaching.extra?.RWT_CLAUDE_FALLBACK_GRANT??'')
                 ?{RWT_CLAUDE_FALLBACK_GRANT:coaching.extra.RWT_CLAUDE_FALLBACK_GRANT}:{}),
+            ...(checkpointSteps !== undefined ? {RWT_CHECKPOINT_STEPS:JSON.stringify(checkpointSteps)} : {}),
             RWT_RUN_SCOPE:'diagnostic', VITE_USE_LIVE_DB:'true', VITE_SKIP_MSW:'true',
         };
         if (witnessing) {
