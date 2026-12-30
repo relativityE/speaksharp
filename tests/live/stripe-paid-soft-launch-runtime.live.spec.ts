@@ -2,7 +2,7 @@ import { test, expect, request as playwrightRequest, type Frame, type Page } fro
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createHmac } from 'node:crypto';
 import { STRIPE_API_VERSION } from '../../backend/supabase/functions/_shared/stripeApi';
-import { resolveSoftLaunchTestPayment } from './helpers/softLaunchTestPayment';
+import { cancelSoftLaunchTestSubscription, readSoftLaunchTestCheckoutSubscription, resolveSoftLaunchTestPayment } from './helpers/softLaunchTestPayment';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY;
@@ -363,6 +363,19 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
 
     const token = await authTokenFor(email);
     const functionContext = await playwrightRequest.newContext({ baseURL: SUPABASE_URL });
+    let realSubscriptionId: string | null = null;
+    let hostedTestCheckoutId: string | null = null;
+    let cancellationCreated = false;
+    let primaryFailure: unknown;
+    let failed = false;
+    let cleanupFailed = false;
+    let cleanupFailure: unknown;
+    const cancelOwnedTestSubscription = async (subscriptionId: string) => {
+      await cancelSoftLaunchTestSubscription(getStripeJson, deleteStripeJson, {
+        testCheckout: COMPLETE_HOSTED_CHECKOUT && !IS_LIVE_MODE, subscriptionId, customerId,
+      });
+      cancellationCreated = true;
+    };
     try {
       const price = await getStripeJson(`prices/${encodeURIComponent(STRIPE_PRO_PRICE_ID!)}?expand[]=product`);
       expect(price.id).toBe(STRIPE_PRO_PRICE_ID);
@@ -452,20 +465,20 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
 
       let hostedCheckoutCompleted = false;
       let realWebhookPromotedBeforeSynthetic = false;
-      let realSubscriptionId: string | null = null;
       let refundCreated = false;
-      let cancellationCreated = false;
       let realWebhookDowngradedBeforeSynthetic = false;
 
       if (COMPLETE_HOSTED_CHECKOUT) {
+        hostedTestCheckoutId = checkoutSessionId!;
         await completeHostedStripeCheckout(page, checkoutBody.checkoutUrl!, email);
         hostedCheckoutCompleted = /checkout=success/.test(page.url());
         const completedCheckoutSession = await getStripeJson(`checkout/sessions/${encodeURIComponent(checkoutSessionId!)}`);
+        realSubscriptionId = normalizeStripeObjectId(completedCheckoutSession.subscription);
         expect(completedCheckoutSession.id).toBe(checkoutSessionId);
         expect(completedCheckoutSession.customer).toBe(customerId);
         expect(completedCheckoutSession.livemode).toBe(false);
         expect(completedCheckoutSession.payment_status).toBe('paid');
-        realSubscriptionId = normalizeStripeObjectId(completedCheckoutSession.subscription);
+        expect(realSubscriptionId).toBeTruthy();
         try {
           await waitForProfile(admin, user.id, (profile) =>
             profile.subscription_status === 'pro' &&
@@ -540,8 +553,7 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
         const refund = await refundPaymentIntent(paymentIntentId);
         refundCreated = typeof refund.id === 'string' && refund.id.startsWith('re_');
         expect(refundCreated, 'A completed Stripe test Checkout should create a refundable test payment.').toBe(true);
-        const cancellation = await deleteStripeJson(`subscriptions/${encodeURIComponent(realSubscriptionId)}`);
-        cancellationCreated = Boolean(cancellation.deleted) || cancellation.status === 'canceled';
+        await cancelOwnedTestSubscription(realSubscriptionId);
         try {
           await waitForProfile(admin, user.id, (profile) =>
             profile.subscription_status === 'free' &&
@@ -641,8 +653,31 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
       if (!IS_LIVE_MODE) {
         console.log(`STRIPE_TESTMODE_PAID_SOFT_LAUNCH_RUNTIME_EVIDENCE ${JSON.stringify(evidence)}`);
       }
+    } catch (error) {
+      failed = true;
+      primaryFailure = error;
     } finally {
-      await functionContext.dispose();
+      try {
+        if (COMPLETE_HOSTED_CHECKOUT && !IS_LIVE_MODE && hostedTestCheckoutId && !cancellationCreated) {
+          // Recover the exact own session even when checkout or its first read failed.
+          const subscriptionId = await readSoftLaunchTestCheckoutSubscription(getStripeJson, {
+            testCheckout: true, checkoutId: hostedTestCheckoutId, customerId,
+          });
+          if (subscriptionId) await cancelOwnedTestSubscription(subscriptionId);
+          else if (realSubscriptionId) {
+            cleanupFailed = true;
+            cleanupFailure = new Error('Completed TEST subscription missing from checkout readback');
+          }
+        }
+      } catch (cleanupError) {
+        cleanupFailed = true;
+        cleanupFailure = cleanupError;
+      } finally {
+        await functionContext.dispose();
+      }
     }
+    if (failed && cleanupFailed) throw Object.assign(new Error('TEST billing proof and cleanup failed'), { cause: primaryFailure, cleanupError: cleanupFailure });
+    if (failed) throw primaryFailure;
+    if (cleanupFailed) throw cleanupFailure;
   });
 });
