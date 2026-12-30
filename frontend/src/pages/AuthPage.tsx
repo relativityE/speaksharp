@@ -9,7 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
-import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
+import { AuthProblem } from '@/components/auth/AuthProblem';
+import { ACCOUNT_SERVICE_DOWN, AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
 import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
@@ -26,7 +27,7 @@ const friendlyErrors: Record<string, string> = {
 const mapError = (message: string, err?: unknown) => {
   const outage = authOutage(err);
   if (outage === 'no_connection') return AUTH_NO_CONNECTION;
-  if (outage === 'service_down') return 'Service is down. Try again soon.';
+  if (outage === 'service_down') return ACCOUNT_SERVICE_DOWN;
   try {
     // Handle JSON-formatted Supabase errors
     const parsed = JSON.parse(message);
@@ -194,7 +195,7 @@ export default function AuthPage() {
 
   const signupErrorFor = (field: 'email' | 'password' | null) => view === 'sign_up' && inlineError && inlineErrorField === field ? (
     <p id="signup-inline-error" data-testid="signup-inline-error" role="alert" className="text-destructive font-semibold text-sm">
-      {inlineError}
+      <AuthProblem message={inlineError} />
     </p>
   ) : null;
 
@@ -281,7 +282,7 @@ export default function AuthPage() {
 
                 {error && (
                   <div role="alert" className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
-                    {error}
+                    <AuthProblem message={error} />
                   </div>
                 )}
 

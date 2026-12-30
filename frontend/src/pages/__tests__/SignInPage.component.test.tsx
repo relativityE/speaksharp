@@ -227,7 +227,10 @@ describe('SignInPage', () => {
             await user.type(screen.getByLabelText(/email/i), 'test@example.com');
             await user.type(screen.getByLabelText(/password/i), 'password123');
             await user.click(screen.getByTestId('sign-in-submit'));
-            await waitFor(() => expect(screen.getByTestId('auth-error-message').textContent).toBe(shown));
+            const alert = await screen.findByRole('alert');
+            expect(alert.textContent).toBe(shown);
+            const icon = { [NO_CONNECTION]: 'wifi-off', [DOWN]: 'cloud-off', 'Confirm your email first. Check your inbox.': 'mail-check' }[shown] ?? 'circle-alert';
+            expect(alert.querySelector(`svg.lucide-${icon}[aria-hidden="true"]`), 'its own picture, silent to a screen reader').not.toBeNull();
         });
 
         it.each<[string, Error, boolean]>([

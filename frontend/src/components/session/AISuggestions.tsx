@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Sparkles } from 'lucide-react';
+import { Clock, CloudOff, Sparkles, WifiOff, type LucideIcon } from 'lucide-react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import logger from '../../lib/logger';
 import { emitPracticeLoop } from '@/services/telemetry/practiceLoopTelemetry';
@@ -243,6 +243,11 @@ const NO_MANUAL_RETRY_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = ne
 const COACHING_UNAVAILABLE_REASONS: ReadonlySet<PracticeLoopReviewFailureReason> = new Set<PracticeLoopReviewFailureReason>([
   'service_configuration', 'unavailable', 'network', 'rate_limited', 'invalid_response',
 ]);
+
+/** PO 2026-12-30: a picture before the words. A reason without one shows the words alone. */
+const FAILURE_ICONS: Partial<Record<PracticeLoopReviewFailureReason, LucideIcon>> = {
+  service_configuration: CloudOff, unavailable: CloudOff, invalid_response: CloudOff, network: WifiOff, rate_limited: Clock,
+};
 
 /** Focus results and model readiness can return 425 before any quota or provider call. */
 export const FOCUS_RESULTS_PENDING_WAITS = 3;
@@ -1177,6 +1182,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   // Turning coaching off after a failure makes the score the person's choice again, not the service's failure.
   const coachingUnavailable = terminal && !revoked && !coachingOff && failureReason !== null && COACHING_UNAVAILABLE_REASONS.has(failureReason);
   useEffect(() => { onReviewUnavailable?.(coachingUnavailable && sessionId ? sessionId : null); }, [coachingUnavailable, sessionId, onReviewUnavailable]);
+  const FailureIcon = failureReason ? FAILURE_ICONS[failureReason] : undefined;
   const manualRetryOffered = terminal && reviewReady && coachingOn && failureReason !== null
     && !NO_MANUAL_RETRY_REASONS.has(failureReason);
   // #1835 — the S4/S5 band replaces the "on its way" and not-ready lines when the owner's choice does not allow coaching.
@@ -1280,7 +1286,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
       {!offBand && stillComing && !inFlight && (
         <div data-testid="ai-suggestions-still-coming">
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
-            {error}
+            {FailureIcon && <FailureIcon className="mr-2.5 inline-block h-5 w-5 align-[-3px] text-ink-muted" aria-hidden="true" />}{error}
           </p>
           {manualRetryOffered && (
             <button

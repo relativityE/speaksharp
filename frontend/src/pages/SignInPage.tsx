@@ -10,7 +10,8 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Mail } from 'lucide-react';
 import logger from '../lib/logger';
-import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
+import { AuthProblem } from '@/components/auth/AuthProblem';
+import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED, SIGN_IN_DOWN } from '@/lib/authOutage';
 
 const getSafeSignInError = (err: unknown): string => {
     const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
@@ -18,7 +19,7 @@ const getSafeSignInError = (err: unknown): string => {
 
     const outage = authOutage(err);
     if (outage === 'no_connection') return AUTH_NO_CONNECTION;
-    if (outage === 'service_down') return 'Sign-in is down. Try again soon.';
+    if (outage === 'service_down') return SIGN_IN_DOWN;
     // The server says this only after the password matched, so it tells a stranger nothing.
     if (message.includes('email not confirmed')) return EMAIL_NOT_CONFIRMED;
     if (message.includes('invalid login') || message.includes('invalid credentials')) {
@@ -215,12 +216,12 @@ export default function SignInPage() {
                                 />
                             </div>
                             {error && (
-                                <div className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium" data-testid="auth-error-message">
-                                    {error}
+                                <div role="alert" className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium" data-testid="auth-error-message">
+                                    <AuthProblem message={error} />
                                 </div>
                             )}
                             {message && (
-                                <div className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium" data-testid="auth-message">
+                                <div role="status" className="p-3 rounded-md bg-success/12 text-success border border-success/30 text-sm font-medium" data-testid="auth-message">
                                     {message}
                                 </div>
                             )}

@@ -3,6 +3,8 @@
  * answer, and a 502/503/504 answer, as one error type; only the status tells them apart (0 or none = no answer).
  */
 export const AUTH_NO_CONNECTION = 'Can’t connect. Check your connection.';
+export const SIGN_IN_DOWN = 'Sign-in is down. Try again soon.';
+export const ACCOUNT_SERVICE_DOWN = 'Service is down. Try again soon.';
 export const EMAIL_NOT_CONFIRMED = 'Confirm your email first. Check your inbox.';
 
 export type AuthOutage = 'no_connection' | 'service_down';
