@@ -110,19 +110,21 @@ test('J1.d smoke: a disposable speaksharp.test account confirms, signs out, is r
     let main: Page = page;
 
     try {
-        // 1. Sign up through the app. With confirmation on, the app's own post-signup sign-in is refused (the account is unconfirmed).
+        // 1. Sign up through the app. With confirmation on there is no session yet, so the app says to check the email.
         await step(rows, 'signup from the homepage Get Started link creates an unconfirmed account', async () => {
             await openFromHomepage(page, 'Get Started', '/auth/signup');
             await page.getByTestId('email-input').fill(email);
             await page.getByTestId('password-input').fill(password);
             await page.getByTestId('sign-up-submit').click();
-            await page.getByTestId('signup-inline-error').or(page.getByTestId('auth-error-message')).first().waitFor({ state: 'visible', timeout: 30_000 });
+            const checkEmail = page.getByRole('status').filter({ hasText: 'Please check your email for a confirmation link' });
+            const problem = page.getByTestId('signup-inline-error').or(page.getByTestId('auth-error-message'));
+            await checkEmail.or(problem).first().waitFor({ state: 'visible', timeout: 30_000 });
+            if (await problem.count() !== 0) return { status: 'FAIL', reason: 'signup_showed_an_error' };
             const created = await userByEmail(email);
             if (!created) return { status: 'FAIL', reason: 'account_not_created' };
             uid = created.id;
             if (created.email_confirmed_at) return { status: 'FAIL', reason: 'confirmed_without_link' };
             if (await sessionUid(page)) return { status: 'FAIL', reason: 'session_before_confirmation' };
-            observations.push('with confirmation on, the app shows its generic error after signup (its post-signup sign-in is refused), not the check-your-email message');
             return { status: 'PASS', reason: 'created_unconfirmed' };
         });
         // 2. Sign-in is refused before confirmation.
