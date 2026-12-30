@@ -185,7 +185,7 @@ test('10. a picked check never passes on anything but its own result', () => {
     assert.equal(judge(j3, [{ ...bare, outcome: 'PASS' }]).verdict, 'NOT_SET', 'no per-check results: not proven');
 });
 
-test('11. a companion leg earns nothing and owes its own receipt and cleanup; an earlier failure of the shared job blocks; a true prerequisite must pass', () => {
+test('11. a companion leg earns nothing and owes its own receipt and cleanup; any failure in the shared job blocks; a true prerequisite must pass', () => {
     const first = 'J1.a::AHT-01:pdf-owner-take', second = selectionCatalog().catalog.legs['J1.b'].tests[0];
     const a = planOf([first]);
     assert.deepEqual([a.legs, a.companions], [['J1.a', 'J1.b'], ['J1.b']]);
@@ -202,16 +202,16 @@ test('11. a companion leg earns nothing and owes its own receipt and cleanup; an
         assert.deepEqual([r.verdict, r.invalid.map(x => x.leg)], ['INVALID', ['J1.b']], why);
         assert.equal(r.subtests[first].status, 'PASS', 'the check keeps its own result');
     }
-    assert.equal(judge(a, [held('J1.a', { [first]: PASSED }), held('J1.b', {}, { outcome: 'FAIL' })]).verdict, 'PASS', 'a later leg nobody asked for');
-    // J8.a runs before J8.b in the job they share, so its failure may be the setup's: it blocks. J8.c runs after, so it does not.
+    assert.equal(judge(a, [held('J1.a', { [first]: PASSED }), held('J1.b', {}, { outcome: 'FAIL' })]).verdict, 'NOT_SET', 'J1.a and J1.b are one journey');
+    // The legs of one job share an account and their steps interleave, so a failure seen in any of them blocks.
     const middle = selectionCatalog().catalog.legs['J8.b'].tests[0], j8 = planOf([middle]);
     assert.deepEqual([j8.legs, j8.companions], [['J8.a', 'J8.b', 'J8.c'], ['J8.a', 'J8.c']]);
     const own = held('J8.b', { [middle]: PASSED }), failing = (leg) => held(leg, {}, { outcome: 'FAIL' });
     assert.equal(judge(j8, [held('J8.a'), own, held('J8.c')]).verdict, 'PASS');
-    assert.equal(judge(j8, [failing('J8.a'), own, held('J8.c')]).verdict, 'NOT_SET', 'an earlier failure is never masked');
+    assert.equal(judge(j8, [failing('J8.a'), own, held('J8.c')]).verdict, 'NOT_SET', 'a failure in the shared job is never masked');
     const earlierRow = selectionCatalog().catalog.legs['J8.a'].tests[0];
     assert.equal(judge(j8, [held('J8.a', { [earlierRow]: FAILED }), own, held('J8.c')]).verdict, 'NOT_SET', 'nor one of its checks');
-    assert.equal(judge(j8, [held('J8.a'), own, failing('J8.c')]).verdict, 'PASS');
+    assert.equal(judge(j8, [held('J8.a'), own, failing('J8.c')]).verdict, 'NOT_SET');
     assert.equal(judge(a, [held('J1.b', {}, { outcome: 'PASS' })]).verdict, 'INVALID', 'the companion running is not the picked leg running');
     const b = planOf([second]);
     assert.deepEqual([b.prerequisites, b.companions], [['J1.a'], undefined]);

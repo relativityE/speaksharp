@@ -411,19 +411,11 @@ function reconcile(plan, results) {
     const outcomes = Object.values(tests).map(t => t.outcome);
     const cleaned = Object.values(legs).every(l => CLEARED.has(l.cleanup));
     // A companion need not PASS: no requested check rests on its result. It still owes its own receipt and its own cleanup, like
-    // any launched leg (above). A failure in one that ran before a needed leg of the same job blocks the pass, because the
-    // setup they share may be what failed; one that ran after every needed leg cannot have affected them.
+    // any launched leg (above), and any failure seen in it blocks the pass: the legs of one job share an account, a page or a
+    // stack, and their steps interleave (J1.a's last step runs after J1.b's), so no failure there is known to be unrelated.
     const companions = plan.companions ?? [];
-    const ranBeforeNeeded = id => {
-        const order = plan.runs.find(r => r.legs.includes(id)).legs;
-        return order.slice(order.indexOf(id) + 1).some(other => !companions.includes(other));
-    };
-    const legOk = id => legs[id].outcome === 'PASS' ||
-        (companions.includes(id) && (legs[id].outcome === 'HOLD' || (legs[id].outcome === 'FAIL' && !ranBeforeNeeded(id))));
-    const rowOk = t => {
-        const seen = testSeen.get(t), id = t.split(TEST_SEP)[0];
-        return seen === undefined || seen === 'PASS' || (companions.includes(id) && (seen !== 'FAIL' || !ranBeforeNeeded(id)));
-    };
+    const legOk = id => legs[id].outcome === 'PASS' || (companions.includes(id) && legs[id].outcome === 'HOLD');
+    const rowOk = t => [undefined, 'PASS'].includes(testSeen.get(t)) || (companions.includes(t.split(TEST_SEP)[0]) && testSeen.get(t) === 'HOLD');
     const incidentalOk = incidentalLegs.every(legOk) && plan.incidental.every(rowOk);
     // A leg asked for by some of its rows is held whenever its other rows are not all there, so its picked rows decide: each
     // needs its own recorded PASS (never the leg's), and an observed FAIL of the leg still fails the plan.
