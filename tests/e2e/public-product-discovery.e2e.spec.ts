@@ -32,7 +32,7 @@ async function assertAnonymousLandingAxe(page: Page): Promise<void> {
   const result = await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
   expect(result.violations, JSON.stringify(result.violations, null, 2)).toEqual([]);
 }
-const PW = 'Test1234!pass';
+const PW = 'four plain spoken words';
 
 async function bootAnonymous(page: Page) {
   await setupE2EMocks(page, { userType: 'free' });

@@ -219,13 +219,13 @@ describe('AuthPage Integration', () => {
             await user.click(screen.getByText(/create an account/i));
 
             await user.type(screen.getByTestId('email-input'), 'newuser@example.com');
-            await user.type(screen.getByTestId('password-input'), 'StrongPass123!');
+            await user.type(screen.getByTestId('password-input'), 'four plain spoken words');
             await user.click(screen.getByTestId('sign-up-submit'));
 
             await waitFor(() => {
                 expect(mockSupabaseClient.auth.signUp).toHaveBeenCalledWith({
                     email: 'newuser@example.com',
-                    password: 'StrongPass123!'
+                    password: 'four plain spoken words'
                 });
             });
         });
