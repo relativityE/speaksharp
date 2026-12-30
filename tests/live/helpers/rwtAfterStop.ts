@@ -4,7 +4,7 @@
  * Content-free: word counts and times only, never a word of the draft.
  *
  * On screen: `transcript-live-indicator` while recording, then `transcript-finalizing-banner` with `transcript-finalizing-timer`
- * (" 00:07 (about 00:15)"), over the draft in `transcript-content` or `transcript-draft-at-stop`. Before the fix the draft gave way
+ * (" 00:07": the time so far, never an estimate), over the draft in `transcript-content` or `transcript-draft-at-stop`. Before the fix the draft gave way
  * to "Loading your transcript…" and the time was a fixed estimate.
  */
 export const AFTER_STOP_ROW = 'after Stop the draft stays and the finalizing time runs';
@@ -24,6 +24,8 @@ export interface AfterStopRecord {
     longestWithoutDraftMs: number;
     /** The clock's first and last reading, in seconds, and whether it ever ran backwards; null when it was never shown. */
     firstClock: number | null; lastClock: number | null; wentBack: boolean;
+    /** The time line ever held a second time or "about": an estimate of how long it will take. */
+    estimateShown: boolean;
     /** The take was saved, or its final transcript shown, before the read. */
     settled: boolean;
 }
@@ -37,7 +39,7 @@ export function armAfterStopInPage(a: { record: string; sampleMs: number; env?: 
     const now = a.env?.now ?? (() => performance.now());
     const every = a.env?.every ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
     if (win[`${a.record}Timer`] !== undefined) clearInterval(win[`${a.record}Timer`] as number);
-    const rec: AfterStopRecord = { draftWords: 0, waitMs: 0, finalizingMs: 0, longestWithoutDraftMs: 0, firstClock: null, lastClock: null, wentBack: false, settled: false };
+    const rec: AfterStopRecord = { draftWords: 0, waitMs: 0, finalizingMs: 0, longestWithoutDraftMs: 0, firstClock: null, lastClock: null, wentBack: false, estimateShown: false, settled: false };
     const words = (sel: string) => ((doc.querySelector(sel)?.textContent ?? '').match(/\S+/g) ?? []).length;
     const shown = (id: string) => doc.querySelector(`[data-testid="${id}"]`) !== null;
     const savedAtArm = doc.documentElement.getAttribute('data-session-persisted-id');
@@ -61,7 +63,9 @@ export function armAfterStopInPage(a: { record: string; sampleMs: number; env?: 
         rec.longestWithoutDraftMs = Math.max(rec.longestWithoutDraftMs, without);
         if (!finalizing) return;
         rec.finalizingMs += step;
-        const clock = /(\d+):(\d\d)/.exec(doc.querySelector('[data-testid="transcript-finalizing-timer"]')?.textContent ?? '');
+        const line = doc.querySelector('[data-testid="transcript-finalizing-timer"]')?.textContent ?? '';
+        if (/about/i.test(line) || (line.match(/\d+:\d\d/g) ?? []).length > 1) rec.estimateShown = true;
+        const clock = /(\d+):(\d\d)/.exec(line);
         if (!clock) return;
         const seconds = Number(clock[1]) * 60 + Number(clock[2]);
         if (rec.lastClock !== null && seconds < rec.lastClock) rec.wentBack = true;
@@ -106,6 +110,7 @@ export function afterStopVerdict(r: AfterStopRecord | null | undefined): AfterSt
     if (r.waitMs < TICK_MS) return v('PASS', 'finished_at_once', `the final transcript came ${s(r.waitMs)} after Stop, before a counter was needed`);
     if (r.finalizingMs === 0) return v('FAIL', 'no_finalizing_status', `nothing on screen said the transcript was being finalized for ${s(r.waitMs)}`);
     if (r.finalizingMs >= TICK_MS && (r.lastClock === null || r.firstClock === null)) return v('FAIL', 'no_clock', `no running time was shown during ${s(r.finalizingMs)} of finalizing`);
+    if (r.estimateShown) return v('FAIL', 'estimate_shown', 'the finalizing line promised how long it would take, not only the time so far');
     if (r.wentBack) return v('FAIL', 'clock_went_back', 'the finalizing time ran backwards');
     if (r.finalizingMs >= TICK_MS && r.lastClock === r.firstClock) return v('FAIL', 'clock_stood_still', `the finalizing time did not move in ${s(r.finalizingMs)}`);
     return v('PASS', 'draft_and_clock_shown', `the ${r.draftWords}-word draft stayed on screen and the finalizing time ran for ${s(r.finalizingMs)}`);

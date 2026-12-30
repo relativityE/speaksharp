@@ -26,7 +26,7 @@ function play(screens: Screen[]) {
 }
 const times = (n: number, of: (i: number) => Screen) => Array.from({ length: n }, (_, i) => of(i));
 const live: Screen = { live: true, content: WORDS };
-const clock = (i: number) => ` 00:${String(Math.floor(i / 5)).padStart(2, '0')} (about 00:15)`;
+const clock = (i: number) => ` 00:${String(Math.floor(i / 5)).padStart(2, '0')}`;
 const done: Screen = { saved: 'take-1', content: WORDS };
 
 describe('PO human test 2026-12-27: from Stop to the final transcript', () => {
@@ -40,6 +40,8 @@ describe('PO human test 2026-12-27: from Stop to the final transcript', () => {
     it.each(([
         ['draft_gone', (i) => ({ banner: true, clock: clock(i), content: 'Loading your transcript…' })],
         ['clock_stood_still', () => ({ banner: true, clock: ' 00:15', content: WORDS })],
+        ['estimate_shown', (i) => ({ banner: true, clock: `${clock(i)} (about 00:15)`, content: WORDS })],
+        ['estimate_shown', (i) => ({ banner: true, clock: `${clock(i)} / 00:15`, content: WORDS }), 'a second time'],
         ['no_clock', () => ({ banner: true, content: WORDS })],
         ['clock_went_back', (i) => ({ banner: true, clock: clock(20 - i), content: WORDS })],
         ['no_finalizing_status', () => ({ content: WORDS })],
