@@ -1093,6 +1093,16 @@ describe('SessionOverhaulView — practice-focus chips removed (S-4)', () => {
         expect(screen.getByTestId('focus-points-rail')).toBeInTheDocument();
     });
 
+    // The page's transcript already ends with the live draft. Adding the draft again showed the first sentence twice.
+    it.each<[string, { objectivePoints?: string[] }]>([['Open Mic', {}], ['Focus Points', { objectivePoints: ['Name the price'] }]])('%s: the live draft shows once, as a draft', (_name, extra) => {
+        const { rerender } = render(<SessionOverhaulView {...base} {...extra} isListening elapsedTime={5} transcriptContent="Good morning everyone." interimTranscript="Good morning everyone." />);
+        expect(screen.getByTestId('live-transcript').textContent?.trim()).toBe('Good morning everyone.');
+        expect(screen.getAllByTestId('live-interim').map((el) => el.textContent).join(' ')).toBe('Good morning everyone.');
+        rerender(<SessionOverhaulView {...base} {...extra} isListening elapsedTime={9} transcriptContent="Good morning everyone. Our main goal" interimTranscript="Our main goal" />);
+        expect(screen.getByTestId('live-transcript').textContent?.trim()).toBe('Good morning everyone. Our main goal');
+        expect(screen.getAllByTestId('live-interim').map((el) => el.textContent).join(' ')).toBe('Our main goal');
+    });
+
     // #1429 (Retry starts fresh; a lit tick never regresses) moved to SessionOverhaulView.liveMeaning.test.tsx: since #18 only the
     // meaning model lights a point, so that is where a lit point can be carried over or lost.
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED } from '../../sttConstants';
-import { WORD_SAFE_SEARCH_SECONDS, wordSafeCutIndex } from '../wordSafeCut';
+import { OPEN_MIC_MAX_WAIT_SECONDS, WORD_SAFE_SEARCH_SECONDS, openMicCut, wordSafeCutIndex } from '../wordSafeCut';
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
 const MIN_KEEP = PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES;
@@ -79,5 +79,36 @@ describe('J3.b word-safe live cut', () => {
     const cut = wordSafeCutIndex(short, MIN_KEEP);
     expect(cut === null || cut >= MIN_KEEP).toBe(true);
     expect(wordSafeCutIndex(new Float32Array(0), MIN_KEEP)).toBeNull();
+  });
+});
+
+describe('U08 Open Mic live cut', () => {
+  it('waits while speech goes on, and cuts as soon as there is a real pause with a second of speech before it', () => {
+    expect(openMicCut(piece(), MIN_KEEP)).toBe('wait');
+    const cut = openMicCut(piece({ start: 1.6, end: 1.9 }), MIN_KEEP) as number;
+    expect(cut).toBeGreaterThanOrEqual(at(1.6));
+    expect(cut).toBeLessThan(at(1.9));
+  });
+
+  it('does not take a 60 ms quiet stretch inside a phrase for a pause while it can still wait', () => {
+    const audio = piece({ start: 2.2, end: 2.26 });
+    expect(wordSafeCutIndex(audio, MIN_KEEP)).not.toBeNull(); // the ordinary cut would split the phrase here
+    expect(openMicCut(audio, MIN_KEEP)).toBe('wait');
+  });
+
+  it('does not decode a word or two alone, or the silence before the first word', () => {
+    expect(openMicCut(piece({ start: 0.5, end: 1.9 }), MIN_KEEP)).toBe('wait');
+    expect(openMicCut(piece({ start: 0, end: 2 }), MIN_KEEP)).toBe('wait');
+  });
+
+  it('never waits past its limit: it takes the ordinary cut, or decodes the piece whole', () => {
+    const long = OPEN_MIC_MAX_WAIT_SECONDS + 0.1;
+    expect(openMicCut(piece(undefined, long), MIN_KEEP)).toBeNull();
+    const audio = piece({ start: long - 0.3, end: long - 0.24 }, long);
+    expect(openMicCut(audio, MIN_KEEP)).toBe(wordSafeCutIndex(audio, MIN_KEEP));
+  });
+
+  it('decodes a piece that already ends quietly at once', () => {
+    expect(openMicCut(piece({ start: 2.3, end: 2.5 }), MIN_KEEP)).toBeNull();
   });
 });

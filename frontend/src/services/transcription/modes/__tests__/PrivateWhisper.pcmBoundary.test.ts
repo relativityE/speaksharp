@@ -35,6 +35,7 @@ for (const enabled of [true, false]) it('actual facade buffers and receipt opt-i
   try {
     await mode.init(); await mode.start(mic);
     const frame = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.25);
+    frame.fill(0, frame.length - 1920); // ends in a pause, so the live decode does not wait for one
     capture?.worklet(frame, 0, 0);
     expect(captureForPcm(frame)).toBe(capture);
     if (!listener) throw new Error('real facade listener not installed');

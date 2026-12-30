@@ -118,6 +118,7 @@ describe('Focus Point 1 on a cold start: speech spoken while the model loads rea
     });
     pw = new PrivateWhisper({ onTranscriptUpdate, onModelLoadProgress: vi.fn(), onReady: vi.fn(), onStatusChange: vi.fn() });
     await pw.init();
+    pw.setFocusDetection(true); // these are Focus Points takes; an Open Mic take waits for a pause instead (openMicCut)
   });
 
   afterEach(() => {

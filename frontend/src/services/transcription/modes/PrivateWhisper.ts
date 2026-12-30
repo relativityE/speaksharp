@@ -47,7 +47,7 @@ import { TranscriptionError } from '../errors';
 import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
-import { wordSafeCutIndex } from '../utils/wordSafeCut';
+import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
 import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -314,6 +314,9 @@ function isTinyForcedTailTranscript(text: string): boolean {
   const words = normalized.split(' ').filter(Boolean);
   return words.length <= 1 && normalized.length <= 3;
 }
+
+/** A hesitation said on its own. "So", "oh" and "like" are left out: alone, those are as likely to be a scrap of another word. */
+const LONE_HESITATION = /^\W*(?:u+m+|u+h+|a+h+)\W*$/i;
 
 function isTinyTranscriptFragment(text: string): boolean {
   const normalized = text.replace(/\s+/g, ' ').trim();
@@ -1761,33 +1764,47 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         logger.info({ sId: this.serviceId, rId: this.instanceId, samples: concatenated.length, expectedDurationSec }, '[PrivateWhisper] 🎤 Processing chunk');
       }
 
+      const firstCommitPiece = !this.currentTranscript.trim();
+      const warmPiece = !firstCommitPiece && !this.retryAudioBuffer;
+      const cuttable = !force && (firstCommitPiece || warmPiece);
+      const minKeep = firstCommitPiece ? Math.max(MIN_TRANSCRIPTION_SAMPLES, FIRST_TRANSCRIPT_MIN_SAMPLES) : MIN_TRANSCRIPTION_SAMPLES;
+      let cut: number | null = null;
+      if (cuttable && !this.focusDetectEnabled) {
+        // U08, Open Mic: the piece may wait for a real pause (see openMicCut). Decided before the live cap, which counts the
+        // cold-start decodes and marks dropped audio, so a wait costs neither. It covers the cold-start window too: that is a
+        // new user's first take. Audio held from a decode that did not commit was heard already.
+        const heard = this.retryAudioBuffer?.length ?? 0;
+        const found = openMicCut(concatenated, heard > 0 ? MIN_TRANSCRIPTION_SAMPLES : minKeep, heard);
+        if (found === 'wait') return; // Mid-word. Nothing is taken from the buffer, so Stop still decodes all of it.
+        cut = found;
+      }
       const coldStartWindow = this.isColdStartBacklogActive();
-      let processedAudio = force ? concatenated : this.capLiveDecodeWindow(concatenated);
-      // J3.b word-safe cut (Focus Points takes only): a live piece that ends on voiced audio is cut at the gap between
-      // words near its end, and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Open Mic and Stop's
-      // final decode are never cut.
+      let wordSafeCarry = null as Float32Array | null;
+      const carryFrom = (audio: Float32Array, at: number) => {
+        wordSafeCarry = inheritPcmSlice(audio, audio.slice(at), at, 'live-cap');
+        pushPrivateTimeline('live_decode_word_safe_cut', {
+          serviceId: this.serviceId,
+          runId: this.instanceId,
+          inputSamples: concatenated.length,
+          decodedSamples: at,
+          carriedSamples: audio.length - at,
+        });
+        return inheritPcmSlice(audio, audio.slice(0, at), 0, 'live-cap');
+      };
+      const heardPiece = cut === null ? concatenated : carryFrom(concatenated, cut);
+      let processedAudio = force ? concatenated : this.capLiveDecodeWindow(heardPiece);
+      // J3.b word-safe cut: a live piece that ends on voiced audio is cut at the gap between
+      // words near its end, and the rest is kept for the next live decode (see utils/wordSafeCut.ts). Stop's final
+      // decode is never cut.
       // #2174: this includes the decodes before the first commit. On a slow device the first commit is a long held window
       // (retried audio plus new audio), and an uncut one ends inside a word of Focus point 1 ("Updates" read as "update
       // the" + "StatesGet"), so point 1 marked only at Stop. The cut keeps the order whole: the decoded head is what a held
       // decode retains for its retry, and the carry leads the live buffer right after it. A head shorter than the first
       // commit's minimum is never cut. After the first commit, a piece led by retried audio is still decoded whole.
       // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
-      let wordSafeCarry: Float32Array | null = null;
-      const firstCommitPiece = !this.currentTranscript.trim();
-      const warmPiece = !firstCommitPiece && !this.retryAudioBuffer;
-      if (this.focusDetectEnabled && !force && !coldStartWindow && (firstCommitPiece || warmPiece) && processedAudio.length === concatenated.length) {
-        const cut = wordSafeCutIndex(processedAudio, firstCommitPiece ? Math.max(MIN_TRANSCRIPTION_SAMPLES, FIRST_TRANSCRIPT_MIN_SAMPLES) : MIN_TRANSCRIPTION_SAMPLES);
-        if (cut !== null) {
-          wordSafeCarry = inheritPcmSlice(processedAudio, processedAudio.slice(cut), cut, 'live-cap');
-          processedAudio = inheritPcmSlice(processedAudio, processedAudio.slice(0, cut), 0, 'live-cap');
-          pushPrivateTimeline('live_decode_word_safe_cut', {
-            serviceId: this.serviceId,
-            runId: this.instanceId,
-            inputSamples: concatenated.length,
-            decodedSamples: processedAudio.length,
-            carriedSamples: wordSafeCarry.length,
-          });
-        }
+      if (cuttable && this.focusDetectEnabled && !coldStartWindow && processedAudio.length === concatenated.length) {
+        const at = wordSafeCutIndex(processedAudio, minKeep);
+        if (at !== null) processedAudio = carryFrom(processedAudio, at);
       }
       if (!force) {
         focusPiece = processedAudio;
@@ -2218,7 +2235,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         textToEmit = loop.before;
       }
 
-      if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)) {
+      if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)
+        // A lone "um" is what this app is for: it shows live like any other word.
+        && !LONE_HESITATION.test(newText)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2511,9 +2530,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.countedTranscript;
   }
 
-  /** Read beside `getTranscript()`: true when that text may be missing words because the final decode ran out of time. */
+  /** Read beside `getTranscript()`: true when that text may be missing words. The final decode ran out of time, or it failed or
+   * gave no words and the text is only what was decoded while speaking, which leaves out very quiet speech and words still held at Stop. */
   public isTranscriptIncomplete(): boolean {
-    return this.finalDecodeTimedOut;
+    return this.finalDecodeTimedOut || (!this.wholeUtteranceTranscript.trim() && this.currentTranscript.trim().length > 0);
   }
 
   protected async onDestroy(): Promise<void> {

@@ -815,10 +815,17 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // tier counts it, so highlights, marks and the THIS RUN count can never disagree.
     const tokens = tokensFromTranscript(transcriptSource)
         .map((t) => (t.filler && !isCountedFillerText(t.text) ? { ...t, filler: false } : t));
-    // during: append the live-updating tail as muted "interim" tokens so re-writes read as intentional.
-    const duringTokens = interimTranscript && interimTranscript.trim()
-        ? [...tokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, filler: t.filler && isCountedFillerText(t.text), interim: true }))]
-        : tokens;
+    // during: the live-updating tail renders as muted "interim" tokens so re-writes read as intentional. The page's
+    // transcript already ends with that tail, so it is marked where it stands: adding it again showed the first sentence twice.
+    const draft = interimTranscript?.trim() ?? '';
+    const withDraftTail = (base: typeof tokens, showFillers: boolean): typeof tokens => {
+        if (!draft) return base;
+        const tail = tokensFromTranscript(draft).map((t) => ({ ...t, filler: showFillers && t.filler && isCountedFillerText(t.text), interim: true }));
+        if (!transcriptSource.trim().endsWith(draft)) return [...base, ...tail];
+        const settled = Math.max(0, base.length - tail.length);
+        return base.map((t, i) => (i < settled ? t : { ...t, interim: true }));
+    };
+    const duringTokens = withDraftTail(tokens, true);
     // Filler positions as indices into the take's envelope, placed by where they fall in the transcript.
     const fillerBars = tokens
         .map((t, i) => (t.filler
@@ -961,9 +968,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // fillers — mark the covering spans on the base tokens (fillers cleared) and re-append the live tail.
     const fpTokens = isObjective && coverage ? markCoveredTokens(tokens, transcriptHighlightQuotes ?? coverage.coveredQuotes) : null;
     const fpDuringTokens = fpTokens
-        ? (interimTranscript && interimTranscript.trim()
-            ? [...fpTokens, ...tokensFromTranscript(interimTranscript).map((t) => ({ ...t, interim: true }))]
-            : fpTokens)
+        ? withDraftTail(fpTokens, false)
         : duringTokens;
 
     /**

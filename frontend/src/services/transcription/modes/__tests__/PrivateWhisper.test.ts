@@ -71,6 +71,12 @@ vi.mock('../../engines/PrivateSTT', () => {
     };
 });
 
+/** Speech followed by a real pause. An Open Mic piece that is still voiced at its end waits for one (openMicCut). */
+const speech = (samples: number, level = 0.5): Float32Array => {
+    const audio = new Float32Array(samples).fill(level);
+    return audio.fill(0, Math.max(0, samples - Math.round(PRIV_STT.LIVE_ENDPOINT_QUIET_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ)));
+};
+
 describe('PrivateWhisper (Facade Wrapper)', () => {
     let privateWhisper: PrivateWhisper;
     const mockCallbacks = {
@@ -140,7 +146,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         let sent = 0;
         while (sent < PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES) {
             const count = Math.min(samplesPerPoll, PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES - sent);
-            frame?.(new Float32Array(count).fill(0.5));
+            frame?.(speech(count, 0.5));
             sent += count;
             expect(mocks.transcribe).not.toHaveBeenCalled();
             await vi.advanceTimersByTimeAsync(poll);
@@ -151,7 +157,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         // A slow result stays private until it exists. The next poll sees enough new speech, but
         // may not launch a competing decode while the first one still owns the model.
-        frame?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.4));
+        frame?.(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.4));
         await vi.advanceTimersByTimeAsync(2 * poll);
         expect(mocks.transcribe).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalled();
@@ -168,9 +174,9 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         // New cold take: the mic replays the speech gathered while the model was loading.
         mocks.transcribe.mockClear();
         vi.mocked(mockCallbacks.onTranscriptUpdate).mockClear();
-        const oldest = new Float32Array(sampleRate).fill(0.2);
+        const oldest = speech(sampleRate, 0.2);
         // More than the warm catch-up cap, but within the mic's 15s replay limit.
-        const newest = new Float32Array(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES).fill(0.4);
+        const newest = speech(PRIV_STT_DERIVED.LIVE_DECODE_CATCHUP_MAX_SAMPLES, 0.4);
         mocks.transcribe.mockImplementationOnce(async (audio: Float32Array) =>
             Result.ok(audio[0] === oldest[0] ? 'Keep the opening words' : 'These are later words'));
         await privateWhisper.start({
@@ -424,7 +430,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         // Two live windows of speech before Stop.
         for (let window = 0; window < 2; window++) {
-            frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
+            frameCallback?.(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.5));
             await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         }
 
@@ -480,8 +486,9 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const { FinalDecodeTimeoutError } = await import('../types');
         vi.useFakeTimers();
         let failure: Error | null = new FinalDecodeTimeoutError(220_000);
+        let finalText = 'words heard while speaking';
         mocks.transcribe.mockImplementation(async (_audio: Float32Array, options?: { final?: boolean; spokenFillers?: boolean }) => (
-            options?.spokenFillers && failure ? Result.err(failure) : Result.ok('words heard while speaking')
+            options?.spokenFillers ? (failure ? Result.err(failure) : Result.ok(finalText)) : Result.ok('words heard while speaking')
         ));
         await privateWhisper.init();
         const take = async () => {
@@ -491,7 +498,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             expect(privateWhisper.isTranscriptIncomplete(), 'an earlier take never marks this one').toBe(false);
             // Two windows that agree: the live text is kept, not only previewed.
             for (const level of [0.11, 0.22, 0.33]) {
-                frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(level));
+                frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, level));
                 await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
             }
             mocks.transcribe.mockClear();
@@ -510,13 +517,24 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(await privateWhisper.getTranscript()).toContain('words heard while speaking');
         expect(privateWhisper.isTranscriptIncomplete()).toBe(true);
 
-        // NEGATIVE CONTROL: any other failure is not known to have dropped words, and its fallback decode still runs.
-        failure = new Error('worker transcription failed');
-        const failed = await take();
-        expect(failed.after.length).toBeGreaterThan(0);
+        // Any other failure, or a final decode with no words: its fallback decode still runs, the live words are kept, and they are
+        // not presented as complete (live text leaves out very quiet speech, and the forced-tail guards can drop what was held).
+        for (const [error, text] of [[new Error('worker transcription failed'), ''], [null, '']] as const) {
+            failure = error; finalText = text;
+            const failed = await take();
+            expect(failed.after.length).toBeGreaterThan(0);
+            expect(await privateWhisper.getTranscript()).toContain('words heard while speaking');
+            expect(privateWhisper.isTranscriptIncomplete()).toBe(true);
+        }
+        // CONTROL: no words live or at the end is silence, not an incomplete transcript.
+        const heardLive = mocks.transcribe.getMockImplementation();
+        mocks.transcribe.mockImplementation(async () => Result.ok(''));
+        await take();
+        expect(await privateWhisper.getTranscript()).toBe('');
         expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
+        mocks.transcribe.mockImplementation(heardLive!);
         // CONTROL: a decode that finishes.
-        failure = null;
+        failure = null; finalText = 'words heard while speaking';
         await take();
         expect(privateWhisper.isTranscriptIncomplete()).toBe(false);
         vi.useRealTimers();
@@ -587,7 +605,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await privateWhisper.start(mockMic);
 
         // Simulate audio frame (high amplitude squares) above the batching threshold.
-        const audioFrame = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5);
+        const audioFrame = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.5);
         if (frameCallback) {
             frameCallback(audioFrame);
         }
@@ -619,7 +637,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await privateWhisper.start(mockMic);
 
         const prerollFrame = new Float32Array(PRIV_STT_DERIVED.SPEECH_START_PREROLL_SAMPLES).fill(0.001);
-        const speechFrame = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5);
+        const speechFrame = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.5);
 
         frameCallback?.(prerollFrame);
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
@@ -667,7 +685,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         frameCallback?.(speechFrame);
 
         const remainingSamples = PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES - ((speechFrame.length * 4) + (quietDip.length * 3));
-        frameCallback?.(new Float32Array(remainingSamples).fill(0.5));
+        frameCallback?.(speech(remainingSamples, 0.5));
 
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
@@ -701,7 +719,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const shortOpener = new Float32Array(1_900).fill(0.5);
         const toleratedQuiet = new Float32Array(PRIV_STT_DERIVED.SPEECH_START_RESET_TOLERANCE_SAMPLES).fill(0.001);
         const resetQuiet = new Float32Array(80).fill(0.001);
-        const realSpeech = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.4);
+        const realSpeech = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.4);
 
         frameCallback?.(shortOpener);
         frameCallback?.(toleratedQuiet);
@@ -744,14 +762,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mocks.transcribe).toHaveBeenCalledTimes(2);
 
-        const shortTail = new Float32Array(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES - 1).fill(0.02);
+        const shortTail = speech(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES - 1, 0.02);
         frameCallback?.(shortTail);
 
         await privateWhisper.stop();
@@ -793,8 +811,8 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             hasDetectedSpeech: boolean;
             processAudio: (options?: { force?: boolean }) => Promise<void>;
         };
-        const opener = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 500).fill(0.031);
-        const continuation = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 700).fill(0.09);
+        const opener = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 500, 0.033);
+        const continuation = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES + 700, 0.09);
 
         engine.status = 'transcribing';
         engine.audioChunks = [opener];
@@ -816,7 +834,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         expect(mocks.transcribe).toHaveBeenCalledTimes(2);
         const secondAudio = mocks.transcribe.mock.calls[1][0] as Float32Array;
         expect(secondAudio.length).toBe(opener.length + continuation.length);
-        expect(secondAudio[0]).toBeCloseTo(0.031);
+        expect(secondAudio[0]).toBeCloseTo(0.033);
         expect(secondAudio[opener.length]).toBeCloseTo(0.09);
     });
 
@@ -844,9 +862,9 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mocks.transcribe).toHaveBeenCalledTimes(2);
@@ -858,7 +876,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             transcript: expect.objectContaining({ final: 'the stale smell of old beer continues' }),
         });
 
-        const tailLongEnoughToForce = new Float32Array(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 100).fill(0.05);
+        const tailLongEnoughToForce = speech(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 100, 0.05);
         frameCallback?.(tailLongEnoughToForce);
 
         await privateWhisper.stop();
@@ -890,13 +908,13 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'the stale smell of old beer' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
@@ -929,10 +947,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        const chunkA = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.11);
-        const chunkB = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.22);
-        const chunkC = new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.33);
-        const chunkD = new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.44);
+        const chunkA = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.11);
+        const chunkB = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.22);
+        const chunkC = speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.33);
+        const chunkD = speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.44);
 
         frameCallback?.(chunkA);
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
@@ -1154,9 +1172,9 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             await finish();
         });
 
-        it('Open Mic take (no Focus points): the same cut inside speech runs no marker decode and sends no detection text', async () => {
+        it('Open Mic take (no Focus points): runs no marker decode and sends no detection text', async () => {
             await begin(0, undefined, false);
-            const a = batch(); const b = batch();
+            const a = speech(batch().length); const b = speech(batch().length);
             frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
             frame?.(b); await vi.advanceTimersByTimeAsync(1000);
             // Only the two live decodes: no third, joined decode.
@@ -1210,7 +1228,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         it('never joins pieces across a gap: a tiny fragment dropped between two pieces clears the previous piece', async () => {
             await begin(0);
-            const calls = scripted(['after that we will pilot the board with water', 'uh', 'team before anyone else uses it', 'SHOULD NOT DECODE'], () => 0);
+            const calls = scripted(['after that we will pilot the board with water', 'or', 'team before anyone else uses it', 'SHOULD NOT DECODE'], () => 0);
             const n = batch().length;
             frame?.(batch()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
             frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
@@ -1617,6 +1635,39 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            it('U08 Open Mic: speech that goes on waits for a pause, nothing is lost or repeated, and the next take starts empty', async () => {
+                await begin(0, undefined, false);
+                scripted([], () => 0);
+                const a = batch(); const b = batch(); b.fill(0, Math.round(0.4 * SR), Math.round(0.7 * SR));
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()).toHaveLength(0); // still mid-word
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000);
+                const head = audioCalls()[0].audio;
+                expect(head).toEqual(Float32Array.from([...a, ...b]).slice(0, head.length));
+                expect(head[head.length - 1]).toBe(0); // cut inside the pause
+                // Stop while the rest is held: the final decode still has the whole take.
+                await finish();
+                const whole = audioCalls().filter((c) => c.final).reduce((n, c) => n + c.audio.length, 0);
+                expect(whole).toBeGreaterThanOrEqual(a.length + b.length);
+                mocks.transcribe.mockClear();
+                await begin(0, undefined, false);
+                scripted([], () => 0);
+                const c = batch(); c.fill(0, c.length - Math.round(0.2 * SR));
+                frame?.(c); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio).toEqual(c);
+                await finish();
+            });
+
+            it('U08: a lone "um" after the first words shows live; another tiny fragment still does not', async () => {
+                await begin(0, undefined, false);
+                scripted(['our main goal is to win back customers', 'Um.', 'or'], () => 0);
+                const quietEnd = () => { const q = batch(); q.fill(0, q.length - Math.round(0.2 * SR)); return q; };
+                frame?.(quietEnd()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                for (let k = 0; k < 2; k++) { frame?.(quietEnd()); await vi.advanceTimersByTimeAsync(1000); }
+                expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['our main goal is to win back customers', 'Um.']);
+                await finish();
+            });
+
             it('a piece that already ends quietly is decoded whole', async () => {
                 await begin(0);
                 scripted([], () => 0);
@@ -1626,15 +1677,16 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
-            it('Open Mic take: never cut, so every piece is decoded whole, and no marker decode runs', async () => {
+            it('Open Mic take: a short gap inside a phrase is waited past, then takes the ordinary cut at the limit, and no marker decode runs', async () => {
                 await begin(0, undefined, false);
                 scripted([], () => 0);
-                const a = gapped(); const b = batch();
+                const a = gapped(); const b = batch(); // 4.5 s with one 80 ms gap: past the 4 s limit once b is in
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()).toHaveLength(0);
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
                 const live = audioCalls().filter((c) => !c.final);
-                expect(live.map((c) => c.audio.length)).toEqual([a.length, b.length]);
-                expect(live[0].audio).toEqual(a);
+                expect(live[0].audio).toEqual(a.slice(0, live[0].audio.length));
+                expect(a[live[0].audio.length]).toBe(0);
                 expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
                 await finish();
             });
@@ -1836,15 +1888,36 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await finish();
                 });
 
-                it('Open Mic take: the first decodes are never cut either', async () => {
+                it('Open Mic take on a first visit: a start that begins with speech from before the model was ready waits for a pause too, and waiting spends no cold-start decode', async () => {
+                    await begin(0, undefined, false);
+                    noCommitYet();
+                    const engine = privateWhisper as unknown as { coldStartBacklog: boolean; coldStartDecodes: number };
+                    engine.coldStartBacklog = true; engine.coldStartDecodes = 0;
+                    scripted(['here is our plan', 'here is our plan for a better weekly handoff first'], () => 0);
+                    const said = (seconds: number, from: number, to: number) => new Float32Array(Math.round(seconds * SR)).fill(0.5).fill(0, Math.round(from * SR), Math.round(to * SR));
+                    frame?.(said(4.7, 4.4, 4.7)); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    expect(audioCalls().map((c) => c.audio.length)).toEqual([Math.round(4.7 * SR)]);
+                    frame?.(said(1.5, 0, 0)); await vi.advanceTimersByTimeAsync(2000);
+                    expect(audioCalls()).toHaveLength(1); // mid-word: many checks, no decode
+                    expect(engine.coldStartDecodes).toBe(1);
+                    frame?.(said(1, 0.5, 1)); await vi.advanceTimersByTimeAsync(1000);
+                    expect(audioCalls()[1].audio.length).toBe(Math.round(7.2 * SR)); // the opening, whole, plus the new sentence
+                    await finish();
+                });
+
+                it('Open Mic take: the first words are confirmed with new speech, never by hearing the same audio twice', async () => {
                     await begin(0, undefined, false);
                     noCommitYet();
                     scripted(['here is our plan', 'here is our plan for a better weekly handoff first'], () => 0);
-                    const a = batch(); const g = gapped(); const c = batch();
-                    frame?.(a); frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-                    frame?.(c); await vi.advanceTimersByTimeAsync(1000);
-                    const live = audioCalls().filter((c) => !c.final);
-                    expect(live.map((c) => c.audio.length)).toEqual([a.length + g.length, a.length + g.length + c.length]);
+                    const said = (seconds: number, from: number, to: number) => new Float32Array(Math.round(seconds * SR)).fill(0.5).fill(0, Math.round(from * SR), Math.round(to * SR));
+                    frame?.(said(2.6, 2.1, 2.4)); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    const first = audioCalls()[0].audio;
+                    frame?.(said(0.6, 0, 0)); await vi.advanceTimersByTimeAsync(1000);
+                    expect(audioCalls()).toHaveLength(1); // nothing new to hear up to a pause yet
+                    frame?.(said(2, 1.4, 1.8)); await vi.advanceTimersByTimeAsync(1000);
+                    const second = audioCalls()[1].audio;
+                    expect(second.length).toBeGreaterThan(first.length + SR);
+                    expect(second.slice(0, first.length)).toEqual(first);
                     await finish();
                 });
             });
@@ -1898,13 +1971,13 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 const cutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
                 expect(cutSaved).toBe('existing committed words after that we will pilot the board with one team before anyone else');
 
-                // Paired against #2039 (no cut): the same audio decoded whole live, the same empty whole-take decode at Stop.
+                // Paired against an Open Mic piece of the same length that ends in a pause, so it is decoded whole live; the same empty whole-take decode at Stop.
                 // The saved text is word for word the same, so the cut adds no duplicate, invented or lost word.
                 mocks.transcribe.mockClear();
                 await begin(0, 'whisper-turbo', false);
                 let wholeCalls = 0;
                 mocks.transcribe.mockImplementation(async (audio: Float32Array) => Result.ok(audio.length === a.length && ++wholeCalls === 1 ? 'after that we will pilot the board with one team before anyone else' : ''));
-                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(speech(a.length)); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 expect(audioCalls()[0].audio.length).toBe(a.length); // not cut
                 await finish();
                 const uncutSaved = (privateWhisper as unknown as { currentTranscript: string }).currentTranscript;
@@ -2119,8 +2192,8 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             it('Open Mic take: the same pieces send no Focus text and the transcript is unchanged', async () => {
                 await begin(0, 'whisper-turbo', false);
                 scripted(['after that we will pilot the board.', 'with one team before anyone else uses it.'], () => 0);
-                frame?.(gapped()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
-                frame?.(batch()); await vi.advanceTimersByTimeAsync(1000);
+                frame?.(speech(batch().length)); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(speech(batch().length)); await vi.advanceTimersByTimeAsync(1000);
                 expect(updates().filter((u) => u.final !== undefined).map((u) => u.final)).toEqual(['after that we will pilot the board.', 'with one team before anyone else uses it.']);
                 expect(updates().some((u) => u.focusDetectionText !== undefined)).toBe(false);
                 await finish();
@@ -2225,19 +2298,19 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.006));
+        frameCallback?.(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.006));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Um.' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.012));
+        frameCallback?.(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2, 0.012));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Um. the stale smell of old beer.' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2).fill(0.006));
+        frameCallback?.(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES * 2, 0.006));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Um. the stale smell of old beer. like lingers.' }),
@@ -2268,21 +2341,21 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.11));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.11));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'unconfirmed opener has words' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.22));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.22));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'different opener text continues' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.33));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.33));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(3);
@@ -2317,7 +2390,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await privateWhisper.start(mockMic);
 
         for (let i = 0; i < 4; i += 1) {
-            frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+            frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
             await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         }
 
@@ -2551,20 +2624,20 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Basically, a dash of peppers foil.' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Basically, a dash of peppers foil.' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
 
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
@@ -2646,14 +2719,14 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         await privateWhisper.start(mockMic);
 
         // 1. Send first frame above the production batching threshold
-        if (frameCallback) frameCallback(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.5));
+        if (frameCallback) frameCallback(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.5));
 
         // 2. Trigger processing at the production poll interval.
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mocks.transcribe).toHaveBeenCalledTimes(1);
 
         // 3. CRITICAL: While "thinking" (it's awaiting the 200ms mock delay), send more audio
-        if (frameCallback) frameCallback(new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES).fill(0.1));
+        if (frameCallback) frameCallback(speech(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES, 0.1));
 
         // 4. Advance past the post-transcript paint grace and next production poll.
         await vi.advanceTimersByTimeAsync(
@@ -2692,7 +2765,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         };
 
         await privateWhisper.start(mockMic);
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
 
         const processAudio = (privateWhisper as unknown as {
             processAudio: (options?: { force?: boolean }) => Promise<void>;
@@ -2700,7 +2773,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
         const firstProcessing = processAudio();
         await vi.waitFor(() => expect(mocks.transcribe).toHaveBeenCalledTimes(1));
 
-        frameCallback?.(new Float32Array(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 200).fill(0.5));
+        frameCallback?.(speech(PRIV_STT_DERIVED.FORCE_FINAL_MIN_SAMPLES + 200, 0.5));
 
         const stopPromise = privateWhisper.stop();
         await Promise.resolve();
@@ -2751,18 +2824,18 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         await privateWhisper.start(mockMic);
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).not.toHaveBeenCalled();
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(1);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({
             transcript: expect.objectContaining({ partial: 'Thanks everyone for joining today' }),
         });
 
-        frameCallback?.(new Float32Array(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ).fill(0.5));
+        frameCallback?.(speech(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ, 0.5));
         await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenCalledTimes(2);
         expect(mockCallbacks.onTranscriptUpdate).toHaveBeenLastCalledWith({

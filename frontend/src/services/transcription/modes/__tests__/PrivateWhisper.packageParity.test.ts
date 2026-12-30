@@ -33,6 +33,7 @@ describe('package evaluator uses product lifecycle semantics',()=>{
     const mic={state:'ready',sampleRate:16000,onFrame:(cb:typeof frame)=>{frame=cb;return()=>{};},offFrame:()=>{},stop:()=>{},close:()=>{}} as unknown as MicStream;
     await strategy.start(mic);
     const firstAudio=new Float32Array(PRIV_STT_DERIVED.MIN_TRANSCRIPTION_SAMPLES*2).fill(0.4);
+    firstAudio.fill(0,firstAudio.length-1920); // ends in a pause, so the live decode does not wait for one
     frame(firstAudio);
     await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
     expect(calls.some(c=>!c.final)).toBe(true);expect(calls.some(c=>c.final)).toBe(false);
