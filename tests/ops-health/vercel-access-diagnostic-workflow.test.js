@@ -18,6 +18,16 @@ it.each(['ops-health.yml', 'vercel-access-diagnostic.yml', 'specialized-release-
   expect(source).toMatch(/VERCEL_PROJECT_ID: \$\{\{\s*vars\.VERCEL_PROJECT_ID\s*\}\}/);
 });
 
+it.each(['ops-health.yml', 'specialized-release-proofs.yml'])('%s reads only the live price ID from the repository variable', (filename) => {
+  const source = readFileSync('.github/workflows/' + filename, 'utf8');
+  const matches = [...source.matchAll(/^\s+STRIPE_PRO_PRICE_ID: \$\{\{\s*(.*?)\s*\}\}/gm)];
+  expect(matches.map(match => match[1])).toEqual(filename === 'specialized-release-proofs.yml'
+    ? ['secrets.STRIPE_TEST_PRO_PRICE_ID', 'secrets.STRIPE_TEST_PRO_PRICE_ID', 'vars.STRIPE_LIVE_PRICE_ID']
+    : ['vars.STRIPE_LIVE_PRICE_ID']);
+  expect(source).toMatch(/STRIPE_SECRET_KEY: \$\{\{\s*secrets\.STRIPE_LIVE_SECRET_KEY\s*\}\}/);
+  expect(source).toMatch(/STRIPE_WEBHOOK_SECRET: \$\{\{\s*secrets\.STRIPE_LIVE_WEBHOOK_SECRET\s*\}\}/);
+});
+
 it.each([
   ['matching main, first attempt', 'refs/heads/main', sha, '1', 0],
   ['non-main with matching SHA', 'refs/heads/other', sha, '1', 1],

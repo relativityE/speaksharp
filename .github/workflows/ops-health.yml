@@ -57,10 +57,10 @@ jobs:
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           # Prod monitoring → LIVE Stripe (the deployed app runs live keys). Source the
-          # live mode-scoped secrets so the live key can read the live price/webhook objects.
+          # live mode-scoped credentials and the nonsecret price ID from repository variables.
           STRIPE_SECRET_KEY: ${{ secrets.STRIPE_LIVE_SECRET_KEY }}
           STRIPE_WEBHOOK_SECRET: ${{ secrets.STRIPE_LIVE_WEBHOOK_SECRET }}
-          STRIPE_PRO_PRICE_ID: ${{ secrets.STRIPE_LIVE_PRO_PRICE_ID }}
+          STRIPE_PRO_PRICE_ID: ${{ vars.STRIPE_LIVE_PRICE_ID }}
           SENTRY_DSN: ${{ vars.SENTRY_DSN }}
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_API_BASE: ${{ secrets.SENTRY_API_BASE }}
