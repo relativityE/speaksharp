@@ -529,7 +529,7 @@ function scoreJ8Runner(d, files, expectedSha) {
     const blocker = sum.cleanup !== 'complete' ? `cleanup not proven: the parent runner reported cleanup ${String(sum.cleanup)}`
         : sum.createJournal !== 'resolved' ? `the run's create journal is ${String(sum.createJournal)}, so the account is not proven gone` : null;
     // Each leg's own per-check letters, evidence beside its verdict: absent or disagreeing letters are carried as none.
-    const letters = rowLettersAgree(sum.rows, sum.legs) ? sum.rows : null;
+    const letters = rowLettersAgree(sum.rows, sum.legs, sum.reasons) ? sum.rows : null;
     if (blocker) {
         const res = stop(blocker);
         for (const leg of d.suites[suite]) {

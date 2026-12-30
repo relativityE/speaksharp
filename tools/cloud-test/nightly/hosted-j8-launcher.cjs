@@ -30,8 +30,8 @@ function safeSummary(r,status){
         return Array.isArray(v)&&(r.legs[id]==='PASS'?v.length===0:v.length>0)&&
             isDeepStrictEqual(v,J8_REASON_CODES.filter(c=>v.includes(c)))&&new Set(v).size===v.length;
     }))return false;
-    // One letter per plan row, saying exactly what each leg's own verdict says.
-    if(!rowLettersAgree(r.rows,r.legs))return false;
+    // One letter per plan row, each its own observed result, fitting its leg's verdict and named reasons.
+    if(!rowLettersAgree(r.rows,r.legs,r.reasons))return false;
     return isDeepStrictEqual(r,{exitCode:status,legs:r.legs,reasons:r.reasons,rows:r.rows,cleanup:r.cleanup,createJournal:r.createJournal,stepDeadline:r.stepDeadline});
 }
 
