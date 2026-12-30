@@ -11,6 +11,7 @@
  */
 import { authEpoch, currentOwnerId, subscribeToIdentityChange } from '@/services/loginSessionLog';
 import { judgedClauses } from './meaning/meaningCoverage';
+import type { SpokenPauses } from './meaning/spokenPauses';
 import type { CoverageEngine, MeaningFallbackReason, TranscriptSegment } from './objectiveCoverage';
 
 export type LocalMeaningStatus = 'covered' | 'partial' | 'missing';
@@ -28,7 +29,9 @@ export interface LocalMeaningEvaluation {
 const STATUSES: ReadonlySet<string> = new Set(['covered', 'partial', 'missing']);
 
 /** This tab finished this take, for this person and login, with these points. Says nothing about which points were made. */
-export interface TakeWitness { readonly sessionId: string; readonly ownerId: string; readonly epoch: number; readonly pointsKey: string }
+export interface TakeWitness { readonly sessionId: string; readonly ownerId: string; readonly epoch: number; readonly pointsKey: string;
+    /** Where the speaker paused (numbers only), so a late re-check reads the take the way the check at Stop does. */
+    readonly pauses?: SpokenPauses }
 const pointsKeyOf = (points: readonly { id: string; label: string }[]): string => JSON.stringify(points.map(({ id, label }) => [id, label]));
 
 let current: LocalMeaningEvaluation | null = null;
@@ -83,10 +86,12 @@ export function clearLocalMeaning(): void {
  */
 export function witnessFinishedTake(input: {
     startedAtGeneration: number; sessionId: string; ownerId: string | null; epoch: number; points: readonly { id: string; label: string }[];
+    pauses?: SpokenPauses;
 }): boolean {
     if (input.startedAtGeneration !== generation || !input.sessionId || input.ownerId === null || input.ownerId !== currentOwnerId()
         || input.epoch !== authEpoch() || input.points.length === 0) return false;
-    witness = Object.freeze({ sessionId: input.sessionId, ownerId: input.ownerId, epoch: input.epoch, pointsKey: pointsKeyOf(input.points) });
+    witness = Object.freeze({ sessionId: input.sessionId, ownerId: input.ownerId, epoch: input.epoch, pointsKey: pointsKeyOf(input.points),
+        ...(input.pauses ? { pauses: input.pauses } : {}) });
     notify();
     return true;
 }

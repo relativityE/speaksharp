@@ -22,6 +22,7 @@ import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { analyticsBuffer } from '../AnalyticsBuffer';
 import { setCurrentLogin } from '../loginSessionLog';
+import type { PausedSegment } from '../objective/meaning/spokenPauses';
 import { clearLocalMeaning, isWitnessedTake, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot } from '../objective/localMeaningEvaluation';
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
@@ -74,7 +75,7 @@ vi.mock('../../lib/logger', () => ({
 type Gate = (
     brief: { projectId: string; briefId: string },
     sessionId: string,
-    segments: { text: string; startSec: number }[],
+    segments: PausedSegment[],
     durationSeconds: number,
     runProgressEval: () => void,
     // #1431 P1 — REQUIRED, not defaulted. The coverage rail and the Progress gate are shared state,
@@ -593,7 +594,7 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
     const COVERAGE = [{ briefPointId: 'p1', point: 'Costs fell', status: 'covered' }, { briefPointId: 'p2', point: 'Hiring plan', status: 'missing' }];
     const view = { sessionId: 'take-1', ownerId: 'owner-1', points: [{ id: 'p1', label: 'Costs fell' }, { id: 'p2', label: 'Hiring plan' }], transcript: SAVED };
     const done = (over: Record<string, unknown> = {}) => ({ ok: true, registered: true, objectiveSessionId: 'o1', evidenceCount: 2, coverage: COVERAGE, engine: 'nli', ...over });
-    const stop = (canPublish = () => true, segments = SEGMENTS) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
+    const stop = (canPublish = () => true, segments: PausedSegment[] = SEGMENTS) => (SpeechRuntimeController.getInstance() as unknown as { finalizeObjectiveAndGateProgress: Gate })
         .finalizeObjectiveAndGateProgress(BRIEF, 'take-1', segments, 12, vi.fn(), canPublish);
 
     beforeEach(() => {
@@ -632,6 +633,15 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
         await stop(canPublish);
         expect(localMeaningSnapshot()).toBeNull();
         expect(takeWitnessSnapshot(), 'nor may it be re-checked later').toBeNull();
+    });
+
+    it('where the speaker paused is kept with the take for a later re-check, and reaches the check at Stop', async () => {
+        const pauses = { words: 11, at: [{ word: 6, seconds: 6 }] };
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done({ engine: 'keyword' }));
+        await stop(undefined, [{ text: SAVED, startSec: 0, pauses }]);
+        expect(finalizeObjectiveSessionOnSave.mock.calls[0][0]).toMatchObject({ segments: [{ text: SAVED, startSec: 0, pauses }] });
+        expect(takeWitnessSnapshot()?.pauses).toEqual(pauses);
+        expect(isWitnessedTake(takeWitnessSnapshot(), view), 'the take is still known by its whole text').toBe(true);
     });
 
     it('a take only keywords decided is recorded as finished here, so exactly it can be re-checked', async () => {

@@ -14,7 +14,7 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT } from '../sttConstants';
  * too and the pause between sentences is longer; of equally long ones the latest wins, so the fewest words wait. The audio
  * after the cut is kept for the next live decode, so nothing is dropped, reordered or decoded twice. A buffer that already
  * ends quietly, or that has no pause in its search window, is decoded whole. The Stop-time final decode, which replaces
- * the live text with the whole take, never uses this. Open Mic takes use `openMicCut` below.
+ * the live text with the whole take, never uses this. Pieces that can wait use `openMicCut` below.
  */
 
 const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
@@ -91,9 +91,9 @@ function voicedSeconds(audio: Float32Array): number {
 }
 
 /**
- * U08: where to cut an Open Mic live piece, null to decode it whole, or 'wait' to leave the audio buffered for the next
+ * U08: where to cut a live piece, null to decode it whole, or 'wait' to leave the audio buffered for the next
  * check. A piece that ends mid-word made the model write words nobody said ("people complain about" + "plane about most").
- * Focus Points takes keep the ordinary cut: their markers have a time limit that waiting would eat into.
+ * Focus Points takes keep the ordinary cut until their first words are up, then use this too.
  *
  * `heardSamples` is audio at the start that was already decoded once and is held to confirm the first words. Only what
  * came after it is searched: a cut at the same pause again would "confirm" the words against the same audio.

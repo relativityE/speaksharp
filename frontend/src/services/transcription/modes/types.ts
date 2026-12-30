@@ -1,3 +1,4 @@
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import { Session } from '@supabase/supabase-js';
 import { NavigateFunction } from 'react-router-dom';
 // Unused import removed
@@ -51,6 +52,8 @@ export interface Transcript {
    * spoken, so words divided by the take's clock reads far too slow; words divided by this does not. A number only, for live pace.
    */
   heardSeconds?: number;
+  /** With a finished Focus Points transcript only: where the speaker paused in it. For the meaning check after Stop; numbers, never words. */
+  pauses?: SpokenPauses;
   /**
    * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
    * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.

@@ -359,7 +359,7 @@ describe('TranscriptionService', () => {
             async transcribe() { return Result.ok('test'); }
             public override getEngineType() { return 'transformers-js' as EngineType; }
 
-            public triggerTranscript(data: { transcript: { final?: string; partial?: string; replacesRollingTranscript?: boolean } }) {
+            public triggerTranscript(data: Parameters<NonNullable<TranscriptionModeOptions['onTranscriptUpdate']>>[0]) {
                 (this.options as TranscriptionModeOptions)?.onTranscriptUpdate?.(data);
             }
         }
@@ -392,6 +392,10 @@ describe('TranscriptionService', () => {
         expect(internal.currentTranscript).toBe(
             'Well, the swan dive was far short of perfect, the box was thrown beside the parked truck.'
         );
+        // Where the speaker paused travels with a finished Focus Points transcript.
+        const pauses = { words: 2, at: [{ word: 1, seconds: 3 }] };
+        mockEngine.triggerTranscript({ transcript: { final: 'Clean words', replacesRollingTranscript: true, pauses } });
+        expect(mockOnTranscriptUpdate.mock.lastCall?.[0].transcript.pauses).toEqual(pauses);
     });
 
     it('J3.b: carries the live-text-incomplete mark on finals and partials, and adds nothing when it is absent', async () => {

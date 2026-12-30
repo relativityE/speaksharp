@@ -48,6 +48,7 @@ import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
+import { holdsSoftSpeech, isLoneWordAudio } from '../utils/quietSpeech';
 import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -56,6 +57,7 @@ import { captureForPcm, inheritPcmSlice, inheritPcmConcat, type PcmBoundaryCaptu
 import { TranscriptUpdate, SttStatus } from '../../../types/transcription';
 import { ENV } from '../../../config/TestFlags';
 import { PauseDetector } from '../../audio/pauseDetector';
+import { findSpokenPauses, type LivePiece } from '@/services/objective/meaning/spokenPauses';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE, samplesToSeconds, secondsToSamples } from '../sttConstants';
 
 // Extend Window interface for E2E test flags
@@ -795,6 +797,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   /** Microphone audio this take has received, and how much of it the live text so far covers. Live pace divides by the second. */
   private takeSamples = 0;
   private heardSamples = 0;
+  /** This Focus Points take's committed live pieces, only to find the speaker's pauses again in the finished transcript. */
+  private livePieces: LivePiece[] = [];
   // J3.b overlap marker pass (marker only, see utils/focusDetectionPass.ts): the last committed live piece and whether
   // its cut ended on voiced audio. Reset in start(). The pass's text goes only to `focusDetectionText` updates.
   // `focusDetectPrevPiece` is kept only while the audio after it is still contiguous: any live audio dropped without being
@@ -1201,6 +1205,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.liveTextIncomplete = false;
     this.takeSamples = 0;
     this.heardSamples = 0;
+    this.livePieces = [];
     this.focusDetectPrevPiece = null;
     this.focusDetectPrevVoiced = false;
     this.focusJoinPrevText = null;
@@ -1642,11 +1647,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         : summarizeAudioEnergy(concatenated);
       const isBufferSilent = energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
       const isMeaningfullySilent = this.pauseDetector.isMeaningfullySilent();
-      const isLowEnergyPauseTail =
-        isMeaningfullySilent && energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
       const hasTranscript = this.currentTranscript.trim().length > 0;
-      const isPostTranscriptLowEnergy =
-        hasTranscript && energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
+      const isLowEnergy = energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
+      // U08: a soft sentence is decoded like any other; only what doesn't stand out from the room is held or dropped.
+      const isSoftSpeech = !force && hasTranscript && isLowEnergy && !isBufferSilent && holdsSoftSpeech(concatenated);
+      const isLowEnergyPauseTail = isMeaningfullySilent && isLowEnergy && !isSoftSpeech;
+      const isPostTranscriptLowEnergy = hasTranscript && isLowEnergy && !isSoftSpeech;
       pushPrivateTimeline('silence_gate_decision', {
         serviceId: this.serviceId,
         runId: this.instanceId,
@@ -1769,8 +1775,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       const cuttable = !force && (firstCommitPiece || warmPiece);
       const minKeep = firstCommitPiece ? Math.max(MIN_TRANSCRIPTION_SAMPLES, FIRST_TRANSCRIPT_MIN_SAMPLES) : MIN_TRANSCRIPTION_SAMPLES;
       let cut: number | null = null;
-      if (cuttable && !this.focusDetectEnabled) {
-        // U08, Open Mic: the piece may wait for a real pause (see openMicCut). Decided before the live cap, which counts the
+      // Focus Points takes wait only once the first words are up: waiting for those too held them back by a second or more.
+      const waitsForPause = cuttable && (!this.focusDetectEnabled || !firstCommitPiece);
+      if (waitsForPause) {
+        // U08: the piece may wait for a real pause (see openMicCut). Decided before the live cap, which counts the
         // cold-start decodes and marks dropped audio, so a wait costs neither. It covers the cold-start window too: that is a
         // new user's first take. Audio held from a decode that did not commit was heard already.
         const heard = this.retryAudioBuffer?.length ?? 0;
@@ -1802,7 +1810,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       // decode retains for its retry, and the carry leads the live buffer right after it. A head shorter than the first
       // commit's minimum is never cut. After the first commit, a piece led by retried audio is still decoded whole.
       // Both slices carry the existing 'live-cap' PCM lineage label: like the other live caps, they trim the live decode window.
-      if (cuttable && this.focusDetectEnabled && !coldStartWindow && processedAudio.length === concatenated.length) {
+      if (cuttable && !waitsForPause && !coldStartWindow && processedAudio.length === concatenated.length) {
         const at = wordSafeCutIndex(processedAudio, minKeep);
         if (at !== null) processedAudio = carryFrom(processedAudio, at);
       }
@@ -2237,7 +2245,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
       if (!force && liveCarrySamples === 0 && this.currentTranscript.trim() && isTinyTranscriptFragment(newText)
         // A lone "um" is what this app is for: it shows live like any other word.
-        && !LONE_HESITATION.test(newText)) {
+        && !LONE_HESITATION.test(newText)
+        // So does a lone "Yes" with a pause on both sides. What is dropped here is a scrap of a word that was cut.
+        && !isLoneWordAudio(processedAudio)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2320,6 +2330,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           this.onTranscriptUpdate({ transcript: { final: textToEmit, ...this.heardMark(), ...this.liveIncompleteMark() } });
           if (!force) {
             focusPieceTaken = true;
+            if (this.focusDetectEnabled) {
+              this.livePieces.push({ text: textToEmit, heardSeconds: this.heardMark().heardSeconds ?? NaN, endedAtPause: !focusPieceCapped && !focusPieceEndedMidSpeech });
+            }
             const before = this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
             const previous = this.focusDetectPrevPiece;
             this.emitContinuedPieceJoin(textToEmit, !focusPieceCapped, focusPieceEndedMidSpeech);
@@ -3239,7 +3252,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // the downstream merges (TranscriptionService.mergeFinalTranscriptUpdate +
     // SpeechRuntimeController.pushTranscriptToStore) concatenate the garbled streaming pass with this
     // clean final decode → duplicated/inflated saved transcript (regression guard for #87/#88).
-    this.onTranscriptUpdate?.({ transcript: { final: transcript, replacesRollingTranscript: true } });
+    const pauses = findSpokenPauses(transcript, this.livePieces);
+    this.onTranscriptUpdate?.({ transcript: { final: transcript, replacesRollingTranscript: true, ...(pauses ? { pauses } : {}) } });
   }
 
   private retainAudioForRetry(audio: Float32Array): void {

@@ -19,7 +19,7 @@ import { deriveFocusCoverage } from '@/utils/focusCoverage';
 import { MicStream } from '../../utils/types';
 import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../../sttConstants';
 import { emptyFocusDetectionStats, type FocusDetectionStats } from '../../utils/focusDetectionPass';
-import { WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
+import { OPEN_MIC_MAX_WAIT_SECONDS, WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
 import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../TranscriptionService';
 
 // Global mocks to prevent resolution errors
@@ -1083,7 +1083,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
     describe('J3.b overlap marker pass', () => {
         const SR = PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ;
-        const batch = () => new Float32Array(Math.round(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS * SR)).fill(0.5);
+        /** Unbroken speech. By default as long as a live piece may wait for a pause (U08), so it is decoded at once. */
+        const batch = (seconds = OPEN_MIC_MAX_WAIT_SECONDS) => new Float32Array(Math.round(seconds * SR)).fill(0.5);
+        /** One ordinary live piece. */
+        const short = () => batch(PRIV_STT.LIVE_ENDPOINT_BATCH_SECONDS);
         type Upd = { partial?: string; final?: string; focusDetectionText?: string };
         const updates = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls.map((c) => (c[0] as { transcript: Upd }).transcript);
         /** The marker pass's own counters; the take's pass times are read by `passTimes`. */
@@ -1253,7 +1256,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         describe('nightly 52581830652: a cut between words is heard again only when the meaning check asks', () => {
             /** Speech that is cut at the short gap near its end: the piece ends quiet, but the speaker was still talking. */
-            const gapped = () => { const f = batch(); const at = Math.round(1.6 * SR); f.fill(0, at, at + Math.round(0.3 * SR)); return f; };
+            const gapped = () => { const f = short(); const at = Math.round(1.6 * SR); f.fill(0, at, at + Math.round(0.3 * SR)); return f; };
             const cuts = () => (mockCallbacks.onTranscriptUpdate as ReturnType<typeof vi.fn>).mock.calls
                 .map((c) => (c[0] as { transcript: { focusCut?: { id: number; before: string; after: string } } }).transcript.focusCut).filter((c) => c !== undefined);
             const reread = () => { const { rereadsAsked, rereads } = window.__PRIVATE_FOCUS_DETECT__!; return { rereadsAsked, rereads }; };
@@ -1598,8 +1601,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
 
         describe('word-safe cut', () => {
             // A voiced piece with a short gap between two words ending `beforeEnd` seconds before its end.
-            const gapped = (beforeEnd = 0.25) => {
-                const a = batch();
+            const gapped = (beforeEnd = 0.25, a = batch()) => {
                 a.fill(0, a.length - Math.round((beforeEnd + 0.08) * SR), a.length - Math.round(beforeEnd * SR));
                 return a;
             };
@@ -1624,10 +1626,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
-            it('continuous speech with no pause is decoded whole every time: live text is never held back', async () => {
+            it('continuous speech with no pause is decoded whole every time: live text is never held past the wait limit', async () => {
                 await begin(0);
                 scripted([], () => 0);
-                const n = batch().length;
+                const n = batch().length; // the longest a piece waits
                 for (let k = 0; k < 4; k++) { frame?.(batch()); await vi.advanceTimersByTimeAsync(k === 0 ? PRIV_STT.PROCESSING_INTERVAL_MS : 1000); }
                 // Marker decodes hold two pieces; every live decode holds one whole piece, never a cut one.
                 expect(audioCalls().filter((c) => !c.final && c.audio.length <= n).map((c) => c.audio.length)).toEqual([n, n, n, n]);
@@ -1635,10 +1637,40 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            it('U08 Focus Points: later speech waits for a pause, or for the limit; the first words never wait', async () => {
+                await begin(0);
+                scripted([], () => 0);
+                const a = short(); const b = short();
+                frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()).toHaveLength(0); // still mid-word
+                frame?.(b); await vi.advanceTimersByTimeAsync(1000); // past the limit: decoded whole
+                expect(audioCalls()[0].audio).toEqual(Float32Array.from([...a, ...b]));
+                await finish();
+                mocks.transcribe.mockClear();
+                await begin(0);
+                (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = '';
+                scripted([], () => 0);
+                frame?.(short()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()).toHaveLength(1);
+                await finish();
+            });
+
+            it.each([[true, { words: 13, at: [{ word: 7, seconds: expect.any(Number) }] }], [false, undefined]])('U15: the finished transcript says where the speaker paused, in a Focus Points take only (%s)', async (focus, pauses) => {
+                await begin(0, undefined, focus);
+                scripted(['Thank you all for coming in today.', 'We will win back our customers.', 'Thank you all for coming in today We will win back our customers'], () => 0);
+                const ended = () => { const f = short(); f.fill(0, f.length - Math.round(0.3 * SR)); return f; };
+                frame?.(ended()); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                frame?.(ended()); await vi.advanceTimersByTimeAsync(1000);
+                await finish();
+                const finished = updates().filter((u) => (u as { replacesRollingTranscript?: boolean }).replacesRollingTranscript);
+                expect(finished).toHaveLength(1);
+                expect((finished[0] as { pauses?: unknown }).pauses).toEqual(pauses);
+            });
+
             it('U08 Open Mic: speech that goes on waits for a pause, nothing is lost or repeated, and the next take starts empty', async () => {
                 await begin(0, undefined, false);
                 scripted([], () => 0);
-                const a = batch(); const b = batch(); b.fill(0, Math.round(0.4 * SR), Math.round(0.7 * SR));
+                const a = short(); const b = short(); b.fill(0, Math.round(0.4 * SR), Math.round(0.7 * SR));
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 expect(audioCalls()).toHaveLength(0); // still mid-word
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
@@ -1652,7 +1684,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 mocks.transcribe.mockClear();
                 await begin(0, undefined, false);
                 scripted([], () => 0);
-                const c = batch(); c.fill(0, c.length - Math.round(0.2 * SR));
+                const c = short(); c.fill(0, c.length - Math.round(0.2 * SR));
                 frame?.(c); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 expect(audioCalls()[0].audio).toEqual(c);
                 await finish();
@@ -1668,6 +1700,40 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            describe('U08: soft speech after the first words', () => {
+                /** Words of 0.2 s, 0.08 s apart, from `from` to `to` seconds of `seconds`, over a quiet room. */
+                const said = (seconds: number, from: number, to: number, loudness: number) => Float32Array.from({ length: Math.round(seconds * SR) }, (_, i) => {
+                    const t = i / SR;
+                    return (i % 2 ? 1 : -1) * (t >= from && t < to && (t - from) % 0.28 < 0.2 ? loudness : 0.0016);
+                });
+                const after = async (audio: Float32Array, text: string) => {
+                    await begin(0, undefined, false);
+                    scripted(['our main goal is to win back customers', text], () => 0);
+                    const first = batch(); first.fill(0, first.length - Math.round(0.2 * SR));
+                    frame?.(first); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                    frame?.(audio); await vi.advanceTimersByTimeAsync(1000);
+                    const shown = updates().filter((u) => u.final !== undefined).map((u) => u.final).slice(1);
+                    await finish();
+                    return shown;
+                };
+
+                it('a soft sentence well above the room shows live', async () => {
+                    expect(await after(said(5, 0.5, 4, 0.035), 'This part is spoken quietly.')).toEqual(['This part is spoken quietly.']);
+                });
+
+                it('CONTROL: a steady noise of the same loudness is still not decoded', async () => {
+                    expect(await after(new Float32Array(5 * SR).fill(0.025), 'words nobody said')).toEqual([]);
+                });
+
+                it('a lone "Yes" with quiet on both sides shows live', async () => {
+                    expect(await after(said(2.5, 0.8, 1.28, 0.3), 'Yes.')).toEqual(['Yes.']);
+                });
+
+                it('CONTROL: the same text from a sound cut at its start is still dropped', async () => {
+                    expect(await after(said(2.5, 0, 0.48, 0.3), 'Yes.')).toEqual([]);
+                });
+            });
+
             it('a piece that already ends quietly is decoded whole', async () => {
                 await begin(0);
                 scripted([], () => 0);
@@ -1680,7 +1746,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
             it('Open Mic take: a short gap inside a phrase is waited past, then takes the ordinary cut at the limit, and no marker decode runs', async () => {
                 await begin(0, undefined, false);
                 scripted([], () => 0);
-                const a = gapped(); const b = batch(); // 4.5 s with one 80 ms gap: past the 4 s limit once b is in
+                const a = gapped(0.25, short()); const b = short(); // 4.5 s with one 80 ms gap: past the 4 s limit once b is in
                 frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                 expect(audioCalls()).toHaveLength(0);
                 frame?.(b); await vi.advanceTimersByTimeAsync(1000);
@@ -1733,7 +1799,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await begin(0);
                     noCommitYet();
                     scripted(['here is our plan', 'here is our plan for a better weekly handoff first', 'updates get lost'], () => 0);
-                    const a = batch(); const g = gapped(); const c = batch();
+                    const a = short(); const g = gapped(0.25, short()); const c = short();
                     frame?.(a); frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS); // held: first agreement round
                     const ag = join(a, g);
                     const head = audioCalls()[0].audio;
@@ -1750,7 +1816,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await begin(0);
                     noCommitYet();
                     scripted([], () => 0);
-                    const g = gapped(); // 2.25 s; a cut in its gap would leave about 1.96 s
+                    const g = gapped(0.25, short()); // 2.25 s; a cut in its gap would leave about 1.96 s
                     expect(g.length - Math.round(0.29 * SR)).toBeLessThan(PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS * SR);
                     frame?.(g); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                     expect(audioCalls()[0].audio).toEqual(g);
@@ -1760,7 +1826,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 it('after the first commit, a carry-led decode that loops into numbers is decoded again with the next piece, so its words are not lost', async () => {
                     await begin(0);
                     scripted(['after that we will', 'that we will pilot the board with 1,2,3,3,3,3,3', 'that we will pilot the board with one team before anyone else uses it'], () => 0);
-                    const a = gapped(); const b = batch(); const c = batch();
+                    const a = gapped(); const b = batch(); const c = short();
                     frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                     frame?.(b); await vi.advanceTimersByTimeAsync(1000); // carry + b: loops into numbers
                     frame?.(c); await vi.advanceTimersByTimeAsync(1000);
@@ -1782,7 +1848,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await begin(0);
                     // The fourth decode is the marker decode after the trimmed commit.
                     scripted(['after that we will', 'that we will pilot the board with 1,2,3,3,3,3,3', 'that we will pilot the board with one 2,3,3,3,3,3', 'marker text', 'before anyone else uses it'], () => 0);
-                    const a = gapped(); const b = batch(); const c = batch(); const d = batch();
+                    const a = gapped(); const b = batch(); const c = short(); const d = batch();
                     frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                     frame?.(b); await vi.advanceTimersByTimeAsync(1000);
                     frame?.(c); await vi.advanceTimersByTimeAsync(1000);
@@ -1800,7 +1866,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 it('a number really repeated ("7, 7, 7, 7") is kept when two decodes of its audio agree', async () => {
                     await begin(0);
                     scripted(['after that we will', 'read the code 7, 7, 7, 7', 'read the code 7, 7, 7, 7, 7.', 'marker text', 'before anyone else uses it'], () => 0);
-                    const a = gapped(); const b = batch(); const c = batch(); const d = batch();
+                    const a = gapped(); const b = batch(); const c = short(); const d = batch();
                     frame?.(a); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                     frame?.(b); await vi.advanceTimersByTimeAsync(1000);
                     // One decode alone proves nothing: the words are held for the second, not dropped or shown.

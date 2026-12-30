@@ -2141,6 +2141,7 @@ export default class TranscriptionService {
         transcript: {
           final: this.currentTranscript,
           replacesRollingTranscript: transcript.replacesRollingTranscript,
+          ...(transcript.pauses ? { pauses: transcript.pauses } : {}),
           ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}),
           ...(transcript.heardSeconds === undefined ? {} : { heardSeconds: transcript.heardSeconds }),
         }

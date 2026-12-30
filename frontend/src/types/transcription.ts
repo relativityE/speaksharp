@@ -1,3 +1,4 @@
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import type { FocusCut } from '../services/transcription/utils/focusDetectionPass';
 import { TranscriptionMode } from '../services/transcription/TranscriptionPolicy';
 
@@ -45,6 +46,8 @@ export interface TranscriptUpdate {
       liveTextIncomplete?: boolean;
       /** Seconds of audio the live text up to this update was heard in (live pace only; see modes/types.ts). */
       heardSeconds?: number;
+      /** With a finished Focus Points transcript only: where the speaker paused in it (see modes/types.ts). */
+      pauses?: SpokenPauses;
       /**
        * J3.b overlap marker pass: a re-decode of the last two live pieces, for the Focus rail's matcher ONLY. It is never
        * transcript text: no transcript, chunk, history, save, quote, highlight, metric or coaching path may read it.

@@ -1,5 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
+import type { PausedSegment } from './objective/meaning/spokenPauses';
 import { clearLocalMeaning, judgedByMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
@@ -286,7 +287,7 @@ type ProgressCompletionContext =
     | {
         mode: 'focus_points';
         brief: ObjectiveBriefSnapshot;
-        segments: { text: string; startSec: number }[];
+        segments: PausedSegment[];
         durationSeconds: number;
     }
     | { mode: 'unknown' };
@@ -2124,7 +2125,7 @@ export class SpeechRuntimeController {
             brief: this.recordingProgressMode.brief,
             segments: store.chunks
                 .filter((chunk) => chunk.isFinal)
-                .map((chunk) => ({ text: chunk.transcript, startSec: chunk.timestamp })),
+                .map((chunk) => ({ text: chunk.transcript, startSec: chunk.timestamp, ...(chunk.pauses ? { pauses: chunk.pauses } : {}) })),
             durationSeconds: durationSeconds ?? store.completedSessionDurationSeconds ?? 0,
         };
     }
@@ -4360,7 +4361,8 @@ export class SpeechRuntimeController {
             // is already rejected above, so this never wipes text to empty.
             if (data.transcript.replacesRollingTranscript) {
                 store.updateTranscript(finalTranscript, data.transcript.partial || '');
-                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true }]);
+                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true,
+                    ...(data.transcript.pauses ? { pauses: data.transcript.pauses } : {}) }]);
                 this.syncTranscriptLifecycleFromStore();
                 pushNativeStoreTrace('store_replace_rolling_with_whole_utterance', { finalTranscript });
                 pushTranscriptLifecycleTrace('store:update', {
@@ -7812,7 +7814,7 @@ export class SpeechRuntimeController {
     private async finalizeObjectiveAndGateProgress(
         brief: { projectId: string; briefId: string },
         sessionId: string,
-        segments: { text: string; startSec: number }[],
+        segments: PausedSegment[],
         durationSeconds: number,
         runProgressEval: () => Promise<ProgressEvaluationOutcome>,
         /** #1431 P1 — REQUIRED. See `completeProgressForRecording`; the coverage rail is shared state. */
@@ -7853,7 +7855,7 @@ export class SpeechRuntimeController {
                         useSessionStore.getState().setObjectiveCoverageResult(rows);
                     }
                     // Item 7: the same result, in memory for this take's review only.
-                    witnessFinishedTake({ ...meaning, sessionId, points: rows });
+                    witnessFinishedTake({ ...meaning, sessionId, points: rows, pauses: segments.length === 1 ? segments[0].pauses : undefined });
                     publishLocalMeaning({
                         ...meaning, sessionId, judged: segments,
                         engine: objResult.engine, fallbackReason: objResult.engineFallback, points: rows,

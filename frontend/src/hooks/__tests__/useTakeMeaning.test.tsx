@@ -17,6 +17,7 @@ vi.mock('@/services/objective/meaning/MeaningMatcher', () => ({
 
 import { authEpoch, setCurrentLogin } from '@/services/loginSessionLog';
 import { clearLocalMeaning, localMeaningGeneration, localMeaningSnapshot, publishLocalMeaning, witnessFinishedTake } from '@/services/objective/localMeaningEvaluation';
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import { RECHECK_LIMIT_MS, useTakeMeaning } from '../useTakeMeaning';
 
 const input = {
@@ -26,7 +27,7 @@ const input = {
 };
 const found = [{ status: 'covered' }, { status: 'missing' }];
 /** This tab finished the take, as the controller records at Stop. */
-const finished = (over: Partial<{ sessionId: string; ownerId: string; epoch: number; points: typeof input.points }> = {}) => witnessFinishedTake({
+const finished = (over: Partial<{ sessionId: string; ownerId: string; epoch: number; points: typeof input.points; pauses: SpokenPauses }> = {}) => witnessFinishedTake({
     startedAtGeneration: localMeaningGeneration(), sessionId: 's1', ownerId: 'owner-1', epoch: authEpoch(), points: input.points, ...over });
 
 describe('useTakeMeaning — the late re-check of a take that only keywords checked', () => {
@@ -70,6 +71,14 @@ describe('useTakeMeaning — the late re-check of a take that only keywords chec
         expect(result.current.recheckPending).toBe(false);
         expect(model.matchLive).toHaveBeenCalledTimes(1);
         expect(model.matchLive.mock.calls[0].slice(0, 2)).toEqual([['Costs fell', 'Hiring plan'], [{ text: input.transcript, startSec: 0 }]]);
+    });
+
+    it('reads the take split where the speaker paused, as the check at Stop does', async () => {
+        finished({ pauses: { words: 6, at: [{ word: 3, seconds: 2 }] } });
+        model.ready = true;
+        renderHook(() => useTakeMeaning(input));
+        await waitFor(() => expect(model.matchLive).toHaveBeenCalledTimes(1));
+        expect(model.matchLive.mock.calls[0][1]).toEqual([{ text: 'We cut costs', startSec: 0 }, { text: 'by ten percent.', startSec: 2 }]);
     });
 
     it.each([

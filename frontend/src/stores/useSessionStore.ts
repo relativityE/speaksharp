@@ -1,3 +1,4 @@
+import type { SpokenPauses } from '@/services/objective/meaning/spokenPauses';
 import type { FocusCut } from '@/services/transcription/utils/focusDetectionPass';
 import { create } from 'zustand';
 import { FillerCounts } from '@/utils/fillerWordUtils';
@@ -154,7 +155,8 @@ export interface SessionState {
     // used to drive an engine-aware, self-correcting finalize-time estimate.
     activeEngineVersion: FinalizeEngineKey | null;
     history: Array<HistorySegment>;
-    chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean }>;
+    /** `pauses`: where the speaker paused in a finished Focus Points transcript, for the meaning check after Stop. */
+    chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean; pauses?: SpokenPauses }>;
     frozenTranscriptAtStop: string | null;
     isTranscriptFinalizing: boolean;
     /** The exact take the last accepted Stop is finishing. True only while finalizing or STOPPING; read it with those. */
@@ -331,7 +333,7 @@ interface SessionActions {
     resetForNewObjectiveSet: () => void;
     addChunk: (chunk: { transcript: string; timestamp: number; isFinal: boolean }) => void;
     appendChunk: (chunk: { transcript: string; timestamp: number; isFinal: boolean; isCorrection?: boolean }) => void;
-    setChunks: (chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean; isCorrection?: boolean }>) => void;
+    setChunks: (chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean; isCorrection?: boolean; pauses?: SpokenPauses }>) => void;
     freezeTranscriptAtStop: (transcript: string | null) => void;
     setTranscriptFinalizing: (finalizing: boolean) => void;
     setCaptureLimitReached: (info: { bufferedSeconds: number; limitSeconds: number } | null) => void;

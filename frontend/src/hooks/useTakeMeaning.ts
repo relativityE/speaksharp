@@ -15,6 +15,7 @@ import {
     takeWitnessSnapshot,
     type LocalMeaningEvaluation,
 } from '@/services/objective/localMeaningEvaluation';
+import { splitAtPauses } from '@/services/objective/meaning/spokenPauses';
 import type { NliScores } from '@/services/objective/meaning/meaningCoverage';
 
 /** One re-check may take this long; after that the take stays unverified. */
@@ -66,7 +67,7 @@ export function useTakeMeaning(input: {
                 setRecheckPending(true);
                 limit = setTimeout(() => { over = true; setRecheckPending(false); }, RECHECK_LIMIT_MS);
                 const checked = await matcher.matchLive(
-                    points.map((p) => p.label), [{ text: transcript, startSec: 0 }],
+                    points.map((p) => p.label), splitAtPauses([{ text: transcript, startSec: 0, pauses: takeWitnessSnapshot()?.pauses }]),
                     { known: new Map<string, NliScores>(), cancelled: () => over },
                 );
                 if (over) return;
