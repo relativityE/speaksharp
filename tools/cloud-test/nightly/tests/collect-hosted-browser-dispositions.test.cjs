@@ -54,4 +54,13 @@ test('J7.b/c count as PASS only with both the final one take and the blocked-pha
         assert.equal(row(id,{takeWitness:final,blockedWitness:final}),'HOLD',`${id}: the final look is not the zero`);
         assert.equal(row(id,{blockedWitness:zero}),'HOLD',`${id}: no final look`);
     }
+    // The same checks as each leg's own statuses; a leg with no reviewed witness carries none.
+    const statuses=(id,edit)=>collectHostedBrowserDispositions({...identity,artifacts:new Map([[name(id),
+        receipt(id,'HOLD',edit)]])}).rows.find(r=>r.id===id).witnesses;
+    const zero=lookOf('held_lease_while_offline');
+    assert.deepEqual(statuses('J7.c',{takeWitness:final,blockedWitness:zero,reconnectWitness:cleared}),{take:'verified',blocked:'verified',reconnect:'verified'});
+    assert.deepEqual(statuses('J7.c',{takeWitness:final,blockedWitness:zero}),{take:'verified',blocked:'verified',reconnect:'held'});
+    assert.deepEqual(statuses('J7.b',{takeWitness:final,blockedWitness:zero}),{take:'verified',blocked:'held'});
+    assert.deepEqual(statuses('J4.a',{witnesses:{take:'verified'}}),{take:'held'},'the job cannot state it, only show its witness');
+    assert.equal(statuses('J4.b',{takeWitness:final}),undefined);
 });

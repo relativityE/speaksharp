@@ -3,7 +3,7 @@ const {isDeepStrictEqual} = require('node:util');
 const {ordinaryBrowserCommand} = require('./ordinary-browser-command.cjs');
 const {DISPATCHES} = require('./regression-sequence.cjs');
 const {cleanupProven} = require('./leg-proof.cjs');
-const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS} = require('./ordinary-take-witness.cjs');
+const {BLOCKED_CLAIMS, BLOCKED_PHASE_LEGS, RECONNECT_LEGS, WITNESS_LABELS, witnessesOf} = require('./ordinary-take-witness.cjs');
 const {REQUIRED_PRODUCT_IDS, SETUP_IDS} = require('./coaching-row-allowlist.cjs');
 const {TELEMETRY_REFUSALS, READBACK_CAUSES, readbackCodes} = require('./telemetry-refusals.cjs');
 
@@ -84,6 +84,9 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
         const evaluated = own !== null && typeof own === 'object' && !Array.isArray(own) &&
             Object.entries(own).every(([k, v]) => allowed.includes(k) && (v === 'PASS' || v === 'FAIL'))
             ? Object.fromEntries(Object.entries(own)) : {};
+        // The same three checks as the leg's own statuses, for a picked row that rests on one of them (ordinary-take-witness.cjs).
+        const proven = {take:witnessed, blocked:blockedZero, reconnect:reconnectCleared};
+        const witnesses = Object.fromEntries(witnessesOf(id).map(w => [w, proven[w] ? 'verified' : 'held']));
         // The leg's own setup rows (SETUP_IDS), only as an exact PASS each; anything else in the field discards all of it.
         const setup = parsed.setup !== null && typeof parsed.setup === 'object' && !Array.isArray(parsed.setup) &&
             Object.entries(parsed.setup).every(([k, v]) => SETUP_IDS.includes(k) && v === 'PASS') ? {...parsed.setup} : {};
@@ -97,7 +100,7 @@ function collectHostedBrowserDispositions({runId, attempt, orchestrationSha, ser
                 && READBACK_CAUSES.includes(parsed.telemetryReadbackCause) ? {telemetryReadbackCause:parsed.telemetryReadbackCause,
                     ...(readbackCodes(parsed.telemetryReadbackCodes) ? {telemetryReadbackCodes:readbackCodes(parsed.telemetryReadbackCodes)} : {})} : {})}
             : {};
-        rows.push({id, executed:true, cleanup, rows:evaluated, setup, ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
+        rows.push({id, executed:true, cleanup, rows:evaluated, setup, ...(witnessesOf(id).length ? {witnesses} : {}), ...(reopen ? {reopen} : {}), ...(isolatedOnly ? {isolatedOnly} : {}), ...refusal, product:productFail?'FAIL':productPass?'PASS':'HOLD',
             telemetry:pass ? 'verified' : telemetry === 'verified' ? 'unverified' : telemetry,
             outcome:fail?'FAIL':pass?'PASS':'HOLD',
             reason: fail ? 'browser-assertion-failed' : pass ? 'scored-settled-receipts'

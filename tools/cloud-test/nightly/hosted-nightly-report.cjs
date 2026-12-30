@@ -20,6 +20,7 @@ const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-re
 const {ISOLATED_ROWS,ROW_VERDICT_LEGS,plannedCheckLines,validOwnStackRows,validPlannedRows}=require('./planned-checks.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
 const {SETUP_IDS}=require('./coaching-row-allowlist.cjs');
+const {witnessesOf,witnessesProven}=require('./ordinary-take-witness.cjs');
 const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
  * PO 12-25 09:29Z ("ALL NIGHTLY TESTS MUST RUN"; NOT RUN is banned) and review (fail closed, never PASS): every leg the plan
@@ -54,6 +55,7 @@ const NOT_SET='NOT_SET';
 const ROW_ID=/^[a-z0-9][a-z0-9-]{0,79}$/;
 const rowsValid=rows=>rows!==null&&typeof rows==='object'&&!Array.isArray(rows)&&Object.keys(rows).length<=64&&
     Object.entries(rows).every(([k,v])=>ROW_ID.test(k)&&(v==='PASS'||v==='FAIL'));
+const closed=(v,keys,values)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.entries(v).every(([k,x])=>keys.includes(k)&&values.includes(x));
 const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
 const reopenValid=row=>row.id==='J7.b'&&row.reopen!==null&&typeof row.reopen==='object'&&
     Object.keys(row.reopen).length===REOPEN_FIELDS.length&&REOPEN_FIELDS.every(k=>typeof row.reopen[k]==='boolean');
@@ -152,6 +154,14 @@ function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ow
             if(leg==='J5.c'&&ownStack){
                 evaluated[leg]={...evaluated[leg],...Object.fromEntries(Object.entries(ownStack).map(([id,r])=>[id,r.result]))};
                 missing[leg]=id=>ownStack[id]?.reason;
+            }
+            // A leg held by its parent's own witness is not freed by its setup: a passing row that rests on a witness that is not verified has no
+            // result here. A strict PASS already has every witness, a leg asked for whole needs that PASS anyway, and an observed FAIL is kept.
+            if(subset&&!diagnostic&&plan.reportFilters.includes(leg)&&outcome!=='PASS'&&witnessesOf(leg).length){
+                const unwitnessed=Object.keys(evaluated[leg]).filter(row=>evaluated[leg][row]==='PASS'&&!witnessesProven(leg,row,p.witnesses));
+                evaluated[leg]=Object.fromEntries(Object.entries(evaluated[leg]).filter(([row])=>!unwitnessed.includes(row)));
+                const otherwise=missing[leg];
+                missing[leg]=row=>unwitnessed.includes(row)?'witness-not-verified':otherwise?.(row);
             }
             for(const t of [...plan.tests,...plan.incidental].filter(t=>t.split('::')[0]===leg)){
                 const v=evaluated[leg][t.slice(leg.length+2)];
@@ -287,7 +297,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
             !VERDICTS.has(row.outcome)||!SAFE_REASON.test(row.reason??'')||
             typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
-            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||(row.setup!==undefined&&!rowsValid(row.setup))||
+            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||(row.setup!==undefined&&!closed(row.setup,SETUP_IDS,['PASS']))||
+            (row.witnesses!==undefined&&!closed(row.witnesses,witnessesOf(row.id),['verified','held']))||
             (row.plannedRows!==undefined&&!validPlannedRows(row.id,row.plannedRows))) continue;
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);
@@ -334,6 +345,7 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
             cleanupVerified:proof.cleanupVerified,
             ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
             ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),...(proof.setup!==undefined?{setup:proof.setup}:{}),
+            ...(proof.witnesses!==undefined?{witnesses:proof.witnesses}:{}),
             ...(proof.plannedRows!==undefined?{plannedRows:proof.plannedRows}:{})};
     };
     const journeys=JOURNEY_IDS.map(journey=>{
