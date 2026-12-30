@@ -610,6 +610,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   testFile:'tests/unit/rwtFocusMeaning.test.ts',
   callables:['focusDecidedPointReceipt','briefPointsFor','settleMeaningSetup','meaningReadyVerdict','paraphraseVerdict','readTakeEngine','armMeaningHoldInPage','readMeaningHoldInPage','armMeaningHold','readMeaningHold'],
 }, {
+  // The early stop of a selected nightly's journey.
+  helperFile:'tests/live/helpers/rwtCheckpointStop.ts',testFile:'tests/unit/rwtCheckpointStop.test.ts',
+  callables:['atCheckpoint','checkpointSteps','endAtCheckpoint','stopAtCheckpoint'],
+}, {
   // F9: Open Mic first, then Focus Points for the first time (J1.a): the Cache Storage marker, the verdict and the live step.
   helperFile:'tests/live/helpers/rwtColdSwitch.ts',testFile:'tests/unit/rwtFinalization1532.test.ts',
   callables:["pinnedModelCaches","readModelCachesInPage","cacheMarkerOf","readFocusInPage","seenAcross","judgeColdSwitch","runColdSwitch","signedInAs","runtimeRedownloadIsEvidenceOnly","readOwnedBriefRows","briefWriteVerdict"],

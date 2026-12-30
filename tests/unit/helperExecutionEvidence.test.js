@@ -104,6 +104,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtPraiseSource.ts','tests/unit/rwtJ1aReviewChecks.test.ts',["praiseInPage","praiseSourceVerdict"]],
   ['tests/live/helpers/rwtRepeatOrigin.ts','tests/unit/rwtRepeatOrigin.test.ts',["repeatOriginInPage","readRepeatSavedInPage","repeatOriginVerdict","fillerMapSaved"]],
   // F9 (PO human test Dec 24): Open Mic then Focus Points downloads no model again, through the unit test that calls it.
+  ['tests/live/helpers/rwtCheckpointStop.ts','tests/unit/rwtCheckpointStop.test.ts',["atCheckpoint","checkpointSteps","endAtCheckpoint","stopAtCheckpoint"]],
   ['tests/live/helpers/rwtColdSwitch.ts','tests/unit/rwtFinalization1532.test.ts',["pinnedModelCaches","readModelCachesInPage","cacheMarkerOf","readFocusInPage","seenAcross","judgeColdSwitch","runColdSwitch","signedInAs","runtimeRedownloadIsEvidenceOnly","readOwnedBriefRows","briefWriteVerdict"]],
   // PO human test Dec 24: the download bars against the bytes, through the unit test that calls them.
   ['tests/live/helpers/rwtDownloadBar.ts','tests/unit/rwtPracticeConsent1882.test.ts',["familyBytes","judgeDownloadBar","installBarRecorderInPage","stopBarRecorderInPage","startBarRecorder"]],
