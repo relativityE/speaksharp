@@ -58,7 +58,7 @@ on:
       additional_scope_sha256:
         required: false
         type: string
-      # The issuer's plan digest: a selected nightly's coaching journey, or J4.b, may stop once its picked checks are recorded.
+      # The issuer's plan digest: a selected nightly's coaching journey, or J4.b, J5.a or J5.b, may stop once its picked checks are recorded.
       plan_digest:
         required: false
         type: string

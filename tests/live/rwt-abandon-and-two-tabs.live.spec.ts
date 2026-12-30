@@ -15,6 +15,7 @@ import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
 import type { BrowserContext, Dialog, Page, Request, TestInfo } from '@playwright/test';
 import { test, expect } from './helpers/rwtProductionTest';
+import { CHECKPOINT_STEPS_ENV, CheckpointReached, checkpointSteps, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
 import { applyRwtIdentity, rwtIdentityFor, rwtPageReady } from './helpers/rwtBrowserIdentity';
@@ -1167,6 +1168,11 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         receipt.row('recovery notice is truthful', recovery.status, recovery.detail,
             { shown, leftTakeSaved, unresolvedBanner: await returned.getByTestId('session-unresolved-recovery').count() > 0 });
         if (shown) await returned.getByTestId('session-recovery-dismiss').click();
+        // A selected nightly may end here (J5.b), only with the left take saved, nothing resumed, and the server's own answer that the take's lease
+        // is released. Asked only when checks were picked, so a full nightly waits for nothing new.
+        if (variant === 'navigate-away' && checkpointSteps(process.env[CHECKPOINT_STEPS_ENV]) !== null && noResume.status === 'PASS'
+            && receipt.rows.some((r) => r.step === 'leaving saved the left take' && r.verdict === 'PASS')
+            && await creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS)) stopAtCheckpoint(receipt, 'the next take starts');
 
         // The next take: the person presses Start; if the product says why it refused, they wait as it says and press once more.
         const rowsBeforeNext = await readRows(owner.uid);
@@ -1258,6 +1264,8 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
             receipt.row('the next take reopens with no default clarity score', clarityShown.status, clarityShown.detail, { reason: clarityShown.reason, reloadShown: seen.reloadShown });
         }
     } catch (error) {
+        // A reached checkpoint is the journey's normal end; no fault is expected any more, and `finish` below still settles and cleans up.
+        if (error instanceof CheckpointReached) { watch.setFaultPhase(false); return; }
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
     } finally {

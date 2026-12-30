@@ -1,8 +1,8 @@
 // @vitest-environment node
 /**
- * J4.b stopped once its picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
+ * J4.b, J5.a and J5.b stopped once their picked checks are recorded, through the parts that judge a real run: the plan, the job's own plan reader, the hosted entry and
  * browser launcher, the readback port, the published disposition and the nightly report. Only the browser is a fake: it writes the journey's rows in the
- * journey's own order and asks the real checkpoint helper at the journey's two stops. No disposition or verdict is written by hand.
+ * journey's own order and asks the real checkpoint helper at the journey's own stops. No disposition or verdict is written by hand.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CheckpointReached, stopAtCheckpoint } from '../live/helpers/rwtCheckpointStop';
+import { bindReadbackJourneys } from '../live/helpers/rwtOracles';
 
 const load = createRequire(import.meta.url);
 const NIGHTLY = '../../tools/cloud-test/nightly/';
@@ -26,18 +27,41 @@ const { APPROVED_PROJECT_HOST } = load(`${NIGHTLY}approved-admin-origin.cjs`);
 const { reportFromHostedArtifacts } = load(`${NIGHTLY}hosted-nightly-report-cli.cjs`);
 
 const REPO = 'relativityE/speaksharp', WORKFLOW = '.github/workflows/nightly-node.yml';
-const SOURCE = 'a'.repeat(40), SERVED = 'b'.repeat(40), RUN_ID = '131', LEG = 'J4.b', SUITE = 'save-retry-recovery-response-lost';
-const SPEC = readFileSync(path.resolve(__dirname, '../live/rwt-save-retry-recovery.live.spec.ts'), 'utf8');
-const STOPS = ['the Retry Save take reopens and the next take starts', 'the next take records'];
-const START_ROW = 'the Open Mic start shows no clarity score or unkept comparison';
-const stepOf = (id: string): string => [...ORDINARY_ROW_ALLOWLIST.get(SUITE)].find(([, of]: [string, { id: string }]) => of.id === id)![0];
-const EARLY: string[] = ORDINARY_STOP_ROWS[LEG].map(stepOf).filter((s: string) => s !== START_ROW);
-/** The rows the journey's one finalization writes, stopped or not. */
-const FINAL = ['completion attempts are the fault and one Retry', 'no Cloud speech-to-text request', 'Start presses within budget', 'owned pages closed',
-    'J4.b: cleanup removed the privacy choice', 'coaching request budget', 'fail-early watchdog', 'telemetry decodable', 'signup-stage telemetry (user class)',
-    'signup-stage telemetry received', 'receipt content-free', 'run-owned cleanup'];
-const LATE: string[] = [...new Set([...REGISTERED_ROWS[SUITE], ...REQUIRED_PRODUCT_STEPS.get(SUITE)] as string[])]
-    .filter((s) => ![...Object.values(SETUP_STEPS), ...EARLY, START_ROW, ...FINAL].includes(s));
+const SOURCE = 'a'.repeat(40), SERVED = 'b'.repeat(40), RUN_ID = '131';
+interface Leg { suite: string; spec: string; /** Each stop, with the rows recorded since the one before it, in the journey's order. */ stops: { before: string; rows: string[] }[];
+    /** The stop's own proof: with any of these not PASS the journey goes on. */ guard: string[]; /** Rows of this leg written by the finalization. */ final: string[];
+    /** The first thing after the last stop, and the code each stop is asked with. */ next: string; asks: string[] }
+const SAVED = ['Retry Save leaves one saved session', 'Retry Save saved the exact payload once'];
+const LEGS: Record<string, Leg> = {
+    'J4.b': { suite: 'save-retry-recovery-response-lost', spec: 'rwt-save-retry-recovery', guard: SAVED, final: ['completion attempts are the fault and one Retry', 'J4.b: cleanup removed the privacy choice'],
+        stops: [{ before: 'the Retry Save take reopens and the next take starts', rows: ['completion request altered once', 'recovery banner is truthful', 'no Discard after the save resolves', ...SAVED] },
+            { before: 'the next take records', rows: ['the Open Mic start shows no clarity score or unkept comparison'] }],
+        next: 'startBenchmarkRecording(page, `save-retry-${variant}-2`',
+        asks: ["const retrySaved = saved.status === 'PASS' && exact.status === 'PASS';", "if (retrySaved) stopAtCheckpoint(receipt, 'the next take records');"] },
+    'J5.a': { suite: 'pending-start-navigation', spec: 'rwt-pending-start-navigation', guard: ['abandoned Start settles after leaving', 'return does not resume abandoned recording'], final: [],
+        stops: [{ before: 'the deliberate recovery take', rows: ['cold Start is pending', 'Start transition observed', 'leaving pending Start releases microphone', 'leaving pending Start creates no session',
+            'abandoned Start settles after leaving', 'return to Open Mic exposes truthful Start state', 'return does not resume abandoned recording'] }],
+        next: 'const pressed = await driveRecoveryPress(',
+        asks: ["watch.setFaultPhase(false);\n        // A selected nightly may end here (J5.a)", "if (cancelled.status === 'PASS' && noUnexpectedResume) stopAtCheckpoint("] },
+    'J5.b': { suite: 'abandon-and-two-tabs-navigate-away', spec: 'rwt-abandon-and-two-tabs', guard: ['leaving saved the left take', 'return does not resume the abandoned take'], final: ['no Cloud STT request'],
+        stops: [{ before: 'the next take starts', rows: ['cold first press keeps the mic disabled while the model loads', 'take is recording before leaving',
+            'a muted microphone is said on screen and clears when sound returns', 'leave prompt answered Leave', 'leaving mid-recording releases the microphone',
+            'return does not resume the abandoned take', 'leaving saved the left take', 'recovery notice is truthful'] }],
+        next: "creations.arm('B');",
+        asks: ["if (variant === 'navigate-away' && checkpointSteps(process.env[CHECKPOINT_STEPS_ENV]) !== null && noResume.status === 'PASS'",
+            "&& receipt.rows.some((r) => r.step === 'leaving saved the left take' && r.verdict === 'PASS')", "&& await creations.awaitRelease('A', LEASE_LIVENESS_MS + LEASE_RECOVERY_MARGIN_MS)) stopAtCheckpoint("] },
+};
+const NAMES = Object.keys(LEGS);
+const SETUP = Object.values(SETUP_STEPS) as string[];
+const stepOf = (leg: string, id: string): string => [...ORDINARY_ROW_ALLOWLIST.get(LEGS[leg].suite)].find(([, of]: [string, { id: string }]) => of.id === id)![0];
+const idOf = (leg: string, step: string): string => ORDINARY_ROW_ALLOWLIST.get(LEGS[leg].suite).get(step).id;
+/** The rows every one of these journeys writes in its one finalization, stopped or not. */
+const FINAL = ['no Cloud speech-to-text request', 'Start presses within budget', 'owned pages closed', 'coaching request budget', 'fail-early watchdog', 'telemetry decodable',
+    'signup-stage telemetry (user class)', 'signup-stage telemetry received', 'receipt content-free', 'run-owned cleanup'];
+const earlyOf = (leg: string) => LEGS[leg].stops.flatMap((s) => s.rows);
+/** What the journey records only after its last stop. */
+const lateOf = (leg: string): string[] => [...new Set([...REGISTERED_ROWS[LEGS[leg].suite], ...REQUIRED_PRODUCT_STEPS.get(LEGS[leg].suite)] as string[])]
+    .filter((s) => ![...SETUP, ...earlyOf(leg), ...FINAL, ...LEGS[leg].final].includes(s));
 
 interface Row { step: string; verdict: string }
 const temps: string[] = [];
@@ -46,111 +70,123 @@ afterAll(() => { for (const d of temps) rmSync(d, { recursive: true, force: true
 const put = (dir: string, name: string, value: unknown) => { mkdirSync(dir, { recursive: true }); writeFileSync(path.join(dir, name), JSON.stringify(value)); };
 
 /** The journey's receipt under `steps`: `set` gives a step another verdict, or none ('missing') or two rows ('repeated'). */
-function journey(steps: string | undefined, set: Record<string, string> = {}) {
-    const rows: Row[] = [], meta: Record<string, string | number | boolean | null> = {};
+function journey(leg: string, steps: string | undefined, set: Record<string, string> = {}) {
+    const { suite, stops, guard, final } = LEGS[leg], rows: Row[] = [], meta: Record<string, string | number | boolean | null> = {};
     const write = (names: string[]) => { for (const step of names) {
         const v = set[step] ?? 'PASS';
         if (v !== 'missing') rows.push({ step, verdict: v === 'repeated' ? 'PASS' : v });
         if (v === 'repeated') rows.push({ step, verdict: 'PASS' });
     } };
-    const saved = () => ['Retry Save leaves one saved session', 'Retry Save saved the exact payload once'].every((s) => rows.some((r) => r.step === s && r.verdict === 'PASS'));
     try {
-        write([...Object.values(SETUP_STEPS) as string[], ...EARLY]);
-        if (saved()) stopAtCheckpoint({ rows, meta }, STOPS[0], steps ?? '');
-        write([START_ROW]);
-        if (saved()) stopAtCheckpoint({ rows, meta }, STOPS[1], steps ?? '');
-        write(LATE);
+        write(SETUP);
+        for (const stop of stops) {
+            write(stop.rows);
+            if (guard.every((step) => rows.some((r) => r.step === step && r.verdict === 'PASS'))) stopAtCheckpoint({ rows, meta }, stop.before, steps ?? '');
+        }
+        write(lateOf(leg));
     } catch (error) { if (!(error instanceof CheckpointReached)) throw error; }
-    write(FINAL);
-    return { suite: SUITE, release: SERVED, meta, rows, testStatus: rows.some((r) => r.verdict === 'FAIL') ? 'failed' : 'passed' };
+    write([...final, ...FINAL]);
+    // The journeys' own declaration: these specs bind no journey to read back, so the leg's telemetry is not declared rather than unverified.
+    const { journeys, missingBindings } = bindReadbackJourneys([], { recording: [], feedback: false });
+    return { suite, release: SERVED, meta, rows, readback: { journeys, missingBindings }, testStatus: rows.some((r) => r.verdict === 'FAIL') ? 'failed' : 'passed' };
 }
 
 const planOf = (ids: string[] | null) => selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SOURCE,
     input: { runId: RUN_ID, attempt: 1, ...(ids ? { request: { mode: 'custom', ids }, authorized: [...REQUIRED] } : {}) } }).plan;
 
-async function run(ids: string[] | null, set: Record<string, string> = {}) {
+async function run(leg: string, ids: string[] | null, set: Record<string, string> = {}) {
+    const { suite } = LEGS[leg];
     const plan = planOf(ids), runnerTemp = temp(), cwd = temp(), root = temp();
     put(path.join(runnerTemp, 'nightly-plan-input', `nightly-plan-${RUN_ID}-1`), 'nightly-plan.json', plan);
     const env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: REPO, GITHUB_WORKFLOW_REF: `${REPO}/${WORKFLOW}@refs/heads/main`, GITHUB_EVENT_NAME: 'schedule',
         GITHUB_REF: 'refs/heads/main', GITHUB_REF_PROTECTED: 'true', GITHUB_RUN_ATTEMPT: '1', GITHUB_RUN_ID: RUN_ID, GITHUB_SHA: SOURCE, PATH: '/usr/bin',
         LIVE_TEST_EMAIL_DOMAIN: 'nightly.example.test', SUPABASE_URL: `https://${APPROVED_PROJECT_HOST}`, SUPABASE_SERVICE_ROLE_KEY: 'fixture-not-real',
         RUNNER_TEMP: runnerTemp, NIGHTLY_PLAN_DIGEST: plan.digest };
-    const selected = await selectedSteps({ env, id: LEG, checkoutSha: SOURCE, servedSha: SERVED });
+    const selected = await selectedSteps({ env, id: leg, checkoutSha: SOURCE, servedSha: SERVED });
     const seen: { steps?: string; receipt?: ReturnType<typeof journey> } = {};
-    const result = await runHostedOrdinary({ env, cwd, checkoutSha: SOURCE, servedSha: SERVED, dispatchId: LEG, ...(selected.steps ? { checkpointSteps: selected.steps } : {}), ports: {
+    const result = await runHostedOrdinary({ env, cwd, checkoutSha: SOURCE, servedSha: SERVED, dispatchId: leg, ...(selected.steps ? { checkpointSteps: selected.steps } : {}), ports: {
         readGithub: async () => ({ id: Number(RUN_ID), run_attempt: 1, repository: { full_name: REPO }, head_repository: { full_name: REPO }, event: 'schedule', head_branch: 'main',
             head_sha: SOURCE, path: WORKFLOW, status: 'in_progress', created_at: '2026-12-12T18:00:00Z' }),
         discoverServed: async () => ({ allowed: true, state: 'SERVED', releaseSha: SERVED }), isAncestor: async () => true, readServedSha: async () => SERVED,
         readAdmission: async (identity: object) => ({ ...identity, domain: env.LIVE_TEST_EMAIL_DOMAIN, allowedWrites: 'run-owned-account-only', coachProvider: 'none', maxCreates: 1 }),
-        reserve: async () => true, settle: ordinaryReadback({ cwd, env, suites: [SUITE] }),
+        reserve: async () => true, settle: ordinaryReadback({ cwd, env, suites: [suite] }),
         launch: async ({ cwd: dir, env: child }: { cwd: string; env: Record<string, string> }) => {
             seen.steps = child.RWT_CHECKPOINT_STEPS;
-            seen.receipt = journey(seen.steps, set);
-            put(path.join(dir, 'test-results', 'rwt'), `${SUITE}.receipt.json`, seen.receipt);
+            seen.receipt = journey(leg, seen.steps, set);
+            put(path.join(dir, 'test-results', 'rwt'), `${suite}.receipt.json`, seen.receipt);
             return { code: seen.receipt.testStatus === 'failed' ? 1 : 0, drained: true, spawned: true, timedOut: false, outputClass: 'test-passed' };
         } } });
-    const disposition = publishOrdinary(result, LEG);
-    put(path.join(root, `nightly-disposition-${LEG}-${RUN_ID}-1`), 'nightly-disposition.json', disposition);
+    const disposition = publishOrdinary(result, leg);
+    put(path.join(root, `nightly-disposition-${leg}-${RUN_ID}-1`), 'nightly-disposition.json', disposition);
     put(path.join(root, `nightly-plan-${RUN_ID}-1`), 'nightly-plan.json', plan);
     const report = await reportFromHostedArtifacts({ root, binding: { runId: RUN_ID, attempt: 1, orchestrationSha: SOURCE, servedSha: SERVED }, planDigest: plan.digest,
         jobNextSafe: {}, jobOutputs: {}, jobResults: Object.fromEntries(plan.runs.map((r: { job: string }) => [r.job, 'success'])) });
     return { seen, disposition, selection: report.selection };
 }
-const check = (id: string) => `${LEG}::${id}`;
+const check = (leg: string, id: string) => `${leg}::${id}`;
+const PICKS = NAMES.flatMap((leg) => (ORDINARY_STOP_ROWS[leg] as string[]).map((id) => [leg, id] as const));
+/** An early row that is no part of the stop's own proof, so a changed proof row can be told from a changed picked row. */
+const plain = (leg: string) => idOf(leg, earlyOf(leg).find((s) => !LEGS[leg].guard.includes(s))!);
 
-describe('J4.b stopped once its picked checks are recorded, from the plan to the report', () => {
-    it.each(ORDINARY_STOP_ROWS[LEG] as string[])('credits only the picked check %s, with cleanup and setup proven, and holds the leg', async (id) => {
-        const { seen, disposition, selection } = await run([check(id)]);
-        expect(JSON.parse(seen.steps!)).toEqual([...Object.values(SETUP_STEPS), stepOf(id)].sort());
-        expect(seen.receipt!.meta.checkpointStoppedBefore).toBe(STOPS[stepOf(id) === START_ROW ? 1 : 0]);
-        expect(seen.receipt!.rows.some((r) => LATE.includes(r.step))).toBe(false);
-        expect([disposition.cleanup, disposition.legs, disposition.setup]).toEqual(['verified', { [LEG]: 'HOLD' }, Object.fromEntries(Object.keys(SETUP_STEPS).map((k) => [k, 'PASS']))]);
-        expect([selection.verdict, selection.qualification, selection.fullPass, selection.invalid]).toEqual(['PASS', 'subset-only', false, []]);
-        expect(selection.subtests).toEqual({ [check(id)]: { status: 'PASS', reason: 'evaluated-pass', launched: true } });
+describe('J4.b, J5.a and J5.b stopped once their picked checks are recorded, from the plan to the report', () => {
+    it('covers every leg with an early stop, and each of its checks is one the journey records before a stop', () => {
+        expect(Object.keys(ORDINARY_STOP_ROWS).sort()).toEqual([...NAMES].sort());
+        for (const leg of NAMES) expect([leg, ORDINARY_STOP_ROWS[leg].map((id: string) => stepOf(leg, id)).sort()]).toEqual([leg, earlyOf(leg).sort()]);
     });
 
-    it('runs the whole journey for a full nightly, the whole leg, and any check recorded after the stops', async () => {
-        const later = (selectionCatalog().catalog.legs[LEG].tests as string[]).filter((t) => !ORDINARY_STOP_ROWS[LEG].includes(t.split('::')[1]));
-        for (const ids of [null, [LEG], ...later.map((t) => [t]), [check('recovery-banner-is-truthful'), later[0]]]) {
-            const { seen } = await run(ids);
-            expect([seen.steps, seen.receipt!.meta, LATE.every((s) => seen.receipt!.rows.some((r) => r.step === s)), String(ids)]).toEqual([undefined, {}, true, String(ids)]);
+    it.each(PICKS)('%s credits only the picked check %s, with cleanup and setup proven, and holds the leg', async (leg, id) => {
+        const { seen, disposition, selection } = await run(leg, [check(leg, id)]);
+        expect(JSON.parse(seen.steps!)).toEqual([...SETUP, stepOf(leg, id)].sort());
+        expect(seen.receipt!.meta.checkpointStoppedBefore).toBe(LEGS[leg].stops.find((s) => s.rows.includes(stepOf(leg, id)))!.before);
+        expect(seen.receipt!.rows.some((r) => lateOf(leg).includes(r.step))).toBe(false);
+        expect([disposition.cleanup, disposition.telemetry, disposition.legs, disposition.setup]).toEqual(['verified', 'not-declared', { [leg]: 'HOLD' }, Object.fromEntries(Object.keys(SETUP_STEPS).map((k) => [k, 'PASS']))]);
+        expect([selection.verdict, selection.qualification, selection.fullPass, selection.invalid]).toEqual(['PASS', 'subset-only', false, []]);
+        expect(selection.subtests).toEqual({ [check(leg, id)]: { status: 'PASS', reason: 'evaluated-pass', launched: true } });
+    });
+
+    it.each(NAMES)('%s runs its whole journey for a full nightly, the whole leg, and any check recorded after the stops', async (leg) => {
+        const later = (selectionCatalog().catalog.legs[leg].tests as string[]).filter((t) => !ORDINARY_STOP_ROWS[leg].includes(t.split('::')[1]));
+        expect([later.length > 0, lateOf(leg).length > 0]).toEqual([true, true]);
+        for (const ids of [null, [leg], ...later.map((t) => [t]), [check(leg, plain(leg)), later[0]]]) {
+            const { seen } = await run(leg, ids);
+            expect([seen.steps, seen.receipt!.meta, lateOf(leg).every((s) => seen.receipt!.rows.some((r) => r.step === s)), String(ids)]).toEqual([undefined, {}, true, String(ids)]);
         }
     });
 
-    it('never stops on an unproven Retry Save, and never credits it', async () => {
-        for (const step of ['Retry Save leaves one saved session', 'Retry Save saved the exact payload once']) for (const verdict of ['HOLD', 'FAIL', 'missing']) {
-            const { seen, selection } = await run([check('recovery-banner-is-truthful')], { [step]: verdict });
-            expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === LATE[0])]).toEqual([step, verdict, {}, true]);
+    it.each(NAMES)('%s never stops on its own unproven state, and never credits it', async (leg) => {
+        for (const step of LEGS[leg].guard) for (const verdict of ['HOLD', 'FAIL', 'missing']) {
+            const { seen, selection } = await run(leg, [check(leg, plain(leg))], { [step]: verdict });
+            expect([step, verdict, seen.receipt!.meta, seen.receipt!.rows.some((r) => r.step === lateOf(leg)[0])]).toEqual([step, verdict, {}, true]);
             expect([step, verdict, selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'PASS']);
-            const own = await run([check([...ORDINARY_STOP_ROWS[LEG]].find((id) => stepOf(id) === step)!)], { [step]: verdict });
+            const own = await run(leg, [check(leg, idOf(leg, step))], { [step]: verdict });
             expect([step, verdict, own.selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'NOT_SET']);
         }
     });
 
-    it('is never a pass with its setup, its own row or its cleanup unproven', async () => {
-        const id = 'recovery-banner-is-truthful';
-        for (const step of [...Object.values(SETUP_STEPS) as string[], stepOf(id)]) for (const verdict of ['HOLD', 'missing', 'FAIL', ...(step === stepOf(id) ? [] : ['repeated'])])
-            expect([step, verdict, (await run([check(id)], { [step]: verdict })).selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'NOT_SET']);
-        for (const verdict of ['FAIL', 'HOLD', 'missing']) expect((await run([check(id)], { 'run-owned cleanup': verdict })).selection.verdict).not.toBe('PASS');
+    it.each(NAMES)('%s is never a pass with its setup, its own row or its cleanup unproven', async (leg) => {
+        const id = plain(leg), own = stepOf(leg, id);
+        for (const step of [...SETUP, own]) for (const verdict of ['HOLD', 'missing', 'FAIL', ...(step === own ? [] : ['repeated'])])
+            expect([step, verdict, (await run(leg, [check(leg, id)], { [step]: verdict })).selection.verdict]).toEqual([step, verdict, verdict === 'FAIL' ? 'FAIL' : 'NOT_SET']);
+        for (const verdict of ['FAIL', 'HOLD', 'missing']) expect((await run(leg, [check(leg, id)], { 'run-owned cleanup': verdict })).selection.verdict).not.toBe('PASS');
     });
 
-    it('refuses the leg before any launch when its plan is missing, changed or another run\'s', async () => {
-        const plan = planOf([check('recovery-banner-is-truthful')]);
-        const env = { RUNNER_TEMP: '/nowhere', GITHUB_RUN_ID: RUN_ID, NIGHTLY_PLAN_DIGEST: plan.digest }, at = { env, id: LEG, checkoutSha: SOURCE, servedSha: SERVED };
-        expect((await selectedSteps(at, async () => plan)).steps).toContain(stepOf('recovery-banner-is-truthful'));
+    it.each(NAMES)('%s is refused before any launch when its plan is missing, changed or another run\'s', async (leg) => {
+        const plan = planOf([check(leg, plain(leg))]);
+        const env = { RUNNER_TEMP: '/nowhere', GITHUB_RUN_ID: RUN_ID, NIGHTLY_PLAN_DIGEST: plan.digest }, at = { env, id: leg, checkoutSha: SOURCE, servedSha: SERVED };
+        expect((await selectedSteps(at, async () => plan)).steps).toContain(stepOf(leg, plain(leg)));
         expect(await selectedSteps(at)).toBeNull();
         for (const bad of [null, {}, { ...plan, tests: [] }, planOf(['J4.a'])]) expect(await selectedSteps(at, async () => bad)).toBeNull();
         for (const over of [{ checkoutSha: SERVED }, { servedSha: SOURCE }, { env: { ...env, GITHUB_RUN_ID: '9' } }]) expect(await selectedSteps({ ...at, ...over }, async () => plan)).toBeNull();
         expect(await selectedSteps({ ...at, id: 'J5.c' }, async () => { throw new Error('not read'); })).toEqual({ steps: null });
     });
 
-    it('the journey records those rows before its two stops, asks only on a proven Retry Save, and never after the second Start', () => {
-        const at = (text: string) => { const i = SPEC.indexOf(text); if (i < 1) throw new Error(`not in the journey: ${text}`); return i; };
-        const [first, second] = STOPS.map((s) => at(`if (retrySaved) stopAtCheckpoint(receipt, '${s}');`));
-        expect(SPEC.split('stopAtCheckpoint(receipt,')).toHaveLength(3);
-        for (const step of EARLY) expect(at(`receipt.row('${step}'`)).toBeLessThan(first);
-        expect([first < at(`receipt.row('${START_ROW}'`), at(`receipt.row('${START_ROW}'`) < second, second < at('startBenchmarkRecording(page, `save-retry-${variant}-2`')]).toEqual([true, true, true]);
-        expect(SPEC).toContain("const retrySaved = saved.status === 'PASS' && exact.status === 'PASS';");
-        expect(SPEC).toMatch(/if \(error instanceof CheckpointReached\) return;\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);/);
+    it.each(NAMES)('the %s journey records those rows before each stop, asks only on its own proof, and never after its next Start', (leg) => {
+        const { spec, stops, next, asks } = LEGS[leg], source = readFileSync(path.resolve(__dirname, `../live/${spec}.live.spec.ts`), 'utf8');
+        const at = (text: string) => { const i = source.indexOf(text); if (i < 1) throw new Error(`not in the journey: ${text}`); return i; };
+        expect(source.split('stopAtCheckpoint(receipt,')).toHaveLength(stops.length + 1);
+        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(`receipt.row('${r}'`))), at(`stopAtCheckpoint(receipt, '${s.before}');`)]);
+        expect([...order, at(next)]).toEqual([...order, at(next)].sort((a, b) => a - b));
+        for (const text of asks) expect(source).toContain(text);
+        expect(source).toMatch(/if \(error instanceof CheckpointReached\) (?:return;|\{ watch\.setFaultPhase\(false\); return; \})\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);/);
     });
 });

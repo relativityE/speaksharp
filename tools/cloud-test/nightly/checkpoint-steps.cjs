@@ -10,7 +10,7 @@ const { DISPATCHES } = require('./regression-sequence.cjs');
 const { J8_RECEIPT_MAP, takesNeverBegan } = require('./j8-receipt-mapping.cjs');
 
 /** The dispatches whose journey calls stopAtCheckpoint between its steps. Every other leg always runs its whole journey. */
-const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8', 'J4.b']);
+const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8', 'J4.b', 'J5.a', 'J5.b']);
 /**
  * The checks of an ordinary leg that its journey records before a place it can stop at. Every other check of the leg (its finalization's own rows
  * included) keeps the whole journey.
@@ -18,6 +18,10 @@ const CHECKPOINT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b', 'J8', 'J4.b']
 const ORDINARY_STOP_ROWS = Object.freeze({
     'J4.b': Object.freeze(['completion-request-altered-once', 'recovery-banner-is-truthful', 'no-discard-after-the-save-resolves',
         'retry-save-leaves-one-saved-session', 'retry-save-saved-the-exact-payload-once', 'open-mic-start-no-clarity-score']),
+    'J5.a': Object.freeze(['cold-start-is-pending', 'start-transition-observed', 'abandoned-start-settles-after-leaving', 'leaving-pending-start-releases-microphone',
+        'leaving-pending-start-creates-no-session', 'return-to-open-mic-exposes-truthful-start-state', 'return-does-not-resume-abandoned-recording']),
+    'J5.b': Object.freeze(['cold-first-press-mic-disabled-while-loading', 'take-is-recording-before-leaving', 'muted-mic-said-and-clears', 'leave-prompt-answered-leave',
+        'leaving-mid-recording-releases-the-microphone', 'return-does-not-resume-the-abandoned-take', 'leaving-saved-the-left-take', 'recovery-notice-is-truthful']),
 });
 /** The account and first save that every check of a leg rests on, under this assertion in each leg's own list. */
 const SETUP_ROW = 'owner-bound';

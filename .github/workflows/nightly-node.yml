@@ -510,6 +510,7 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.a'].pair }}
       journey_dispatch: J5.a
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -531,6 +532,7 @@ jobs:
       reviewed_occurrence_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].claim }}
       reviewed_test_compatibility_sha256: ${{ fromJSON(needs.reviewed-browser-issuer.outputs.pair_digests)['J5.b'].pair }}
       journey_dispatch: J5.b
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
