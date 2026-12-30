@@ -44,6 +44,12 @@ const LEGACY_V1_LEGS = Object.freeze(['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J
  * refused. It is always a subset: its result is diagnostic and never a full-nightly (23/23) or release qualification.
  */
 const FAILED_LEGS = 'failed-legs';
+/**
+ * A catalog need that is journey order only, for a failed-legs request. J1.f follows J1.e in the user journey, but its job builds its own
+ * disposable stack and creates its own accounts there (billing-local-stack-journey.yml, job `deletion`): it reads nothing J1.e leaves,
+ * and the full nightly runs it whatever J1.e's result was (#2312). Every other need is still required.
+ */
+const ORDER_ONLY_NEEDS = Object.freeze({ 'J1.f': Object.freeze(['J1.e']) });
 const fail = (reason, extra) => ({ ok: false, reason, ...extra });
 const sorted = (xs) => [...new Set(xs)].sort();
 const plainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -162,7 +168,7 @@ function resolveSelection(catalog, request, named = {}) {
 /**
  * `{mode:'failed-legs', legs, rerunOf, report}`: whole leg ids only (no `LEG::row` filters, no tags), each once, the run id
  * of the full nightly whose failed legs these are, and that run's report identity. Every prerequisite of a listed leg must
- * itself be listed; nothing is added silently and nothing is dropped. Then the request must be bound to the prior
+ * itself be listed (journey order alone is not one: ORDER_ONLY_NEEDS); nothing is added silently and nothing is dropped. Then the request must be bound to the prior
  * immutable report (failed-legs-reference.cjs): the prior run reviewed, `report` exactly its committed identity, the leg
  * set exactly one reviewed selection (no other subset, superset or union), and no listed leg PASS in that report.
  */
@@ -177,7 +183,8 @@ function resolveFailedLegs(catalog, request) {
         if (!legs[id].enabled) return fail('selection-leg-disabled', { leg: id });
     }
     for (const id of ids) {
-        for (const need of [...legs[id].needs, ...(catalog.groups.find(g => g.includes(id)) ?? [])]) {
+        const needs = legs[id].needs.filter(n => !ORDER_ONLY_NEEDS[id]?.includes(n));
+        for (const need of [...needs, ...(catalog.groups.find(g => g.includes(id)) ?? [])]) {
             if (!ids.includes(need)) return fail('selection-failed-legs-prerequisite-missing', { leg: id, prerequisite: need });
         }
     }
@@ -407,5 +414,5 @@ function reconcile(plan, results) {
         legs: credited, incidental, tests, anomalies };
 }
 
-module.exports = { FAILED_LEGS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
+module.exports = { FAILED_LEGS, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
     previewLaunch, nextRelease, buildPlan, verifyPlan, expectedLegsFor, reconcile };

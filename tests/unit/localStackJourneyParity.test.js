@@ -123,6 +123,18 @@ function manualView(job, archived) {
         once(start.run, lines);
         start.run = start.run.replace(lines, '').replace(held, 'supabase start --workdir "$SUPABASE_WORKDIR" -x studio,imgproxy,vector,logflare || start_status=$?');
     }
+    // Nightly 52797861259: config.toml gained its own [auth] table, so the redirect goes into it through one script instead of a
+    // second, invalid [auth] header. Exactly that line for exactly those settings, in the one job that had them; mapped back here.
+    const redirect = 'bash scripts/ci/local-stack-auth-redirect.sh "$config" "$LOCAL_APP_URL"\n';
+    const seed = '[db.seed]\nenabled = false\n';
+    const auth = '\n[auth]\nsite_url = "$LOCAL_APP_URL"\nadditional_redirect_urls = ["$LOCAL_APP_URL", "$LOCAL_APP_URL/**"]\n';
+    const hadAuth = archived.steps.find(s => s.name === start.name).run.includes(seed + auth);
+    expect([start.run.includes(redirect), start.run.includes('[auth]')]).toEqual([hadAuth, false]);
+    if (hadAuth) {
+        once(start.run, redirect);
+        once(start.run, seed);
+        start.run = start.run.replace(redirect, '').replace(seed, () => seed + auth);
+    }
     // Deletion for paying customers: the grant step also names the TEST price, one of the settings the served worker must match.
     // Exactly that value on exactly that step; everything else in it must still equal the contract.
     const priced = view.steps.filter(s => s.id === 'grant' && s.env?.STRIPE_PRO_PRICE_ID !== undefined);

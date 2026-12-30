@@ -15,7 +15,9 @@
  *     that verdict, hosted-nightly-report.cjs), never row by row from anything else;
  *   - J1.b needs J1.a in the same dispatch (journey-plan needs + the shared runner), so one without the other is refused;
  *   - its cleanup is recorded and gated like every other leg (prior-cleanup-gate.cjs, unchanged: no bypass).
- * Trial, sandbox, billing and J8 legs stay refused in every subset, this one included.
+ *   - J1.f and J7.d (Dec 30) run together in their own unchanged account-deletion job, on its own disposable stack in Stripe test
+ *     mode, judged on the same combined receipt and teardown proof as in the full nightly.
+ * Trial, billing and J8 legs stay refused in every subset, this one included.
  */
 const { isDeepStrictEqual } = require('node:util');
 const { DISPATCHES } = require('./regression-sequence.cjs');
@@ -24,6 +26,8 @@ const { resolveReviewedRerun } = require('./failed-legs-reference.cjs');
 
 /** The coaching legs a failed-legs plan may carry, judged on their strict leg verdict (J1 = J1.a + J1.b, J3.a, J3.b). */
 const LEG_VERDICT_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
+/** The one sandbox job a failed-legs plan may carry: both of its legs, judged on their strict leg verdict. */
+const SANDBOX_DELETION_LEGS = Object.freeze(['J1.f', 'J7.d']);
 const LEG_VERDICT_DISPATCHES = Object.freeze(['J1', 'J3.a', 'J3.b']);
 /**
  * Mirrors CLAUDE_FALLBACK_CAP in tests/live/helpers/rwtCoachingCollector.ts (a drift test reads that source). Report only:
@@ -35,9 +39,9 @@ const fallbackCapOf = (dispatch) => (dispatch === 'J3.a' ? J3A_CLAUDE_FALLBACK_C
 /** The free Gemini tier's requests per model per day (no paid Gemini tier). A plan that plans more is refused. */
 const GEMINI_DAILY_REQUESTS = 20;
 
-/** True when `leg` may launch in a failed-legs plan: an ordinary leg with evaluated rows, or one of the four coaching legs. */
+/** True when `leg` may launch in a failed-legs plan: an ordinary leg with evaluated rows, a coaching leg, or a deletion leg. */
 function allowedInFailedLegs(leg) {
-    return hasEvaluatedRowAdapter(leg) || LEG_VERDICT_LEGS.includes(leg);
+    return hasEvaluatedRowAdapter(leg) || LEG_VERDICT_LEGS.includes(leg) || SANDBOX_DELETION_LEGS.includes(leg);
 }
 
 /**
@@ -100,5 +104,5 @@ function runCoaching(dispatchId) {
     return d?.coaching ?? 0;
 }
 
-module.exports = { LEG_VERDICT_LEGS, LEG_VERDICT_DISPATCHES, CLAUDE_FALLBACK_CAP, J3A_CLAUDE_FALLBACK_CAP, GEMINI_DAILY_REQUESTS, allowedInFailedLegs,
+module.exports = { LEG_VERDICT_LEGS, SANDBOX_DELETION_LEGS, LEG_VERDICT_DISPATCHES, CLAUDE_FALLBACK_CAP, J3A_CLAUDE_FALLBACK_CAP, GEMINI_DAILY_REQUESTS, allowedInFailedLegs,
     failedLegsQuota, failedLegsTermsProblem, failedLegsPlanProblem, runCoaching };

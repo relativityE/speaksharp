@@ -8,7 +8,8 @@
  *   1. A reviewed, content-free copy of the prior run's per-leg verdicts and identity is committed beside this file
  *      (failed-legs-reference/run-<id>.json) and pinned here by its SHA-256. A copy whose bytes differ is refused.
  *   2. Only the reviewed selections below are accepted, each exactly (as a set) and only for its own prior run. Every
- *      listed leg must read FAIL, HOLD or INVALID in that copy: a leg that passed there, or is missing, is refused.
+ *      listed leg must read FAIL, HOLD or INVALID in that copy: a leg that passed there, or is missing, is refused. NOT RUN is
+ *      accepted only for the legs a selection names in `notRun`.
  *   3. The one-run approval's selection must carry `report`, the exact identity below (run, head/served SHA, attempt,
  *      workflow, event, conclusion, the report artifact's id, name, size and digest, and the copy's digest). The approval
  *      is pinned by its own digest, so a different report can never be named after review.
@@ -37,6 +38,8 @@ const NOT_PASSED = Object.freeze(['FAIL', 'HOLD', 'INVALID']);
 const REVIEWED_RERUNS = Object.freeze({
     '51804393186': Object.freeze({ file: 'failed-legs-reference/run-51804393186.json',
         sha256: '0dac54c07fa56b0cfd326668e2fab11bc09199254e6145a6c968be02ff591440' }),
+    '52797861259': Object.freeze({ file: 'failed-legs-reference/run-52797861259.json',
+        sha256: '0cde7cfff79b3fff98bcc35edb739666a4079d63678a5089a94699bbe065bfc4' }),
 });
 
 /**
@@ -48,6 +51,10 @@ const REVIEWED_SELECTIONS = Object.freeze([
         legs: Object.freeze(['J1.a', 'J1.b', 'J1.d', 'J4.a', 'J5.c', 'J6']) }),
     Object.freeze({ id: 'coaching-11', rerunOf: '51804393186', coachingRequests: 11,
         legs: Object.freeze(['J3.a', 'J3.b']) }),
+    // Dec 30: the four legs of 52797861259 that did not pass. J1.f and J7.d are one job on its own disposable stack (Stripe test
+    // mode); that stack never started, so the report says NOT RUN for these two legs, and only for them is that accepted.
+    Object.freeze({ id: 'deletion-coaching-11', rerunOf: '52797861259', coachingRequests: 11,
+        legs: Object.freeze(['J1.f', 'J3.a', 'J3.b', 'J7.d']), notRun: Object.freeze(['J1.f', 'J7.d']) }),
 ]);
 
 const sha256 = (b) => createHash('sha256').update(b).digest('hex');
@@ -104,7 +111,7 @@ function resolveReviewedRerun({ rerunOf, legs, report }, opts) {
     if (!selection) return { ok: false, reason: 'selection-failed-legs-not-reviewed' };
     for (const leg of selection.legs) {
         const verdict = Object.hasOwn(loaded.reference.legVerdicts, leg) ? loaded.reference.legVerdicts[leg] : null;
-        if (!NOT_PASSED.includes(verdict)) return { ok: false, reason: 'selection-failed-legs-leg-not-failed-in-report', leg, verdict };
+        if (!NOT_PASSED.includes(verdict) && !(verdict === 'NOT RUN' && selection.notRun?.includes(leg))) return { ok: false, reason: 'selection-failed-legs-leg-not-failed-in-report', leg, verdict };
     }
     return { ok: true, identity, selection: { id: selection.id, coachingRequests: selection.coachingRequests } };
 }

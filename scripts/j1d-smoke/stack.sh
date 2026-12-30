@@ -32,14 +32,11 @@ up)
   sed -i "s/^project_id = .*/project_id = \"$PROJECT\"/" "$config"
   grep -qx "project_id = \"$PROJECT\"" "$config" || { echo 'could not give the stack its run-unique project id'; exit 1; }
   # Scratch stack only: no stale seed; email confirmation ON with Mailpit; the app on loopback is the only redirect target.
+  bash scripts/ci/local-stack-auth-redirect.sh "$config" "$APP_URL"
   cat >> "$config" <<TOML
 
 [db.seed]
 enabled = false
-
-[auth]
-site_url = "$APP_URL"
-additional_redirect_urls = ["$APP_URL", "$APP_URL/**"]
 
 [auth.email]
 enable_signup = true

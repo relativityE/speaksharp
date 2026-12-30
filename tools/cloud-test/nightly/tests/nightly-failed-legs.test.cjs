@@ -39,6 +39,14 @@ const REPORT = Object.freeze({ referenceSha256: '0dac54c07fa56b0cfd326668e2fab11
     workflow: '.github/workflows/nightly-node.yml', event: 'workflow_dispatch', headBranch: 'main', headSha: HEAD_21EE, servedSha: HEAD_21EE,
     attempt: 1, conclusion: 'failure', claim: 'occurrence/2026-12-25-run-51804393186.json', artifactName: 'nightly-journey-report-51804393186-1',
     artifactId: 17858102199, artifactDigest: 'sha256:88b6b1f450cf6a6d451bffc391e5451da5b30dd9431888af5498128aaffe1f01', artifactSize: 6325 });
+// Full run 52797861259 (Dec 30): J3.a and J3.b FAIL; J1.f and J7.d NOT RUN, because their stack never started. Its report identity,
+// as read from the Actions API, and the state claim.
+const DEC30_RUN = '52797861259', DEC30_LEGS = ['J1.f', 'J3.a', 'J3.b', 'J7.d'], HEAD_001C = '001c6f3c786733af3be5315a3ac43a065f0cf8ac';
+const DEC30_REPORT = Object.freeze({ referenceSha256: '0cde7cfff79b3fff98bcc35edb739666a4079d63678a5089a94699bbe065bfc4',
+    workflow: '.github/workflows/nightly-node.yml', event: 'workflow_dispatch', headBranch: 'main', headSha: HEAD_001C, servedSha: HEAD_001C,
+    attempt: 1, conclusion: 'failure', claim: 'occurrence/2026-12-30-run-52797861259.json', artifactName: 'nightly-journey-report-52797861259-1',
+    artifactId: 18264276335, artifactDigest: 'sha256:ab9ca0b0cd1cf93eb4cc0b5aad462535805af7d6a093b081de41cc453a2f1e7f', artifactSize: 6771 });
+const dec30 = (legs = DEC30_LEGS, extra = {}) => record({ mode: 'failed-legs', legs, rerunOf: DEC30_RUN, report: { ...DEC30_REPORT }, ...extra }, legs);
 const record = (request, authorized, runId = '901') => selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SOURCE,
     input: { runId, attempt: 1, ...(request ? { request, authorized } : {}) } });
 const failedLegs = (legs, extra = {}) => record({ mode: 'failed-legs', legs, rerunOf: RERUN_OF, report: { ...REPORT }, ...extra }, legs);
@@ -80,7 +88,7 @@ test('the two reviewed selections plan exactly their legs, each with its full-ru
     assert.equal(DISPATCHES.find(d => d.id === 'J1.d').consent, 'save_on');
 });
 
-test('only the two reviewed selections: any other subset, a superset and the 8-leg union are refused', () => {
+test('only the reviewed selections: any other subset, a superset and the 8-leg union are refused', () => {
     for (const legs of [FAILED, ['J1.a', 'J1.b'], ['J1.a', 'J1.b', 'J1.d'], ['J1.d'], ['J3.a'], ['J3.b'], ['J4.a', 'J5.c', 'J6'],
         COACHING_4.filter(l => l !== 'J6'), [...COACHING_4, 'J1.c'], [...COACHING_11, 'J4.a'], [...COACHING_11, 'J1.a', 'J1.b'], ['J4.a'], ['J6']]) {
         const s = resolve(legs);
@@ -88,10 +96,11 @@ test('only the two reviewed selections: any other subset, a superset and the 8-l
         const r = failedLegs(legs);
         assert.deepEqual([r.state, r.reason, r.plan], ['REFUSED', 'selection-failed-legs-not-reviewed', null], legs.join(','));
     }
-    // The reviewed table is exactly the two sets, for this prior run only, and each set holds its own prerequisites.
+    // The reviewed table is exactly these sets, each for its own prior run only, and each set holds its own prerequisites.
     assert.deepEqual(ref.REVIEWED_SELECTIONS.map(x => [x.id, x.rerunOf, [...x.legs].sort(), x.coachingRequests]),
-        [['coaching-4', RERUN_OF, [...COACHING_4].sort(), 4], ['coaching-11', RERUN_OF, [...COACHING_11].sort(), 11]]);
-    assert.deepEqual(Object.keys(ref.REVIEWED_RERUNS), [RERUN_OF]);
+        [['coaching-4', RERUN_OF, [...COACHING_4].sort(), 4], ['coaching-11', RERUN_OF, [...COACHING_11].sort(), 11],
+            ['deletion-coaching-11', DEC30_RUN, [...DEC30_LEGS].sort(), 11]]);
+    assert.deepEqual(Object.keys(ref.REVIEWED_RERUNS).sort(), [RERUN_OF, DEC30_RUN].sort());
     for (const x of ref.REVIEWED_SELECTIONS) for (const leg of x.legs) assert.ok(diag.allowedInFailedLegs(leg), leg);
 });
 
@@ -239,7 +248,7 @@ test('issuer: before any reservation the prior run, its report artifact and its 
     assert.ok(at('if(unbound)return unbound;') < at('const prior=await admitAfterPriorCleanup('));
 });
 
-test('coaching legs stay refused by every path except the reviewed failed-legs mode; trial, sandbox and J8 stay refused there too', () => {
+test('coaching legs stay refused by every path except the reviewed failed-legs mode; trial, billing and J8 stay refused there too', () => {
     for (const ids of [['J1.a', 'J1.b'], ['J1.b'], ['J3.a'], ['J3.b'], ['J1.a::open-mic-first-session'.split('::')[0]]]) {
         const r = record({ mode: 'custom', ids }, ['J1.a', 'J1.b', 'J3.a', 'J3.b']);
         assert.equal(r.state, 'REFUSED', ids.join(','));
@@ -249,8 +258,8 @@ test('coaching legs stay refused by every path except the reviewed failed-legs m
         const r = failedLegs(legs);
         assert.equal(r.state, 'REFUSED', legs.join(','));
         assert.equal(r.reason, 'selection-failed-legs-not-reviewed', legs.join(','));
-        // Behind the reviewed sets, trial, sandbox, billing and J8 legs are not allowed in this mode at all.
-        for (const leg of legs.filter(l => !diag.LEG_VERDICT_LEGS.includes(l))) assert.equal(diag.allowedInFailedLegs(leg), false, leg);
+        // Behind the reviewed sets, trial, billing and J8 legs are not allowed in this mode at all.
+        for (const leg of legs.filter(l => !diag.LEG_VERDICT_LEGS.includes(l) && !diag.SANDBOX_DELETION_LEGS.includes(l))) assert.equal(diag.allowedInFailedLegs(leg), false, leg);
     }
     // The allowed set is exactly the legs of the J1, J3.a and J3.b coaching dispatches, none of which has a row adapter.
     const legsOf = (id) => Object.values(DISPATCHES.find(d => d.id === id).suites).flat();
@@ -554,4 +563,67 @@ test('the full nightly and ordinary-only subsets keep their exact plan digests (
         [['J4.a', 'J5.c', 'J6', 'J1.d'], '30525cadfc571cc9ea67dffcacd423707696eee2151bee85d575ee3849e970a9']])
         assert.equal(digest({ mode: 'custom', ids }, ids), want, ids.join('+'));
     assert.equal(planned(record(null)).tests.length, 305);
+});
+
+test('Dec 30: the four legs of 52797861259 that did not pass plan exactly, on their full subtests and reviewed requests', () => {
+    const loaded = ref.loadReference(DEC30_RUN);
+    assert.equal(loaded.ok, true);
+    assert.deepEqual(ref.referenceIdentity(loaded), DEC30_REPORT);
+    assert.deepEqual(loaded.reference.legVerdicts, { 'J1.f': 'NOT RUN', 'J3.a': 'FAIL', 'J3.b': 'FAIL', 'J7.d': 'NOT RUN' });
+    const plan = planned(dec30()), full = planned(record(null));
+    assert.deepEqual([plan.scope, plan.diagnostic, plan.rerunOf, plan.legs, plan.reviewedSelection],
+        ['subset', 'failed-legs', DEC30_RUN, DEC30_LEGS, { id: 'deletion-coaching-11', coachingRequests: 11 }]);
+    assert.deepEqual(plan.rerunReport, DEC30_REPORT);
+    // The same runs and the same subtests as the full nightly plans for these legs: nothing custom.
+    const bare = ({ coaching: _coaching, ...run }) => run;
+    assert.deepEqual(plan.runs.map(bare), full.runs.filter(r => r.legs.some(l => DEC30_LEGS.includes(l))).map(bare));
+    assert.deepEqual(plan.runs.map(r => [r.job, r.legs]).sort(), [['coaching-j3-a', ['J3.a']], ['coaching-j3-b', ['J3.b']], ['sandbox-deletion', ['J1.f', 'J7.d']]]);
+    assert.deepEqual([...plan.tests].sort(), full.tests.filter(t => DEC30_LEGS.includes(t.split('::')[0])).sort());
+    assert.deepEqual(diag.failedLegsQuota(plan.runs).coachingRequests, 11);
+    // The generator builds the same request, and nothing smaller, larger or for the other run.
+    assert.deepEqual(failedLegsSelection({ legs: [...DEC30_LEGS].reverse(), rerunOf: DEC30_RUN }).authorized, DEC30_LEGS);
+    for (const legs of [['J1.f', 'J7.d'], ['J3.a', 'J3.b'], ['J3.a'], [...DEC30_LEGS, 'J6'], [...DEC30_LEGS, 'J2']]) {
+        const r = dec30(legs);
+        assert.deepEqual([r.state, r.reason, r.plan], ['REFUSED', 'selection-failed-legs-not-reviewed', null], legs.join(','));
+    }
+    for (const legs of [['J1.f', 'J3.a', 'J3.b'], ['J3.a', 'J3.b', 'J7.d']])
+        assert.equal(dec30(legs).reason, 'selection-failed-legs-prerequisite-missing', legs.join(','));
+    // Only J1.f's journey-order need of J1.e is left out; the pair of its job, and every real need, stays required.
+    assert.deepEqual(selector.ORDER_ONLY_NEEDS, { 'J1.f': ['J1.e'] });
+    assert.deepEqual(selectionCatalog().catalog.legs['J1.f'].needs, ['J1.e'], 'the catalog, and so every other plan, is unchanged');
+    assert.equal(failedLegs(DEC30_LEGS).state, 'REFUSED', 'the older run never selects these legs');
+    assert.equal(dec30(DEC30_LEGS, { report: { ...REPORT } }).reason, 'selection-failed-legs-report-identity-mismatch');
+    // NOT RUN is accepted for J1.f and J7.d of this one selection only: never for another leg, or in the older selections.
+    assert.deepEqual([ref.NOT_PASSED, ref.REVIEWED_SELECTIONS.map(x => x.notRun)], [['FAIL', 'HOLD', 'INVALID'], [undefined, undefined, ['J1.f', 'J7.d']]]);
+    const verdictIn = (run, leg, verdict, legs, report) => {
+        const bytes = Buffer.from(JSON.stringify({ ...ref.loadReference(run).reference, legVerdicts: { ...ref.loadReference(run).reference.legVerdicts, [leg]: verdict } }));
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        return ref.resolveReviewedRerun({ rerunOf: run, legs, report: { ...report, referenceSha256: sha256 } }, { read: () => bytes, pins: { [run]: { file: 'x', sha256 } } });
+    };
+    assert.equal(verdictIn(DEC30_RUN, 'J3.a', 'FAIL', DEC30_LEGS, DEC30_REPORT).ok, true);
+    for (const [run, leg, verdict, legs, report] of [[DEC30_RUN, 'J3.a', 'NOT RUN', DEC30_LEGS, DEC30_REPORT], [DEC30_RUN, 'J3.b', 'NOT RUN', DEC30_LEGS, DEC30_REPORT],
+        [DEC30_RUN, 'J1.f', 'PASS', DEC30_LEGS, DEC30_REPORT], [RERUN_OF, 'J6', 'NOT RUN', COACHING_4, REPORT], [RERUN_OF, 'J3.b', 'NOT RUN', COACHING_11, REPORT]]) {
+        const r = verdictIn(run, leg, verdict, legs, report);
+        assert.deepEqual([r.ok, r.reason, r.leg, r.verdict], [false, 'selection-failed-legs-leg-not-failed-in-report', leg, verdict], `${leg} ${verdict}`);
+    }
+});
+
+test('Dec 30 report: the deletion legs keep the full nightly\'s sandbox verdict; not run, failed or no teardown proof is never a pass', () => {
+    const plan = planned(dec30());
+    const at = (over = {}, drop = [], jobResults) => {
+        const receipts = receiptsFor(plan, { 'J1.f': { scope: 'stripe-test-mode-sandbox', ...over }, 'J7.d': { scope: 'stripe-test-mode-sandbox', ...over } })
+            .filter(r => !drop.includes(r.id));
+        return buildHostedNightlyReport({ binding, receipts, plan, jobResults }).selection;
+    };
+    const ok = at();
+    assert.deepEqual([ok.verdict, ok.fullPass, ok.qualification, ok.legs], ['PASS', false, 'diagnostic-failed-legs', DEC30_LEGS]);
+    for (const leg of DEC30_LEGS) assert.deepEqual(ok.parents[leg], { status: 'PASS', reason: 'evaluated-pass', launched: true }, leg);
+    const failed = at({ outcome: 'FAIL' });
+    assert.deepEqual([failed.verdict, failed.failed], ['FAIL', ['J1.f', 'J7.d']]);
+    const dirty = at({ cleanupVerified: false });
+    assert.deepEqual([dirty.verdict, dirty.invalid.map(x => [x.leg, x.reason])], ['INVALID', [['J1.f', 'cleanup-unproven'], ['J7.d', 'cleanup-unproven']]]);
+    // Exactly what 52797861259 left: the job failed and no deletion was read.
+    const again = at({}, ['J1.f', 'J7.d'], { 'sandbox-deletion': 'failure', 'coaching-j3-a': 'success', 'coaching-j3-b': 'success' });
+    assert.deepEqual([again.verdict, again.invalid.map(x => [x.leg, x.reason])],
+        ['INVALID', [['J1.f', 'launched-no-execution-receipt'], ['J7.d', 'launched-no-execution-receipt']]]);
 });

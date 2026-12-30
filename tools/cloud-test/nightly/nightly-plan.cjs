@@ -64,9 +64,9 @@ function selectionRecord({ binding, checkoutSha, input = {} } = {}) {
     // Codex P2 (Sam 12-18): a subset must be able to pass. Refuse it here, before any reservation, when a launched leg has
     // no evaluated-row adapter; its required subtests could only ever be NOT_SET. The full nightly keeps its scope and
     // its parents' strict leg verdict, so this applies to subsets only.
-    // The one exception is the reviewed failed-legs diagnostic (failed-legs-diagnostic.cjs): its four coaching legs are judged
-    // on their strict same-run leg verdict, exactly as the full nightly judges them; trial, sandbox, billing and J8 legs stay
-    // refused there too. Its quota must be the reviewed per-dispatch counts, total the reviewed selection's (4 or 11) and fit
+    // The one exception is the reviewed failed-legs diagnostic (failed-legs-diagnostic.cjs): its coaching and deletion legs are
+    // judged on their strict same-run leg verdict, exactly as the full nightly judges them; trial, billing and J8 legs stay
+    // refused there too. Its quota must be the reviewed per-dispatch counts, total the reviewed selection's and fit
     // one free Gemini day.
     if (built.plan.scope !== 'full') {
         const noRows = built.plan.legs.filter(id => !(failedLegs ? allowedInFailedLegs(id) : hasEvaluatedRowAdapter(id)));
