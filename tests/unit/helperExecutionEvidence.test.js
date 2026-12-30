@@ -87,7 +87,8 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtTrackedFillerCount.ts','tests/unit/rwtPrAReviewChecks.test.ts',["trackedCountInPage","trackedCountVerdict"]],
   // Elon's UI review Dec 24 (findings 43-51): each new helper through the unit test that calls it.
   ['tests/live/helpers/rwtSessionImprovementShown.ts','tests/unit/rwtSessionImprovementShown.test.ts',["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
-    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem"]],
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem",
+    "digest","transcriptPointsSaved","outOf100Verdict"]],
   ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict","pdfFileNameIsPlain"]],
   ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalCardInPage","goalsVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"]],

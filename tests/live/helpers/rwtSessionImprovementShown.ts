@@ -48,7 +48,7 @@ export const SAVED_IMPROVEMENT = Object.freeze({
 /** Either screen's three selectors. */
 export interface ImprovementMarkers { readonly root: string; readonly value: string; readonly text: string }
 
-const digest = (v: string) => createHash('sha256').update(v).digest('hex');
+export const digest = (v: string) => createHash('sha256').update(v).digest('hex');
 const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
 
 /** What one screen shows of Session improvement. */
@@ -260,6 +260,41 @@ export function breakdownProblem(label: string, b: BreakdownRead): { reason: str
         return { reason: 'breakdown_does_not_add_up', detail: 'the points listed do not add up to the score shown' };
     }
     return null;
+}
+
+/** Were this take's transcript levels saved (they are the last 20 of its 100 points)? null = unread. */
+export async function transcriptPointsSaved(admin: ImprovementAdmin | null, sessionId: string | null, ownerUid: string | null, timeoutMs = 10_000): Promise<boolean | null> {
+    if (!admin || !sessionId || !ownerUid) return null;
+    try {
+        const a = await bounded<Answer>(admin.from('sessions').select('transcript_points').eq('user_id', ownerUid).eq('id', sessionId).maybeSingle(), timeoutMs);
+        if (!a || a.error || a.data === null || typeof a.data !== 'object') return null;
+        return (a.data as { transcript_points?: unknown }).transcript_points != null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * J1.a's first take has AI coaching, so once that coaching is on screen the score is out of 100: the app's own number for this saved
+ * take, with four listed parts that add up to it. A score out of 80 there is a failure. Judge only a take whose coaching answered.
+ */
+export function outOf100Verdict(o: {
+    takeDigest: string | null; ownerDigest: string | null; after: AfterRecordingImprovement | null | undefined;
+    pointsSaved: boolean | null; expected: ExpectedShown | 'unread' | null | undefined;
+}): ImprovementVerdict {
+    const shown = o.after?.shown;
+    if (!o.takeDigest || !o.ownerDigest || !o.after || !shown) return v('HOLD', 'score_unread', 'the score of the coached take was not read');
+    if (o.after.takeDigest !== o.takeDigest || o.after.ownerDigest !== o.ownerDigest) return v('HOLD', 'score_of_another_take', 'the score read was not this take\'s and this owner\'s');
+    if (shown.kind === 'absent' || shown.kind === 'several') return v('FAIL', 'score_block_wrong', 'the review does not show Session improvement exactly once');
+    if (shown.kind === 'checking' || shown.kind === 'load_error' || shown.kind === 'restarted') return v('HOLD', 'score_never_settled', 'the score was still being read, or could not be loaded');
+    if (o.pointsSaved === null || !o.expected || o.expected === 'unread') return v('HOLD', 'saved_score_unread', 'the saved values behind the score could not be read');
+    if (!o.pointsSaved) return v('FAIL', 'transcript_points_not_saved', 'the coaching was saved without the transcript levels, so the score cannot be out of 100');
+    if (shown.kind !== 'score') return v('FAIL', 'no_score', 'the coached take shows no score');
+    if (!/^\d+ \/ 100$/.test(shown.label)) return v('FAIL', 'not_out_of_100', 'the coached take still shows a score that is not out of 100');
+    if (shown.label !== o.expected.scoreLabel) return v('FAIL', 'score_differs', 'the score shown differs from the app\'s calculation over the saved take');
+    if (!o.after.breakdown) return v('HOLD', 'breakdown_unread', 'the points behind the score were not read');
+    const wrong = breakdownProblem(shown.label, o.after.breakdown);
+    return wrong ? v('FAIL', wrong.reason, wrong.detail) : v('PASS', 'out_of_100', 'the coached take shows the app\'s own score out of 100, and its four parts add up to it');
 }
 
 /** The structural page the reads need (no Playwright import). */

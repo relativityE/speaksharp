@@ -5,9 +5,11 @@
  * each build (file:line on every fixture); the expected label and reason come from the app's own sessionImprovementCopy.ts.
  */
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
-import { type BreakdownRead, breakdownProblem, openBreakdownInPage, readBreakdownInPage,
+import { type BreakdownRead, breakdownProblem, digest, openBreakdownInPage, outOf100Verdict, readBreakdownInPage, transcriptPointsSaved,
     AFTER_TAKE_IMPROVEMENT, type AfterRecordingImprovement, authStorageEntriesInPage, type CalcModule, evaluationWritten, expectedSessionImprovement,
     type ExpectedShown, type ImprovementAdmin, improvementAfterRecordingVerdict, type ImprovementScreen, loadCalc, readAfterRecordingImprovement,
     readImprovementBlocksInPage, readImprovementScreen, SAVED_IMPROVEMENT, SESSION_IMPROVEMENT_AFTER_RECORDING_ROW, shownImprovementOf,
@@ -341,5 +343,61 @@ describe('the expected result is the app\'s own calculation and copy (no copied 
             (fn === (authStorageEntriesInPage as unknown) ? [] : fn(arg, doc)), waitForTimeout: async () => undefined };
         const r = await readAfterRecordingImprovement(fake as never, { admin: adminOver(evals, sessions).admin, takeId: C, ownerUid: OWNER }, 1000, loadCalc);
         expect(r).toMatchObject({ takeDigest: d(C), ownerDigest: null, shown: { kind: 'score', label: SCORE, change: CHANGE }, evaluationWritten: true });
+    });
+});
+
+describe('J1.a: a coached take shows its score out of 100', () => {
+    type Input = Parameters<typeof outOf100Verdict>[0];
+    const after = (shown: AfterRecordingImprovement['shown'], breakdown: BreakdownRead | null = breakdownFor(SCORE)!): AfterRecordingImprovement =>
+        ({ takeDigest: digest(C), ownerDigest: digest(OWNER), shown, evaluationWritten: true, breakdown });
+    const score = (label: string): AfterRecordingImprovement['shown'] => ({ kind: 'score', label, change: null } as never);
+    const good: Input = { takeDigest: digest(C), ownerDigest: digest(OWNER), after: after(score(SCORE)), pointsSaved: true,
+        expected: { status: 'baseline', scoreLabel: SCORE, changeLabel: null, reason: null } as never };
+
+    it('PASS only for the app\'s own number out of 100 whose four parts add up', () => {
+        expect(digest(C)).toBe(d(C));
+        expect(outOf100Verdict(good)).toMatchObject({ status: 'PASS', reason: 'out_of_100' });
+    });
+    it.each<[string, 'FAIL' | 'HOLD', string, Partial<Input>]>([
+        ['still out of 80 after the coaching', 'FAIL', 'not_out_of_100', { after: after(score('48 / 80'), breakdownFor('48 / 80')!) }],
+        ['coaching saved without its transcript levels', 'FAIL', 'transcript_points_not_saved', { pointsSaved: false }],
+        ['a different number from the calculation', 'FAIL', 'score_differs', { after: after(score('66 / 100')) }],
+        ['no score, only a reason', 'FAIL', 'no_score', { after: after({ kind: 'text', text: 'why' } as never) }],
+        ['no Session improvement at all', 'FAIL', 'score_block_wrong', { after: after({ kind: 'absent' } as never) }],
+        ['parts that do not add up', 'FAIL', 'breakdown_parts_wrong', { after: after(score(SCORE), { ...breakdownFor(SCORE)!, parts: breakdownFor(SCORE)!.parts.slice(0, 3) }) }],
+        ['the points were not read', 'HOLD', 'breakdown_unread', { after: after(score(SCORE), null) }],
+        ['another take on screen', 'HOLD', 'score_of_another_take', { takeDigest: digest('take-d') }],
+        ['another owner on screen', 'HOLD', 'score_of_another_take', { ownerDigest: digest('owner-2') }],
+        ['the page was not read', 'HOLD', 'score_unread', { after: null }],
+        ['still checking', 'HOLD', 'score_never_settled', { after: after({ kind: 'checking' } as never) }],
+        ['the saved levels were not read', 'HOLD', 'saved_score_unread', { pointsSaved: null }],
+        ['the calculation was not read', 'HOLD', 'saved_score_unread', { expected: 'unread' }],
+    ])('%s: %s %s', (_case, status, reason, change) => { expect(outOf100Verdict({ ...good, ...change })).toMatchObject({ status, reason }); });
+
+    it('reads only this owner\'s take, and an unread row is never "not saved"', async () => {
+        const asked: string[] = [];
+        const reader = (answer: unknown) => {
+            const q = { select: (c: string) => { asked.push(c); return q; }, eq: (k: string, v: string) => { asked.push(`${k}=${v}`); return q; },
+                maybeSingle: () => (answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer)) };
+            return { from: (t: string) => { asked.push(t); return q; } } as unknown as ImprovementAdmin;
+        };
+        expect(await transcriptPointsSaved(reader({ data: { transcript_points: { version: 'transcript_points_v1' } }, error: null }), C, OWNER)).toBe(true);
+        expect(asked).toEqual(['sessions', 'transcript_points', `user_id=${OWNER}`, `id=${C}`]);
+        expect(await transcriptPointsSaved(reader({ data: { transcript_points: null }, error: null }), C, OWNER)).toBe(false);
+        for (const unread of [{ data: null, error: null }, { data: null, error: { code: 'x' } }, new Error('down')]) {
+            expect(await transcriptPointsSaved(reader(unread), C, OWNER)).toBeNull();
+        }
+        expect(await transcriptPointsSaved(null, C, OWNER)).toBeNull();
+        expect(await transcriptPointsSaved(reader({}), null, OWNER)).toBeNull();
+    });
+    it('is required of J1.a, and its failure reasons can be published', () => {
+        const { OUT_OF_100_REASONS } = createRequire(import.meta.url)('../../tools/cloud-test/nightly/fail-codes.cjs') as { OUT_OF_100_REASONS: Set<string> };
+        const source = readFileSync('tests/live/helpers/rwtSessionImprovementShown.ts', 'utf8');
+        const body = source.slice(source.indexOf('export function outOf100Verdict'), source.indexOf('/** The structural page the reads need'));
+        const own = [...body.matchAll(/v\('(?:FAIL|HOLD)', '([a-z0-9_]+)'/g)].map((m) => m[1]);
+        const parts = [...source.matchAll(/reason: '(breakdown_[a-z_]+)'/g)].map((m) => m[1]);
+        expect(own.length).toBeGreaterThan(8);
+        expect([...new Set([...own, ...parts])].sort()).toEqual([...OUT_OF_100_REASONS].sort());
+        expect(readFileSync('tests/live/helpers/rwtAcceptance.ts', 'utf8').split("'a coached take shows its score out of 100'")).toHaveLength(3);
     });
 });

@@ -40,6 +40,7 @@ import { readFillerBreakdown, readReviewFillerMarks, type BreakdownRead } from '
 import { pdfFileNameIsPlain } from './helpers/rwtPdfTruth';
 import { type LiveReads, livePaceVerdict, liveReadInPage, readReviewNumbersInPage, type ReviewNumbersRead, reviewNumbersVerdict } from './helpers/rwtReviewNumbers';
 import { praiseInPage, praiseSourceVerdict } from './helpers/rwtPraiseSource';
+import { digest as improvementDigest, expectedSessionImprovement, outOf100Verdict, readAfterRecordingImprovement, transcriptPointsSaved } from './helpers/rwtSessionImprovementShown';
 import { SCRIPT_RETENTION_ROW, pinnedScriptFor, reopenedTranscriptOf, scriptRetentionVerdict, type ReopenedTranscript } from './helpers/rwtScriptRetention';
 import {
     REVIEW_HIGHLIGHT_ROW, REVIEW_WORD_COUNT_ROW, afterStatsWordsVerdict, fillerHeadlineVerdict, nextStepRuleVerdict, reviewHighlightsVerdict, worstOf,
@@ -1050,6 +1051,13 @@ test.describe('RWT — Open Mic first session @live', () => {
                 // when one is saved). Same settled review, one page read; under EXTERNAL nothing AI is saved, so no label may show.
                 const praise = praiseSourceVerdict({ read: await page.evaluate(praiseInPage, undefined).catch(() => null), savedAiWell: savedWell === '' ? null : savedWell, aiExpected: true });
                 receipt.row('"What went well" is labelled AI coaching only for AI text', praise.status, praise.detail, { leg: 'J1.a', reason: praise.reason });
+                // The same settled review and the same coaching answer: no further request is made.
+                const improvementAdmin = admin as never;
+                const of100 = outOf100Verdict({ takeDigest: persistedId ? improvementDigest(persistedId) : null, ownerDigest: capturedUid ? improvementDigest(capturedUid) : null,
+                    after: await readAfterRecordingImprovement(page as never, { admin: improvementAdmin, takeId: persistedId, ownerUid: capturedUid }).catch(() => null),
+                    pointsSaved: await transcriptPointsSaved(improvementAdmin, persistedId, capturedUid), expected: await expectedSessionImprovement(improvementAdmin, persistedId, capturedUid) });
+                const of100Row = successDependentRow(coachingParent, { verdict: of100.status, detail: of100.detail });
+                receipt.row('a coached take shows its score out of 100', of100Row.verdict, of100Row.detail, { leg: 'J1.a', reason: of100.reason });
                 humanObservation(receipt, 'open_mic_coaching_relevant', 'Product 1 row 5', 'coaching is about this speech',
                     'each phrase relates to what was said in this take — not generic advice');
 

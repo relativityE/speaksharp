@@ -186,7 +186,7 @@ const EXTERNAL_SCOPES: Readonly<Record<string, ExternalScope>> = Object.freeze({
         telemetry: 'coaching telemetry sent',
         // Nightly audit Dec 23 M1/M2: 'coaching length' and 'coaching within the character ceiling' merged into 'coaching visible = saved'.
         dependents: Object.freeze([
-            'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt', 'coaching telemetry sent',
+            'coaching phrases distinct', 'coaching visible = saved', 'coaching server receipt', 'coaching telemetry sent', 'a coached take shows its score out of 100',
             'coaching invents no name or number', 'repeat coaching invents no name or number',
             'coaching consistent with saved fillers', 'coaching differs between takes',
             ...COACHING_DEPENDENT_ANALYTICS_ROWS,
@@ -543,6 +543,8 @@ const OPEN_MIC_PRODUCT_ROWS = Object.freeze([
     // PO human test 2026-12-27: between Stop and the final transcript.
     'after Stop the draft stays and the finalizing time runs',
     'review pace, fillers and length = saved', '"What went well" is labelled AI coaching only for AI text',
+    // The score out of 100 is reached only with a coaching answer, so only J1.a can show it (rwtSessionImprovementShown.ts outOf100Verdict).
+    'a coached take shows its score out of 100',
     'Back from Progress restores the session', 'restored review', 'Back requests no coaching',
     'Analytics action', 'analytics session detail', 'reopen after reload', 'analytics detail shows both AI suggestions',
     'saved review is the first block', '"From this session" evidence', 'one practice action', 'session PDF',
