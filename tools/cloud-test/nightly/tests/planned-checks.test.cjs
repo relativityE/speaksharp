@@ -89,6 +89,18 @@ test('J1: a row is PASS only when every check it rests on is PASS, and one check
     assert.equal(at('J1.b', failed, rowsForLeg('J1.b').find((r) => r.endsWith(':next-start'))).reason, 'row-not-recorded');
     for (const [verdict, result, reason] of [['HOLD', 'NOT_PROVEN', 'check-held'], ['EXTERNAL', 'NOT_PROVEN', 'provider-unavailable'], ['HUMAN', 'NOT_PROVEN', 'human-check-open'], ['planted', 'NOT_PROVEN', 'check-held'], [['PASS', 'FAIL'], 'FAIL', 'check-failed'], [['PASS', 'HOLD'], 'NOT_PROVEN', 'check-held']])
         assert.deepEqual(at('J1.a', j1({ 'session PDF': verdict }), rowsForLeg('J1.a').find((r) => r.endsWith(':pdf-owner-take'))), { result, reason, from: 'session-pdf' }, String(verdict));
+    // The coached assessment out of 100 is a distinct assertion, not inferred from visible coaching.
+    const presentation = rowsForLeg('J1.a').find(r => r.endsWith(':open-mic-review-presentation'));
+    const score = 'a coached take shows its score out of 100';
+    assert.ok(P.sourcesOf('J1.a', presentation).includes(score));
+    assert.equal(at('J1.a', j1(), presentation).result, 'PASS');
+    for (const [verdict, result, reason] of [
+        [[], 'NOT_PROVEN', 'row-not-recorded'], ['HOLD', 'NOT_PROVEN', 'check-held'],
+        ['FAIL', 'FAIL', 'check-failed'], [['PASS', 'PASS'], 'NOT_PROVEN', 'row-recorded-more-than-once'],
+    ]) {
+        assert.deepEqual(at('J1.a', j1({ [score]: verdict }), presentation),
+            { result, reason, from: 'coached-score-out-of-100' });
+    }
     // No suite, a repeated suite or another suite proves nothing.
     const one = scored(J1, J1_LEGS);
     for (const suites of [undefined, [], [...one, ...one], [{ ...one[0], suite: J3A }], [{ suite: J1, assertions: 'x' }]])

@@ -93,7 +93,9 @@ const RECEIPT_STEPS = Object.freeze({
         'open-mic-coaching-distinct': ['coaching phrases distinct'],
         // The length row was merged into this one (coaching-row-allowlist.cjs, nightly audit Dec 23).
         'open-mic-coaching-length': ['coaching visible = saved'],
-        'open-mic-review-presentation': ['coaching rendered', 'coaching visible = saved', 'coaching phrases distinct'],
+        // The coached assessment must include the saved transcript points and the exact four-part score out of 100.
+        'open-mic-review-presentation': ['coaching rendered', 'coaching visible = saved', 'coaching phrases distinct',
+            'a coached take shows its score out of 100'],
         'pdf-owner-take': ['session PDF'],
         'review-reopen': ['analytics session detail', 'reopen after reload'],
         'saved-once': ['session saved', 'saved exactly once'],
