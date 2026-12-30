@@ -1732,6 +1732,20 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 expect((privateWhisper as unknown as { livePieces: unknown[] }).livePieces, 'the live drafts are not kept').toEqual([]);
             });
 
+            it.each([['a silence', 0.6, [{ word: 7, seconds: expect.any(Number) }]], ['CONTROL: a short gap inside a phrase', 0.14, undefined]] as const)('U15: a piece cut in %s', async (_name, quiet, at) => {
+                await begin(0);
+                scripted(['Thank you all for coming in today.', 'We will win back our customers.', 'Thank you all for coming in today We will win back our customers'], () => 0);
+                // The next sentence has already begun when the piece is taken, so it is cut and the rest is carried.
+                const f = batch(3); const from = Math.round(2.2 * SR); f.fill(0, from, from + Math.round(quiet * SR));
+                frame?.(f); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
+                expect(audioCalls()[0].audio.length, 'cut in the middle of the quiet').toBe(from + Math.round((quiet / 2) * SR));
+                const rest = short(); rest.fill(0, rest.length - Math.round(0.3 * SR));
+                frame?.(rest); await vi.advanceTimersByTimeAsync(1000);
+                await finish();
+                const finished = updates().filter((u) => (u as { replacesRollingTranscript?: boolean }).replacesRollingTranscript);
+                expect((finished[0] as { pauses?: { at: unknown } }).pauses?.at).toEqual(at);
+            });
+
             it('U08 Open Mic: speech that goes on waits for a pause, nothing is lost or repeated, and the next take starts empty', async () => {
                 await begin(0, undefined, false);
                 scripted([], () => 0);

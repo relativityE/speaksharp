@@ -2342,7 +2342,9 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           if (!force) {
             focusPieceTaken = true;
             if (this.focusDetectEnabled) {
-              this.livePieces.push({ text: textToEmit, heardSeconds: this.heardMark().heardSeconds ?? NaN, endedAtPause: !focusPieceCapped && !focusPieceEndedMidSpeech });
+              // A piece cut inside a silence ended at a pause too, though its carry makes it look like speech that went on. The
+              // cut sits in the middle of the quiet, so a quiet end means as much quiet again after it.
+              this.livePieces.push({ text: textToEmit, heardSeconds: this.heardMark().heardSeconds ?? NaN, endedAtPause: !focusPieceCapped && !tailIsVoiced(processedAudio) });
             }
             const before = this.focusJoinPrevEndedMidSpeech ? this.focusJoinPrevText : null;
             const previous = this.focusDetectPrevPiece;

@@ -111,7 +111,7 @@ describe('the caller signals finality, because the engine cannot infer it', () =
         // argument failed nothing at all, which is the gap this closes.
         const whisper = src(WHISPER);
         expect(whisper, 'the live/commit decode must carry finality')
-            .toMatch(/privateSTT\.transcribe\(processedAudio,\s*\{\s*final:\s*force\s*\}\)/);
+            .toMatch(/privateSTT\.transcribe\(decodedAudio,\s*\{\s*final:\s*force\s*\}\)/);
     });
 
     it('CASUALTY: the wrapper forwards options rather than dropping them', () => {
