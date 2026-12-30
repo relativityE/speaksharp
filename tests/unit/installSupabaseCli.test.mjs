@@ -194,8 +194,8 @@ test('sibling installer policies remain independent: native PG16 journal, pinned
     assert.ok(journal.every(step => !String(step.uses ?? '').includes('supabase/setup-cli')));
     const partial = current.partial_apply;
     const before = originalPartial.steps.find(step => step.uses === 'supabase/setup-cli@v2');
-    const after = partial.steps.find(step => step.uses === 'supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b');
-    assert.deepEqual({ ...after, uses: before.uses }, before);
+    const after = partial.steps.find(step => step.uses === 'supabase/setup-cli@v2');
+    assert.deepEqual(after, before);
     assert.equal(after.with.version, '2.101.0');
     assert.equal(partial['timeout-minutes'], originalPartial['timeout-minutes']);
     assert.ok(partial.steps.indexOf(after) < partial.steps.findIndex(step => step.name?.startsWith('Start SSL-enabled disposable Postgres')));
