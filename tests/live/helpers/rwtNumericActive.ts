@@ -109,6 +109,15 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
         ]),
     }),
+    // Only ProgressPanel.tsx changed: its navigation calls are marked as not awaited for react-router 7. Nothing this check reads changed.
+    Object.freeze({
+        id: 'router-7-navigation-1230', sealedAt: 'the change that moved the app to react-router 7', fillers: 'counted' as const, method: 'same-only' as const, sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            '9cc6646485f400c0ed2c20b44e57fa33135c8d0bb3989d8b072b200b79527cae',
+            '1d1e9adae0fe8fe8d8903ffe22afab57cc9218bb39e543d06810e950959a1a86',
+            '0c1effa38f1b5d77d59139a8b9413cb8b43a8ea9b5697466fb4dc358633a3a11',
+        ]),
+    }),
 ]);
 
 /** What the panel calls the counted measurement; the page's own copy is pinned to this in the unit test. */
