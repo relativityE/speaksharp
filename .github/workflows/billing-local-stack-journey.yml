@@ -292,11 +292,8 @@ jobs:
         if: ${{ inputs.nightly_sandbox_scope == '' && inputs.journey == 'paid_account_deletion' }}
         run: |
           set -euo pipefail
+          bash scripts/ci/local-stack-auth-redirect.sh "$SUPABASE_WORKDIR/supabase/config.toml" "$LOCAL_APP_URL"
           cat >> "$SUPABASE_WORKDIR/supabase/config.toml" <<TOML
-
-          [auth]
-          site_url = "$LOCAL_APP_URL"
-          additional_redirect_urls = ["$LOCAL_APP_URL", "$LOCAL_APP_URL/**"]
 
           [inbucket]
           enabled = true
@@ -845,14 +842,11 @@ jobs:
           grep -qx "project_id = \"$LOCAL_STACK_PROJECT\"" "$config" || { echo '::error::Could not give the stack its run-unique project id.'; exit 1; }
           # This stack only: no stale seed; the local app is the only Auth redirect target (the deletion verification link
           # returns to /account/delete); the local Mailpit inbox receives that link.
+          bash scripts/ci/local-stack-auth-redirect.sh "$config" "$LOCAL_APP_URL"
           cat >> "$config" <<TOML
 
           [db.seed]
           enabled = false
-
-          [auth]
-          site_url = "$LOCAL_APP_URL"
-          additional_redirect_urls = ["$LOCAL_APP_URL", "$LOCAL_APP_URL/**"]
 
           [inbucket]
           enabled = true
