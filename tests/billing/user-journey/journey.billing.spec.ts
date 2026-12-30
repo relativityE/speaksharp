@@ -239,6 +239,13 @@ class SandboxJourney {
     this.steps.add(step);
   }
 
+  /** Reads come first, under the step's `_unobserved` stage; the step is named only once every fact is in hand and one contradicts it. */
+  private observing(step: string): void { this.stage = `${step}_unobserved`; }
+  private observed(step: string, holds: boolean, code: string): void {
+    this.stage = step;
+    requireFact(holds, code);
+  }
+
   /** Every browser signed in so far, the member's server session and the Stripe TEST customer are all this run's own account. */
   async ownerBound(): Promise<void> {
     this.stage = 'owner_bound_unobserved';
@@ -257,10 +264,14 @@ class SandboxJourney {
       await write({ row: (_step, verdict) => { seen.push(verdict); } });
       return seen.length === 1 ? seen[0] : 'HOLD';
     };
-    this.settle('start_presses_within_budget', this.startPressesRead ? await verdictOf(sink => this.parity.startPressRow(sink, ONE_TAKE_START_BUDGET)) : 'HOLD');
-    this.settle('no_cloud_speech_request', await verdictOf(sink => this.parity.noCloudSttRow(sink)));
-    this.stage = 'owned_pages_closed_unobserved';
+    const cloud = () => verdictOf(sink => this.parity.noCloudSttRow(sink));
+    // A request already seen is that failure, whatever closing the pages does. None seen is only final once every page has closed.
+    this.observing('no_cloud_speech_request');
+    if (await cloud() === 'FAIL') this.settle('no_cloud_speech_request', 'FAIL');
+    this.observing('owned_pages_closed');
     this.settle('owned_pages_closed', await verdictOf(sink => this.parity.ownedPagesClosedRow(sink)));
+    this.settle('no_cloud_speech_request', this.parity.ownedPagesClosedAt === null ? 'HOLD' : await cloud());
+    this.settle('start_presses_within_budget', this.startPressesRead ? await verdictOf(sink => this.parity.startPressRow(sink, ONE_TAKE_START_BUDGET)) : 'HOLD');
   }
 
   /** The account's session rows as content-free facts (digests, never transcript text); null when the read is not a clean list. */
@@ -811,52 +822,58 @@ class SandboxJourney {
       // checks below never looked at the screen.
       await this.walledOnScreen('paid_wall_before_payment');
       this.steps.add('paid_wall_before_payment');
-      this.stage = 'repeated_click_one_session';
+      this.observing('repeated_click_one_session');
       // Repeated click: two requests at the same moment lead to ONE Checkout session. A request refused while
       // the other holds the reservation is allowed; a second session is not.
       const answers = (await Promise.all([invoke(), invoke()])).filter((answer): answer is string => Boolean(answer));
       requireFact(answers.length >= 1, 'checkout_unavailable');
       const once = new Set(answers.map(sessionOf));
-      requireFact(once.size === 1 && !once.has(''), 'repeated_click_two_sessions');
+      requireFact(!once.has(''), 'checkout_session_unreadable');
       const [only] = once;
-      requireFact((await customerSessions()).join(',') === only, 'repeated_click_two_sessions');
+      const clicked = await customerSessions();
+      this.observed('repeated_click_one_session', once.size === 1 && clicked.join(',') === only, 'repeated_click_two_sessions');
       this.steps.add('repeated_click_one_session');
 
       // Cancel on the hosted Checkout page with Stripe's own back link: back in the app, nothing charged,
       // no subscription, still no paid access.
-      this.stage = 'checkout_opened_unobserved';
+      this.observing('checkout_opened');
       requireFact(await this.openCheckout(answers[0]) === only, 'repeated_click_two_sessions');
       const back = this.page.locator(`a[href^="${this.targets.app}/pricing?checkout=cancelled"]`).first();
       await expect(back).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:hosted_cancel_link_unavailable'); });
       // The expired member's own hosted TEST checkout is on screen, open and unpaid, before any payment is tried.
       const opened = await this.stripe(`checkout/sessions/${only}`);
-      this.stage = 'checkout_opened';
-      requireFact(new URL(this.page.url()).origin === 'https://checkout.stripe.com' && opened.livemode === false && opened.status === 'open'
+      requireFact(typeof opened.livemode === 'boolean' && typeof opened.status === 'string' && typeof opened.payment_status === 'string', 'checkout_session_unreadable');
+      this.observed('checkout_opened', new URL(this.page.url()).origin === 'https://checkout.stripe.com' && opened.livemode === false && opened.status === 'open'
         && opened.payment_status === 'unpaid', 'checkout_not_open_before_payment');
       this.steps.add('checkout_opened');
 
-      this.stage = 'checkout_cancelled';
+      this.observing('checkout_cancelled');
       await back.click();
       await this.page.waitForURL(url => url.origin === this.targets.app && url.searchParams.get('checkout') === 'cancelled', { timeout: 60_000 });
       const stillOpen = await this.stripe(`checkout/sessions/${only}`);
-      requireFact(stillOpen.status === 'open' && stillOpen.payment_status === 'unpaid', 'cancelled_checkout_not_open');
+      requireFact(typeof stillOpen.status === 'string' && typeof stillOpen.payment_status === 'string', 'checkout_session_unreadable');
+      this.observed('checkout_cancelled', stillOpen.status === 'open' && stillOpen.payment_status === 'unpaid', 'cancelled_checkout_not_open');
       this.steps.add('checkout_cancelled');
 
       // Walking away grants nothing: no subscription and no access on the server, and the wall on screen.
-      this.stage = 'abandoned_checkout_stays_walled';
+      this.observing('abandoned_checkout_stays_walled');
       const subscriptions = await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`);
-      requireFact(Array.isArray(subscriptions.data) && subscriptions.data.length === 0, 'cancelled_checkout_subscribed');
-      requireFact((await this.usage()).can_start === false, 'cancelled_checkout_granted_access');
-      requireFact((await this.profile()).subscription_status !== 'pro', 'cancelled_checkout_granted_access');
+      const usage = await this.usage();
+      const profile = await this.profile();
+      requireFact(Array.isArray(subscriptions.data) && typeof usage.can_start === 'boolean' && typeof profile.subscription_status === 'string', 'cancelled_checkout_access_unreadable');
+      this.observed('abandoned_checkout_stays_walled', (subscriptions.data as Obj[]).length === 0, 'cancelled_checkout_subscribed');
+      this.observed('abandoned_checkout_stays_walled', usage.can_start === false && profile.subscription_status !== 'pro', 'cancelled_checkout_granted_access');
       // Nightly audit Dec 23 (J2): back in the app after the cancelled Checkout, the member is still walled on screen.
       await this.walledOnScreen('abandoned_checkout_stays_walled');
       this.steps.add('abandoned_checkout_stays_walled');
-      this.stage = 'checkout_retried';
+      this.observing('checkout_retried');
 
       // Retry after cancel: the still-open session is reused, never a second one.
       checkoutUrl = await invoke();
-      requireFact(checkoutUrl && sessionOf(checkoutUrl) === only, 'retry_did_not_reuse_session');
-      requireFact((await customerSessions()).join(',') === only, 'retry_created_second_session');
+      requireFact(checkoutUrl && sessionOf(checkoutUrl), 'checkout_session_unreadable');
+      const retried = await customerSessions();
+      this.observed('checkout_retried', sessionOf(checkoutUrl!) === only, 'retry_did_not_reuse_session');
+      this.observed('checkout_retried', retried.join(',') === only, 'retry_created_second_session');
       this.steps.add('checkout_retried');
       this.stage = 'hosted_checkout';
     } else if (this.journey === 'failed_checkout') {

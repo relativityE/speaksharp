@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { test } from 'vitest';
 import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntentCharge, STRIPE_API_VERSION,
   assertTrialCheckoutRefused, RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
@@ -390,7 +391,7 @@ test('smoke (Sam): conversion proves repeated click, cancel and retry before it 
   const checkout = spec.slice(spec.indexOf('async checkout(): Promise<void> {'), spec.indexOf('async record(): Promise<void> {'));
   // Two requests at the same moment, and Stripe's own list must hold exactly one session for the customer.
   assert.match(checkout, /await Promise\.all\(\[invoke\(\), invoke\(\)\]\)/);
-  assert.match(checkout, /requireFact\(\(await customerSessions\(\)\)\.join\(','\) === only, 'repeated_click_two_sessions'\)/);
+  assert.match(checkout, /const clicked = await customerSessions\(\);\n\s+this\.observed\('repeated_click_one_session', once\.size === 1 && clicked\.join\(','\) === only, 'repeated_click_two_sessions'\)/);
   // Cancel is a click on Stripe's back link, not a navigation to the cancel URL.
   assert.match(checkout, /a\[href\^="\$\{this\.targets\.app\}\/pricing\?checkout=cancelled"\]/);
   assert.doesNotMatch(checkout, /page\.goto\([^)]*checkout=cancelled/);
@@ -1297,10 +1298,44 @@ test('the shared recorder can only watch a context: nothing is injected, and its
 
 test('J2 and J9.a settle their shared checks last, and an unread check never names its step as the failure', () => {
   for (const journey of ['conversion', 'paid_account_kept'] as const) {
-    assert.deepEqual(REQUIRED_STEPS[journey].slice(-4), ['start_presses_within_budget', 'no_cloud_speech_request', 'owned_pages_closed', 'cleanup']);
+    assert.deepEqual(REQUIRED_STEPS[journey].slice(-4), ['owned_pages_closed', 'no_cloud_speech_request', 'start_presses_within_budget', 'cleanup']);
     assert.equal(REQUIRED_STEPS[journey].filter(step => step === 'owner_bound').length, 1);
   }
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   assert.match(spec, /this\.stage = verdict === 'HOLD' \? `\$\{step\}_unobserved` : step;/);
   assert.equal(spec.match(/await this\.sharedChecks\(\);/g)?.length, 2);
+  // The zero for Cloud speech is read again after every page has closed; a request seen earlier is already the failure.
+  const shared = spec.slice(spec.indexOf('  async sharedChecks()'), spec.indexOf("/** The account's session rows as"));
+  const order = ["if (await cloud() === 'FAIL')", "this.settle('owned_pages_closed'", "ownedPagesClosedAt === null ? 'HOLD' : await cloud()", "this.settle('start_presses_within_budget'"].map(part => shared.indexOf(part));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join());
+});
+
+test('J2: a read that fails before the facts are in never names the check; only a complete contradiction does', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const start = spec.indexOf("      this.observing('abandoned_checkout_stays_walled');");
+  const stop = spec.indexOf("      this.observing('checkout_retried');", start);
+  assert.ok(start > 0 && stop > start);
+  const body = ts.transpile(`(async function (this: any) {${spec.slice(start, stop)}})`, { target: ts.ScriptTarget.ES2022 });
+  const fact = (value: unknown, code: string) => { if (!value) throw new Error(code); };
+  const run = new Function('requireFact', `return ${body}`)(fact) as (this: unknown) => Promise<void>;
+  const good = { subscriptions: { data: [] as unknown[] } as unknown, usage: { can_start: false } as unknown, profile: { subscription_status: 'free' } as unknown };
+  const drive = async (over: Partial<typeof good>) => {
+    const has = { ...good, ...over };
+    const read = (value: unknown) => async () => { if (value instanceof Error) throw value; return value; };
+    const self = { stage: '', customer: 'cus_test', steps: new Set<string>(), stripe: read(has.subscriptions), usage: read(has.usage), profile: read(has.profile),
+      observing(step: string) { this.stage = `${step}_unobserved`; }, observed(step: string, holds: boolean, code: string) { this.stage = step; fact(holds, code); },
+      async walledOnScreen(step: string) { this.stage = step; } };
+    const error = await run.call(self).then(() => null, (e: Error) => e.message);
+    return { stage: self.stage, error, proven: self.steps.has('abandoned_checkout_stays_walled') };
+  };
+  const step = 'abandoned_checkout_stays_walled';
+  assert.deepEqual(await drive({}), { stage: step, error: null, proven: true });
+  for (const over of [{ subscriptions: new Error('read') }, { usage: new Error('read') }, { profile: new Error('read') }, { subscriptions: {} }, { usage: {} }, { profile: {} }]) {
+    const out = await drive(over);
+    assert.deepEqual([out.stage, out.proven], [`${step}_unobserved`, false], JSON.stringify(over));
+  }
+  for (const over of [{ subscriptions: { data: [{}] } }, { usage: { can_start: true } }, { profile: { subscription_status: 'pro' } }]) {
+    const out = await drive(over);
+    assert.deepEqual([out.stage, out.proven], [step, false], JSON.stringify(over));
+  }
 });

@@ -34,7 +34,7 @@ export const RUNNER_MODES = Object.freeze(['smoke', 'full']);
 
 const PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];
 /** The nightly's shared checks for a journey that records: its Start presses, no Cloud speech request, and every page it opened closed. */
-const SHARED_CHECKS = ['start_presses_within_budget', 'no_cloud_speech_request', 'owned_pages_closed'];
+const SHARED_CHECKS = ['owned_pages_closed', 'no_cloud_speech_request', 'start_presses_within_budget'];
 export const REQUIRED_STEPS = Object.freeze({
   // J2: each planned check has its own step, so one failed step never stands for another (Sam, 30 Dec).
   conversion: Object.freeze(['trial_granted', 'trial_expired', 'owner_bound', 'paid_wall_before_payment', 'repeated_click_one_session',
