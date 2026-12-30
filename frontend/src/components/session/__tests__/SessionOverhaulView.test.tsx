@@ -1,5 +1,5 @@
 import { render, screen } from '../../../../tests/support/test-utils';
-import { fireEvent } from '@testing-library/react';
+import { act, fireEvent } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
@@ -116,6 +116,27 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(screen.getByTestId('this-run-pace')).toHaveTextContent('73');
         expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
         useSessionStore.setState({ liveHeardSeconds: null });
+    });
+
+    it('once live words are known to be missing, no live pace is shown and nobody is told to speed up', () => {
+        const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
+        const at = (elapsedTime: number) => <SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={elapsedTime} />;
+        useSessionStore.setState({ liveHeardSeconds: 40, liveTextIncomplete: true });
+        const view = render(at(41));
+        expect(screen.getByTestId('live-transcript')).toBeInTheDocument();
+        expect(screen.queryByTestId('this-run-pace')).toBeNull();
+        expect(screen.queryByText(/pick it up/)).toBeNull();
+        // Control: the same words and seconds, with nothing missing, are a slow pace.
+        view.unmount();
+        useSessionStore.setState({ liveTextIncomplete: false });
+        render(at(41));
+        expect(screen.getByTestId('this-run-pace')).toHaveTextContent('51');
+        expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
+        // Words go missing part-way through the take: the tip already on screen goes as well.
+        act(() => useSessionStore.setState({ liveTextIncomplete: true }));
+        expect(screen.queryByTestId('this-run-pace')).toBeNull();
+        expect(screen.queryByText(/pick it up/)).toBeNull();
+        useSessionStore.setState({ liveHeardSeconds: null, liveTextIncomplete: false });
     });
 
     it('listening runtime → during state (recorder bar + live transcript)', () => {

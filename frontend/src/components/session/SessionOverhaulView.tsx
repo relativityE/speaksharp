@@ -758,9 +758,12 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // #1222 S12b — one live coaching tip (during), held ≥8s (useHeldTip). Candidate is null when idle.
     // Live text arrives seconds after it is spoken, so pace divides by the audio those words were heard in, never by the take's clock.
     // An engine that doesn't report it keeps the clock.
-    const livePace = isListening ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
+    // Once live words are known to be missing, a pace worked out from them reads slow and would coach a normal speaker to speed up.
+    const livePace = isListening && !liveTextIncomplete ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
     const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm: livePace, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
-    const heldTip = useHeldTip(tipCandidate);
+    const lastTip = useHeldTip(tipCandidate);
+    // A held tip outlives its reading, so a pace tip already on screen has to go too.
+    const heldTip = liveTextIncomplete && lastTip?.id.startsWith('pace:') ? null : lastTip;
 
     // Sample the scalar mic level into a rolling buffer while recording; the captured envelope must SURVIVE
     // into the after-state so the playback scrubber can draw the recorded waveform. Reset ONLY on a fresh
