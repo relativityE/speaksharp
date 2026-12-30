@@ -592,6 +592,9 @@ function observedFillersPerMinute(counts: unknown, legacy: unknown, duration: un
   return Number.isFinite(rate) ? rate : null;
 }
 
+/** What the app calls on track: 130 to 150, and 5 either side. A copy of paceOnTrack in frontend/src/contracts/pacePractice.ts. */
+const PACE_ON_TRACK = { min: 125, max: 155 };
+
 /** Only the current saved, corroborated closed pace action informs the provider. No stored prose or historic data. */
 function verifiedCurrentPaceAction(session: SessionEvidence): string {
   const action = asMetricRecord(session.next_action_signal);
@@ -601,12 +604,12 @@ function verifiedCurrentPaceAction(session: SessionEvidence): string {
   // Match the current product pace band and its persisted rounded action value. Legacy filler/clarity actions and
   // uncertain or mismatched records are omitted, not converted into advice. Do not forward the object or its value.
   if (action.metric === 'wpm' && action.value === Math.round(session.wpm)) {
-    if (session.wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+    if (session.wpm > PACE_ON_TRACK.max && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
         && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
-    if (session.wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+    if (session.wpm < PACE_ON_TRACK.min && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
         && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
   }
-  if (session.wpm >= 130 && session.wpm <= 150 && action.metric === 'none' && action.value === 0
+  if (session.wpm >= PACE_ON_TRACK.min && session.wpm <= PACE_ON_TRACK.max && action.metric === 'none' && action.value === 0
       && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
     return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
   }

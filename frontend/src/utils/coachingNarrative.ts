@@ -6,6 +6,7 @@
  * number secondary. Thresholds are grounded in ANALYTICS_THRESHOLDS where one exists; the pause/
  * filler per-minute cutoffs are explicit, documented heuristics that Product can tune in one place.
  */
+import { PACE_MAX_WPM, paceOnTrack } from '@/contracts/pacePractice';
 import { isValidMetric, NOT_ENOUGH_DATA } from './metricValidity';
 import { ANALYTICS_THRESHOLDS } from './sessionAnalysis';
 
@@ -38,17 +39,17 @@ export const CLARITY_DEVELOPING = 60;
 
 const num = (value: string | number): number => (typeof value === 'number' ? value : Number(value) || 0);
 
-/** Speaking Pace: Fast / Steady / Slow (Not measured). Grounded in TARGET_WPM_MIN/MAX (130–150). */
+/** Speaking Pace: Fast / Steady / Slow (Not measured), on the same rule as the review's advice, so the two never disagree about one pace. */
 export const decodePace = (avgWpm: string | number | null | undefined): CoachingMetric => {
     if (!isValidMetric(avgWpm)) return NO_EVIDENCE;
     const wpm = num(avgWpm);
     if (wpm <= 0) return { label: 'Not measured', tone: 'watch' };
-    if (wpm > ANALYTICS_THRESHOLDS.TARGET_WPM_MAX) return { label: 'Fast', tone: 'off' };
+    if (paceOnTrack(wpm)) return { label: 'Steady', tone: 'good' };
+    if (wpm > PACE_MAX_WPM) return { label: 'Fast', tone: 'off' };
     // Slow is a coaching nudge, not a failure — amber, not red. Red is reserved for the genuinely
     // disruptive states (Fast, High fillers, Choppy). Slow still surfaces as a driver via the
     // off-then-watch priority in getTryThisNext.
-    if (wpm < ANALYTICS_THRESHOLDS.TARGET_WPM_MIN) return { label: 'Slow', tone: 'watch' };
-    return { label: 'Steady', tone: 'good' };
+    return { label: 'Slow', tone: 'watch' };
 };
 
 /** Pause Rhythm: Smooth / Sparse / Choppy. */

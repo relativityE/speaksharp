@@ -445,12 +445,12 @@ function alignedCurrentPaceAction(metrics: Record<string, JsonValue>): string {
       || action.templateVersion !== 'rec_v1' || !metricIn(wpm, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER)
       || metrics.pace_action_words_verified !== true) return '';
   if (action.metric === 'wpm' && action.value === Math.round(wpm)) {
-    if (wpm > 150 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
+    if (wpm > 155 && action.reasonCode === 'PACE_TOO_FAST' && action.actionCode === 'SLOW_DOWN'
         && action.comparator === 'above_target') return '- Verified current practice action: slow the pace toward the target range.';
-    if (wpm < 130 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
+    if (wpm < 125 && action.reasonCode === 'PACE_TOO_SLOW' && action.actionCode === 'SPEED_UP'
         && action.comparator === 'below_target') return '- Verified current practice action: lift the pace toward the target range.';
   }
-  if (wpm >= 130 && wpm <= 150 && action.metric === 'none' && action.value === 0
+  if (wpm >= 125 && wpm <= 155 && action.metric === 'none' && action.value === 0
       && action.reasonCode === 'ON_TRACK' && action.actionCode === 'MAINTAIN' && action.comparator === 'within_target') {
     return '- Verified current practice action: keep the measured pace in range; this does not establish overall delivery quality.';
   }

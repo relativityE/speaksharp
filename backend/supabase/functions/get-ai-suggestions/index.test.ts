@@ -2411,6 +2411,17 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       assertEquals(lastPrompt.includes('Verified current practice action:'), false);
       assertEquals(lastPrompt.includes('NOT_FOR_PROVIDER'), false);
     }
+    // The app calls 125 to 155 on track (PACE_NEAR_WPM in the app's pacePractice.ts), so coaching must hear the same.
+    const steady = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
+    for (const [wpm, told] of [[124, false], [125, true], [129, true], [151, true], [155, true], [156, false]] as const) {
+      resetProvider();
+      assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, wpm, next_action_signal: steady }) }).create)).status, 200);
+      assertEquals([wpm, lastPrompt.includes('Verified current practice action: keep the measured pace in range')], [wpm, told]);
+    }
+    // A correction saved for a pace the app now calls on track is not passed on.
+    resetProvider();
+    assertEquals((await handler(request(), mockSupabase({ session: savedSession({ ...base, wpm: 152, next_action_signal: { ...fast, value: 152 } }) }).create)).status, 200);
+    assertEquals(lastPrompt.includes('Verified current practice action:'), false);
   });
 
   await t.step('coaching a user ALREADY received stays readable after the budget lands', async () => {
