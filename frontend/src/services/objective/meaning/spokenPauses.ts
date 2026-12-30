@@ -11,6 +11,7 @@
  * the places come out in a different order, none is used, and the check reads the transcript as it did before.
  */
 import type { TranscriptSegment } from '../objectiveCoverage';
+import { textFingerprint } from '../textFingerprint';
 
 export interface LivePiece {
     text: string;
@@ -21,8 +22,8 @@ export interface LivePiece {
 
 /** Numbers only, so it may outlive the words: nothing here can recreate a transcript. */
 export interface SpokenPauses {
-    /** How many words the finished transcript had. Any other text has other places. */
-    readonly words: number;
+    /** The exact text these places were found in, punctuation included. They are used on no other text. */
+    readonly textKey: string;
     /** `word`: the first word after the pause. `seconds`: about when it was spoken (the end of the piece before it). */
     readonly at: readonly { readonly word: number; readonly seconds: number }[];
 }
@@ -69,14 +70,31 @@ export function findSpokenPauses(finished: string, pieces: readonly LivePiece[])
         lastSeconds = heardSeconds;
         if (startsCapital(written[word])) at.push({ word, seconds: heardSeconds });
     }
-    return at.length > 0 ? { words: words.length, at } : undefined;
+    return at.length > 0 ? { textKey: textFingerprint(finished), at } : undefined;
 }
+
+/**
+ * The same places after the app tidied this text itself (a capital, a comma, the last full stop). Only from the exact text
+ * they were found in, and only when every word is still the same word in the same position; otherwise none.
+ */
+export function pausesAfterTidying(pauses: SpokenPauses | undefined, before: string, after: string): SpokenPauses | undefined {
+    if (!pauses || pauses.textKey !== textFingerprint(before)) return undefined;
+    const was = wordsOf(before).map(plain);
+    const is = wordsOf(after).map(plain);
+    if (was.length !== is.length || was.some((word, i) => word !== is[i])) return undefined;
+    return { ...pauses, textKey: textFingerprint(after) };
+}
+
+/** In order, inside this text, with real times. */
+const usable = (at: SpokenPauses['at'], words: number): boolean => at.length > 0 && at.every(({ word, seconds }, i) =>
+    Number.isInteger(word) && word > (at[i - 1]?.word ?? 0) && word < words
+    && Number.isFinite(seconds) && seconds >= (at[i - 1]?.seconds ?? 0));
 
 /** What the meaning check reads: the same words in the same order, one part for each stretch between pauses. */
 export function splitAtPauses(segments: readonly PausedSegment[]): TranscriptSegment[] {
     return segments.flatMap(({ pauses, ...segment }) => {
         const words = wordsOf(segment.text);
-        if (!pauses || pauses.words !== words.length) return [segment];
+        if (!pauses || pauses.textKey !== textFingerprint(segment.text) || !usable(pauses.at, words.length)) return [segment];
         const starts = [{ word: 0, seconds: 0 }, ...pauses.at];
         return starts.map(({ word, seconds }, i) => ({ text: words.slice(word, starts[i + 1]?.word).join(' '), startSec: seconds }));
     });

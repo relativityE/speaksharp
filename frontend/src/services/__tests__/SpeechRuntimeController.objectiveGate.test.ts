@@ -21,9 +21,10 @@ import React from 'react';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { analyticsBuffer } from '../AnalyticsBuffer';
-import { setCurrentLogin } from '../loginSessionLog';
+import { authEpoch, setCurrentLogin } from '../loginSessionLog';
 import type { PausedSegment } from '../objective/meaning/spokenPauses';
-import { clearLocalMeaning, isWitnessedTake, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot } from '../objective/localMeaningEvaluation';
+import { clearLocalMeaning, isWitnessedTake, localMeaningGeneration, localMeaningSnapshot, selectLocalMeaning, takeWitnessSnapshot, witnessFinishedTake } from '../objective/localMeaningEvaluation';
+import { textFingerprint } from '../objective/textFingerprint';
 import { render, screen } from '../../../tests/support/test-utils';
 import { SessionOverhaulView } from '@/components/session/SessionOverhaulView';
 import type { SttStatus } from '@/types/transcription';
@@ -636,12 +637,26 @@ describe('Stop keeps the meaning result for this exact take, in memory', () => {
     });
 
     it('where the speaker paused is kept with the take for a later re-check, and reaches the check at Stop', async () => {
-        const pauses = { words: 11, at: [{ word: 6, seconds: 6 }] };
+        const pauses = { textKey: textFingerprint(SAVED), at: [{ word: 6, seconds: 6 }] };
         finalizeObjectiveSessionOnSave.mockResolvedValue(done({ engine: 'keyword' }));
         await stop(undefined, [{ text: SAVED, startSec: 0, pauses }]);
         expect(finalizeObjectiveSessionOnSave.mock.calls[0][0]).toMatchObject({ segments: [{ text: SAVED, startSec: 0, pauses }] });
         expect(takeWitnessSnapshot()?.pauses).toEqual(pauses);
         expect(isWitnessedTake(takeWitnessSnapshot(), view), 'the take is still known by its whole text').toBe(true);
+    });
+
+    it('a result belongs to the exact clauses that were judged: the same words split in another place never claim it', async () => {
+        const run = 'We cut costs by ten percent And we launch in March';
+        const split = (word: number) => ({ textKey: textFingerprint(run), at: [{ word, seconds: 6 }] });
+        finalizeObjectiveSessionOnSave.mockResolvedValue(done());
+        await stop(undefined, [{ text: run, startSec: 0, pauses: split(6) }]);
+        const judged = localMeaningSnapshot();
+        const read = () => selectLocalMeaning(judged, { ...view, transcript: run });
+        expect(read()).toBe(judged);
+        for (const pauses of [split(3), undefined]) {
+            witnessFinishedTake({ startedAtGeneration: localMeaningGeneration(), sessionId: 'take-1', ownerId: 'owner-1', epoch: authEpoch(), points: view.points, pauses });
+            expect(read()).toBeNull();
+        }
     });
 
     it('a take only keywords decided is recorded as finished here, so exactly it can be re-checked', async () => {

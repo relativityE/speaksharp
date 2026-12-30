@@ -1,6 +1,6 @@
 import { LEASE_NOT_HELD_MESSAGE, LEASE_UNCONFIRMED_MESSAGE } from './recordingLeasePolicy';
 import { engineFailureCode, recordingFailureCode, withFailureCode } from './recordingFailureCode';
-import type { PausedSegment } from './objective/meaning/spokenPauses';
+import { pausesAfterTidying, splitAtPauses, type PausedSegment } from './objective/meaning/spokenPauses';
 import { clearLocalMeaning, judgedByMeaning, localMeaningGeneration, publishLocalMeaning, transcriptIdentity, witnessFinishedTake } from './objective/localMeaningEvaluation';
 import { acceptPracticeCue } from './progress/practiceCue';
 import { authEpoch, currentLogin, currentOwnerId, publishConfirmedSave, recordSavedSessionFor, subscribeToIdentityChange, type LoginIdentity } from './loginSessionLog';
@@ -4361,8 +4361,8 @@ export class SpeechRuntimeController {
             // is already rejected above, so this never wipes text to empty.
             if (data.transcript.replacesRollingTranscript) {
                 store.updateTranscript(finalTranscript, data.transcript.partial || '');
-                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true,
-                    ...(data.transcript.pauses ? { pauses: data.transcript.pauses } : {}) }]);
+                const pauses = pausesAfterTidying(data.transcript.pauses, data.transcript.final, finalTranscript);
+                store.setChunks([{ transcript: finalTranscript, timestamp: Date.now(), isFinal: true, ...(pauses ? { pauses } : {}) }]);
                 this.syncTranscriptLifecycleFromStore();
                 pushNativeStoreTrace('store_replace_rolling_with_whole_utterance', { finalTranscript });
                 pushTranscriptLifecycleTrace('store:update', {
@@ -7857,7 +7857,7 @@ export class SpeechRuntimeController {
                     // Item 7: the same result, in memory for this take's review only.
                     witnessFinishedTake({ ...meaning, sessionId, points: rows, pauses: segments.length === 1 ? segments[0].pauses : undefined });
                     publishLocalMeaning({
-                        ...meaning, sessionId, judged: segments,
+                        ...meaning, sessionId, judged: splitAtPauses(segments),
                         engine: objResult.engine, fallbackReason: objResult.engineFallback, points: rows,
                     });
                     // #14: what decided this take's saved points, and every point's result, in one event.

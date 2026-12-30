@@ -1637,6 +1637,30 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            it('U08 Focus Points: 2.25 s pieces with no pause are decoded once, at the limit, and Stop and Retry lose and repeat nothing', async () => {
+                const said = (level: number) => new Float32Array(short().length).fill(level);
+                await begin(0);
+                scripted([], () => 0);
+                const pieces = [0.41, 0.42, 0.43, 0.44, 0.45].map(said);
+                const whole = (parts: Float32Array[]) => Float32Array.from(parts.flatMap((part) => [...part]));
+                const live = () => audioCalls().filter((c) => !c.final && c.audio.length <= 2 * short().length).map((c) => c.audio);
+                for (const [i, piece] of pieces.entries()) {
+                    frame?.(piece); await vi.advanceTimersByTimeAsync(1000);
+                    expect(live(), `after piece ${i + 1}`).toHaveLength(Math.floor((i + 1) / 2)); // none before the limit, one at it
+                }
+                expect(live()).toEqual([whole(pieces.slice(0, 2)), whole(pieces.slice(2, 4))]);
+                await finish(); // Stop while the fifth piece is still waiting
+                const finals = audioCalls().filter((c) => c.final).map((c) => c.audio);
+                expect(finals).toEqual([whole(pieces)]);
+                mocks.transcribe.mockClear();
+                await begin(0); // Retry
+                scripted([], () => 0);
+                const next = [0.51, 0.52].map(said);
+                for (const piece of next) { frame?.(piece); await vi.advanceTimersByTimeAsync(1000); }
+                expect(live()).toEqual([whole(next)]);
+                await finish();
+            });
+
             it('U08 Focus Points: later speech waits for a pause, or for the limit; the first words never wait', async () => {
                 await begin(0);
                 scripted([], () => 0);
@@ -1655,7 +1679,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
-            it.each([[true, { words: 13, at: [{ word: 7, seconds: expect.any(Number) }] }], [false, undefined]])('U15: the finished transcript says where the speaker paused, in a Focus Points take only (%s)', async (focus, pauses) => {
+            it.each([[true, { textKey: expect.any(String), at: [{ word: 7, seconds: expect.any(Number) }] }], [false, undefined]])('U15: the finished transcript says where the speaker paused, in a Focus Points take only (%s)', async (focus, pauses) => {
                 await begin(0, undefined, focus);
                 scripted(['Thank you all for coming in today.', 'We will win back our customers.', 'Thank you all for coming in today We will win back our customers'], () => 0);
                 const ended = () => { const f = short(); f.fill(0, f.length - Math.round(0.3 * SR)); return f; };
@@ -1665,6 +1689,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 const finished = updates().filter((u) => (u as { replacesRollingTranscript?: boolean }).replacesRollingTranscript);
                 expect(finished).toHaveLength(1);
                 expect((finished[0] as { pauses?: unknown }).pauses).toEqual(pauses);
+                expect((privateWhisper as unknown as { livePieces: unknown[] }).livePieces, 'the live drafts are not kept').toEqual([]);
             });
 
             it('U08 Open Mic: speech that goes on waits for a pause, nothing is lost or repeated, and the next take starts empty', async () => {

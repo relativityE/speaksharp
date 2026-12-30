@@ -2561,6 +2561,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.clearAudioBuffer();
     this.clearRetryAudioBuffer();
     this.clearSpeechStartState();
+    this.livePieces = [];
 
     // Strict cleanup of the underlying engine
     await this.privateSTT.destroy();
@@ -3253,6 +3254,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // SpeechRuntimeController.pushTranscriptToStore) concatenate the garbled streaming pass with this
     // clean final decode → duplicated/inflated saved transcript (regression guard for #87/#88).
     const pauses = findSpokenPauses(transcript, this.livePieces);
+    this.livePieces = []; // Their only use is over.
     this.onTranscriptUpdate?.({ transcript: { final: transcript, replacesRollingTranscript: true, ...(pauses ? { pauses } : {}) } });
   }
 

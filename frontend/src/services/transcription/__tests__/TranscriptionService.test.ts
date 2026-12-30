@@ -1,3 +1,4 @@
+import { textFingerprint } from '@/services/objective/textFingerprint';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type TranscriptionService from '../TranscriptionService';
 import { sanitizeTranscriptText } from '../TranscriptionService';
@@ -393,9 +394,13 @@ describe('TranscriptionService', () => {
             'Well, the swan dive was far short of perfect, the box was thrown beside the parked truck.'
         );
         // Where the speaker paused travels with a finished Focus Points transcript.
-        const pauses = { words: 2, at: [{ word: 1, seconds: 3 }] };
-        mockEngine.triggerTranscript({ transcript: { final: 'Clean words', replacesRollingTranscript: true, pauses } });
-        expect(mockOnTranscriptUpdate.mock.lastCall?.[0].transcript.pauses).toEqual(pauses);
+        const at = [{ word: 1, seconds: 3 }];
+        const sent = (final: string, foundIn: string) => {
+            mockEngine.triggerTranscript({ transcript: { final, replacesRollingTranscript: true, pauses: { textKey: textFingerprint(foundIn), at } } });
+            return mockOnTranscriptUpdate.mock.lastCall?.[0].transcript.pauses;
+        };
+        expect(sent('Clean  words', 'Clean  words'), 'tied to the text it is sent with').toEqual({ textKey: textFingerprint('Clean words'), at });
+        expect(sent('Clean words', 'Other words'), 'found in another text').toBeUndefined();
     });
 
     it('J3.b: carries the live-text-incomplete mark on finals and partials, and adds nothing when it is absent', async () => {

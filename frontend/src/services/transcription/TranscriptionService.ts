@@ -41,6 +41,7 @@ import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transc
 import type { LifecycleToken } from '../SpeechRuntimeController';
 export { sanitizeTranscriptText } from './transcriptSanitizer';
 import { sanitizeTranscriptText } from './transcriptSanitizer';
+import { pausesAfterTidying } from '@/services/objective/meaning/spokenPauses';
 import { pageModelStatus, pageModelStatusGeneration, publishPageModelStatus, type PageModelLoadSource } from './pageModelStatus';
 
 import {
@@ -2113,6 +2114,7 @@ export default class TranscriptionService {
     const transcript = update.transcript;
     logger.debug({ final: transcript.final?.length, partial: transcript.partial?.length }, '[TranscriptionService] Processing transcript');
 
+    const heardFinal = transcript.final ?? '';
     if (transcript.final) {
       transcript.final = this.sanitizeTranscript(transcript.final);
     }
@@ -2137,11 +2139,12 @@ export default class TranscriptionService {
         ? transcript.final
         : mergeFinalTranscriptUpdate(this.currentTranscript, transcript.final);
       this.partialTranscript = '';
+      const pauses = pausesAfterTidying(transcript.pauses, heardFinal, this.currentTranscript);
       this.options.onTranscriptUpdate?.({
         transcript: {
           final: this.currentTranscript,
           replacesRollingTranscript: transcript.replacesRollingTranscript,
-          ...(transcript.pauses ? { pauses: transcript.pauses } : {}),
+          ...(pauses ? { pauses } : {}),
           ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}),
           ...(transcript.heardSeconds === undefined ? {} : { heardSeconds: transcript.heardSeconds }),
         }

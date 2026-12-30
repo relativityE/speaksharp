@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeMeaningCoverage, type NliFn } from '../meaningCoverage';
-import { findSpokenPauses, splitAtPauses, type LivePiece } from '../spokenPauses';
+import { findSpokenPauses, pausesAfterTidying, splitAtPauses, type LivePiece, type SpokenPauses } from '../spokenPauses';
 
 const FINISHED = 'Good morning everyone and thank you all for coming in today Our main goal this quarter is to win back the customers we lost Um First we will answer every call within one minute Ah, then we will fix the three problems people complain about most Yes This part is spoken quietly. Why does it matter?';
 const piece = (text: string, heardSeconds: number, endedAtPause = true): LivePiece => ({ text, heardSeconds, endedAtPause });
@@ -65,10 +65,38 @@ describe('where the speaker paused, found again in the finished transcript', () 
         expect(parts(text, pieces)).toEqual([{ text, startSec: 99 }]);
     });
 
-    it('is not used on any other text than the one it was found in', () => {
-        const pauses = findSpokenPauses(FINISHED, PIECES);
-        expect(splitAtPauses([{ text: `${FINISHED} And more`, startSec: 7, pauses }])).toEqual([{ text: `${FINISHED} And more`, startSec: 7 }]);
+    const FOUND = findSpokenPauses(FINISHED, PIECES)!;
+    const read = (text: string, pauses: SpokenPauses | undefined) => splitAtPauses([{ text, startSec: 7, pauses }]);
+
+    it.each([
+        ['one more word', `${FINISHED} And more`],
+        ['as many words, one of them different', FINISHED.replace('customers', 'suppliers')],
+        ['the same words punctuated differently', FINISHED.replace('today Our', 'today. Our')],
+    ])('is not used on any other text than the one it was found in: %s', (_name, text) => {
+        expect(read(text, FOUND)).toEqual([{ text, startSec: 7 }]);
     });
+
+    it.each<[string, SpokenPauses['at']]>([
+        ['none', []], ['the first word', [{ word: 0, seconds: 1 }]], ['past the end', [{ word: 500, seconds: 1 }]], ['not a whole number', [{ word: 2.5, seconds: 1 }]],
+        ['out of order', [{ word: 5, seconds: 1 }, { word: 4, seconds: 2 }]], ['the same place twice', [{ word: 5, seconds: 1 }, { word: 5, seconds: 2 }]],
+        ['a time that goes back', [{ word: 4, seconds: 3 }, { word: 5, seconds: 2 }]], ['no time', [{ word: 4, seconds: NaN }]], ['a time before the start', [{ word: 4, seconds: -1 }]],
+    ])('damaged places are not used: %s', (_name, at) => {
+        expect(read(FINISHED, { ...FOUND, at })).toEqual([{ text: FINISHED, startSec: 7 }]);
+    });
+
+    it("the app's own tidying keeps the places; any other change to the text drops them", () => {
+        const tidied = `${FINISHED.replace('today Our', 'today, our')}.`.replace('..', '.');
+        const kept = pausesAfterTidying(FOUND, FINISHED, tidied);
+        expect(kept?.at).toEqual(FOUND.at);
+        expect(read(tidied, kept)).toHaveLength(FOUND.at.length + 1);
+        expect(read(FINISHED, kept), 'now tied to the tidied text only').toHaveLength(1);
+        expect(pausesAfterTidying(FOUND, FINISHED, FINISHED.replace('customers', 'suppliers'))).toBeUndefined();
+        expect(pausesAfterTidying(FOUND, FINISHED, `Um ${FINISHED}`)).toBeUndefined();
+        expect(pausesAfterTidying(FOUND, tidied, tidied), 'not found in this text').toBeUndefined();
+        expect(pausesAfterTidying(undefined, FINISHED, FINISHED)).toBeUndefined();
+    });
+
+    it('keeps no words', () => { expect(JSON.stringify(FOUND)).not.toMatch(/customer|morning|minute/i); });
 
     it('a point said in its own sentence is found, at about the time it was said; a denied one and another person\'s are still not', async () => {
         // Like the real model on these takes: one sentence is judged, a run-on of several is not entailed.
