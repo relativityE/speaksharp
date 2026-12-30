@@ -527,6 +527,7 @@ function canEmitFirstPartial(
   text: string,
   energy: { rms: number },
   hasVisibleProvisional: boolean,
+  audio: Float32Array,
 ): boolean {
   // A repeated number may be a decoder loop: hold the preview back, the audio still decides (see processAudio).
   if (isUnsafePrivateTranscriptCandidate(text) || trailingNumericLoop(text)) return false;
@@ -538,10 +539,18 @@ function canEmitFirstPartial(
   if (isFillerOnlyTranscript(text)) return energy.rms >= relaxedRmsThreshold;
 
   if (hasVisibleProvisional && words.length >= 2) {
-    return energy.rms >= relaxedRmsThreshold;
+    return energy.rms >= relaxedRmsThreshold || holdsSoftSpeech(audio);
   }
 
-  return words.length >= 2 && energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD;
+  return words.length >= 2 && isHeardSpeech(energy, audio);
+}
+
+/**
+ * PO 2026-12-30: speech is loud enough, or soft but well clear of its own room. With one fixed loudness alone, a quiet speaker's
+ * words were recognized and then hidden for the whole take, while the saved transcript had them all.
+ */
+function isHeardSpeech(energy: { rms: number }, audio: Float32Array): boolean {
+  return energy.rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD || holdsSoftSpeech(audio);
 }
 
 /** Whether `next` carries `previous` on: it repeats `run` words in a row from it and adds a word it did not have. */
@@ -1653,7 +1662,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       const hasTranscript = this.currentTranscript.trim().length > 0;
       const isLowEnergy = energy.rms < SESSION_PAUSE.SILENCE_RMS_THRESHOLD * 3;
       // U08: a soft sentence is decoded like any other; only what doesn't stand out from the room is held or dropped.
-      const isSoftSpeech = !force && hasTranscript && isLowEnergy && !isBufferSilent && holdsSoftSpeech(concatenated);
+      const isSoftSpeech = !force && hasTranscript && isLowEnergy && holdsSoftSpeech(concatenated);
       const isLowEnergyPauseTail = isMeaningfullySilent && isLowEnergy && !isSoftSpeech;
       const isPostTranscriptLowEnergy = hasTranscript && isLowEnergy && !isSoftSpeech;
       pushPrivateTimeline('silence_gate_decision', {
@@ -1715,7 +1724,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       }
 
       // Audio held for its second numeric decode is speech already heard once: the pause after it must not discard it.
-      if (!force && (isBufferSilent || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0 && !firstDecodeLoop) {
+      if (!force && ((isBufferSilent && !isSoftSpeech) || isLowEnergyPauseTail) && !isFirstChunk && liveCarrySamples === 0 && !firstDecodeLoop) {
         pushPrivateTimeline('silence_gate_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -2039,6 +2048,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           newText,
           energy,
           Boolean(this.liveProvisionalTranscript.trim()),
+          processedAudio,
         );
         const canPromoteToFinal = hasFirstTranscriptEmissionSubstance(newText, energy, processedDurationSec);
         // PO human test 2026-12-27: a whole take stayed a draft until Stop, so it had no closed-tab checkpoint and Focus Points
@@ -2049,9 +2059,10 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // so a decode counts only when its newest second is at speech level (older speech in the window does not vouch for it)
         // and it carries the decode before it on, repeating a run of its words and adding new ones, as a sliding window over real
         // speech does. A phrase the model invents again and again adds nothing, so it is never confirmed here.
+        const newestSecond = processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE);
         const heldSpeech = !force && canEmitPartial
           && processedDurationSec >= PRIV_STT.FIRST_TRANSCRIPT_MIN_DURATION_SECONDS
-          && summarizeAudioEnergy(processedAudio.slice(-PRIVATE_STT_SAMPLE_RATE)).rms >= SESSION_PAUSE.SILENCE_RMS_THRESHOLD
+          && isHeardSpeech(summarizeAudioEnergy(newestSecond), newestSecond)
           && continuesWords(this.lastHeldDecodeText, newText, PRIV_STT.FIRST_TRANSCRIPT_MIN_WORDS);
         this.lastHeldDecodeText = newText;
         if (heldSpeech) this.firstTranscriptHeldDecodes += 1;
@@ -3324,7 +3335,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     reason: string,
   ): void {
     const minRetryRms = getRetryRetentionMinRms();
-    if (energy.rms < minRetryRms) {
+    if (energy.rms < minRetryRms && !holdsSoftSpeech(audio)) {
       pushPrivateTimeline('retry_audio_low_rms_drop', {
         serviceId: this.serviceId,
         runId: this.instanceId,

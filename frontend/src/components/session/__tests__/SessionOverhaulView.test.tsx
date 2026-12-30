@@ -90,6 +90,19 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
     });
 
+    it('sound with no words on screen is said in the same live region, and clears when words arrive', () => {
+        const at = (elapsedTime: number, transcriptContent = '') =>
+            <SessionOverhaulView {...base} isListening elapsedTime={elapsedTime} hasSpeechActivity transcriptContent={transcriptContent} />;
+        const { rerender } = render(at(0));
+        rerender(at(19));
+        expect(screen.queryByTestId('no-words-yet-notice')).toBeNull();
+        rerender(at(20));
+        expect(screen.getByTestId('mic-silent-region')).toHaveTextContent('No words have appeared yet');
+        expect(screen.queryByTestId('mic-silent-notice')).toBeNull();
+        rerender(at(21, 'good morning'));
+        expect(screen.queryByTestId('no-words-yet-notice')).toBeNull();
+    });
+
     it('live pace divides by the audio the words were heard in, not the clock, so a normal speaker is never told to speed up', () => {
         const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
         useSessionStore.setState({ liveHeardSeconds: 16 });

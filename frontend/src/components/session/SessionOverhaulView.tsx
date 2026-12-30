@@ -5,7 +5,7 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
-import { advanceHeard, micSilent, nothingHeardYet } from '@/utils/micSilence';
+import { advanceHeard, micSilent, noWordsYet, nothingHeardYet } from '@/utils/micSilence';
 import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
 
 const LIVE_PACE: ReviewPace = { kind: 'live' };
@@ -1221,6 +1221,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     coverageMode: isObjective ? 'during' : undefined,
                     liveTextIncomplete,
                     micSilent: isListening && micSilent(heardRef.current, elapsedTime),
+                    noWordsYet: isListening && noWordsYet(heardRef.current, elapsedTime),
                 }}
                 rail={objectiveDuringSlotC || objectiveDuringSlotD
                     ? <>{objectiveDuringSlotC}{objectiveDuringSlotD}</>

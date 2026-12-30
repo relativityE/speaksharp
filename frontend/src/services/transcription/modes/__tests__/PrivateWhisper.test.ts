@@ -1804,6 +1804,26 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     expect(await after(new Float32Array(5 * SR).fill(0.025), 'words nobody said')).toEqual([]);
                 });
 
+                it('PO 12-30: a sentence softer than the fixed level shows live too', async () => {
+                    expect(await after(said(5, 0.5, 3, 0.013), 'This part is spoken quietly.')).toEqual(['This part is spoken quietly.']);
+                });
+
+                it.each([
+                    ['a take spoken quietly from its first word shows its words', () => said(4, 0.5, 2.5, 0.013), /good morning everyone/],
+                    ['CONTROL: words invented over a steady noise of the same loudness stay hidden', () => new Float32Array(4 * SR).fill(0.0078), /^$/],
+                ] as const)('PO 12-30, blank live text: %s', async (_name, audio, shows) => {
+                    await begin(0, undefined, false);
+                    (privateWhisper as unknown as { currentTranscript: string }).currentTranscript = '';
+                    scripted(['good morning everyone and thank you'], () => 0);
+                    const piece = audio();
+                    expect(Math.sqrt(piece.reduce((sum, v) => sum + v * v, 0) / piece.length), 'under the fixed level').toBeLessThan(0.01);
+                    frame?.(piece); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS + 1000);
+                    expect(audioCalls().filter((c) => !c.final).length, 'the app did listen to it').toBeGreaterThan(0);
+                    const text = updates().map((u) => u.partial ?? u.final ?? '').join(' ');
+                    expect(text.trim()).toMatch(shows);
+                    await finish();
+                });
+
                 it('a lone "Yes" with quiet on both sides shows live', async () => {
                     expect(await after(said(2.5, 0.8, 1.28, 0.3), 'Yes.')).toEqual(['Yes.']);
                 });
