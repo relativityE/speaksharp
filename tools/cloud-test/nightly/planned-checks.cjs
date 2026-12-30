@@ -44,6 +44,38 @@ const REPEAT = Object.freeze({
     'next-start': ['next Start'],
     'next-start-release': ['next take stopped, microphone off'],
 });
+/**
+ * J3.a and J3.b run the same journey (rwtFocusPointsJourney.ts), so they share these entries. Every step here is one the finalizer requires of
+ * that leg's receipt (rwtAcceptance.ts), so a missing one is NOT_PROVEN, never skipped. How well the coaching helps is a person's question and is not here.
+ */
+const FOCUS = Object.freeze({
+    ...COMMON, ...REPEAT,
+    'owner-bound': ['sign-in', 'session bears canary claim', 'new-account entitlement', 'saved exactly once'],
+    'focus-pace-guide': ['pace guide'],
+    'focus-rail-before': ['rail before speaking'],
+    'focus-rail-legend': ['rail legend'],
+    'focus-pending-labelled': ['pending points labelled'],
+    'focus-next-point-marked': ['next point marked'],
+    'focus-no-red-before-stop': ['no red before Stop'],
+    // Marked while spoken, and still so in the take's final and saved verdicts.
+    'focus-live-durable': ['live marker changes', 'final point verdicts', 'persisted verdicts'],
+    'focus-final': ['final point verdicts', 'persisted verdicts'],
+    'focus-coverage-count': ['coverage count'],
+    // M4: the average is judged from this take's own saved timing (rwtFocusPresentation.ts FOCUS_PRESENTATION_SOURCE_ROWS).
+    'focus-average-per-point': ['saved timing matches the take'],
+    'focus-final-rail-colours-words': ['final rail colours and words'],
+    'focus-presentation-contract': ['Focus presentation contract'],
+    'saved-once': ['session saved', 'saved exactly once'],
+    'grounded-coaching': ['Focus coaching rendered', 'Focus coaching request bound to this take', 'Focus coaching visible = saved',
+        'Focus coaching server receipt', 'Focus coaching invents no name or number', 'Focus coaching makes no omission claim',
+        'Focus coaching praises no undetected point', 'coaching prompt binding'],
+    'focus-back-reload': ['Focus Back from Progress and reload keep the saved session'],
+    'review-reopen': ['analytics session detail', 'reopen after reload'],
+    'same-target-repeat': ['Practice again keeps the saved target', 'Focus coaching differs between takes'],
+    // A Focus repeat has no measured target to compare, so the number check is that none is shown or stored (repeatMetricWording.ts).
+    'same-target-numeric': ['no repeat comparison is shown or stored without a target'],
+    'probe-save-isolation': ['probe saves isolated'],
+});
 /** Catalog assertion -> the exact receipt steps it rests on, per leg. A catalog row and the invariant of the same name share one entry. */
 const RECEIPT_STEPS = Object.freeze({
     'J1.a': Object.freeze({
@@ -71,6 +103,14 @@ const RECEIPT_STEPS = Object.freeze({
         'same-target-repeat': ['repeat result names the measured metric', 'coaching differs between takes', 'coaching prompt binding'],
         'same-target-numeric': ['saved and displayed comparison numbers match'],
     }),
+    'J3.a': Object.freeze({
+        ...FOCUS,
+        'open-mic-isolation': ['Open Mic take kept out of Focus'],
+        'focus-switch-isolation': ['take after switching products is clean'],
+        'focus-new-set': ['Focus New Set'],
+        'focus-edit-cancel-save': ['Focus Edit', 'Focus Edit cancel keeps the set'],
+    }),
+    'J3.b': Object.freeze({ ...FOCUS, 'focus-not-detected-explained': ['not-detected explained'] }),
 });
 
 /**
@@ -81,7 +121,7 @@ const ORDINARY_LEGS = Object.freeze(['J1.d', 'J4.a', 'J5.c', 'J6']);
 /** J5.c's two rows that run on their own disposable stack, by the check that proves each (hosted-nightly-report-cli.cjs closedTabRetention). */
 const ISOLATED_ROWS = Object.freeze({ 'late-retry-save-saves-once': 'late_retry_save', 'never-return-take-keeps-nothing-past-its-keep': 'never_return' });
 
-const MAPPED_LEGS = Object.freeze(['J1.a', 'J1.b']);
+const MAPPED_LEGS = Object.freeze(['J1.a', 'J1.b', 'J3.a', 'J3.b']);
 /** Every leg this module reports, in plan order. */
 const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((id) => MAPPED_LEGS.includes(id) || ORDINARY_LEGS.includes(id)));
 const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
