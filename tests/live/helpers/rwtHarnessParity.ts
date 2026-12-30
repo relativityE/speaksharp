@@ -79,8 +79,12 @@ export class HarnessParityTap {
         p.on('websocket', (ws) => { if (CLOUD_STT_URL.test(ws.url())) this.cloudSttSockets += 1; });
     }
 
-    /** Attach BEFORE the first navigation: the click recorder is an init script, so it covers every later document. */
-    async attach(context: BrowserContext): Promise<void> {
+    /**
+     * The network and page part of `attach` alone: it adds nothing to any page, so a journey that opens another company's pages
+     * (Stripe's checkout) can use it. Start presses are then counted by the journey itself (`addStartPresses`).
+     */
+    observe(context: BrowserContext): void {
+        if (this.contexts.has(context)) return;
         this.contexts.add(context);
         for (const p of context.pages()) this.track(p);
         context.on('page', (p) => this.track(p));
@@ -106,6 +110,16 @@ export class HarnessParityTap {
             if (!s) return;
             void r.response().then((res) => { if (res && res.status() >= 200 && res.status() < 300) s.answered = true; }, () => undefined);
         });
+    }
+
+    /** Presses the journey counted on its own page, for a context that is only observed. */
+    addStartPresses(counts: Partial<Record<StartControl, number>>): void {
+        for (const c of START_CONTROLS) this.startPressesByControl[c] += counts[c] ?? 0;
+    }
+
+    /** Attach BEFORE the first navigation: the click recorder is an init script, so it covers every later document. */
+    async attach(context: BrowserContext): Promise<void> {
+        this.observe(context);
         const pressed = (_source: unknown, id: unknown, doc: unknown, seq: unknown) => {
             if (typeof id !== 'string' || !(START_CONTROLS as readonly string[]).includes(id) || typeof doc !== 'string' || !Number.isInteger(seq)) return;
             this.startPressesByControl[id as StartControl] += 1;

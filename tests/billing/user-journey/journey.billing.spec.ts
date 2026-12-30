@@ -17,7 +17,10 @@ import { assertTrialCheckoutRefused, BILLING_JOURNEYS, FULL_MODE_JOURNEYS, selec
   HOSTED_ACTION_MS, HOSTED_READ_MS, HOSTED_LINK_OPT_IN_NOT_CLEARED, progressLine, HOSTED_SELECTORS, checkoutNotReturned, hostedFieldNotEditable, hostedSubmitUnavailable, invalidFieldToken, hostedFormNotConfirmable, fixtureCustomerFields, firstVisibleControl, cleanupFailureCode, proveStripeFixtureDeleted, PORTAL_ACTION_MS, portalClickBlocker,
   observeCaptureLive, holdThenStop, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, pageScript, takeOutcome,
   type StopGateResult, privacyBuildState, PRIVACY_PROMPT, optInThroughPrompt, type PrivacyTableRead, trustedCheckoutFrame, historySeedFailure, seedProgressFailure,
-  retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts } from './contract';
+  retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_ROW_COLUMNS, type RetentionDetailFacts,
+  ownerBoundVerdict, startPressInstallScript, START_PRESS_READ_SCRIPT } from './contract';
+import { HarnessParityTap, START_CONTROL, type StartControl, type StartPressBudget } from '../../live/helpers/rwtHarnessParity';
+import { sessionUid } from '../../smoke/smokePage';
 import { fillHostedEmail } from './hostedEmail';
 import { ROLLBACK_REHEARSAL_JOURNEYS, assertEventId, deliveredAtOurVersion, listenAnswers, webhookSkips, assertFirstDeliveryOnly, redeliveryAnswered,
   assertLedgerUnchanged, assertOneSubscription, assertPaymentsDisabled, switchFailure } from './rollbackRehearsal';
@@ -72,6 +75,9 @@ const { paymentWallVerdict } = createRequire(import.meta.url)('../../../tools/cl
 const id = (value: unknown): string => typeof value === 'string' ? value
   : value && typeof value === 'object' && 'id' in value ? String(value.id) : '';
 
+/** J2 and J9.a each make one recording: one Start press, on whichever control the model's state shows. */
+const ONE_TAKE_START_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-start': 1, 'mic-download': 1 } };
+
 /** No POST to stripe-webhook, no signing key, no local replay, and no entitlement writes after fixture setup. */
 /**
  * J9.a: the one older session, seeded three days back. Its phrase is its own, so any view or row that still carries it is caught.
@@ -106,6 +112,12 @@ class SandboxJourney {
   declinedSubscription: string | null = null;
   /** J9.a: the older session this run seeded during the trial, and the newest take the app then saved for real. */
   older = ''; newest = '';
+  /** Watches every browser context this run opens. It adds nothing to a page (rwtHarnessParity.ts observe). */
+  readonly parity = new HarnessParityTap();
+  /** False once a recording's Start presses could not be read back: the count is then unknown, not zero. */
+  private startPressesRead = true;
+  /** Who each browser this run signed in says it is; null when it could not be read. Compared only, never reported. */
+  private readonly browserUids: (string | null)[] = [];
   /** The Checkout session openCheckout positively bound to this run (assertCheckoutIdentity); null until then. */
   boundCheckout: string | null = null;
   /** Whether the bound Customer's email IS this run's fixture email: compared only, never kept or reported; null when unread. */
@@ -204,6 +216,51 @@ class SandboxJourney {
     await this.page.getByTestId('password-input').fill(this.password);
     await this.page.getByTestId('sign-in-submit').click();
     await expect(this.page.getByTestId('nav-account-avatar')).toBeVisible();
+    this.browserUids.push(await this.browserUid(this.page));
+  }
+
+  private async browserUid(page: Page): Promise<string | null> {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const uid = await sessionUid(page).catch(() => null);
+      if (uid) return uid;
+      await sleep(500);
+    }
+    return null;
+  }
+
+  /**
+   * One check that settles its own step. The stage names the step only for an observed failure; anything unread leaves the step
+   * NOT_PROVEN under its own `_unobserved` stage, so missing evidence is never reported as a product failure.
+   */
+  private settle(step: string, verdict: 'PASS' | 'FAIL' | 'HOLD'): void {
+    this.stage = verdict === 'HOLD' ? `${step}_unobserved` : step;
+    requireFact(verdict !== 'HOLD', `${step}_unobserved`);
+    requireFact(verdict === 'PASS', `${step}_failed`);
+    this.steps.add(step);
+  }
+
+  /** Every browser signed in so far, the member's server session and the Stripe TEST customer are all this run's own account. */
+  async ownerBound(): Promise<void> {
+    this.stage = 'owner_bound_unobserved';
+    const member = await this.member.auth.getUser().then(r => (r.error ? null : r.data.user?.id ?? null), () => null);
+    const profile = await this.profile().catch(() => null);
+    const customer = await this.stripe(`customers/${this.customer}`).catch(() => null);
+    this.settle('owner_bound', ownerBoundVerdict({ browsers: this.browserUids, member, profileCustomer: profile?.stripe_customer_id ?? null,
+      customerMarker: customer?.metadata?.speaksharp_test ?? null, customerLive: typeof customer?.livemode === 'boolean' ? customer.livemode : null },
+    { uid: this.uid, customer: this.customer, marker: this.marker }));
+  }
+
+  /** The nightly's shared checks, last: they close every page this run opened. */
+  async sharedChecks(): Promise<void> {
+    const verdictOf = async (write: (sink: { row: (step: string, verdict: 'PASS' | 'FAIL' | 'HOLD') => void }) => void | Promise<void>) => {
+      const seen: ('PASS' | 'FAIL' | 'HOLD')[] = [];
+      await write({ row: (_step, verdict) => { seen.push(verdict); } });
+      return seen.length === 1 ? seen[0] : 'HOLD';
+    };
+    this.settle('start_presses_within_budget', this.startPressesRead ? await verdictOf(sink => this.parity.startPressRow(sink, ONE_TAKE_START_BUDGET)) : 'HOLD');
+    this.settle('no_cloud_speech_request', await verdictOf(sink => this.parity.noCloudSttRow(sink)));
+    this.stage = 'owned_pages_closed_unobserved';
+    this.settle('owned_pages_closed', await verdictOf(sink => this.parity.ownedPagesClosedRow(sink)));
   }
 
   /** The account's session rows as content-free facts (digests, never transcript text); null when the read is not a clean list. */
@@ -372,6 +429,8 @@ class SandboxJourney {
   }
 
   async setup(): Promise<void> {
+    // Before the first page opens, so every request and page of the run is seen.
+    this.parity.observe(this.page.context());
     const balance = await this.stripe('balance');
     requireFact(balance.livemode === false, 'stripe_account_not_test');
     assertTestPrice(await this.stripe(`prices/${encodeURIComponent(env.BILLING_SANDBOX_PRICE_ID!)}`));
@@ -446,6 +505,7 @@ class SandboxJourney {
     // on that page would land on /auth/signin with a live session, which redirects away before the email field ever shows
     // (Elon on f3eadc1f, AuthPage's PostAuthRedirect).
     if (this.journey !== 'restore_access' && this.journey !== 'paid_account_kept') await this.login();
+    if (this.journey === 'conversion') await this.ownerBound();
   }
 
   /**
@@ -453,10 +513,13 @@ class SandboxJourney {
    * there and a stopped journey here (`_unobserved`); a wall that fails the oracle is `_failed`. Content-free codes only.
    */
   async walledOnScreen(code: 'paid_wall_before_payment' | 'abandoned_checkout_stays_walled'): Promise<void> {
+    // The step is named only for an observed failure; a wall that could not be read stays NOT_PROVEN.
+    this.stage = `${code}_unobserved`;
     await this.page.goto(`${this.targets.app}/practice`);
     requireFact(new URL(this.page.url()).origin === new URL(this.targets.app).origin, `${code}_left_app`);
     const wall = paymentWallVerdict(await readWall(this.page).catch(() => null));
     requireFact(wall.outcome !== 'HOLD', `${code}_unobserved`);
+    this.stage = code;
     requireFact(wall.outcome === 'PASS', `${code}_failed`);
   }
 
@@ -747,6 +810,8 @@ class SandboxJourney {
       // J1.e (pay offered, delete available but not promoted, no History, Progress, PDF, export or Start). The server-side
       // checks below never looked at the screen.
       await this.walledOnScreen('paid_wall_before_payment');
+      this.steps.add('paid_wall_before_payment');
+      this.stage = 'repeated_click_one_session';
       // Repeated click: two requests at the same moment lead to ONE Checkout session. A request refused while
       // the other holds the reservation is allowed; a second session is not.
       const answers = (await Promise.all([invoke(), invoke()])).filter((answer): answer is string => Boolean(answer));
@@ -759,26 +824,41 @@ class SandboxJourney {
 
       // Cancel on the hosted Checkout page with Stripe's own back link: back in the app, nothing charged,
       // no subscription, still no paid access.
+      this.stage = 'checkout_opened_unobserved';
       requireFact(await this.openCheckout(answers[0]) === only, 'repeated_click_two_sessions');
       const back = this.page.locator(`a[href^="${this.targets.app}/pricing?checkout=cancelled"]`).first();
       await expect(back).toBeVisible({ timeout: 30_000 }).catch(() => { throw new Error('BILLING_JOURNEY:hosted_cancel_link_unavailable'); });
+      // The expired member's own hosted TEST checkout is on screen, open and unpaid, before any payment is tried.
+      const opened = await this.stripe(`checkout/sessions/${only}`);
+      this.stage = 'checkout_opened';
+      requireFact(new URL(this.page.url()).origin === 'https://checkout.stripe.com' && opened.livemode === false && opened.status === 'open'
+        && opened.payment_status === 'unpaid', 'checkout_not_open_before_payment');
+      this.steps.add('checkout_opened');
+
+      this.stage = 'checkout_cancelled';
       await back.click();
       await this.page.waitForURL(url => url.origin === this.targets.app && url.searchParams.get('checkout') === 'cancelled', { timeout: 60_000 });
-      const subscriptions = await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`);
-      requireFact(Array.isArray(subscriptions.data) && subscriptions.data.length === 0, 'cancelled_checkout_subscribed');
       const stillOpen = await this.stripe(`checkout/sessions/${only}`);
       requireFact(stillOpen.status === 'open' && stillOpen.payment_status === 'unpaid', 'cancelled_checkout_not_open');
+      this.steps.add('checkout_cancelled');
+
+      // Walking away grants nothing: no subscription and no access on the server, and the wall on screen.
+      this.stage = 'abandoned_checkout_stays_walled';
+      const subscriptions = await this.stripe(`subscriptions?${new URLSearchParams({ customer: this.customer, status: 'all', limit: '10' })}`);
+      requireFact(Array.isArray(subscriptions.data) && subscriptions.data.length === 0, 'cancelled_checkout_subscribed');
       requireFact((await this.usage()).can_start === false, 'cancelled_checkout_granted_access');
       requireFact((await this.profile()).subscription_status !== 'pro', 'cancelled_checkout_granted_access');
       // Nightly audit Dec 23 (J2): back in the app after the cancelled Checkout, the member is still walled on screen.
       await this.walledOnScreen('abandoned_checkout_stays_walled');
-      this.steps.add('checkout_cancelled');
+      this.steps.add('abandoned_checkout_stays_walled');
+      this.stage = 'checkout_retried';
 
       // Retry after cancel: the still-open session is reused, never a second one.
       checkoutUrl = await invoke();
       requireFact(checkoutUrl && sessionOf(checkoutUrl) === only, 'retry_did_not_reuse_session');
       requireFact((await customerSessions()).join(',') === only, 'retry_created_second_session');
       this.steps.add('checkout_retried');
+      this.stage = 'hosted_checkout';
     } else if (this.journey === 'failed_checkout') {
       // Walk-away (J2): the expired owner opens Checkout, leaves without paying and comes back to the app. While that exact
       // session is still open and unpaid, the app shows the payment wall and the server grants nothing.
@@ -903,6 +983,7 @@ class SandboxJourney {
     await this.ensureTranscriptSaving();
     await this.page.getByTestId('practice-card-freeform').click();
     await selectBenchmarkMode(this.page, 'private');
+    await this.page.evaluate(pageScript(startPressInstallScript(START_CONTROL)));
     const setup = await preparePrivateModelIfPrompted(this.page, 180_000);
     if (!setup.recordingAlreadyStarted) await startBenchmarkRecording(this.page, 'billing-journey');
     await expectBenchmarkRecordingStarted(this.page, 'billing-journey');
@@ -944,6 +1025,9 @@ class SandboxJourney {
       .eq('session_id', this.savedSession).eq('user_id', this.uid).single();
     requireFact(!authority.error && authority.data?.authority_version === 'attrib_v1'
       && authority.data.engine_class === 'private', 'paid_recording_attribution_not_verified');
+    // Read from the same document the counter was put in; a replaced document has none, and the count is then unknown.
+    const presses = await this.page.evaluate<Partial<Record<StartControl, number>> | null>(pageScript(START_PRESS_READ_SCRIPT)).catch(() => null);
+    if (presses) this.parity.addStartPresses(presses); else this.startPressesRead = false;
   }
 
   async advance(seconds: number): Promise<void> {
@@ -1054,6 +1138,7 @@ class SandboxJourney {
   async keptOnReturn(): Promise<void> {
     // A fresh browser context proves a real new sign-in, not cleared storage.
     const fresh = await this.page.context().browser()!.newContext({ baseURL: this.targets.app });
+    this.parity.observe(fresh);
     const coachingRequests: string[] = [];
     fresh.on('request', request => {
       if (new URL(request.url()).pathname.endsWith('/functions/v1/get-ai-suggestions')) coachingRequests.push(request.method());
@@ -1066,6 +1151,9 @@ class SandboxJourney {
       await other.getByTestId('sign-in-submit').click();
       await expect(other.getByTestId('nav-account-avatar')).toBeVisible();
       this.steps.add('sign_in_again');
+      // The browser that saved the earlier practice and this new one are both this run's account.
+      this.browserUids.push(await this.browserUid(other));
+      await this.ownerBound();
 
       this.stage = 'entitlement_kept';
       await other.goto('/account');
@@ -1190,6 +1278,7 @@ class SandboxJourney {
       await this.entitlement(true); this.steps.add('reload');
       // A fresh browser context proves a real new sign-in instead of clearing selected storage keys.
       const fresh = await this.page.context().browser()!.newContext({ baseURL: this.targets.app });
+      this.parity.observe(fresh);
       try {
         const other = await fresh.newPage();
         await other.goto('/auth/signin');
@@ -1197,15 +1286,23 @@ class SandboxJourney {
         await other.getByTestId('password-input').fill(this.password);
         await other.getByTestId('sign-in-submit').click();
         await expect(other.getByTestId('nav-account-avatar')).toBeVisible();
+        this.stage = 'sign_in_again_unobserved';
+        const again = await this.browserUid(other);
+        requireFact(again !== null, 'sign_in_again_unobserved');
+        this.stage = 'sign_in_again';
+        requireFact(again === this.uid, 'sign_in_again_not_this_account');
         await other.goto('/account');
         await expect(other.getByTestId('membership-status')).toContainText('Membership · Active');
       } finally { await fresh.close(); }
       this.steps.add('sign_in_again');
+      this.stage = 'next_recording';
       await this.record(); this.steps.add('next_recording');
+      await this.sharedChecks();
     } else if (this.journey === 'paid_account_deletion') {
       await this.deletedWhilePaying();
     } else if (this.journey === 'paid_account_kept') {
       await this.keptOnReturn();
+      await this.sharedChecks();
     } else if (this.journey === 'renewal_recovery') {
       let sub = await this.stripe(`subscriptions/${this.subscription}`);
       const firstInvoice = id(sub.latest_invoice);

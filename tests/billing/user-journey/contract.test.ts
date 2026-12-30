@@ -9,7 +9,8 @@ import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntent
   APP_MIN_SESSION_DURATION_SECONDS, RECORDING_HOLD_MS, recordingHoldRemainingMs, holdThenStop, observeCaptureLive, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, takeOutcome, optInThroughPrompt,
   privacyOptInFact, PRIVACY_PROMPT, privacyBuildState, PRIVACY_MIGRATION, privacyAnswerRecorded, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_POLICY_VERSION, type RetentionRowFacts,
-  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS } from './contract';
+  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS, ownerBoundVerdict, startPressInstallScript, START_PRESS_READ_SCRIPT, pageScript, type OwnerReads } from './contract';
+import { HarnessParityTap, START_CONTROL } from '../../live/helpers/rwtHarnessParity';
 import { finaliseLocalStackReceipt, RECEIPT_KEYS } from './localStackReceipt.mjs';
 import { stackIdentitySha256 } from './localStackResources.mjs';
 
@@ -382,8 +383,9 @@ test('(c) negative control: the destruction proof must name the kept identity li
 test('smoke (Sam): conversion proves repeated click, cancel and retry before it pays, in that order', () => {
   const steps = REQUIRED_STEPS.conversion;
   const at = (step: string) => steps.indexOf(step);
-  assert.ok(at('trial_expired') < at('repeated_click_one_session') && at('repeated_click_one_session') < at('checkout_cancelled')
-    && at('checkout_cancelled') < at('checkout_retried') && at('checkout_retried') < at('hosted_checkout'));
+  assert.ok(at('trial_expired') < at('owner_bound') && at('owner_bound') < at('paid_wall_before_payment') && at('paid_wall_before_payment') < at('repeated_click_one_session') && at('repeated_click_one_session') < at('checkout_cancelled')
+    && at('checkout_opened') < at('checkout_cancelled') && at('checkout_cancelled') < at('abandoned_checkout_stays_walled')
+    && at('abandoned_checkout_stays_walled') < at('checkout_retried') && at('checkout_retried') < at('hosted_checkout'));
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const checkout = spec.slice(spec.indexOf('async checkout(): Promise<void> {'), spec.indexOf('async record(): Promise<void> {'));
   // Two requests at the same moment, and Stripe's own list must hold exactly one session for the customer.
@@ -1240,4 +1242,65 @@ test('a checkout during the free trial must be refused for that reason and leave
     const refused = spec.indexOf('await assertTrialCheckoutRefused('), expired = spec.indexOf('trial_expires_at: new Date(Date.now() - 60_000)');
     assert.ok(refused > 0 && refused < expired, `${file}: refused while the trial runs, before the fixture ends it`);
   }
+});
+
+test('owner check: every browser, the member session and the TEST customer are this run\'s account; unread is HOLD, different is FAIL', () => {
+  const own = { uid: 'u-own', customer: 'cus_own', marker: 'rwt-own' };
+  const good: OwnerReads = { browsers: ['u-own', 'u-own'], member: 'u-own', profileCustomer: 'cus_own', customerMarker: 'rwt-own', customerLive: false };
+  assert.equal(ownerBoundVerdict(good, own), 'PASS');
+  for (const change of [{ browsers: ['u-own', 'u-other'] }, { member: 'u-other' }, { profileCustomer: 'cus_other' }, { customerMarker: 'rwt-other' }, { customerLive: true }])
+    assert.equal(ownerBoundVerdict({ ...good, ...change }, own), 'FAIL', JSON.stringify(change));
+  for (const change of [{ browsers: [] }, { browsers: ['u-own', null] }, { member: null }, { profileCustomer: null }, { customerMarker: null }, { customerLive: null }])
+    assert.equal(ownerBoundVerdict({ ...good, ...change }, own), 'HOLD', JSON.stringify(change));
+  // A difference that was seen is never hidden behind something unread, and an unknown run identity proves nothing.
+  assert.equal(ownerBoundVerdict({ ...good, member: null, browsers: ['u-other'] }, own), 'FAIL');
+  assert.equal(ownerBoundVerdict(good, { ...own, uid: '' }), 'HOLD');
+});
+
+test('Start presses are counted on the app page only, and a page without the counter reads as unknown, not zero', () => {
+  const page: { listeners: ((e: unknown) => void)[]; window: Record<string, unknown> } = { listeners: [], window: {} };
+  const document = { addEventListener: (_type: string, listener: (e: unknown) => void) => { page.listeners.push(listener); } };
+  const inPage = (body: string): unknown => new Function('window', 'document', `return ${pageScript(body)}`)(page.window, document);
+  assert.equal(inPage(START_PRESS_READ_SCRIPT), null);
+  inPage(startPressInstallScript(START_CONTROL)); inPage(startPressInstallScript(START_CONTROL));
+  assert.equal(page.listeners.length, 1, 'installed once');
+  assert.deepEqual(inPage(START_PRESS_READ_SCRIPT), {});
+  const press = (name: string | null) => page.listeners[0]({ target: { closest: (selector: string) => { assert.equal(selector, START_CONTROL); return name ? { getAttribute: () => name } : null; } } });
+  press('mic-start'); press(null);
+  assert.deepEqual(inPage(START_PRESS_READ_SCRIPT), { 'mic-start': 1 });
+});
+
+test('the shared recorder can only watch a context: nothing is injected, and its three checks still settle', async () => {
+  const on: Record<string, (v: never) => void> = {};
+  const calls: string[] = [];
+  let closed = false;
+  const context = new Proxy({}, { get: (_t, name: string) => {
+    if (name === 'on') return (event: string, listener: (v: never) => void) => { on[event] = listener; };
+    if (name === 'pages') return () => [{ on: () => undefined, isClosed: () => closed, close: async () => { closed = true; } }];
+    return () => { calls.push(name); };
+  } });
+  const tap = new HarnessParityTap();
+  tap.observe(context as never); tap.observe(context as never);
+  assert.deepEqual(calls, [], 'no init script and no binding');
+  const rows: string[] = [];
+  const sink = { row: (step: string, verdict: string) => { rows.push(`${step}: ${verdict}`); } };
+  const budget = { total: 1, perControl: { 'mic-start': 1, 'mic-download': 1 } };
+  tap.startPressRow(sink, budget);
+  tap.addStartPresses({ 'mic-download': 1 });
+  tap.startPressRow(sink, budget);
+  tap.noCloudSttRow(sink);
+  await tap.ownedPagesClosedRow(sink);
+  tap.addStartPresses({ 'mic-start': 1 });
+  tap.startPressRow(sink, budget);
+  assert.deepEqual(rows, ['Start presses within budget: FAIL', 'Start presses within budget: PASS', 'no Cloud speech-to-text request: PASS', 'owned pages closed: PASS', 'Start presses within budget: FAIL']);
+});
+
+test('J2 and J9.a settle their shared checks last, and an unread check never names its step as the failure', () => {
+  for (const journey of ['conversion', 'paid_account_kept'] as const) {
+    assert.deepEqual(REQUIRED_STEPS[journey].slice(-4), ['start_presses_within_budget', 'no_cloud_speech_request', 'owned_pages_closed', 'cleanup']);
+    assert.equal(REQUIRED_STEPS[journey].filter(step => step === 'owner_bound').length, 1);
+  }
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  assert.match(spec, /this\.stage = verdict === 'HOLD' \? `\$\{step\}_unobserved` : step;/);
+  assert.equal(spec.match(/await this\.sharedChecks\(\);/g)?.length, 2);
 });

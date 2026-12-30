@@ -422,8 +422,13 @@ describe('wiring guards', () => {
         const before = conversion.indexOf("await this.walledOnScreen('paid_wall_before_payment');");
         const click = conversion.indexOf('const answers = (await Promise.all([invoke(), invoke()]))');
         const after = conversion.indexOf("await this.walledOnScreen('abandoned_checkout_stays_walled');");
-        const cancelled = conversion.indexOf("this.steps.add('checkout_cancelled');");
-        expect(before >= 0 && before < click && click < after && after < cancelled).toBe(true);
+        // Each check settles its own step, right after what proves it (Sam, Dec 30).
+        const step = (name: string) => conversion.indexOf(`this.steps.add('${name}');`);
+        const order = [before, step('paid_wall_before_payment'), click, step('repeated_click_one_session'), step('checkout_opened'), step('checkout_cancelled'),
+            after, step('abandoned_checkout_stays_walled'), step('checkout_retried')];
+        expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]))).toBe(true);
+        // Stripe's pages get no injected recorder: the journey only observes its contexts.
+        expect(spec).not.toContain('parity.attach(');
         expect(spec).toContain("requireFact(wall.outcome === 'PASS', `${code}_failed`);");
         expect(spec).toContain('const progressMiss = progressRowValuesFailure(');
     });

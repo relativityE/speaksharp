@@ -48,8 +48,8 @@ test('one carrier invokes the real trial, deletion and billing scorers in a same
     assert.equal(rows['J9.a'].outcome, 'PASS');
     assert.equal(rows['J9.b'].outcome, 'NOT RUN');
     assert.equal(rows['J1.e'].assertions.length, 3);
-    assert.equal(rows.J2.assertions.length, 15);
-    assert.equal(rows['J9.a'].assertions.length, 13);
+    assert.equal(rows.J2.assertions.length, 22);
+    assert.equal(rows['J9.a'].assertions.length, 17);
     assert.equal(f.calls.filter(s => s === 'J1.f+J7.d').length, 1);
     assert.ok(f.issued.every(context => context === f.issued[0] && context.releaseSha === sha && context.slot === slot));
 });

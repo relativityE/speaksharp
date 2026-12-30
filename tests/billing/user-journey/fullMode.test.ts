@@ -55,8 +55,8 @@ test('every runner journey has its own branch, and no journey holds a step', () 
     for (const step of REQUIRED_STEPS[journey]) {
       const held = (POLICY_PENDING_STEPS[journey] ?? []).includes(step);
       // A held step is never recorded anywhere; every other step is recorded by some branch.
-      if (held) assert.doesNotMatch(SPEC, new RegExp(`steps\\.add\\('${step}'\\)`), `${journey}:${step}`);
-      else assert.match(SPEC, new RegExp(`steps\\.add\\('${step}'\\)`), `${journey}:${step}`);
+      if (held) assert.doesNotMatch(SPEC, new RegExp(`(?:steps\\.add|this\\.settle)\\('${step}'[,)]`), `${journey}:${step}`);
+      else assert.match(SPEC, new RegExp(`(?:steps\\.add|this\\.settle)\\('${step}'[,)]`), `${journey}:${step}`);
     }
   }
 });

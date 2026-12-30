@@ -224,6 +224,35 @@ export function takeOutcome(read: TakeOutcomeRead, takeSession: string | null): 
   return 'pending';
 }
 
+/**
+ * Whose account the journey is acting on. Every signed-in browser and the member's own server session must be this run's account, and
+ * the Stripe TEST customer on that account must be the one this run made. A read that did not happen is HOLD, never a pass or a failure.
+ */
+export type OwnerReads = { browsers: readonly (string | null)[]; member: string | null; profileCustomer: string | null; customerMarker: string | null; customerLive: boolean | null };
+export function ownerBoundVerdict(read: OwnerReads, own: { uid: string; customer: string; marker: string }): 'PASS' | 'FAIL' | 'HOLD' {
+  if (!own.uid || !own.customer || !own.marker || read.browsers.length === 0) return 'HOLD';
+  const pairs: [string | null, string][] = [...read.browsers.map((b): [string | null, string] => [b, own.uid]), [read.member, own.uid],
+    [read.profileCustomer, own.customer], [read.customerMarker, own.marker]];
+  if (pairs.some(([seen, want]) => seen !== null && seen !== want) || read.customerLive === true) return 'FAIL';
+  return pairs.some(([seen]) => seen === null) || read.customerLive === null ? 'HOLD' : 'PASS';
+}
+
+/**
+ * Counts presses of the app's Start controls on the app's own practice page only. Nothing is added to a Stripe page: the payment pages
+ * stay exactly as a customer sees them. A new document has no counter, so a lost count reads as null, never as zero.
+ */
+export const startPressInstallScript = (selector: string) => `
+  if (window.__billingStartPresses) return true;
+  const counts = {};
+  window.__billingStartPresses = counts;
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    const control = target && typeof target.closest === 'function' ? target.closest(${JSON.stringify(selector)}) : null;
+    if (control) { const name = control.getAttribute('data-testid'); counts[name] = (counts[name] || 0) + 1; }
+  }, true);
+  return true;`;
+export const START_PRESS_READ_SCRIPT = `return window.__billingStartPresses ? { ...window.__billingStartPresses } : null;`;
+
 /** The app's own too-short status (useSessionLifecycle): the take was discarded, so no save will ever arrive. */
 export const APP_TOO_SHORT_STATUS = 'Session too short';
 
