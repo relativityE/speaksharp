@@ -68,6 +68,7 @@ NIGHTLY_TEST_FILES = (
     "limits.test.cjs",
     "make-browser-authority.test.cjs",
     "make-nightly-authority-files.test.cjs",
+    "selection-preview.test.cjs",
     "manual-admission-input.test.cjs",
     "manual-child-claim.test.cjs",
     "manual-occurrence.test.cjs",

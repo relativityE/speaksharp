@@ -19,6 +19,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test, expect, type Page } from '@playwright/test';
+import { deletionLegsFor } from './deletionReceipt.mjs';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { cleanupRunOwnedAccount } from '../../live/helpers/runOwnedCleanup';
 import { loopbackTargets, receiptLeaks, smokeIdentity, type MailSummary } from '../../smoke/j1dSmokeChecks';
@@ -412,7 +413,8 @@ async function reuseCheck(admin: SupabaseClient, account: Awaited<ReturnType<typ
 
 // Each route runs on its own (Sam on run 45407419238): no serial mode, so a failure in J1.f never skips J7.d. One worker, in
 // order (playwright.account-deletion.config.ts); a failing leg restarts the worker, so the combined receipt is rebuilt from
-// each leg's scorer file, not from memory, in every afterAll (the last one sees both).
+// each leg's scorer file, not from memory, in every afterAll (the last one sees both). A selected nightly may ask for one leg only
+// (ACCOUNT_DELETION_LEGS, deletionLegsFor): then only that leg's test exists, on its own account and the same disposable stack.
 test.afterAll(() => {
     const files = ['j1f', 'j7d'].map((l) => join(OUT, `${l}-deletion-scorer.json`)).filter((f) => existsSync(f))
         .map((f) => { try { return JSON.parse(readFileSync(f, 'utf8')) as unknown; } catch { return null; } });
@@ -425,7 +427,7 @@ test.afterAll(() => {
     }
 });
 
-for (const leg of ['J1.f', 'J7.d'] as const) {
+for (const leg of deletionLegsFor(process.env.ACCOUNT_DELETION_LEGS) as DeletionLeg[]) {
     test(`billing account_deletion: ${leg} deletes its own account from ${ENTRY_ROUTE[leg] === 'trial_wall' ? 'the trial wall' : 'the Account page'}, leaving no residue`, async ({ browser }) => {
         test.setTimeout(420_000);
         // Deletion must already be live on this stack, by the served worker's confirmation of the owner's proposal; never by the test.

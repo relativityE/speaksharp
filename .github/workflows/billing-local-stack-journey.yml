@@ -79,6 +79,10 @@ on:
       nightly_scope_digest:
         required: true
         type: string
+      # account_deletion only: J1.f, J7.d or both (deletionReceipt.mjs deletionLegsFor). Absent means both.
+      nightly_deletion_legs:
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -950,6 +954,7 @@ jobs:
           BILLING_SANDBOX_MAIL_URL: ${{ env.LOCAL_MAIL_URL }}
           BILLING_SANDBOX_RELEASE_SHA: ${{ inputs.commit_sha }}
           ACCOUNT_DELETION_RECEIPT_DIR: test-results/account-deletion
+          ACCOUNT_DELETION_LEGS: ${{ inputs.nightly_deletion_legs }}
         run: |
           set -euo pipefail
           BILLING_SANDBOX_ANON_KEY="$LOCAL_ANON_KEY" BILLING_SANDBOX_SERVICE_ROLE_KEY="$LOCAL_SERVICE_ROLE_KEY" \
@@ -1001,6 +1006,7 @@ jobs:
           STACK_DESTROYED: ${{ steps.stack_destroyed.outcome }}
           STRIPE_CLEAN: ${{ steps.stripe_residue.outcome }}
           NIGHTLY_SANDBOX_SCOPE: ${{ inputs.nightly_sandbox_scope }}
+          DELETION_LEGS: ${{ inputs.nightly_deletion_legs }}
         run: |
           set -euo pipefail
           receipt=test-results/account-deletion/account-deletion-receipt.json
@@ -1009,7 +1015,7 @@ jobs:
             --destruction billing-local-stack-destroyed.json --identity billing-local-stack-identity.json \
             --release "$RELEASE" --run "$LOCAL_STACK_PROJECT" --journeys "$JOURNEYS" \
             --stack-stopped "$STACK_STOPPED" --stack-destroyed "$STACK_DESTROYED" --stripe-clean "$STRIPE_CLEAN" \
-            > account-deletion-combined.json && status=0 || status=$?
+            --legs "$DELETION_LEGS" > account-deletion-combined.json && status=0 || status=$?
           cat account-deletion-combined.json
           sha256sum account-deletion-combined.json | tee account-deletion-combined.sha256
           if [ "$status" != '0' ] && [ "$NIGHTLY_SANDBOX_SCOPE" != '' ] &&
@@ -1030,7 +1036,7 @@ jobs:
             echo '## Account deletion on a local stack (TEST MODE, sandbox-qualified only)'
             printf -- '- Commit: `%s`\n- Run: %s\n- Stripe checkout-session headroom: %s\n' "$COMMIT_SHA" "$RUN_URL" "${HEADROOM:-not checked}"
             if [ -f account-deletion-combined.json ]; then
-              echo "- J1.f: $(jq -r '.legs["J1.f"]' account-deletion-combined.json); J7.d: $(jq -r '.legs["J7.d"]' account-deletion-combined.json); result: $(jq -r '.result' account-deletion-combined.json)"
+              echo "- J1.f: $(jq -r '.legs["J1.f"] // "NOT SELECTED"' account-deletion-combined.json); J7.d: $(jq -r '.legs["J7.d"] // "NOT SELECTED"' account-deletion-combined.json); result: $(jq -r '.result' account-deletion-combined.json)"
             else
               echo '- Combined result: not produced'
             fi

@@ -66,8 +66,8 @@ test('authority is the pinned approval intersected with the reviewed legs; reque
     const outside = admit(buildNightlyAuthorityFiles(base({ request: { mode: 'custom', ids: ['J4.a'] }, authorized: ['J4.a', 'J9.b'] }))
         .files.get(FILES.manual));
     assert.equal(nightlyPlan(outside.occurrence, sha('a')).plan.legs.includes('J9.b'), false);
-    // A prerequisite (J7.d's runner also runs J1.f, which needs J1.e) must be authorized too: never added silently.
-    const prereq = admit(buildNightlyAuthorityFiles(base({ request: { mode: 'custom', ids: ['J7.d'] }, authorized: ['J7.d'] }))
+    // A prerequisite (J1.b continues J1.a's session) must be authorized too: never added silently.
+    const prereq = admit(buildNightlyAuthorityFiles(base({ request: { mode: 'custom', ids: ['J1.b'] }, authorized: ['J1.b'] }))
         .files.get(FILES.manual));
     assert.equal(nightlyPlan(prereq.occurrence, sha('a')).reason, 'nightly-plan-plan-scope-not-authorized');
     // An occurrence the verifier did not issue carries no selection: refused, never planned as full.

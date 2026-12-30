@@ -15,15 +15,16 @@ const { allowedInFailedLegs, failedLegsQuota, failedLegsTermsProblem, runCoachin
 /**
  * The ordered runs that launch exactly `launch`: one per nightly-node.yml leg job, in the workflow's own order (the cleanup
  * writer's job table), with the spec and tests of a dispatched browser run. Null when a launched leg has no job or a job
- * would run only part of its legs (a runner always runs all of them).
+ * would run only part of its legs (a runner always runs all of them, except the separable pair: test-selection.cjs SEPARABLE_LEGS).
  */
 function planRuns(launch, { withCoaching = false } = {}) {
     const used = WRITER_JOBS.filter(row => row.legs.some(id => launch.includes(id)));
-    if (used.some(row => row.legs.some(id => !launch.includes(id)))) return null;
+    const legsOf = row => (row.legs.every(id => selector.SEPARABLE_LEGS.includes(id)) ? row.legs.filter(id => launch.includes(id)) : row.legs);
+    if (used.some(row => legsOf(row).some(id => !launch.includes(id)))) return null;
     if (launch.some(id => !used.some(row => row.legs.includes(id)))) return null;
     return used.map(row => {
         const d = row.dispatchId ? DISPATCHES.find(x => x.id === row.dispatchId) : null;
-        return { job: row.job, kind: row.kind, legs: [...row.legs], ...(row.journey ? { journey: row.journey } : {}),
+        return { job: row.job, kind: row.kind, legs: [...legsOf(row)], ...(row.journey ? { journey: row.journey } : {}),
             ...(d ? { dispatch: d.id, spec: d.spec, tests: [...d.tests] } : {}),
             // Subset plans only: the dispatch's reviewed coaching requests, bound by the plan digest (never another count).
             ...(withCoaching && runCoaching(d?.id) > 0 ? { coaching: runCoaching(d.id) } : {}) };

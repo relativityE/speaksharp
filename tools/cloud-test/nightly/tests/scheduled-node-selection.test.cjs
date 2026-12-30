@@ -50,9 +50,16 @@ test('3. a subset needs explicit authority covering every leg it launches, prere
     // Fully authorized, it plans: J1.a is a true prerequisite of J1.b, not only a leg that shares its runner.
     const full = rec({ ...RUN, request, authorized: ['J1.a', 'J1.b'] });
     assert.deepEqual([full.state, full.plan.prerequisites, full.plan.companions], ['PLANNED', ['J1.a'], undefined]);
-    // The J1.f/J7.d shared sandbox job is a runner group too. J1.f only follows J1.e in the journey's order, so J1.e is not launched.
-    const del = rec({ ...RUN, request: { mode: 'custom', ids: ['J7.d'] }, authorized: ['J7.d'] });
-    assert.deepEqual([del.reason, del.legs], ['plan-scope-not-authorized', ['J1.f']]);
+    // J1.f and J7.d share a job but are separate tests on separate accounts, so each plans alone. J1.f only follows J1.e in the
+    // journey's order, so J1.e is not launched either. The run names only the leg that was asked for.
+    for (const leg of ['J1.f', 'J7.d']) {
+        const del = rec({ ...RUN, request: { mode: 'custom', ids: [leg] }, authorized: [leg] });
+        assert.deepEqual([del.state, del.plan.legs, del.plan.companions, del.plan.runs.map(r => [r.job, r.legs])],
+            ['PLANNED', [leg], undefined, [['sandbox-deletion', [leg]]]]);
+    }
+    const pair = rec({ ...RUN, request: { mode: 'custom', ids: ['J1.f', 'J7.d'] }, authorized: ['J1.f', 'J7.d'] });
+    assert.deepEqual(pair.plan.runs.map(r => r.legs), [['J1.f', 'J7.d']]);
+    assert.deepEqual(rec({ ...RUN }).plan.runs.find(r => r.job === 'sandbox-deletion').legs, ['J1.f', 'J7.d'], 'the full nightly runs both');
 });
 
 test('4. bad requests are refused, never turned into a silent full run', () => {

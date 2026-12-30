@@ -143,3 +143,26 @@ test('a GAP must name its types, a PASS names none, and a type is a schema.table
     assert.ok(out.defects['J1.f'].includes('retained_gaps_shape'), JSON.stringify(over));
   }
 });
+
+test('one leg asked for: only that account is required, the receipt names it, and nothing is scored for the other', () => {
+  const only = { 'J1.f': account('J1.f', 'trial_wall', 'u1'), 'J7.d': account('J7.d', 'account_page', 'u2') };
+  for (const leg of ['J1.f', 'J7.d'] as const) {
+    const out = score(receipt([only[leg]]), CLEAN, expected({ legs: leg }));
+    assert.deepEqual([out.onlyLeg, out.legs, out.defects, out.result], [leg, { [leg]: 'PASSED' }, { run: [], [leg]: [] }, 'PASSED']);
+    assert.equal(out.resignupProof === 'NOT_SELECTED', leg === 'J1.f');
+    // The other account is never filled in, and an extra or wrong account is never a pass.
+    assert.notEqual(score(receipt([only[leg]])).result, 'PASSED');
+    assert.notEqual(score(receipt(), CLEAN, expected({ legs: leg })).result, 'PASSED');
+    assert.notEqual(score(receipt([only[leg === 'J1.f' ? 'J7.d' : 'J1.f']]), CLEAN, expected({ legs: leg })).result, 'PASSED');
+    // Cleanup stays mandatory.
+    assert.notEqual(score(receipt([only[leg]]), { ...CLEAN, stripeClean: 'failure' }, expected({ legs: leg })).result, 'PASSED');
+    assert.notEqual(score(receipt([only[leg]]), CLEAN, expected({ legs: leg, destruction: undefined })).result, 'PASSED');
+  }
+});
+
+test('both legs, asked for or by default, give the same receipt with no onlyLeg; any other name is an error', () => {
+  const plain = score(receipt());
+  assert.equal(Object.hasOwn(plain, 'onlyLeg'), false);
+  for (const legs of ['', 'both', undefined]) assert.deepEqual(score(receipt(), CLEAN, expected({ legs })), plain);
+  for (const legs of ['J1.e', 'J1.f,J7.d', 'toString']) assert.throws(() => score(receipt(), CLEAN, expected({ legs })), /unknown deletion leg/);
+});

@@ -469,3 +469,30 @@ test('a recorded sandbox product failure with verified cleanup is FAIL; unverifi
     // A passing receipt still passes (unchanged).
     assert.deepEqual((await sandbox(billingFixture('J2',{id:126}).files)).supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true}]);
 });
+test('one deletion leg selected alone is judged on its own one-leg receipt; any other receipt earns nothing',async t=>{
+    const f=await fixture(t);
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const {deletionFixture}=require('./deletion-sandbox-fixture.cjs');
+    const stackRun='billing-local-stack-126-1';
+    const identity={schema:'billing-local-stack-identity/v1',project:stackRun,
+        database:{container:'c1',volume:`supabase_db_${stackRun}`,systemIdentifier:'1'},containers:['c1'],volumes:[`supabase_db_${stackRun}`],networks:['n']};
+    const destruction={schema:'billing-local-stack-destroyed/v2',project:stackRun,databaseSystemIdentifier:'1',
+        identitySha256:stackIdentitySha256(identity,stackRun),containers:1,volumes:1,networks:1,destroyed:true};
+    const raw=JSON.parse((await deletionFixture()).files.get('test-results/account-deletion/account-deletion-receipt.json'));
+    const judged=async(leg,ran,legs)=>{
+        const {plan}=selectionRecord({binding:{state:'MATCH',servedSha:binding.servedSha},checkoutSha:binding.orchestrationSha,
+            input:{request:{mode:'custom',ids:[leg]},authorized:[leg],runId:'126',attempt:1}});
+        await f.write('nightly-plan-126-1','nightly-plan.json',plan);
+        await f.write('account-deletion-local-stack-126','account-deletion-combined.json',finaliseDeletionReceipt(
+            {...raw,testedRelease:binding.orchestrationSha,stackRun,accounts:raw.accounts.filter(a=>ran.includes(a.leg))},
+            {journeys:'success',stackStopped:'success',stackDestroyed:'success',stripeClean:'success'},
+            {release:binding.orchestrationSha,stackRun,identity,destruction,legs}));
+        const v=await reportFromHostedArtifacts({root:f.root,binding,planDigest:plan.digest});
+        return v.supplemental.sandboxRows.filter(r=>['J1.f','J7.d'].includes(r.id)).map(r=>[r.id,r.outcome,r.cleanupVerified]);
+    };
+    for(const [leg,other] of [['J1.f','J7.d'],['J7.d','J1.f']]){
+        assert.deepEqual(await judged(leg,[leg],leg),[[leg,'PASS',true]]);
+        assert.deepEqual(await judged(leg,[other],other),[],'the other leg\'s receipt');
+        assert.deepEqual(await judged(leg,[leg,other],'both'),[],'a receipt for both is not this selection\'s');
+    }
+});

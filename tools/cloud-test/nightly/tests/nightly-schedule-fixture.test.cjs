@@ -54,6 +54,7 @@ function evaluate(expr, ctx) {
     const ands = split(s, ' && ');
     if (ands.length > 1) return ands.every(p => evaluate(p, ctx));
     if (s.startsWith('(') && s.endsWith(')')) return evaluate(s.slice(1, -1), ctx);
+    if (s.startsWith('!(') && s.endsWith(')')) return !evaluate(s.slice(1), ctx);
     if (s === 'always()') return true;
     if (s === '!cancelled()') return true;
     if (s === 'false') return false;
@@ -155,7 +156,12 @@ test('subset plan: a selected production job with no next_safe stops no later jo
     const stripe = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.f', 'J7.d', 'J2'],
         unsafe: ['sandbox-deletion'], stripeDirty: ['sandbox-deletion'] });
     assert.deepEqual(stripe.ran.filter(isChild), ['sandbox-deletion']);
-    // A grouped job runs whole: selecting J7.d's job is by its group's leg (the plan always carries the whole group).
+    // Either deletion leg alone starts the deletion job, and its Stripe residue alone still refuses the next Stripe job.
+    for (const leg of ['J1.f', 'J7.d']) {
+        const one = (over) => simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: [leg, 'J2'], ...over }).ran.filter(isChild);
+        assert.deepEqual(one({}), ['sandbox-deletion', 'sandbox-j2'], leg);
+        assert.deepEqual(one({ stripeDirty: ['sandbox-deletion'] }), ['sandbox-deletion'], leg);
+    }
     const del = simulate({ event: 'workflow_dispatch', inputs: { mode: 'full-once' }, planLegs: ['J1.e', 'J1.f', 'J7.d'] });
     assert.deepEqual(del.ran.filter(isChild), ['trial-j1-e', 'sandbox-deletion']);
 });

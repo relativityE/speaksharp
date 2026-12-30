@@ -50,6 +50,7 @@
  * place in LAYOUT.
  */
 const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
+const { SEPARABLE_LEGS } = require('./test-selection.cjs');
 
 const ISSUER = 'reviewed-browser-issuer';
 const I = `needs.${ISSUER}.outputs`;
@@ -124,12 +125,16 @@ const refusalReason = (job) => REFUSAL_REASONS[containmentOf(job)[0]?.resource] 
 /** Every output a gate can read, plus next_safe (each job still writes it for the cleanup record). */
 const PROOF_OUTPUTS = Object.freeze([...new Set(['next_safe', ...Object.values(CONTAINMENT).flat().map(c => c.output)])]);
 
+/** The plan selected a leg of `job`. One leg stands for the whole job, except the deletion job, whose two legs a selection may launch alone. */
+const jobLegs = (job) => (job === 'sandbox-deletion' ? SEPARABLE_LEGS : [legOf(job)]);
+const selectedJob = (job) => (jobLegs(job).length === 1 ? selected(legOf(job)) : `(${jobLegs(job).map(selected).join(' || ')})`);
+
 function gateFor(job) {
     const before = waitsOn(job);
     if (before === null) return null;
     const terms = [...(before.length === 0 ? [] : ['!cancelled()']), `${I}.run_mode == 'full-once'`, `${I}.admitted == 'true'`,
-        selected(legOf(job)),
-        ...containmentOf(job).map(c => `(!${selected(legOf(c.from))} || needs.${c.from}.outputs.${c.output} == 'true')`)];
+        selectedJob(job),
+        ...containmentOf(job).map(c => `(!${selectedJob(c.from)} || needs.${c.from}.outputs.${c.output} == 'true')`)];
     return terms.join(' && ');
 }
 
@@ -147,7 +152,7 @@ function refusedBy(job, { planLegs, nextSafe, outputs } = {}) {
     if (before === null) return null;
     const plan = Array.isArray(planLegs) ? planLegs : [];
     const value = (c) => outputs?.[c.from]?.[c.output] ?? (c.output === 'next_safe' ? nextSafe?.[c.from] : undefined) ?? '';
-    return [...new Set(containmentOf(job).filter(c => plan.includes(legOf(c.from)) && value(c) !== 'true').map(c => c.from))];
+    return [...new Set(containmentOf(job).filter(c => jobLegs(c.from).some(id => plan.includes(id)) && value(c) !== 'true').map(c => c.from))];
 }
 
 module.exports.refusedBy = refusedBy;

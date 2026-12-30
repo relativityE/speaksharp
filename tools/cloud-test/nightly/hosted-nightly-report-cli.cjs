@@ -269,6 +269,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         j5c[0].product='PASS';
         j5c[0].rows={...j5c[0].rows,...Object.fromEntries(J5C_ISOLATED_ROWS.map(id=>[id,'PASS']))};
     }
+    const plan=await readPlan(root,binding.runId,planDigest);
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
     const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
@@ -278,9 +279,12 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // is still there by design, and a check that was never read has its own code, so neither is ever a FAIL.
     const failedDeletion=new Set(['auth_user_present','residue_not_zero','sign_in_not_refused','terminal_ui_not_deleted',
         'retained_data_violation','resignup_failed']);
-    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
+    // A selected nightly may launch one of the two alone. Its receipt must then name exactly that leg, and no other receipt may.
+    const deletionLegs=plan?.scope==='subset'?['J1.f','J7.d'].filter(id=>plan.legs.includes(id)):['J1.f','J7.d'];
+    const onlyLeg=deletionLegs.length===1?deletionLegs[0]:undefined;
+    if(deletionLegs.length>0&&deleted?.onlyLeg===onlyLeg&&deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
         !deleted.defects.run.some(defect=>unboundDeletionRun.has(defect))){
-        for(const id of ['J1.f','J7.d']){
+        for(const id of deletionLegs){
             const defects=deleted.defects[id];
             // Teardown and a combined diagnostic can exist without a browser
             // receipt. Credit only a leg with its own observed pre-teardown entry.
@@ -294,7 +298,8 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
             const bytes=await exactFile(root,'account-deletion-local-stack-'+binding.runId,file,65536);
             if(bytes)files.set(file,bytes);
         }
-        Object.assign(facts,{'J1.f':{},'J7.d':{}},await deletionFacts({files,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix}));
+        Object.assign(facts,Object.fromEntries(deletionLegs.map(id=>[id,{}])),await deletionFacts({files,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix,
+            ...(deletionLegs.length===1?{legs:deletionLegs[0]}:{})}));
     }
     for(const x of (ordinary?.rows??[]).filter(x=>x.executed&&ORDINARY_LEGS.includes(x.id)))
         checks[x.id]=ordinaryChecks(x.id,{rows:x.rows,isolated:closedTabRetention,diagnostics:ordinaryDiagnostics.get(x.id)});
@@ -304,7 +309,6 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     for(const id of new Set([...Object.keys(checks),...Object.keys(human)]))if(!executedLegs.has(id)){delete checks[id];delete human[id];}
     // J5.c's two own-stack rows, each by its own validated receipt, apart from whether J5.c itself can pass (above).
     const isolatedRows=ownStackRows(closedTabRetention);
-    const plan=await readPlan(root,binding.runId,planDigest);
     // A picked check of a leg that has no ordinary rows is judged on its own planned-row result (hosted-nightly-report.cjs). A full
     // nightly and the failed-legs diagnostic keep their strict leg verdicts, so nothing is added there.
     if(plan?.scope==='subset'&&plan.mode!==FAILED_LEGS)for(const r of rows)

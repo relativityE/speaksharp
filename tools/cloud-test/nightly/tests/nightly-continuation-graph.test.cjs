@@ -87,8 +87,12 @@ const PLAN = 'fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs)';
 // leg job is ordinary-j5-c), so it is never a gate for, or gated by, a leg job.
 const CHECK_JOBS = new Set(['local-j5c-retention']);
 const NOT_LEGS = new Set([REPORT, 'nightly-cleanup-writer', 'nightly-duration-gate', ...CHECK_JOBS]);
+/** The deletion job alone is selected by either of its two legs, which a selection may launch one at a time. Written out here on purpose. */
+const PAIR = `(contains(${PLAN}, 'J1.f') || contains(${PLAN}, 'J7.d'))`;
+const ownTerm = (name, cond) => (name === 'sandbox-deletion' && (cond ?? '').includes(` && ${PAIR}`) ? PAIR : `contains(${PLAN}, '${selfLeg(cond)}')`);
 /** The leg a job's own condition selects it by (Sam 12-17 plan gate), or null. */
 const selfLeg = (cond) => {
+    if ((cond ?? '').endsWith(` && ${PAIR}`)) return 'J1.f';
     const m = new RegExp(String.raw`(?:^| && )contains\(fromJSON\(needs\.reviewed-browser-issuer\.outputs\.plan_legs\), '([^']+)'\)(?: && |$)`).exec(cond ?? '');
     return m ? m[1] : null;
 };
@@ -127,12 +131,11 @@ function guardFailures(nodeText, readChild = read, containment = CONTAINMENT_A) 
         // Each shared-resource proof gates this job, either bare or behind the exact plan-selection term for that job's own
         // leg. The selection term is the ONLY permitted OR; nothing else may bypass a proof.
         const want = containment[name] ?? [];
-        let rest = c;
+        let rest = name === 'sandbox-deletion' ? c.replace(PAIR, 'OWN') : c;
         for (const [e, out] of want) {
             const bare = `needs.${e}.outputs.${out} == 'true'`;
             if (!c.includes(bare)) failures.push(`${name}: must require ${bare}`);
-            const leg = selfLeg(jobs[e]?.if);
-            const term = `(!contains(${PLAN}, '${leg}') || ${bare})`;
+            const term = `(!${ownTerm(e, jobs[e]?.if)} || ${bare})`;
             if (c.includes(`|| ${bare}`) && !c.includes(term))
                 failures.push(`${name}: the selection term for ${e} must use ${e}'s own leg`);
             rest = rest.split(term).join('SELECTED').split(bare).join('PROVEN');
@@ -284,7 +287,7 @@ test('negative controls: J6 overlapping J8, a dropped leg, a lane out of order, 
 
 test('negative control: dropping a Stripe containment term, using another job\'s leg, an OR bypass, or re-adding a cross-leg stop is rejected', () => {
     const text = read('nightly-node.yml');
-    const term = "(!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true')";
+    const term = `(!${PAIR} || needs.sandbox-deletion.outputs.stripe_clean == 'true')`;
     const line = text.split('\n').find(l => l.startsWith('    if: ') && l.includes("'J9.a') && "));
     assert.ok(line && line.includes(term));
     const dropped = text.replace(line, line.replace(` && ${term}`, ''));
@@ -296,6 +299,11 @@ test('negative control: dropping a Stripe containment term, using another job\'s
     assert.ok(guardFailures(stackGate).some(x => x.includes("sandbox-j2: waits on sandbox-deletion's next_safe")));
     const wrongLeg = text.replace(line, line.replace(term, term.replace("'J1.f'", "'J2'")));
     assert.ok(guardFailures(wrongLeg).some(x => x.includes("must use sandbox-deletion's own leg")));
+    // One of the pair alone would let the other leg's Stripe residue through when only that other leg was selected.
+    for (const leg of ['J1.f', 'J7.d']) {
+        const half = text.replace(line, line.replace(term, `(!contains(${PLAN}, '${leg}') || needs.sandbox-deletion.outputs.stripe_clean == 'true')`));
+        assert.ok(guardFailures(half).some(x => x.includes("must use sandbox-deletion's own leg")), leg);
+    }
     const extraOr = text.replace(line, line.replace(term, `${term} || needs.reviewed-browser-issuer.outputs.admitted == 'true'`));
     assert.ok(guardFailures(extraOr).some(x => x.includes('bypass')));
     // G4 back: J4.b stopped by J4.a's next_safe, although J4.a's account is not J4.b's.
@@ -373,6 +381,7 @@ function evaluate(cond, { cancelled, inputs, outputs }) {
         if (t === '!cancelled()') return !cancelled;
         let m = /^\((.+) \|\| (.+)\)$/.exec(t);
         if (m) return term(m[1]) || term(m[2]);
+        if (/^!\(.+\)$/.test(t)) return !term(t.slice(1));
         m = /^(!?)contains\(fromJSON\(needs\.([\w-]+)\.outputs\.([\w-]+)\), '([^']+)'\)$/.exec(t);
         if (m) {
             const list = JSON.parse((outputs[m[2]] ?? {})[m[3]] ?? 'null');

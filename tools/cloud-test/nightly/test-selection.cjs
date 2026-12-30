@@ -49,6 +49,13 @@ const FAILED_LEGS = 'failed-legs';
  * disposable stack and creates its own accounts there (billing-local-stack-journey.yml, job `deletion`): it reads nothing J1.e leaves,
  * and the full nightly runs it whatever J1.e's result was (#2312). Every other need is still required.
  */
+/**
+ * Legs that share one job but are separate tests on separate accounts, so a selected nightly may launch either one alone (deletionReceipt.mjs
+ * deletionLegsFor). The catalog still lists them as one runner group, so the full nightly's plan and digest are unchanged, and the reviewed
+ * failed-legs diagnostic still asks for both.
+ */
+const SEPARABLE_LEGS = Object.freeze(['J1.f', 'J7.d']);
+const sharedRunner = (catalog, id) => (SEPARABLE_LEGS.includes(id) ? [] : catalog.groups.find(g => g.includes(id)) ?? []);
 const ORDER_ONLY_NEEDS = Object.freeze({ 'J1.f': Object.freeze(['J1.e']) });
 const fail = (reason, extra) => ({ ok: false, reason, ...extra });
 const sorted = (xs) => [...new Set(xs)].sort();
@@ -155,7 +162,7 @@ function resolveSelection(catalog, request, named = {}) {
         return { ok: true, all };
     };
     const needsOf = id => legs[id].needs.filter(n => !ORDER_ONLY_NEEDS[id]?.includes(n));
-    const launched = closure(reqLegs, id => [...needsOf(id), ...(catalog.groups.find(g => g.includes(id)) ?? [])]);
+    const launched = closure(reqLegs, id => [...needsOf(id), ...sharedRunner(catalog, id)]);
     if (!launched.ok) return fail('selection-prerequisite-disabled', { leg: launched.leg, prerequisite: launched.prerequisite });
     const all = launched.all;
     const prerequisites = sorted([...all].filter(id => !reqLegs.has(id)));
@@ -430,5 +437,5 @@ function reconcile(plan, results) {
         legs: credited, incidental, tests, anomalies };
 }
 
-module.exports = { FAILED_LEGS, ORDER_ONLY_NEEDS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
+module.exports = { FAILED_LEGS, ORDER_ONLY_NEEDS, SEPARABLE_LEGS, isFailedLegsPlan, runsValid, PLAN_SCHEMA, LEGACY_V1_LEGS, NEVER_SELECTABLE, TEST_SEP, canonical, buildCatalog, resolveSelection,
     previewLaunch, nextRelease, buildPlan, verifyPlan, expectedLegsFor, reconcile };

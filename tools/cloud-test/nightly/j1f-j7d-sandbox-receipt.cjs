@@ -69,7 +69,7 @@ async function scoreSandboxDeletion({ expected, run, steps, files } = {}) {
  * Any of those missing gives no facts, so every check stays NOT_PROVEN. A FAIL is a value that was read and is wrong; a PASS also needs
  * the browser test itself to have passed and all three teardown proofs. No leg verdict reads these.
  */
-async function deletionFacts({ files, sha, stackRun } = {}) {
+async function deletionFacts({ files, sha, stackRun, legs } = {}) {
     try {
         const get = k => {
             const bytes = files.get(FILES[k]);
@@ -86,7 +86,7 @@ async function deletionFacts({ files, sha, stackRun } = {}) {
         const journeyPassed = Array.isArray(combined?.defects?.run) && !combined.defects.run.includes('journey_step_failed');
         const output = finaliseDeletionReceipt(raw, { journeys: journeyPassed ? 'success' : 'failure', stackStopped: step(combined.stackStopped),
             stackDestroyed: step(combined.stackDestroyed), stripeClean: step(combined.stripeFixturesRemoved) },
-        { release: sha, stackRun, identity: read('identity'), destruction: read('destruction') });
+        { release: sha, stackRun, identity: read('identity'), destruction: read('destruction'), legs });
         if (!isDeepStrictEqual(output, combined) || output.defects.run.some(d => d !== 'journey_step_failed')) return {};
         const sound = journeyPassed && ['stackStopped', 'stackDestroyed', 'stripeFixturesRemoved'].every(k => output[k] === 'PASSED');
         const word = (right, wrong) => (wrong ? 'FAIL' : right && sound ? 'PASS' : 'NOT RUN');
