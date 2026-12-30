@@ -4,7 +4,8 @@
 // nothing replayed the release snapshot over this migration, and the C1 source checker kept two superseded bodies after the apply.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
@@ -57,6 +58,26 @@ it('accepts production\'s ledger after every staged migration from paid account 
     const installed = staged.slice(0, last + 1).filter(version => version >= T2_VERSIONS[0]).sort();
     expect(contract(installed).pins.map(pin => pin.version)).toContain(staged[last]);
   }
+});
+
+it('refuses the service-only grants with any other bytes, out of order, repeated, or without its predecessor', () => {
+  const grants = SERVICE_ONLY_RPC_GRANTS_MIGRATION;
+  const installed = EXACT_MIGRATION_ALLOWLIST.filter(row => row.classification !== 'commercial-activation' && row.version >= T2_VERSIONS[0])
+    .map(row => row.version).sort();
+  const others = installed.filter(version => version !== grants.version);
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'service-only-grants-')));
+  try {
+    cpSync(DIR, join(root, DIR), { recursive: true });
+    expect(() => t2EdgeReleaseContract(root, installed)).not.toThrow();
+    appendFileSync(join(root, DIR, grants.file), '\n-- changed after review\n');
+    expect(() => t2EdgeReleaseContract(root, installed)).toThrow(`T2 observer successor source mismatch: ${grants.version}`);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+  expect(() => contract([grants.version, ...others])).toThrow();
+  expect(() => contract([...installed, grants.version])).toThrow();
+  expect(() => contract([...installed, '20261229210001'])).toThrow();
+  expect(() => contract(installed.filter(version => version !== PAID_ACCOUNT_DELETION_MIGRATION.version))).toThrow();
 });
 
 describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
@@ -427,7 +448,18 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     expect(() => contract([...ledger.filter(v => v !== paid.version), grants.version, paid.version])).toThrow();
     expect(() => contract([...ledger, grants.version, '20261229210001'])).toThrow();
     await apply(grants);
-    await pg.exec(readFileSync('scripts/service-only-rpc-grants-db-verify.sql', 'utf8'));
+    const grantsVerify = readFileSync('scripts/service-only-rpc-grants-db-verify.sql', 'utf8');
+    await pg.exec(grantsVerify);
+    // The exact apply's own check, not this catalog, is what refuses a reopened or missing permission.
+    const webhook = 'public.process_stripe_webhook_event(text, text, text, uuid, text, text)';
+    for (const [drift, restore] of [[`GRANT EXECUTE ON FUNCTION ${webhook} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${webhook} FROM authenticated`],
+      [`REVOKE EXECUTE ON FUNCTION ${webhook} FROM service_role`, `GRANT EXECUTE ON FUNCTION ${webhook} TO service_role`]]) {
+      await pg.exec(drift);
+      await expect(pg.exec(grantsVerify)).rejects.toThrow('service-only routine privilege verification failed');
+      await pg.exec('ROLLBACK');
+      await pg.exec(restore);
+    }
+    await pg.exec(grantsVerify);
     expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
     expect(contract(ledger).expected).toEqual(contract(ledger.slice(0, -1)).expected);
     expect(contract(ledger).inventory).toEqual(contract(ledger.slice(0, -1)).inventory);
