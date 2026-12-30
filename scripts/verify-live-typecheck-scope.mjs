@@ -56,6 +56,8 @@ const EDGE_SOURCE_EXCEPTIONS = [
     'backend/supabase/functions/_shared/test-fixtures.ts', // imported through the live spec graph
     // The one rule for coaching details the talk never held: pure, no imports. The nightly applies it to the saved answer itself.
     'backend/supabase/functions/get-ai-suggestions/transcriptDetailGuard.ts',
+    // The one Stripe API version and its pure readers, no imports: the TEST payment proof must speak the version the app does.
+    'backend/supabase/functions/_shared/stripeApi.ts',
 ];
 
 function fail(message) {
