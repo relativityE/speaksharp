@@ -299,6 +299,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
             (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||(row.setup!==undefined&&!closed(row.setup,SETUP_IDS,['PASS']))||
             (row.witnesses!==undefined&&!closed(row.witnesses,witnessesOf(row.id),['verified','held']))||
+            // A leg's own PASS needs every one of its witnesses, so a PASS beside a held one contradicts itself. Statuses not given say nothing.
+            (row.outcome==='PASS'&&Object.values(row.witnesses??{}).includes('held'))||
             (row.plannedRows!==undefined&&!validPlannedRows(row.id,row.plannedRows))) continue;
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);

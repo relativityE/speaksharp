@@ -291,6 +291,13 @@ test("13b. a held saved-take, blocked-phase or reconnect witness keeps each pick
             if (witnessesOf(leg).some(w => !WITNESS_FREE_ROWS[leg][w].includes(rowOf(check)))) assert.equal(run(undefined).verdict, 'NOT_SET', check);
             assert.equal(run({ ...verified, take: 'held' }, { rows: { [rowOf(check)]: 'FAIL' } }).verdict, 'FAIL', check);
             for (const bad of [{ ...verified, other: 'verified' }, { ...verified, take: true }, null]) assert.equal(run(bad).verdict, 'INVALID', check);
+            // A leg PASS beside a held witness contradicts itself, whatever was picked; with each verified, or none stated, it stands.
+            for (const picked of [check, leg]) {
+                const passed = (witnesses) => judge(planOf([picked]), [held(leg, { [check]: PASSED }, { setup, outcome: 'PASS', ...(witnesses ? { witnesses } : {}) })]);
+                for (const w of witnessesOf(leg)) for (const statuses of [{ ...verified, [w]: 'held' }, { [w]: 'held' }]) assert.equal(passed(statuses).verdict, 'INVALID', `${picked} ${w}`);
+                for (const statuses of [verified, undefined]) assert.deepEqual(passed(statuses).invalid, [], picked);
+                if (picked === check) assert.deepEqual([passed(verified).verdict, passed(undefined).verdict], ['PASS', 'PASS'], picked);
+            }
         }
     }
 });
