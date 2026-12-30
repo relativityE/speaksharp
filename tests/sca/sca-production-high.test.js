@@ -41,5 +41,7 @@ describe('proposed production-lock HIGH shadow gate',()=>{
             expect(()=>classifyProductionHigh(bad,keys)).toThrow();
         }
         expect(()=>classifyProductionHigh(osv(),new Set())).toThrow();
+        expect(()=>classifyProductionHigh({results:[]},keys)).toThrow('no package observations');
+        expect(()=>classifyProductionHigh(osv(),keys)).toThrow('no package observations');
     });
 });

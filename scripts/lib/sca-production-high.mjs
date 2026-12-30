@@ -9,7 +9,7 @@ import { severityOf } from './sca-severity.mjs';
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const pkgKey = (name, version) => `${name}@${version}`;
 const validName = name => typeof name === 'string' && /^(?:@[^/\s]+\/)?[^@/\s]+$/.test(name);
-const validVersion = version => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.\-]+)*$/.test(version);
+const validVersion = version => typeof version === 'string' && /^\d+\.\d+\.\d+(?:[-+][\w.-]+)*$/.test(version);
 const record = (value, field) => {
   if (value === undefined) return {};
   if (!object(value)) throw new Error(`Invalid production inventory: ${field}`);
@@ -59,9 +59,11 @@ export function classifyProductionHigh(data, keys) {
     throw new Error('HIGH assessment needs complete scanner results and production inventory');
   }
   const production = new Map(), otherLock = new Map();
+  let observedPackages = 0;
   for (const result of data.results) {
     if (!Array.isArray(result?.packages)) throw new Error('Scanner result packages unavailable');
     for (const item of result.packages) {
+      observedPackages += 1;
       if (!Array.isArray(item?.vulnerabilities)) throw new Error('Scanner vulnerability list unavailable');
       for (const advisory of item.vulnerabilities) {
         if (severityOf(advisory) !== 'HIGH') continue;
@@ -79,8 +81,9 @@ export function classifyProductionHigh(data, keys) {
       }
     }
   }
+  if (!observedPackages) throw new Error('Scanner reported no package observations; coverage is not established');
   return {
-    productionPackages: keys.size, productionHigh: [...production.values()], otherLockHigh: [...otherLock.values()],
+    observedScannerPackages: observedPackages, productionPackages: keys.size, productionHigh: [...production.values()], otherLockHigh: [...otherLock.values()],
     proposedProductionHighGateWouldPass: production.size === 0,
     // No new or inherited exception silently approves a HIGH in production.
     policy: 'shadow: report production-lock HIGH; current critical/unknown gate unchanged',

@@ -24,7 +24,7 @@ try {
   const raw = readFileSync(file,'utf8');
   const report = classifyProductionHigh(parseOsvJson(raw), productionLockInventory(graph, manifest));
   if (sha(readFileSync(join(root,'pnpm-lock.yaml'))) !== expectedLockSha) throw new Error('Lockfile changed during assessment');
-  console.log(JSON.stringify({scope:'shadow only; input provenance must identify same lockfile',lockSha256:expectedLockSha,scannerOutputSha256:sha(raw),...report},null,2));
+  console.log(JSON.stringify({scope:'shadow classification only; no release or coverage verdict',inputProvenance:'UNVERIFIED: caller-attested lock hash; scan output not bound to lockfile by trusted producer',gateStatus:'NOT MEASURED',lockSha256:expectedLockSha,scannerOutputSha256:sha(raw),...report},null,2));
 } catch (e) {
   console.error(`[sca-production-high] NOT MEASURED: ${e.message}`);
   process.exitCode = 2;
