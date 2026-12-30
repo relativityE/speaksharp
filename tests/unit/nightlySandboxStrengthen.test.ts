@@ -416,14 +416,39 @@ describe('wiring guards', () => {
         expect(j1e).toContain('wall: withSavedDetail(wall, detailWall) };');
         expect(j1e).not.toContain('async function readWall(');
     });
+    it('J1.e records its own four shared checks after its pages close and before its account is deleted', () => {
+        const j1e = src('tests/live/rwt-trial-expiry-crossing.live.spec.ts');
+        const at = (text: string) => { expect(j1e.split(text)).toHaveLength(2); return j1e.indexOf(text); };
+        // Every context is watched before its first page action.
+        expect(at('await parity.attach(page.context());')).toBeLessThan(at("await prepareRunOwnedAccount(page, receipt, owner, 'trial-crossing', admin, key)"));
+        expect(at('await parity.attach(fresh);')).toBeLessThan(at('const freshPage = await fresh.newPage();'));
+        const order = ['parity.ownedPagesClosedRow(aliveReceipt(receipt, alive), PAGE_CLOSE_MS)', 'parity.noCloudSttAfterCloseRow(aliveReceipt(receipt, alive));',
+            'parity.startPressAfterStartRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET, recordingStarted);', 'signedInOwnerBoundVerdict({', "steps.step('close owned browser contexts'"].map(at);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        // The new evidence spends none of the cleanup's time: closing keeps its 15 s in all and no server read was added.
+        expect(j1e).toContain('const PAGES_CLOSE_STEP_MS = 10_000;\nconst CONTEXTS_CLOSE_STEP_MS = 5_000;');
+        const finish = j1e.slice(at('const endBrowser = async () => {'), at('const closeBrowser = () => endingBrowser ??= endBrowser();'));
+        expect(finish).not.toMatch(/admin|fetch\(/);
+        // The Start counts as reached only once a recording started.
+        expect(at('recordingStarted = true;')).toBeGreaterThan(at('await startBenchmarkRecording(page, suite, undefined'));
+        // Both routes to the owned deletion close the browser first.
+        expect(j1e).toMatch(/await closeBrowser\(\);\n\s+if \(owner\.email\) await finalizeOwnedCleanup\(/);
+        expect(j1e).toMatch(/await closeBrowser\(\);\n\s+return !!owner\.email && \(await cleanup\.settle\(/);
+        expect(j1e).toContain("const J1E_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };");
+    });
     it('J2 conversion shows the wall on screen before paying and after the cancelled Checkout; J9.a judges the Progress numbers', () => {
         const spec = src('tests/billing/user-journey/journey.billing.spec.ts');
         const conversion = spec.slice(spec.indexOf("if (this.journey === 'conversion') {\n      // Nightly audit"), spec.indexOf("} else if (this.journey === 'failed_checkout')"));
         const before = conversion.indexOf("await this.walledOnScreen('paid_wall_before_payment');");
         const click = conversion.indexOf('const answers = (await Promise.all([invoke(), invoke()]))');
         const after = conversion.indexOf("await this.walledOnScreen('abandoned_checkout_stays_walled');");
-        const cancelled = conversion.indexOf("this.steps.add('checkout_cancelled');");
-        expect(before >= 0 && before < click && click < after && after < cancelled).toBe(true);
+        // Each check settles its own step, right after what proves it (Sam, Dec 30).
+        const step = (name: string) => conversion.indexOf(`this.steps.add('${name}');`);
+        const order = [before, step('paid_wall_before_payment'), click, step('repeated_click_one_session'), step('checkout_opened'), step('checkout_cancelled'),
+            after, step('abandoned_checkout_stays_walled'), step('checkout_retried')];
+        expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]))).toBe(true);
+        // Stripe's pages get no injected recorder: the journey only observes its contexts.
+        expect(spec).not.toContain('parity.attach(');
         expect(spec).toContain("requireFact(wall.outcome === 'PASS', `${code}_failed`);");
         expect(spec).toContain('const progressMiss = progressRowValuesFailure(');
     });

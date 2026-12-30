@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
     J1C_FIXTURE_ROW, J1C_OWN_SUITE, J1C_START_PRESS_BUDGET, J1D_FIXTURE_ROW, J1D_OWN_DESIGNED_SAVES, J1D_OWN_SUITE, J1D_START_PRESS_BUDGET,
     J1C_DESIGNED_SAVES, J1C_DESIGNED_TAKES, OWNER_BOUND_ROW, OWN_ACCOUNT_CONSENT_MODE, PROBE_ISOLATION_ROW, firstTakeVerdict, j1cProbeOf,
-    J1D_SAVE_TAKE_MS, j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict,
+    J1D_SAVE_TAKE_MS, j1dFixtureVerdict, j1dOwnInventoryHold, j1dPracticeAgainOptions, j1dRowsNotReached, newSavedId, ownerBoundVerdict, signedInOwnerBoundVerdict,
 } from '../live/helpers/rwtJ1OwnAccount';
 import { createRequire } from 'node:module';
 import { J1D_ROWS, J1D_SUITE } from '../live/helpers/rwtJ1dJourney';
@@ -141,6 +141,21 @@ describe('G10: the rows J1.c and J1.d had to show in J1 are recorded on their ow
         expect(ownerBoundVerdict({ ...ok, ownerUid: '' })).toMatchObject({ status: 'HOLD', reason: 'owner-unproven' });
         expect(ownerBoundVerdict({ ...ok, takes: [] })).toMatchObject({ status: 'HOLD', reason: 'no-saved-take' });
         expect(ownerBoundVerdict({ ...ok, ownerRows: null })).toMatchObject({ status: 'HOLD', reason: 'owner-rows-unread' });
+    });
+    it('owner bound with a second sign-in: every browser must have held exactly the owner', () => {
+        const ok = { signup: 'PASS', canaryClaim: 'PASS', ownerUid: 'u1', takes: ['a'], ownerRows: [{ id: 'a', status: 'completed' }], signedInAs: ['u1', 'u1'] };
+        expect(signedInOwnerBoundVerdict(ok).status).toBe('PASS');
+        for (const signedInAs of [['u1', 'u2'], ['u2', 'u1'], [null, 'u2']]) {
+            expect(signedInOwnerBoundVerdict({ ...ok, signedInAs })).toMatchObject({ status: 'FAIL', reason: 'browser-not-owner' });
+        }
+        for (const signedInAs of [['u1', null], [null, 'u1'], []]) {
+            expect(signedInOwnerBoundVerdict({ ...ok, signedInAs })).toMatchObject({ status: 'HOLD', reason: 'browser-owner-unread' });
+        }
+        // The saved take still decides: another owner's take fails, an unread or missing one holds, whatever the browsers held.
+        expect(signedInOwnerBoundVerdict({ ...ok, ownerRows: [] })).toMatchObject({ status: 'FAIL', reason: 'saved-take-not-owners' });
+        expect(signedInOwnerBoundVerdict({ ...ok, ownerRows: null })).toMatchObject({ status: 'HOLD', reason: 'owner-rows-unread' });
+        expect(signedInOwnerBoundVerdict({ ...ok, takes: [], ownerRows: null })).toMatchObject({ status: 'HOLD', reason: 'no-saved-take' });
+        expect(signedInOwnerBoundVerdict({ ...ok, takes: [], ownerRows: null, signedInAs: ['u2', 'u1'] })).toMatchObject({ status: 'FAIL', reason: 'browser-not-owner' });
     });
 
     it('probe-save-isolation is judged only on a saved first take followed by a short-Stop probe; anything else is HOLD', () => {

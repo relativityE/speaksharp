@@ -6471,8 +6471,8 @@ export class SpeechRuntimeController {
                         // evidenced a filler at all.
                         try {
                             const recount = countFillerWords(finalTranscript, this.userWords);
-                            const recountTotal = Object.values(recount ?? {})
-                                .reduce((n, v) => n + (typeof v?.count === 'number' ? v.count : 0), 0);
+                            // `total` already is the sum the product reports; adding the words again counted each filler twice.
+                            const recountTotal = recount.total?.count ?? 0;
                             emitFillerMeasurement({
                                 candidateId: resolvedEngine()?.candidateId ?? null,
                                 /*

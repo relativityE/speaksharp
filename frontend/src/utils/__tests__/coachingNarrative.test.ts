@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { pacePracticeFor } from '@/contracts/pacePractice';
 import {
     decodePace,
     decodePauseRhythm,
@@ -15,6 +16,16 @@ describe('coachingNarrative decode', () => {
         expect(decodePace(175)).toEqual({ label: 'Fast', tone: 'off' });      // > 150, red
         expect(decodePace(110)).toEqual({ label: 'Slow', tone: 'watch' });    // < 130, amber (nudge, not failure)
         expect(decodePace('145')).toEqual({ label: 'Steady', tone: 'good' }); // accepts string
+    });
+
+    it.each([125, 129, 151, 155])('calls %i words a minute steady, as the review does', (wpm) => {
+        expect(pacePracticeFor(wpm)).toBeNull();
+        expect(decodePace(wpm)).toEqual({ label: 'Steady', tone: 'good' });
+    });
+
+    it.each([[124, 'Slow'], [156, 'Fast']])('still calls %i words a minute %s, as the review does', (wpm, label) => {
+        expect(pacePracticeFor(wpm)).not.toBeNull();
+        expect(decodePace(wpm).label).toBe(label);
     });
 
     it('decodes Pause Rhythm as Smooth / Sparse / Choppy', () => {

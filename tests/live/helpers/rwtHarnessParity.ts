@@ -79,8 +79,12 @@ export class HarnessParityTap {
         p.on('websocket', (ws) => { if (CLOUD_STT_URL.test(ws.url())) this.cloudSttSockets += 1; });
     }
 
-    /** Attach BEFORE the first navigation: the click recorder is an init script, so it covers every later document. */
-    async attach(context: BrowserContext): Promise<void> {
+    /**
+     * The network and page part of `attach` alone: it adds nothing to any page, so a journey that opens another company's pages
+     * (Stripe's checkout) can use it. Start presses are then counted by the journey itself (`addStartPresses`).
+     */
+    observe(context: BrowserContext): void {
+        if (this.contexts.has(context)) return;
         this.contexts.add(context);
         for (const p of context.pages()) this.track(p);
         context.on('page', (p) => this.track(p));
@@ -106,6 +110,16 @@ export class HarnessParityTap {
             if (!s) return;
             void r.response().then((res) => { if (res && res.status() >= 200 && res.status() < 300) s.answered = true; }, () => undefined);
         });
+    }
+
+    /** Presses the journey counted on its own page, for a context that is only observed. */
+    addStartPresses(counts: Partial<Record<StartControl, number>>): void {
+        for (const c of START_CONTROLS) this.startPressesByControl[c] += counts[c] ?? 0;
+    }
+
+    /** Attach BEFORE the first navigation: the click recorder is an init script, so it covers every later document. */
+    async attach(context: BrowserContext): Promise<void> {
+        this.observe(context);
         const pressed = (_source: unknown, id: unknown, doc: unknown, seq: unknown) => {
             if (typeof id !== 'string' || !(START_CONTROLS as readonly string[]).includes(id) || typeof doc !== 'string' || !Number.isInteger(seq)) return;
             this.startPressesByControl[id as StartControl] += 1;
@@ -157,6 +171,19 @@ export class HarnessParityTap {
     }
 
     /**
+     * The no-Cloud row for a journey that reads it after closing its pages (Sam, Dec 30): a request already seen FAILs whatever else is
+     * true, and zero counts only once every owned page is proven closed, so a request sent while closing cannot be missed.
+     */
+    noCloudSttAfterCloseRow(receipt: RowSink): void {
+        if (this.cloudSttRequests === 0 && this.cloudSttSockets === 0 && this.ownedPagesClosedAt === null) {
+            receipt.row('no Cloud speech-to-text request', 'HOLD', 'a page of the journey was not proven closed, so the final count is not known',
+                { cloudSttRequests: 0, cloudSttSockets: 0, contextsAttached: this.contexts.size, pagesObserved: this.pages.size });
+            return;
+        }
+        this.noCloudSttRow(receipt);
+    }
+
+    /**
      * `budget` is the journey's DESIGNED Start presses: a total and a maximum per control (a control not listed allows none), or
      * null while not yet settled (HOLD with the counts). At least one press is required: a journey that never started proves nothing.
      */
@@ -170,6 +197,17 @@ export class HarnessParityTap {
         receipt.row('Start presses within budget', ok ? 'PASS' : 'FAIL',
             ok ? 'every Start press fit the journey\'s designed budget' : this.startPresses > budget.total ? 'the journey pressed Start more often than designed'
                 : 'a Start control was pressed more often than the journey is designed to press it', { ...evidence, overControls: over.join(',') || null });
+    }
+
+    /**
+     * The Start-press row for a journey whose setup can stop before any recording (Sam, Dec 30). Too many presses FAIL whenever they
+     * happened; otherwise, with no recording started, the check was not reached and HOLDs. Once one started, `startPressRow` decides,
+     * so a recording with no press seen is still a FAIL.
+     */
+    startPressAfterStartRow(receipt: RowSink, budget: StartPressBudget, recordingStarted: boolean): void {
+        const over = this.startPresses > budget.total || START_CONTROLS.some((c) => this.startPressesByControl[c] > (budget.perControl[c] ?? 0));
+        if (recordingStarted || over) { this.startPressRow(receipt, budget); return; }
+        receipt.row('Start presses within budget', 'HOLD', 'the journey stopped before a recording started, so its Start was not reached', { startPresses: this.startPresses, cap: budget.total });
     }
 
     private allClosedAt: number | null = null;

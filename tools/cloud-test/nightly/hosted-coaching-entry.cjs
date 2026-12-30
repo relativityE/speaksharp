@@ -8,6 +8,7 @@ const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {rowDiagnostics,bareDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {bareChecks,dispatchChecks,publishedChecks}=require('./planned-checks.cjs');
+const {neverEntered}=require('./checkpoint-steps.cjs');
 const {withEvidence}=require('./disposition-room.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const deny=reason=>({admitted:false,executed:false,reason,qualification:'nightly-only'});
@@ -61,7 +62,7 @@ function coachingPair(files,suites){
     }catch{return null;}
 }
 
-async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) {
+async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports,checkpointSteps=null}={}) {
     const required=['readGithub','discoverServed','isAncestor','readAuthorization','reserve','launchBrowser','launchJ8','readServedSha','settle'];
     if(!required.every(name=>typeof ports?.[name]==='function'))return early('coaching-hosted-ports-not-installed');
     const attempt=await readHostedOccurrence({env,checkoutSha,readGithub:ports.readGithub});
@@ -121,6 +122,12 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         if(plan.legs.includes('J1.b')&&!executedLegs.includes('J1.b')&&score.legs.get('J1.b')?.outcome==='HOLD'&&
             repeatStopped.length===1&&repeatStopped[0].verdict==='PASS'&&suiteRows.some(r=>r.leg==='J1.b'&&r.verdict==='HOLD'))
             executedLegs.push('J1.b');
+        // A selected nightly that stopped at its checkpoint. A leg none of whose own steps was recorded was never entered, and is named so;
+        // any other leg of the journey was entered, so it ran and is held. Read only when this job asked for the stop.
+        const stopReceipt=checkpointSteps!==null&&Object.keys(expected.suites).length===1?JSON.parse(settled.get(Object.keys(expected.suites)[0]+'.receipt.json')):null;
+        const untouched=stopReceipt?neverEntered(dispatch,stopReceipt).filter(id=>!executedLegs.includes(id)):[];
+        if(typeof stopReceipt?.meta?.checkpointStoppedBefore==='string')
+            for(const id of plan.legs)if(!executedLegs.includes(id)&&!untouched.includes(id)&&score.legs.get(id)?.outcome==='HOLD')executedLegs.push(id);
         // Diagnostics only: fixed reviewed ids for non-passing rows of this dispatch's own mapped suites
         // (coaching-row-allowlist.cjs). They never change executedLegs, legs, stop or reason; one mapped row is not evidence
         // that a whole leg ran.
@@ -140,7 +147,7 @@ async function runHostedCoaching({env,checkoutSha,servedSha,dispatch,ports}={}) 
         // Evidence only: one result per planned row of this dispatch's legs, from the same scored checks (planned-checks.cjs).
         const plannedChecks=publishedChecks(dispatchChecks({dispatchId:dispatch,suites:score.suites}));
         return withEvidence({admitted:true,executed:true,...(j8Diagnostic?{j8Diagnostic}:{}),...(coachingSentMinutes?{coachingSentMinutes}:{}),...(pair?{coachingPair:pair}:{}),
-            qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),
+            qualification:'nightly-only',stop:score.stop!==null,executedLegs,...(notReached.length?{notReached}:{}),...(untouched.length?{neverEntered:untouched}:{}),
             ...(Object.keys(legReasons).length?{legReasons}:{}),
             legs:Object.fromEntries([...score.legs].map(([id,row])=>[id,row.outcome==='PASS'&&!telemetryVerified?'HOLD':row.outcome])),
             reason:score.stop!==null?'cleanup-or-settled-receipts-unverified':

@@ -7,24 +7,26 @@ const selector = require('./test-selection.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { DISPATCHES } = require('./regression-sequence.cjs');
 const { CONFIG: SELECTION_CONFIG } = require('./nightly-selection-config.cjs');
-const { selectionCatalog, hasEvaluatedRowAdapter } = require('./receipt-subtests.cjs');
+const { selectionCatalog } = require('./receipt-subtests.cjs');
+const { LEGS: CHECKED_LEGS, unavailableReason } = require('./planned-checks.cjs');
 const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
-const { allowedInFailedLegs, failedLegsTermsProblem, runCoaching } = require('./failed-legs-diagnostic.cjs');
+const { allowedInFailedLegs, failedLegsQuota, failedLegsTermsProblem, runCoaching } = require('./failed-legs-diagnostic.cjs');
 
 /**
  * The ordered runs that launch exactly `launch`: one per nightly-node.yml leg job, in the workflow's own order (the cleanup
  * writer's job table), with the spec and tests of a dispatched browser run. Null when a launched leg has no job or a job
- * would run only part of its legs (a runner always runs all of them).
+ * would run only part of its legs (a runner always runs all of them, except the separable pair: test-selection.cjs SEPARABLE_LEGS).
  */
 function planRuns(launch, { withCoaching = false } = {}) {
     const used = WRITER_JOBS.filter(row => row.legs.some(id => launch.includes(id)));
-    if (used.some(row => row.legs.some(id => !launch.includes(id)))) return null;
+    const legsOf = row => (row.legs.every(id => selector.SEPARABLE_LEGS.includes(id)) ? row.legs.filter(id => launch.includes(id)) : row.legs);
+    if (used.some(row => legsOf(row).some(id => !launch.includes(id)))) return null;
     if (launch.some(id => !used.some(row => row.legs.includes(id)))) return null;
     return used.map(row => {
         const d = row.dispatchId ? DISPATCHES.find(x => x.id === row.dispatchId) : null;
-        return { job: row.job, kind: row.kind, legs: [...row.legs], ...(row.journey ? { journey: row.journey } : {}),
+        return { job: row.job, kind: row.kind, legs: [...legsOf(row)], ...(row.journey ? { journey: row.journey } : {}),
             ...(d ? { dispatch: d.id, spec: d.spec, tests: [...d.tests] } : {}),
-            // Failed-legs plans only: the dispatch's reviewed coaching requests, bound by the plan digest (never another count).
+            // Subset plans only: the dispatch's reviewed coaching requests, bound by the plan digest (never another count).
             ...(withCoaching && runCoaching(d?.id) > 0 ? { coaching: runCoaching(d.id) } : {}) };
     });
 }
@@ -56,7 +58,7 @@ function selectionRecord({ binding, checkoutSha, input = {} } = {}) {
     }
     if (input.runId == null) return { state: 'HOLD', reason: 'run-unbound', plan: null, launch: selection.launch };
     const failedLegs = selection.mode === selector.FAILED_LEGS;
-    const runs = planRuns(selection.launch, { withCoaching: failedLegs });
+    const runs = planRuns(selection.launch, { withCoaching: request.mode !== 'full' });
     if (!runs) return refused('selection-runner-unavailable', { legs: selection.launch });
     const built = selector.buildPlan({ catalog: cat.catalog, selection, authorized, runs,
         run: { runId: String(input.runId), attempt: input.attempt, sourceSha: checkoutSha, servedSha: binding.servedSha } });
@@ -69,8 +71,19 @@ function selectionRecord({ binding, checkoutSha, input = {} } = {}) {
     // refused there too. Its quota must be the reviewed per-dispatch counts, total the reviewed selection's and fit
     // one free Gemini day.
     if (built.plan.scope !== 'full') {
-        const noRows = built.plan.legs.filter(id => !(failedLegs ? allowedInFailedLegs(id) : hasEvaluatedRowAdapter(id)));
+        const noRows = built.plan.legs.filter(id => !(failedLegs ? allowedInFailedLegs(id) : CHECKED_LEGS.includes(id)));
         if (noRows.length) return refused('selection-row-evidence-unavailable', { legs: [...noRows].sort() });
+        // A check its journey can never prove is refused by name when it was picked, before anything launches. In a whole leg it is
+        // reported as not proven beside the leg's own verdict.
+        const rowOf = t => t.split(selector.TEST_SEP);
+        const picked = built.plan.tests.filter(t => built.plan.reportFilters.includes(rowOf(t)[0]) || request.ids?.includes(t));
+        const unprovable = picked.filter(t => unavailableReason(...rowOf(t)) !== undefined);
+        if (unprovable.length) return refused('selection-check-unavailable', { checks: unprovable.map(t => ({ check: t, reason: unavailableReason(...rowOf(t)) })) });
+        // Every subset with coaching carries the reviewed request count of each dispatch and must fit one free Gemini day.
+        if (!failedLegs) {
+            const quota = failedLegsQuota(built.plan.runs);
+            if (!quota.ok) return refused('selection-' + quota.reason.replace(/^failed-legs-/, ''));
+        }
         if (failedLegs) {
             // Bound again on the built plan: the prior report, the reviewed selection and its exact coaching total.
             const problem = failedLegsTermsProblem(built.plan);

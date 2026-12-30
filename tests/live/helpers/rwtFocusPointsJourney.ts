@@ -4,6 +4,7 @@ import { finishFirstFixtureCue, injectAlignedFixtureAudio, playFixtureAudioOnce,
  * (`rwt-focus-points-session.live.spec.ts`) and the partial Dev fixture (`rwt-focus-points-partial.live.spec.ts`).
  * Each spec owns its browser (the fake microphone file is a launch option), account, receipt and cleanup.
  */
+import { endAtCheckpoint, stopAtCheckpoint } from './rwtCheckpointStop';
 import { readdirSync, writeFileSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { createClient } from '@supabase/supabase-js';
@@ -1368,6 +1369,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         });
 
         let repeatFailureUi: ReturnType<typeof readJ3bFailureObserver> = null;
+        stopAtCheckpoint(receipt, 'Practice again — Analytics action, then the completed review\'s Retry this set');
         await test.step('Practice again — Analytics action, then the completed review\'s Retry this set', async () => {
             generationsForTake = tap.sent('practice_loop_review_requested').length;
             rowsGenerationsAt = Date.now();
@@ -1554,6 +1556,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // is refused), opened only after both takes saved and every coaching request settled; no later step depends on this
         // page's route. The first take is re-read too: the repeat must not change it.
         if (fixtureKey === 'focus_points_partial_tts') {
+            stopAtCheckpoint(receipt, 'J3.b — the repeat take saved and reopened against the fixture');
             await test.step('J3.b — the repeat take saved and reopened against the fixture', async () => {
                 const fail = (where: string) => (e: { code?: string } | null) => { if (e) throw new Error(`${where} read failed (fail closed): ${e.code ?? 'unknown'}`); };
                 let repeatObjective: { id: string; source_session_id: string; brief_id: string } | null | 'error' = 'error';
@@ -1668,6 +1671,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // ── AHT-02/03 same-target-repeat, its Progress part ──
         // A saved take that names no point has no target to compare: no comparison is stored or shown. One whose verified missed point was
         // practised has exactly one attempt, bound to that take and this repeat (Sam, nightly 51863138126). The panel is read in THIS page (#2055: a second tab is refused), after every take saved.
+        stopAtCheckpoint(receipt, 'no repeat comparison is shown or stored without a target');
         await test.step('no repeat comparison is shown or stored without a target', async () => {
             try {
                 const linkage = pressLinkage(repeatWindow ? tap.events.slice(repeatWindow[0], repeatWindow[1]) : []);
@@ -1732,6 +1736,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             // The switch step's saved Focus take is the completed review New Set / Edit starts from (Browser PM 6097978379).
             let switchFocusId: string | null = null;
             // ── #1258 (Browser PM 6089889070) — Open Mic → Focus Points: the take right after the switch hears only itself ──
+            stopAtCheckpoint(receipt, 'Open Mic take, then a Focus take right after the product switch');
             await test.step('Open Mic take, then a Focus take right after the product switch', async () => {
                 // The transcript stays in Node (marker support only); the receipt gets the product, a digest and booleans.
                 const unavailable = (state: 'missing' | 'query_error'): SwitchSourceSnapshot & { transcript: string } => ({ product: null, digest: null, transcript: '', state });
@@ -1929,6 +1934,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
             });
 
             // ── #1258 (Browser PM 6087216991, option B) — Start a new set, Edit it, and the next take is scored on the edit ──
+            stopAtCheckpoint(receipt, 'Focus: Start a new set, Edit it, and the next take is scored on the edited set');
             await test.step('Focus: Start a new set, Edit it, and the next take is scored on the edited set', async () => {
                 const source = newSetSourcePoints(expectedFinal);
                 if (!persistedId || !source || !switchFocusId) {
@@ -2102,12 +2108,15 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const cancelRow = editCancelVerdict(cancel);
                 receipt.row(FOCUS_EDIT_CANCEL_ROW, cancelRow.verdict, cancelRow.detail, cancelRow.evidence);
             });
+            stopAtCheckpoint(receipt, 'Products → Open Mic from the finished Focus Points review');
             await test.step('Products → Open Mic from the finished Focus Points review', async () => {
                 await generations.settle(); // leaving the review aborts a coaching request still on its way
                 const back = focusToOpenMicVerdict(await openMicAfterFocus(page, () => openProductsItem(page, 'open-mic')));
                 receipt.row(FOCUS_TO_OPEN_MIC_ROW, back.status, back.detail, { reason: back.reason });
             });
         }
+    } catch (error) {
+        endAtCheckpoint(error);
     } finally {
         await finish();
     }

@@ -230,6 +230,7 @@ jobs:
       orchestration_sha: ${{ github.sha }}
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
       coaching_dispatch: J1
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -363,7 +364,7 @@ jobs:
         run: node tools/cloud-test/nightly/next-safe-cli.cjs trial "$RUNNER_TEMP/nightly-trial-browser-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-deletion:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && (contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.d')) }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e]
     permissions:
       contents: read
@@ -377,6 +378,8 @@ jobs:
       acknowledge_test_mode: 'ISOLATED-TEST-MODE-ONLY'
       commit_sha: ${{ github.sha }}
       nightly_sandbox_scope: account_deletion
+      # A selected nightly may launch one of the two deletion legs alone; every other plan runs both.
+      nightly_deletion_legs: ${{ contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') && (contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.d') && 'both' || 'J1.f') || 'J7.d' }}
       nightly_served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       nightly_scope_digest: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
     secrets:
@@ -384,7 +387,7 @@ jobs:
       STRIPE_TEST_PRO_PRICE_ID: ${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}
 
   sandbox-j2:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') && (!(contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.d')) || needs.sandbox-deletion.outputs.stripe_clean == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion]
     permissions:
       contents: read
@@ -417,6 +420,7 @@ jobs:
       orchestration_sha: ${{ github.sha }}
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
       coaching_dispatch: J3.a
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -438,6 +442,7 @@ jobs:
       orchestration_sha: ${{ github.sha }}
       served_sha: ${{ needs.reviewed-browser-issuer.outputs.served_sha }}
       additional_scope_sha256: ${{ needs.reviewed-browser-issuer.outputs.additional_scope_sha256 }}
+      plan_digest: ${{ needs.reviewed-browser-issuer.outputs.plan_digest }}
       coaching_dispatch: J3.b
     secrets:
       SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
@@ -709,7 +714,7 @@ jobs:
         run: node tools/cloud-test/nightly/next-safe-cli.cjs coaching "$RUNNER_TEMP/nightly-j8-disposition.json" "${{ steps.test.outcome }}"
 
   sandbox-j9-a:
-    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || needs.sandbox-deletion.outputs.stripe_clean == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.stripe_clean == 'true') }}
+    if: ${{ !cancelled() && needs.reviewed-browser-issuer.outputs.run_mode == 'full-once' && needs.reviewed-browser-issuer.outputs.admitted == 'true' && contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J9.a') && (!(contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J1.f') || contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J7.d')) || needs.sandbox-deletion.outputs.stripe_clean == 'true') && (!contains(fromJSON(needs.reviewed-browser-issuer.outputs.plan_legs), 'J2') || needs.sandbox-j2.outputs.stripe_clean == 'true') }}
     needs: [reviewed-browser-issuer, coaching-j1, trial-j1-e, sandbox-deletion, sandbox-j2]
     permissions:
       contents: read

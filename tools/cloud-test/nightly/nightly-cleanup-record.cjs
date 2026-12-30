@@ -14,7 +14,7 @@
 const { legProof } = require('./leg-proof.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { claimKeyIn } = require('./occurrence-key.cjs');
-const { expectedLegsFor } = require('./test-selection.cjs');
+const { expectedLegsFor, SEPARABLE_LEGS } = require('./test-selection.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -25,10 +25,21 @@ const NO_EFFECTS = new Set(['credentialed-step-not-started', 'refused-before-lau
 const JOB_RAN = new Set(['success', 'failure']);
 const UNPROVEN = Object.freeze({ mayHaveLaunched: true, cleanup: 'unproven' });
 
+function onePlannedLeg(j, planned) {
+    const mine = j.legs.filter(id => planned.includes(id));
+    if (mine.length === 0 || !j.legs.every(id => SEPARABLE_LEGS.includes(id))) return j;
+    let ran;
+    try { ran = JSON.parse(Buffer.from(j.bytes ?? '').toString('utf8')).onlyLeg; } catch { ran = undefined; }
+    // A receipt that names another choice of legs than the plan's is not this plan's receipt: the leg stays unproven.
+    const named = mine.length === 1 ? ran === mine[0] : ran === undefined;
+    return { ...j, legs: mine, ...(j.bytes && !named ? { bytes: Buffer.from('{}') } : {}) };
+}
+
 /**
  * `plan` is the subset plan stored beside the claim (Sam 12-17), or undefined for a full night. With a plan the record names
  * exactly the plan's legs. A job outside the plan must be one GitHub skipped with no receipt or step outcome; anything else
- * (an unplanned job that ran, or a job only partly in the plan) writes nothing, which the next admission refuses.
+ * (an unplanned job that ran, or a job only partly in the plan) writes nothing, which the next admission refuses. The deletion
+ * job alone may be planned for one of its two legs (test-selection.cjs SEPARABLE_LEGS); its receipt must then name that leg.
  */
 function buildCleanupRecord({ claim, jobs, plan } = {}) {
     if (claim?.schema !== 'speaksharp-nightly-claim/v1' || !RUN.test(claim.runId ?? '') || claim.attempt !== 1 ||
@@ -42,6 +53,7 @@ function buildCleanupRecord({ claim, jobs, plan } = {}) {
         const planned = expectedLegsFor(claim, plan);
         if (planned === null) return null;
         expected = planned;
+        jobs = jobs.map(j => onePlannedLeg(j, planned));
         const outside = jobs.filter(j => !j.legs.some(id => planned.includes(id)));
         if (jobs.some(j => j.legs.some(id => planned.includes(id)) && j.legs.some(id => !planned.includes(id)))) return null;
         if (outside.some(j => j.jobResult !== 'skipped' || (j.bytes !== null && j.bytes !== undefined) ||

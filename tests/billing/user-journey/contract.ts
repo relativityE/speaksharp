@@ -224,6 +224,35 @@ export function takeOutcome(read: TakeOutcomeRead, takeSession: string | null): 
   return 'pending';
 }
 
+/**
+ * Whose account the journey is acting on. Every signed-in browser and the member's own server session must be this run's account, and
+ * the Stripe TEST customer on that account must be the one this run made. A read that did not happen is HOLD, never a pass or a failure.
+ */
+export type OwnerReads = { browsers: readonly (string | null)[]; member: string | null; profileCustomer: string | null; customerMarker: string | null; customerLive: boolean | null };
+export function ownerBoundVerdict(read: OwnerReads, own: { uid: string; customer: string; marker: string }): 'PASS' | 'FAIL' | 'HOLD' {
+  if (!own.uid || !own.customer || !own.marker || read.browsers.length === 0) return 'HOLD';
+  const pairs: [string | null, string][] = [...read.browsers.map((b): [string | null, string] => [b, own.uid]), [read.member, own.uid],
+    [read.profileCustomer, own.customer], [read.customerMarker, own.marker]];
+  if (pairs.some(([seen, want]) => seen !== null && seen !== want) || read.customerLive === true) return 'FAIL';
+  return pairs.some(([seen]) => seen === null) || read.customerLive === null ? 'HOLD' : 'PASS';
+}
+
+/**
+ * Counts presses of the app's Start controls on the app's own practice page only. Nothing is added to a Stripe page: the payment pages
+ * stay exactly as a customer sees them. A new document has no counter, so a lost count reads as null, never as zero.
+ */
+export const startPressInstallScript = (selector: string) => `
+  if (window.__billingStartPresses) return true;
+  const counts = {};
+  window.__billingStartPresses = counts;
+  document.addEventListener('click', (event) => {
+    const target = event.target;
+    const control = target && typeof target.closest === 'function' ? target.closest(${JSON.stringify(selector)}) : null;
+    if (control) { const name = control.getAttribute('data-testid'); counts[name] = (counts[name] || 0) + 1; }
+  }, true);
+  return true;`;
+export const START_PRESS_READ_SCRIPT = `return window.__billingStartPresses ? { ...window.__billingStartPresses } : null;`;
+
 /** The app's own too-short status (useSessionLifecycle): the take was discarded, so no save will ever arrive. */
 export const APP_TOO_SHORT_STATUS = 'Session too short';
 
@@ -373,7 +402,7 @@ export async function optInThroughPrompt(deps: {
 }
 
 export function invalidFieldToken(attrs: { id: string | null; name: string | null }): string {
-  for (const key of [attrs.id, attrs.name]) if (typeof key === 'string' && Object.hasOwn(INVALID_FIELD_TOKENS, key)) return INVALID_FIELD_TOKENS[key];
+  for (const key of [attrs.id, attrs.name]) if (typeof key === 'string' && Object.prototype.hasOwnProperty.call(INVALID_FIELD_TOKENS, key)) return INVALID_FIELD_TOKENS[key];
   return 'other';
 }
 
@@ -704,6 +733,20 @@ export function assertNoSecondCharge(listed: unknown, expected: { customer: stri
   const first = invoices.filter(i => i.id === expected.firstInvoice);
   requireFact(first.length === 1 && first[0].amount_paid === 1000, 'original_invoice_missing');
   requireFact(invoices.every(i => i.id === expected.firstInvoice || i.amount_paid === 0), 'second_charge_after_refund');
+}
+
+/** The ids Stripe issues in TEST mode for the two lists J2 judges. */
+export const STRIPE_ID = Object.freeze({ checkoutSession: /^cs_test_[A-Za-z0-9]+$/, subscription: /^sub_[A-Za-z0-9]+$/ });
+/**
+ * Every id on a complete Stripe list. A partial page, or an entry whose id is missing, malformed or repeated, is an unread list: it
+ * throws `code` and is never taken for what the customer has.
+ */
+export function listedIds(listed: unknown, id: RegExp, code: string): string[] {
+  const page = (listed ?? {}) as { data?: unknown; has_more?: unknown };
+  requireFact(Array.isArray(page.data) && page.has_more === false, code);
+  const ids = (page.data as ({ id?: unknown } | null)[]).map(entry => entry?.id);
+  requireFact(ids.every(value => typeof value === 'string' && id.test(value)) && new Set(ids).size === ids.length, code);
+  return ids as string[];
 }
 
 /** A declined or abandoned Checkout grants nothing: no subscription, no payment, the session not complete. */

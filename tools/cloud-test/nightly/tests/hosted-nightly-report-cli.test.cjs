@@ -60,9 +60,9 @@ test('isolated billing and deletion stay separate from the deployed run and reta
         accountRef:ref.repeat(64),authUserAbsent:true,closurePhase:'completed',entryReached:true,
         fallbackCleanup:'NOT_RUN',leg,residueVerified:true,retainedData:'PASS',retainedGaps:[],route,
         signInRefused:true,terminalUi:'deleted',verificationObserved:true,
-        ...(leg==='J7.d'?{resignup:'PASS',resignupPath:'admin_create',resignupReasons:[]}:{resignup:'NOT_RUN',resignupPath:'none',resignupReasons:[]}),
+        ownerBound:true,pagesClosed:true,...(leg==='J7.d'?{resignup:'PASS',resignupPath:'admin_create',resignupReasons:[]}:{resignup:'NOT_RUN',resignupPath:'none',resignupReasons:[]}),
     }));
-    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v3',testedRelease:proof.release,
+    const deleted=finaliseDeletionReceipt({schema:'account-deletion-local/v4',testedRelease:proof.release,
         stackRun:proof.stackRun,stripeMode:'test',accounts},{journeys:'success',stackStopped:'success',stripeClean:'success'},
     {release:proof.release,stackRun:proof.stackRun});
     await f.write('account-deletion-local-stack-126','account-deletion-combined.json',deleted);
@@ -211,6 +211,93 @@ test('a deletion the app got wrong is FAIL; one never proven either way stays HO
         {verificationObserved:false,authUserAbsent:false,residueVerified:false,signInRefused:false,terminalUi:'none',fallbackCleanup:'RAN'}])
         assert.equal(await judged('J7.d',over),'HOLD',JSON.stringify(over));
     assert.equal(await judged('J7.d',{authUserAbsent:false},{stackDestroyed:'failure'}),'HOLD','teardown not proven');
+});
+
+test('the trial and local-stack legs report each planned check from their own receipt, and no leg verdict reads it',async t=>{
+    const rowsOf=(v,leg)=>Object.fromEntries(Object.entries(v.supplemental.plannedChecks.legs[leg]).map(([row,r])=>[row.split(':')[1],r.reason??r.result]));
+    const report=root=>reportFromHostedArtifacts({root,binding});
+    // J2 and J9.a: the journey's own steps, re-scored from the raw receipt.
+    const {billingFixture}=require('./billing-sandbox-fixture.cjs');
+    const billing=async (leg,journey,over={},skip=[])=>{
+        const f=await fixture(t),home=path.join(f.root,'billing-local-stack-'+journey+'-126');
+        await fs.mkdir(home,{recursive:true});
+        for(const [name,bytes] of billingFixture(leg,{id:126,...over}).files)if(!skip.includes(name))await fs.writeFile(path.join(home,name),bytes);
+        return rowsOf(await report(f.root),leg);
+    };
+    for(const [leg,journey] of [['J2','conversion'],['J9.a','paid_account_kept']]){
+        for(const [row,result] of Object.entries(await billing(leg,journey)))assert.equal(result,row==='deployed-webhook-ready'?'release-proof-only':'PASS',leg+row);
+        // Without the raw receipt the steps cannot be read, so no row passes even though the combined result says PASSED.
+        assert.ok(Object.values(await billing(leg,journey,{},['billing-local-stack-receipt.json'])).every(r=>r!=='PASS'),leg);
+    }
+    const stopped=await billing('J2','conversion',{failureStage:'checkout_opened'});
+    assert.equal(stopped['checkout-opens-for-expired-user'],'check-failed');
+    assert.equal(stopped['paid-wall-before-payment'],'PASS','an earlier check keeps its own result');
+    for(const later of ['abandoned-checkout-stays-walled','owner-bound','no-cloud-stt'])assert.equal(stopped[later],'row-not-recorded',later);
+    // J1.f and J7.d: each account's own raw record, re-scored with its stack's identity and destruction.
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const {deletionFixture,hash}=require('./deletion-sandbox-fixture.cjs');
+    const stackRun='billing-local-stack-126-1',identity={schema:'billing-local-stack-identity/v1',project:stackRun,
+        database:{container:'c1',volume:`supabase_db_${stackRun}`,systemIdentifier:'1'},containers:['c1'],volumes:[`supabase_db_${stackRun}`],networks:['n']};
+    const destruction={schema:'billing-local-stack-destroyed/v2',project:stackRun,databaseSystemIdentifier:'1',
+        identitySha256:stackIdentitySha256(identity,stackRun),containers:1,volumes:1,networks:1,destroyed:true};
+    const RAW='test-results/account-deletion/account-deletion-receipt.json';
+    const raw=JSON.parse((await deletionFixture()).files.get(RAW));
+    const deletion=async (leg,over,{journeys='success',stackDestroyed='success',skip=[],swap={},schema}={})=>{
+        const f=await fixture(t),home=path.join(f.root,'account-deletion-local-stack-126');
+        const own={...raw,testedRelease:binding.orchestrationSha,stackRun,accounts:raw.accounts.map(a=>a.leg===leg?{...a,...over}:a)};
+        const combined=finaliseDeletionReceipt(own,{journeys,stackStopped:'success',stackDestroyed,stripeClean:'success'},{release:binding.orchestrationSha,stackRun,identity,destruction});
+        const files={[RAW]:{...own,...(schema?{schema}:{})},'account-deletion-combined.json':combined,'billing-local-stack-identity.json':identity,'billing-local-stack-destroyed.json':destruction,...swap};
+        await fs.mkdir(path.join(home,path.dirname(RAW)),{recursive:true});
+        for(const [name,body] of Object.entries(files))if(!skip.includes(name))await fs.writeFile(path.join(home,name),JSON.stringify(body));
+        if(!skip.includes('sha256'))await fs.writeFile(path.join(home,'account-deletion-combined.sha256'),hash(JSON.stringify(combined))+'  account-deletion-combined.json\n');
+        const v=await report(f.root);
+        return {rows:rowsOf(v,leg),leg:v.supplemental.sandboxRows.find(r=>r.id===leg)?.outcome};
+    };
+    const none='row-not-recorded',never={'start-press-budget':'leg-never-records','no-cloud-stt':'leg-never-records'};
+    for(const [leg,deleted] of [['J1.f','account-delete-from-wall'],['J7.d','account-delete-during-trial']]){
+        const rows=(owner,pages,gone)=>({'owner-bound':owner,'owned-pages-closed':pages,...never,[deleted]:gone});
+        const checks=async (...args)=>(await deletion(leg,...args)).rows;
+        assert.deepEqual(await deletion(leg,{}),{rows:rows('PASS','PASS','PASS'),leg:'PASS'},leg);
+        assert.deepEqual(await checks({ownerBound:false}),rows('check-failed','PASS','check-failed'));
+        assert.deepEqual(await checks({ownerBound:null}),rows(none,'PASS',none),'a deletion of an account nobody identified is not proven');
+        assert.deepEqual(await checks({pagesClosed:false}),rows('PASS','check-failed','PASS'));
+        assert.deepEqual(await checks({residueVerified:false}),rows('PASS','PASS','check-failed'));
+        assert.deepEqual(await checks({fallbackCleanup:'RAN'}),rows('PASS','PASS',none),'the run\'s own cleanup is never the product\'s');
+        for(const unread of [{authUserAbsent:null},{residueVerified:null},{signInRefused:null},{retainedData:'UNREAD'},{retainedData:'GAP',retainedGaps:['public.sessions.user_id']},
+            {closurePhase:'unread'},{terminalUi:'none'},{verificationObserved:false,authUserAbsent:false}])assert.deepEqual(await checks(unread),rows('PASS','PASS',none),JSON.stringify(unread));
+        assert.deepEqual(await checks({},{journeys:'failure'}),rows(none,none,none),'a failed test step proves nothing');
+        assert.deepEqual(await checks({signInRefused:false},{journeys:'failure'}),rows(none,none,'check-failed'),'but a wrong answer it read is still a FAIL');
+        assert.deepEqual(await checks({},{stackDestroyed:'failure'}),rows(none,none,none),'teardown not proven');
+        // The combined receipt alone, an older or partial raw receipt, or one that does not rescore to it: the leg keeps its verdict, no check passes.
+        const {ownerBound:_o,pagesClosed:_p,...v3}=raw.accounts.find(a=>a.leg===leg);
+        for(const broken of [{skip:[RAW]},{skip:['billing-local-stack-identity.json']},{skip:['billing-local-stack-destroyed.json']},{skip:['sha256']},{schema:'account-deletion-local/v3'},
+            {swap:{[RAW]:null}},{swap:{[RAW]:{...raw,testedRelease:binding.orchestrationSha,stackRun,accounts:[v3,...raw.accounts.filter(a=>a.leg!==leg)]}}},
+            {swap:{[RAW]:{...raw,testedRelease:binding.orchestrationSha,stackRun:'billing-local-stack-125-1'}}}]){
+            const got=await deletion(leg,{},broken);
+            assert.deepEqual(got,{rows:rows(none,none,none),leg:'PASS'},leg+JSON.stringify(broken).slice(0,90));
+        }
+    }
+    const reuse=async over=>(await deletion('J7.d',over)).rows['account-delete-during-trial'];
+    assert.equal(await reuse({resignup:'FAIL',resignupReasons:['trial_start_changed']}),'check-failed');
+    for(const over of [{resignup:'HOLD',resignupReasons:['unread']},{resignup:'FAIL',resignupReasons:['resignup_cleanup_unverified']},{resignupPath:'none'}])assert.equal(await reuse(over),none);
+    // J1.e: the facts sit beside the leg's rows; the same verdict with and without them.
+    const {FACT_STEPS}=require('../hosted-trial-browser-cli.cjs');
+    const trial=async (facts,cleanupVerified=true)=>{
+        const f=await fixture(t);
+        await f.write('nightly-trial-J1e-126-1','nightly-trial-browser-disposition.json',{binding,admitted:true,executed:true,cleanupVerified,...(facts?{facts}:{}),
+            rows:{crossing:'PASS',savedTranscriptMetrics:'PASS',coachingRefusal:'PASS',subscribeBeforeWall:'PASS',
+                openSession:'PASS',startRefusal:'PASS',saveRefusal:'PASS',freshSignIn:'PASS',accountActions:'PASS',cleanup:'PASS'}});
+        const v=await report(f.root);
+        return {rows:rowsOf(v,'J1.e'),leg:v.journeys.find(j=>j.journey==='J1').subtests.find(l=>l.id==='J1.e').outcome};
+    };
+    const all=Object.fromEntries(Object.keys(FACT_STEPS).map(k=>[k,'PASS']));
+    const clean=await trial(all),plain=await trial(null),bad=await trial({...all,startPresses:'FAIL',saveRefusal:'NOT RUN'});
+    assert.ok(Object.values(clean.rows).every(r=>r==='PASS'));
+    assert.ok(Object.values(plain.rows).every(r=>r===none));
+    assert.deepEqual([clean.leg,plain.leg,bad.leg],['PASS','PASS','PASS']);
+    assert.equal(bad.rows['start-press-budget'],'check-failed');
+    assert.equal(bad.rows['trial-expired-server-refuses'],none);
+    assert.equal(bad.rows['owner-bound'],'PASS');
 });
 
 test('J1.e secondary observations cannot count as a trial crossing',async t=>{
@@ -381,4 +468,31 @@ test('a recorded sandbox product failure with verified cleanup is FAIL; unverifi
     assert.deepEqual((await sandbox(foreign.files)).supplemental.sandboxRows,[]);
     // A passing receipt still passes (unchanged).
     assert.deepEqual((await sandbox(billingFixture('J2',{id:126}).files)).supplemental.sandboxRows,[{id:'J2',outcome:'PASS',cleanupVerified:true}]);
+});
+test('one deletion leg selected alone is judged on its own one-leg receipt; any other receipt earns nothing',async t=>{
+    const f=await fixture(t);
+    const {finaliseDeletionReceipt}=await import('../../../../tests/billing/user-journey/deletionReceipt.mjs');
+    const {deletionFixture}=require('./deletion-sandbox-fixture.cjs');
+    const stackRun='billing-local-stack-126-1';
+    const identity={schema:'billing-local-stack-identity/v1',project:stackRun,
+        database:{container:'c1',volume:`supabase_db_${stackRun}`,systemIdentifier:'1'},containers:['c1'],volumes:[`supabase_db_${stackRun}`],networks:['n']};
+    const destruction={schema:'billing-local-stack-destroyed/v2',project:stackRun,databaseSystemIdentifier:'1',
+        identitySha256:stackIdentitySha256(identity,stackRun),containers:1,volumes:1,networks:1,destroyed:true};
+    const raw=JSON.parse((await deletionFixture()).files.get('test-results/account-deletion/account-deletion-receipt.json'));
+    const judged=async(leg,ran,legs)=>{
+        const {plan}=selectionRecord({binding:{state:'MATCH',servedSha:binding.servedSha},checkoutSha:binding.orchestrationSha,
+            input:{request:{mode:'custom',ids:[leg]},authorized:[leg],runId:'126',attempt:1}});
+        await f.write('nightly-plan-126-1','nightly-plan.json',plan);
+        await f.write('account-deletion-local-stack-126','account-deletion-combined.json',finaliseDeletionReceipt(
+            {...raw,testedRelease:binding.orchestrationSha,stackRun,accounts:raw.accounts.filter(a=>ran.includes(a.leg))},
+            {journeys:'success',stackStopped:'success',stackDestroyed:'success',stripeClean:'success'},
+            {release:binding.orchestrationSha,stackRun,identity,destruction,legs}));
+        const v=await reportFromHostedArtifacts({root:f.root,binding,planDigest:plan.digest});
+        return v.supplemental.sandboxRows.filter(r=>['J1.f','J7.d'].includes(r.id)).map(r=>[r.id,r.outcome,r.cleanupVerified]);
+    };
+    for(const [leg,other] of [['J1.f','J7.d'],['J7.d','J1.f']]){
+        assert.deepEqual(await judged(leg,[leg],leg),[[leg,'PASS',true]]);
+        assert.deepEqual(await judged(leg,[other],other),[],'the other leg\'s receipt');
+        assert.deepEqual(await judged(leg,[leg,other],'both'),[],'a receipt for both is not this selection\'s');
+    }
 });

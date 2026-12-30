@@ -87,7 +87,8 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtTrackedFillerCount.ts','tests/unit/rwtPrAReviewChecks.test.ts',["trackedCountInPage","trackedCountVerdict"]],
   // Elon's UI review Dec 24 (findings 43-51): each new helper through the unit test that calls it.
   ['tests/live/helpers/rwtSessionImprovementShown.ts','tests/unit/rwtSessionImprovementShown.test.ts',["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
-    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem"]],
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem",
+    "digest","transcriptPointsSaved","outOf100Verdict"]],
   ['tests/live/helpers/rwtPdfTruth.ts','tests/unit/rwtPdfTruth.test.ts',["pdfValueOf","pdfFillerTableOf","pdfTruthVerdict","pdfFileNameIsPlain"]],
   ['tests/live/helpers/rwtProgressPageChecks.ts','tests/unit/rwtProgressPageChecks.test.ts',["readRuleMethodInPage","ruleMethodVerdict","readCompareDialogInPage","compareMeasuresVerdict","readGoalCardInPage","goalsVerdict",
     "readPracticeSpellingInPage","practiceSpellingVerdict"]],
@@ -103,6 +104,7 @@ const AHT1811_HELPERS=[
   ['tests/live/helpers/rwtPraiseSource.ts','tests/unit/rwtJ1aReviewChecks.test.ts',["praiseInPage","praiseSourceVerdict"]],
   ['tests/live/helpers/rwtRepeatOrigin.ts','tests/unit/rwtRepeatOrigin.test.ts',["repeatOriginInPage","readRepeatSavedInPage","repeatOriginVerdict","fillerMapSaved"]],
   // F9 (PO human test Dec 24): Open Mic then Focus Points downloads no model again, through the unit test that calls it.
+  ['tests/live/helpers/rwtCheckpointStop.ts','tests/unit/rwtCheckpointStop.test.ts',["atCheckpoint","checkpointSteps","endAtCheckpoint","stopAtCheckpoint"]],
   ['tests/live/helpers/rwtColdSwitch.ts','tests/unit/rwtFinalization1532.test.ts',["pinnedModelCaches","readModelCachesInPage","cacheMarkerOf","readFocusInPage","seenAcross","judgeColdSwitch","runColdSwitch","signedInAs","runtimeRedownloadIsEvidenceOnly","readOwnedBriefRows","briefWriteVerdict"]],
   // PO human test Dec 24: the download bars against the bytes, through the unit test that calls them.
   ['tests/live/helpers/rwtDownloadBar.ts','tests/unit/rwtPracticeConsent1882.test.ts',["familyBytes","judgeDownloadBar","installBarRecorderInPage","stopBarRecorderInPage","startBarRecorder"]],
@@ -122,6 +124,19 @@ test('AHT-02 through AHT-15 helpers select exact offline callable consumers on h
     'source-reviewed journey must not acquire live execution credit');
   assert.equal(HELPER_CONTRACTS.some(item=>item.helperFile==='tests/live/helpers/rwtAdverseJourney.ts'),false,
     'source-reviewed journey must not acquire live execution credit');
+});
+test('disposable Stripe TEST payment helper has an executable, not live, evidence route',()=>{
+  const helperFile='tests/live/helpers/softLaunchTestPayment.ts';
+  const testFile='tests/unit/softLaunchTestPayment.test.ts';
+  const callables=['resolveSoftLaunchTestPayment','cancelSoftLaunchTestSubscription','readSoftLaunchTestCheckoutSubscription'];
+  assert.deepEqual(registeredHelper(helperFile),{helperFile,testFile,callables});
+  const route=executionRoute(helperFile,root);
+  assert.equal(route.runner,'vitest-helper');
+  assert.equal(route.applicable,true);
+  const selected=selectExecutionContracts(root,[helperFile]);
+  assert.equal(selected.length,1);
+  assert.equal(selected[0].testFile,testFile);
+  assert.deepEqual(selected[0].callables,callables);
 });
 test('J1.b coaching collector routes to its real unit consumer, never UNCOVERED',()=>{
   // Run 45253840361 attempt 2: full-evidence reported this helper UNCOVERED because it had no registered consumer.

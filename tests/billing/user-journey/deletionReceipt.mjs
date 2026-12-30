@@ -12,9 +12,18 @@ import { pathToFileURL } from 'node:url';
 import { destructionDefects } from './localStackReceipt.mjs';
 import { PROJECT_PATTERN } from './localStackResources.mjs';
 
-export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v3';
+export const DELETION_RECEIPT_SCHEMA = 'account-deletion-local/v4';
 /** Each leg is its own account, reached from its own entry route. */
 export const DELETION_LEGS = Object.freeze({ 'J1.f': 'trial_wall', 'J7.d': 'account_page' });
+/**
+ * The legs one run was asked for: both, unless a selected nightly launched exactly one of them. Each leg is its own test on its own account, so
+ * one can run without the other on the same kind of disposable stack. Anything but the two leg names, 'both' or nothing is an error.
+ */
+export function deletionLegsFor(raw) {
+  if (raw === undefined || raw === '' || raw === 'both') return Object.keys(DELETION_LEGS);
+  if (!Object.hasOwn(DELETION_LEGS, `${raw}`)) throw new Error('unknown deletion leg');
+  return [`${raw}`];
+}
 export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stackRun', 'stripeMode', 'testedRelease']);
 /**
  * One account's evidence, read from the stack before teardown:
@@ -28,6 +37,8 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - entryReached: the leg's own entry (wall or Account page) opened /account/delete;
  * - verificationObserved: the one deletion link arrived in Mailpit for this address, was opened, and the final delete was pressed;
  * - terminalUi: the page's own final message; only 'deleted' passes.
+ * - ownerBound: the signed-in browser session was this same account (accountRef's), read before the deletion was asked for;
+ * - pagesClosed: every page the leg opened has closed.
  * And both sides of the retention promise, read before any fallback (accountDeletionJourney.ts RETENTION_POLICY):
  * - signInRefused: a real password sign-in with the account's own credentials was refused by Auth after deletion;
  * - retainedData: 'PASS' only when every record type still tied to the user is one the policy allows ('GAP' names a type the
@@ -37,10 +48,10 @@ export const DELETION_RECEIPT_KEYS = Object.freeze(['accounts', 'schema', 'stack
  * - resignupPath: how the second account was made. 'admin_create' proves what the signup trigger writes, not the person's
  *   own signup form, and the combined receipt says which one this run proved (resignupProof).
  * J1.f must carry 'NOT_RUN', 'none' and no reasons.
- * authUserAbsent, residueVerified and signInRefused are true, false (read, and wrong) or null (never read).
+ * authUserAbsent, residueVerified, signInRefused, ownerBound and pagesClosed are true, false (read, and wrong) or null (never read).
  */
 export const DELETION_ACCOUNT_KEYS = Object.freeze(['accountRef', 'authUserAbsent', 'closurePhase', 'entryReached', 'fallbackCleanup', 'leg',
-  'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
+  'ownerBound', 'pagesClosed', 'residueVerified', 'resignup', 'resignupPath', 'resignupReasons', 'retainedData', 'retainedGaps', 'route', 'signInRefused', 'terminalUi',
   'verificationObserved']);
 /** The leg that must re-sign-up the deleted address (Sam's re-signup check); every other leg must not have run it. */
 export const RESIGNUP_LEG = 'J7.d';
@@ -61,6 +72,8 @@ function accountDefects(account, leg) {
   if (account.authUserAbsent !== true) defects.push(account.authUserAbsent === false ? 'auth_user_present' : 'auth_user_unread');
   if (account.residueVerified !== true) defects.push(account.residueVerified === false ? 'residue_not_zero' : 'residue_unread');
   if (account.fallbackCleanup !== 'NOT_RUN') defects.push('fallback_cleanup_ran');
+  if (account.ownerBound !== true) defects.push(account.ownerBound === false ? 'owner_not_this_account' : 'owner_unread');
+  if (account.pagesClosed !== true) defects.push(account.pagesClosed === false ? 'pages_left_open' : 'pages_unread');
   if (account.entryReached !== true) defects.push('entry_not_reached');
   if (account.verificationObserved !== true) defects.push('verification_not_observed');
   if (account.terminalUi !== 'deleted') defects.push(account.terminalUi === 'none' ? 'terminal_ui_none_seen' : 'terminal_ui_not_deleted');
@@ -88,9 +101,12 @@ function accountDefects(account, leg) {
  * @param {unknown} receipt the spec's deletion receipt (written before teardown)
  * @param {{ journeys?: string, stackStopped?: string, stackDestroyed?: string, stripeClean?: string }} checks GitHub step outcomes;
  *   `journeys` is the Playwright step's own outcome, which must be 'success' (a failed browser assertion is never a pass)
- * @param {{ release?: string, stackRun?: string, destruction?: unknown, identity?: unknown }} expected
+ * @param {{ release?: string, stackRun?: string, destruction?: unknown, identity?: unknown, legs?: string }} expected `legs`: the one leg
+ *   this run was asked for (deletionLegsFor). The combined receipt then names it as `onlyLeg` and scores nothing for the other.
  */
 export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
+  const asked = deletionLegsFor(expected.legs);
+  const one = asked.length === 1;
   const outcome = (value) => (value === 'success' ? 'PASSED' : 'NOT_PROVEN');
   const teardown = {
     stackStopped: outcome(checks?.stackStopped),
@@ -111,14 +127,14 @@ export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
   if (!PROJECT_PATTERN.test(`${expected.stackRun ?? ''}`) || receipt?.stackRun !== expected.stackRun) run.push('stack_run_mismatch');
 
   const accounts = Array.isArray(receipt?.accounts) ? receipt.accounts : [];
-  if (accounts.length !== Object.keys(DELETION_LEGS).length) run.push('account_count');
+  if (accounts.length !== asked.length) run.push('account_count');
   const refs = accounts.map((a) => (isObject(a) ? a.accountRef : undefined));
   if (new Set(refs).size !== refs.length) run.push('accounts_not_distinct');
 
   const torn = Object.values(teardown).every((value) => value === 'PASSED');
   const legs = {};
   const legDefects = {};
-  for (const leg of Object.keys(DELETION_LEGS)) {
+  for (const leg of asked) {
     const mine = accounts.filter((a) => isObject(a) && a.leg === leg);
     legDefects[leg] = mine.length === 1 ? accountDefects(mine[0], leg) : ['leg_account_count'];
     legs[leg] = run.length === 0 && torn && legDefects[leg].length === 0 ? 'PASSED' : 'NOT_PROVEN';
@@ -128,12 +144,14 @@ export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
     release: SHA.test(`${expected.release ?? ''}`) ? expected.release : null,
     stackRun: PROJECT_PATTERN.test(`${expected.stackRun ?? ''}`) ? expected.stackRun : null,
     ...teardown,
+    ...(one ? { onlyLeg: asked[0] } : {}),
     legs,
     // Stack destruction is cleanup of the run, never evidence that either account was deleted.
     accountRemoval: 'SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY',
     // What the re-signup check proved, in its own words: the signup TRIGGER (service-key createUser) or the person's own
     // signup form. Never upgraded: a trigger proof is not a signup-flow proof.
     resignupProof: (() => {
+      if (!asked.includes(RESIGNUP_LEG)) return 'NOT_SELECTED';
       const mine = accounts.filter((a) => isObject(a) && a.leg === RESIGNUP_LEG);
       if (mine.length !== 1 || mine[0].resignup !== 'PASS') return 'NOT_PROVEN';
       return mine[0].resignupPath === 'user_signup' ? 'USER_SIGNUP_FLOW' : mine[0].resignupPath === 'admin_create' ? 'SIGNUP_TRIGGER_ONLY' : 'NOT_PROVEN';
@@ -146,9 +164,9 @@ export function finaliseDeletionReceipt(receipt, checks, expected = {}) {
 const readJson = (file) => { try { return JSON.parse(readFileSync(file, 'utf8')); } catch { return null; } };
 
 // CLI: node deletionReceipt.mjs --receipt <f> --destruction <f> --identity <f> --release <sha> --run <project>
-//        --journeys <outcome> --stack-stopped <outcome> --stack-destroyed <outcome> --stripe-clean <outcome>
+//        --journeys <outcome> --stack-stopped <outcome> --stack-destroyed <outcome> --stripe-clean <outcome> [--legs <J1.f|J7.d|both>]
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
-  const names = ['receipt', 'destruction', 'identity', 'release', 'run', 'journeys', 'stack-stopped', 'stack-destroyed', 'stripe-clean'];
+  const names = ['receipt', 'destruction', 'identity', 'release', 'run', 'journeys', 'stack-stopped', 'stack-destroyed', 'stripe-clean', 'legs'];
   let values = {};
   try {
     ({ values } = parseArgs({ options: Object.fromEntries(names.map(n => [n, { type: 'string' }])), strict: true }));
@@ -156,7 +174,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const combined = finaliseDeletionReceipt(readJson(values.receipt ?? ''),
     { journeys: values.journeys, stackStopped: values['stack-stopped'], stackDestroyed: values['stack-destroyed'], stripeClean: values['stripe-clean'] },
     { release: values.release, stackRun: values.run, destruction: readJson(values.destruction ?? ''),
-      identity: readJson(values.identity ?? '') });
+      identity: readJson(values.identity ?? ''), legs: values.legs });
   process.stdout.write(`${JSON.stringify(combined, null, 2)}\n`);
   process.exitCode = combined.result === 'PASSED' ? 0 : 1;
 }

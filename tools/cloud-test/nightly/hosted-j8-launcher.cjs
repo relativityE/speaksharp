@@ -7,7 +7,7 @@ const {isVerifiedManualRuntime}=require('./hosted-occurrence.cjs');
 const {coachingPlan}=require('./hosted-coaching-plan.cjs');
 const {BASE_URL,CANARY_ACK,CLAUDE_GRANT_ID,WRITES_ACK}=require('./regression-sequence.cjs');
 const {spawnRunner}=require('./j8-live-adapters.cjs');
-const {J8_REASON_CODES,J8_SUITE}=require('./j8-receipt-mapping.cjs');
+const {J8_REASON_CODES,J8_SUITE,rowLettersAgree}=require('./j8-receipt-mapping.cjs');
 const {J8_RUNNER_LOG}=require('./artifact-files.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const WORKFLOW='relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main';
@@ -30,7 +30,9 @@ function safeSummary(r,status){
         return Array.isArray(v)&&(r.legs[id]==='PASS'?v.length===0:v.length>0)&&
             isDeepStrictEqual(v,J8_REASON_CODES.filter(c=>v.includes(c)))&&new Set(v).size===v.length;
     }))return false;
-    return isDeepStrictEqual(r,{exitCode:status,legs:r.legs,reasons:r.reasons,cleanup:r.cleanup,createJournal:r.createJournal,stepDeadline:r.stepDeadline});
+    // One letter per plan row, each its own observed result, fitting its leg's verdict and named reasons.
+    if(!rowLettersAgree(r.rows,r.legs,r.reasons))return false;
+    return isDeepStrictEqual(r,{exitCode:status,legs:r.legs,reasons:r.reasons,rows:r.rows,cleanup:r.cleanup,createJournal:r.createJournal,stepDeadline:r.stepDeadline});
 }
 
 /** Use the existing one-account J8 parent and its cleanup, never a second privileged browser path. */

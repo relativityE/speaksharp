@@ -248,11 +248,11 @@ test('issuer: before any reservation the prior run, its report artifact and its 
     assert.ok(at('if(unbound)return unbound;') < at('const prior=await admitAfterPriorCleanup('));
 });
 
-test('coaching legs stay refused by every path except the reviewed failed-legs mode; trial, billing and J8 stay refused there too', () => {
+test('a custom plan may choose the coaching legs, with their reviewed request counts; the failed-legs mode still allows only its reviewed sets', () => {
     for (const ids of [['J1.a', 'J1.b'], ['J1.b'], ['J3.a'], ['J3.b'], ['J1.a::open-mic-first-session'.split('::')[0]]]) {
         const r = record({ mode: 'custom', ids }, ['J1.a', 'J1.b', 'J3.a', 'J3.b']);
-        assert.equal(r.state, 'REFUSED', ids.join(','));
-        assert.equal(r.reason, 'selection-row-evidence-unavailable', ids.join(','));
+        assert.deepEqual([r.state, r.reason, r.plan.scope, r.plan.mode], ['PLANNED', null, 'subset', 'custom'], ids.join(','));
+        for (const run of r.plan.runs) assert.equal(run.coaching, DISPATCHES.find(d => d.id === run.dispatch).coaching, run.dispatch);
     }
     for (const legs of [['J8.a', 'J8.b', 'J8.c'], ['J1.e'], ['J1.e', 'J1.f', 'J7.d'], ['J2'], ['J9.a'], ['J1.a', 'J1.b', 'J8.a', 'J8.b', 'J8.c']]) {
         const r = failedLegs(legs);
@@ -266,7 +266,7 @@ test('coaching legs stay refused by every path except the reviewed failed-legs m
     assert.deepEqual([...diag.LEG_VERDICT_LEGS].sort(), diag.LEG_VERDICT_DISPATCHES.flatMap(legsOf).sort());
     for (const leg of diag.LEG_VERDICT_LEGS) assert.equal(hasEvaluatedRowAdapter(leg), false, leg);
     assert.deepEqual(diag.LEG_VERDICT_DISPATCHES.map(id => DISPATCHES.find(d => d.id === id).coaching > 0), [true, true, true]);
-    // No selection config can name its way around the refusal.
+    // No selection is configured by name.
     const { CONFIG } = require('../nightly-selection-config.cjs');
     assert.deepEqual([CONFIG.named, CONFIG.tags], [{}, {}]);
 });
@@ -338,11 +338,11 @@ test('the label can never be added to, or dropped from, a plan: verifyPlan refus
         const { [k]: _gone, ...less } = plan;
         assert.equal(selector.verifyPlan(reDigest(less)), false, k);
     }
-    // Relabelled as an ordinary custom subset it is a valid shape, but its coaching legs can then never pass (no rows).
+    // Relabelled as a custom subset it is just that plan: its whole legs keep the strict leg verdict, and it still qualifies for nothing more.
     const relabelled = reDigest({ ...stripped, mode: 'custom' });
     const sel = buildHostedNightlyReport({ binding: { runId: '901', attempt: 1, orchestrationSha: SOURCE, servedSha: SERVED },
         receipts: receiptsFor(relabelled), plan: relabelled }).selection;
-    assert.deepEqual([sel.qualification, sel.parents['J3.a'].status, sel.verdict === 'PASS', sel.fullPass], ['subset-only', 'NOT_SET', false, false]);
+    assert.deepEqual([sel.qualification, sel.parents['J3.a'].status, sel.verdict === 'PASS', sel.fullPass], ['subset-only', 'PASS', true, false]);
     assert.equal(selector.verifyPlan(reDigest({ ...plan, rerunOf: '901' })), false, 'rerunOf of itself');
     assert.equal(selector.verifyPlan(reDigest({ ...plan, scope: 'full' })), false);
     assert.equal(selector.verifyPlan(reDigest({ ...plan, prerequisites: ['J1.a'] })), false);

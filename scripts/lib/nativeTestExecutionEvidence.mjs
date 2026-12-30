@@ -999,7 +999,25 @@ const coachingS05DependencyProfiles=coachingTimeoutRecoveryProfiles.map(item=>({
     'package.json':'cc9a0f6c7ac25084dcdcd2365491f943611050ab7fd4f1f3a9f54e31bfb23114',
     'pnpm-lock.yaml':'7b9c1a533d4e45d3c8395a18e6c33cbc1824ee2409ebe294cefc23990379adb6',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles,...coachingSpokenMaterialProfiles,...coachingTimeoutRecoveryProfiles,...coachingS05DependencyProfiles];
+// 2026-12-30 one on-track pace range: the coach uses the range the review shows. Only the handler and its test change; the providers,
+// evaluator, selected model, package files and synthetic-only permissions do not. Retain every historical profile.
+const coachingPaceRangeProfiles=coachingS05DependencyProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'b4cd9fecbaa0dfd636bfc81235bd0426889174e423717bcac1de13a738077ce3',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'74f6284d8e3e66811cadef57ddf2fae69e7378f7ec485278b7848b84c3e4a110',
+}}));
+// 2026-12-30 one more try at the Claude reservation when the first could not be read. Only the handler and its test change; the providers,
+// evaluator, selected model, package files and synthetic-only permissions do not. Retain every historical profile.
+const coachingReserveRetryProfiles=coachingPaceRangeProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'1876f5acb8562b4d310290c8867743b8b92ac366ff48d6c63c7a2e5aba0239fc',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'ab57fc0f96f28d488f7871808de09da5801e6c4e3c967762981c6efb61849509',
+}}));
+// 2026-12-30 one more try for the signed-in, active-instance and entitlement checks when the first gave no answer in its bound. Only the
+// handler and its test change; the providers, evaluator, selected model, package files and synthetic-only permissions do not.
+const coachingAccountCheckRetryProfiles=coachingReserveRetryProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'41607596bc4bf705568c30698764e641ea22e7e7360e4a556ce192c292698f19',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'88649cf5b736c75cb28a8902f21fe5667af2b750a7482e5f234054bb3805e1d0',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles,...coachingSpokenMaterialProfiles,...coachingTimeoutRecoveryProfiles,...coachingS05DependencyProfiles,...coachingPaceRangeProfiles,...coachingReserveRetryProfiles,...coachingAccountCheckRetryProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

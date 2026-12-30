@@ -9,6 +9,9 @@ const {coachingPlan}=require('../hosted-coaching-plan.cjs');
 const {DISPATCHES}=require('../regression-sequence.cjs');
 const {scoreDispatch}=require('../regression-run.cjs');
 const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
+const {rowsForLeg}=require('../journey-plan.cjs');
+/** One letter per plan row that says what each leg's verdict says: the first row carries a verdict that is not PASS. */
+const lettersFor=legs=>Object.fromEntries(Object.entries(legs).map(([id,v])=>[id,({FAIL:'F',HOLD:'H'}[v]??'P')+'P'.repeat(rowsForLeg(id).length-1)]));
 const servedSha='a'.repeat(40), orchestrationSha='b'.repeat(40);
 async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCleanup=false,unsafeSummary=false,summaryEdit=x=>x,diagnosticLines=''}={}){
     const home=await fs.mkdtemp(path.join(os.tmpdir(),'nightly-j8-fixture-'));
@@ -37,6 +40,8 @@ async function fixture(t,{badDrain=false,badRelease=false,reused=false,failedCle
             reasons:{'J8.a':['receipt-step-failed'],'J8.b':[],'J8.c':[]},
             cleanup:failedCleanup?'incomplete':'complete',createJournal:'resolved',stepDeadline:'clear',
             ...(unsafeSummary?{unapproved:'do-not-share'}:{})});
+        // Letters follow the edited verdicts unless a test sets (or drops) them itself.
+        if(!Object.hasOwn(summary,'rows'))summary.rows=lettersFor(summary.legs);
         return {status,drained:!badDrain,stdout:'private line MUST NOT travel\nJ8_RUNNER_RESULT '+JSON.stringify(summary)+'\n'+diagnosticLines};
     };
     return {input:{plan,reservation,cwd,jobEnv,run,clock:()=>1760000000000},observed};
@@ -122,6 +127,33 @@ test('#10: each J8 leg\'s fixed reason labels travel parent -> launcher -> dispo
         const bad=await fixture(t,{summaryEdit:edit});
         const out=await launchJ8(bad.input);
         assert.deepEqual({name,files:out.files,reason:out.reason},{name,files:undefined,reason:'j8-parent-summary-unverified'});
+    }
+});
+
+test('each J8 check travels as one letter to the planned-check report, and letters that disagree with a leg are refused',async t=>{
+    const P=require('../planned-checks.cjs'),J8=DISPATCHES.find(d=>d.id==='J8');
+    const checksOf=scored=>P.readChecks('J8',P.publishedChecks(P.dispatchChecks({dispatchId:'J8',suites:scored.suites})));
+    const rows={...lettersFor({'J8.a':'PASS','J8.b':'PASS','J8.c':'PASS'}),'J8.a':'PPF'+'HN'+'P'.repeat(rowsForLeg('J8.a').length-5)};
+    const good=scoreDispatch(J8,(await launchJ8((await fixture(t,{summaryEdit:s=>({...s,rows})})).input)).files,servedSha),checks=checksOf(good);
+    assert.deepEqual(checks['J8.a'].slice(0,6).map(r=>r.reason??r.result),['PASS','PASS','check-failed','check-held','leg-not-executed','PASS']);
+    assert.ok(['J8.b','J8.c'].every(leg=>checks[leg].length===rowsForLeg(leg).length&&checks[leg].every(r=>r.result==='PASS')));
+    // Evidence only: the legs' own verdicts are the same without the letters.
+    assert.deepEqual([...good.legs.values()].map(x=>x.outcome),['FAIL','PASS','PASS']);
+    // Past an unproven cleanup no check passes, and a failed one stays failed.
+    const dirty=checksOf(scoreDispatch(J8,(await launchJ8((await fixture(t,{failedCleanup:true,summaryEdit:s=>({...s,rows})})).input)).files,servedSha));
+    assert.ok(Object.values(dirty).flat().every(r=>r.result!=='PASS'));
+    assert.equal(dirty['J8.a'][2].result,'FAIL');
+    const bad={'missing':undefined,'not an object':'PPP','a leg missing':{'J8.a':rows['J8.a'],'J8.b':rows['J8.b']},'an extra leg':{...rows,'J8.d':'P'},
+        'one letter short':{...rows,'J8.c':rows['J8.c'].slice(1)},'an unknown letter':{...rows,'J8.c':'X'+rows['J8.c'].slice(1)},
+        'a FAIL leg with no failed row':{...rows,'J8.a':'P'.repeat(rows['J8.a'].length)},'a PASS leg with a held row':{...rows,'J8.b':'H'+rows['J8.b'].slice(1)}};
+    for(const [name,value] of Object.entries(bad)){
+        const out=await launchJ8((await fixture(t,{summaryEdit:s=>({...s,rows:value})})).input);
+        assert.deepEqual({name,files:out.files,reason:out.reason},{name,files:undefined,reason:'j8-parent-summary-unverified'});
+        // The standalone artifact never passed the launcher: the same letters give no check a result there either.
+        const files=new Map((await launchJ8((await fixture(t)).input)).files),{J8_RUNNER_LOG}=require('../artifact-files.cjs');
+        const sum=JSON.parse(files.get(J8_RUNNER_LOG).slice('J8_RUNNER_RESULT '.length));
+        files.set(J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify({...sum,rows:value})+'\n');
+        assert.ok(Object.values(checksOf(scoreDispatch(J8,files,servedSha))).flat().every(r=>r.reason==='row-not-recorded'),name);
     }
 });
 

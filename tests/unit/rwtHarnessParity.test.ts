@@ -58,6 +58,48 @@ describe('HarnessParityTap', () => {
         expect(r2.rows[1].evidence).toMatchObject({ startPresses: 7, 'presses:mic-start': 7, leaseAcquisitionsDiagnostic: 0, cap: 6 });
         expect(CLOUD_STT_URL.test('https://streaming.assemblyai.com')).toBe(true);
     });
+    it('the Start row after a stopped setup: HOLD when no recording started, FAIL for too many presses or a recording with none seen', async () => {
+        const budget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };
+        const verdict = async (presses: string[], started: boolean) => {
+            const f = fakeContext(); const tap = new HarnessParityTap(); await tap.attach(f.ctx as never);
+            presses.forEach((p) => f.press(p));
+            const r = sink(); tap.startPressAfterStartRow(r, budget, started);
+            return r.rows.map((x) => x.verdict).join();
+        };
+        expect(await verdict([], false)).toBe('HOLD');
+        expect(await verdict(['mic-download'], false)).toBe('HOLD');
+        expect(await verdict(['mic-start', 'mic-start'], false)).toBe('FAIL');
+        expect(await verdict(['mic-retry'], false)).toBe('FAIL');
+        expect(await verdict([], true)).toBe('FAIL');
+        expect(await verdict(['mic-download'], true)).toBe('PASS');
+        expect(await verdict(['mic-download', 'mic-start'], true)).toBe('FAIL');
+    });
+    it('the after-close Cloud row: zero counts only with every page closed; a request seen at any time still FAILs', async () => {
+        const watched = async () => {
+            const f = fakeContext();
+            Object.assign(f.ctx, { browser: () => ({ contexts: () => [f.ctx] }) });
+            const tap = new HarnessParityTap();
+            await tap.attach(f.ctx as never);
+            return { f, tap, read: () => { const r = sink(); tap.noCloudSttAfterCloseRow(r); return r.rows.map((x) => `${x.step}: ${x.verdict}`); } };
+        };
+        const cloud = { url: () => 'https://api.assemblyai.com/v2', method: () => 'POST' };
+        const clean = await watched();
+        expect(clean.read()).toEqual([`${NO_CLOUD_STT_ROW}: HOLD`]);
+        await clean.tap.ownedPagesClosedRow(sink());
+        expect(clean.read()).toEqual([`${NO_CLOUD_STT_ROW}: PASS`]);
+        // A request sent while the pages close is counted.
+        const late = await watched();
+        late.f.first.close.mockImplementationOnce(async () => { late.f.emit('request', cloud); });
+        await late.tap.ownedPagesClosedRow(sink());
+        expect(late.read()).toEqual([`${NO_CLOUD_STT_ROW}: FAIL`]);
+        // A page that will not close leaves the count unknown, but never hides a request already seen.
+        const stuck = await watched();
+        stuck.f.emit('page', stuck.f.page(true));
+        await stuck.tap.ownedPagesClosedRow(sink());
+        expect(stuck.read()).toEqual([`${NO_CLOUD_STT_ROW}: HOLD`]);
+        stuck.f.emit('request', cloud);
+        expect(stuck.read()).toEqual([`${NO_CLOUD_STT_ROW}: FAIL`]);
+    });
     it('review: a Cloud STT WebSocket (no HTTP request) FAILs no-cloud-stt, on the first page and on a later page', async () => {
         const f = fakeContext();
         const tap = new HarnessParityTap();

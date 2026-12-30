@@ -134,6 +134,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
     'isCorrelatedDelivery','assertSandboxConfiguration','historySeedFailure','retentionActive','retentionActivationFailure',
     'retentionRowsFailure','retentionViewFailure','portalClickBlocker'],
 }, {
+  // Disposable Stripe TEST checkout: exact invoice attribution and ownership-fenced cleanup, no live provider execution.
+  helperFile:'tests/live/helpers/softLaunchTestPayment.ts',testFile:'tests/unit/softLaunchTestPayment.test.ts',
+  callables:['resolveSoftLaunchTestPayment','cancelSoftLaunchTestSubscription','readSoftLaunchTestCheckoutSubscription'],
+}, {
   // Run 44203911253: the hosted-Checkout email step the conversion journey calls (browser counterpart: tests/e2e spec).
   helperFile:'tests/billing/user-journey/hostedEmail.ts',testFile:'tests/billing/user-journey/hostedEmail.test.ts',
   callables:['fillHostedEmail'],
@@ -317,7 +321,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
     // Nightly audit Dec 24 (M7): the newest saved take's product for the Progress header.
     "newestSavedProduct",
     // Independent review Dec 29: the public pages read after the final sign-out.
-    "publicPagesVerdict"],
+    "publicPagesVerdict","statesThePrice","hasRetiredPlanWords"],
 }, {
   // Nightly audit Dec 24 (M2): the Open Mic review's Pace, Fillers (at least) and length against the saved row.
   helperFile:'tests/live/helpers/rwtReviewNumbers.ts',testFile:'tests/unit/rwtAdverseRecovery.test.ts',
@@ -410,7 +414,8 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // Elon's UI review Dec 24, finding 51: after-recording Session improvement = the reopened saved session = the app's calculation.
   helperFile:'tests/live/helpers/rwtSessionImprovementShown.ts',testFile:'tests/unit/rwtSessionImprovementShown.test.ts',
   callables:["readImprovementBlocksInPage","shownImprovementOf","expectedSessionImprovement","evaluationWritten","readImprovementScreen",
-    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem"],
+    "authStorageEntriesInPage","readAfterRecordingImprovement","improvementAfterRecordingVerdict","loadCalc","openBreakdownInPage","readBreakdownInPage","breakdownProblem",
+    "digest","transcriptPointsSaved","outOf100Verdict"],
 }, {
   // Elon's UI review Dec 24, findings 44/45/49/50: J1.d's Progress page as a returning person reads it.
   helperFile:'tests/live/helpers/rwtProgressPageChecks.ts',testFile:'tests/unit/rwtProgressPageChecks.test.ts',
@@ -604,6 +609,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtFocusMeaning.ts',
   testFile:'tests/unit/rwtFocusMeaning.test.ts',
   callables:['focusDecidedPointReceipt','briefPointsFor','settleMeaningSetup','meaningReadyVerdict','paraphraseVerdict','readTakeEngine','armMeaningHoldInPage','readMeaningHoldInPage','armMeaningHold','readMeaningHold'],
+}, {
+  // The early stop of a selected nightly's journey.
+  helperFile:'tests/live/helpers/rwtCheckpointStop.ts',testFile:'tests/unit/rwtCheckpointStop.test.ts',
+  callables:['atCheckpoint','checkpointSteps','endAtCheckpoint','stopAtCheckpoint'],
 }, {
   // F9: Open Mic first, then Focus Points for the first time (J1.a): the Cache Storage marker, the verdict and the live step.
   helperFile:'tests/live/helpers/rwtColdSwitch.ts',testFile:'tests/unit/rwtFinalization1532.test.ts',

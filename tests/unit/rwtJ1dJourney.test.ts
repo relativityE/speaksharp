@@ -1,12 +1,15 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import {
     deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, historyResponseIds,
     isOwnerHistoryRead, J1D_ADMISSION_ENV, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, type J1dObservations,
     j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
-    newestSavedProduct, publicPagesVerdict, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
+    EMAIL_REFUSAL, EXAMPLE_LABEL, hasRetiredPlanWords, newestSavedProduct, PASSWORD_REFUSAL, publicPagesVerdict, statesThePrice, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
 } from '../live/helpers/rwtJ1dJourney';
+import { PRICING_TIERS } from '../../frontend/src/components/pricing/pricingTiers';
+import { PASSWORD_TOO_SHORT } from '../../frontend/src/lib/passwordPolicy';
 import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
 import type { RepeatObservation, RepeatOriginRead } from '../live/helpers/rwtRepeatOrigin';
@@ -88,7 +91,8 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     micAtReturnEntry: OFF, micOnDeepLink: OFF,
     writes: { recordingStarts: 0, sessionWrites: 0, windowClosed: true },
     finalSignOut: { logoutCompleted: true, sessionAfter: false },
-    publicPages: { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app' },
+    publicPages: { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app',
+        exampleShown: true, priceShown: true, retiredPlanWords: false, emailRefused: true, passwordRefused: true, signupSent: 0 },
     recorder: recorderPass(),
     savedTakes: SAVED,
     shownTranscripts: {
@@ -478,7 +482,8 @@ describe('sign-out rows', () => {
 });
 
 describe('return-signed-out also reads the pages a visitor without an account needs', () => {
-    const PAGES = { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app/' };
+    const PAGES = { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app/',
+        exampleShown: true, priceShown: true, retiredPlanWords: false, emailRefused: true, passwordRefused: true, signupSent: 0 };
     const row = (publicPages: unknown) => j1dVerdicts(good({ publicPages: publicPages as never }))['return-signed-out'];
     it('passes when help opens, leads to sign in, and the site shares its own address', () => {
         expect(row(PAGES).status).toBe('PASS');
@@ -489,8 +494,30 @@ describe('return-signed-out also reads the pages a visitor without an account ne
         [{ ...PAGES, signInLinked: false }, 'FAIL', 'public_help_no_sign_in'],
         [{ ...PAGES, shareUrl: null }, 'FAIL', 'share_address_wrong'],
         [{ ...PAGES, shareUrl: 'https://speaksharp.app' }, 'FAIL', 'share_address_wrong'],
+        [{ ...PAGES, exampleShown: false }, 'FAIL', 'public_example_missing'],
+        [{ ...PAGES, priceShown: false }, 'FAIL', 'public_price_missing'],
+        [{ ...PAGES, retiredPlanWords: true }, 'FAIL', 'public_retired_plan_words'],
+        [{ ...PAGES, emailRefused: false }, 'FAIL', 'signup_email_not_explained'],
+        [{ ...PAGES, passwordRefused: false }, 'FAIL', 'signup_password_not_explained'],
+        [{ ...PAGES, emailRefused: false, signupSent: 1 }, 'FAIL', 'signup_sent_invalid'],
     ])('%j → %s %s', (read, status, reason) => {
         expect(row(read)).toMatchObject({ status, reason });
+    });
+    it.each([
+        ['$10 per month, after your 30-day trial', true], ['Continue for $10/month', true],
+        ['$100 per month', false], ['$10.99 per month', false], ['$1,000 per month', false], ['$12 per month', false], ['$10 once', false],
+        ['Save $10 today. Other plans are billed per month.', false], ['$10 a session, $25/month', false],
+    ])('price wording, case %#', (text, stated) => { expect(statesThePrice(text)).toBe(stated); });
+    it.each([
+        ['SpeakSharp Pro', true], ['PRO plan', true], ['Most popular', true],
+        ['The complete product', false], ['Your Progress', false], ['pros and cons', false],
+    ])('retired plan wording in "%s": %s', (text, retired) => { expect(hasRetiredPlanWords(text)).toBe(retired); });
+    it('looks for the words the app really shows', () => {
+        const source = (file: string) => readFileSync(`frontend/src/${file}`, 'utf8');
+        expect(source('components/landing/PrivateRepeatSection.tsx')).toContain(EXAMPLE_LABEL);
+        expect(source('pages/AuthPage.tsx')).toContain(`setInlineError('${EMAIL_REFUSAL}')`);
+        expect(PASSWORD_TOO_SHORT).toBe(PASSWORD_REFUSAL);
+        expect(statesThePrice(PRICING_TIERS.map((t) => `${t.price} ${t.priceDescription}`).join('\n'))).toBe(true);
     });
     it('never covers a sign-out that did not complete', () => {
         const failed = publicPagesVerdict({ status: 'FAIL', detail: 'still signed in' }, PAGES);

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, randomBytes } = require('node:crypto');
 const { ordinaryBrowserCommand } = require('./ordinary-browser-command.cjs');
+const { selectionPreview } = require('./selection-preview.cjs');
 const { loadReference, referenceIdentity, resolveReviewedRerun } = require('./failed-legs-reference.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -164,6 +165,9 @@ if (require.main === module) {
     // Optional subset: --selection '<json request>' --authorized-legs '<json leg list>' (both or neither).
     const selection = arg('selection') === undefined && arg('authorized-legs') === undefined ? null
         : { request: JSON.parse(arg('selection')), authorized: JSON.parse(arg('authorized-legs')) };
+    // A selection the issuer would refuse gets no files, and the reviewer sees exactly what an accepted one launches.
+    const previewed = selection === null ? null : selectionPreview(selection);
+    if (previewed && !previewed.ok) throw Error(`selection-refused:${previewed.reason}`);
     const built = buildNightlyAuthorityFiles({ reviewedSource, orchestrationSha, stateRoot: arg('state-root'), domain: arg('domain'),
         actorId: Number(arg('actor-id')), nonce: randomBytes(32).toString('hex'), notBefore: arg('not-before'), notAfter: arg('not-after'),
         claudeFallbackDigests: arg('fallback-digests') === undefined ? null : JSON.parse(arg('fallback-digests')), selection });
@@ -173,7 +177,7 @@ if (require.main === module) {
     if (fs.existsSync(arg('out')) || isLink(arg('out'))) throw Error('output-dir-already-exists'); // before the dispatch write
     writeDispatchPrivately(dispatchOut, built.dispatch, arg('out')); // first: a refused dispatch path leaves no authority files
     writeNightlyAuthorityFiles(arg('out'), built);
-    process.stdout.write(`${JSON.stringify(publicSummary(built, dispatchOut), null, 2)}\n`);
+    process.stdout.write(`${JSON.stringify({ ...publicSummary(built, dispatchOut), ...(previewed ? { preview: previewed.preview } : {}) }, null, 2)}\n`);
 }
 
 module.exports = { failedLegsSelection, FILES, buildNightlyAuthorityFiles, writeNightlyAuthorityFiles, writeDispatchPrivately, publicSummary };

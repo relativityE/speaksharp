@@ -248,3 +248,24 @@ test('G8: a bound coaching refusal before launch is recorded no-effects, so it n
         jobResult: 'failure', testStep: 'failure', bytes: bytes({ ...early, refusedBeforeLaunch: undefined }) }) });
     assert.deepEqual(legOf(bare, 'J3.a'), { mayHaveLaunched: true, cleanup: 'unproven' });
 });
+
+test('one deletion leg planned alone: its own receipt records it; a receipt for another choice of legs proves nothing', () => {
+    const { selectionRecord } = require('../nightly-plan.cjs');
+    const { WRITER_JOBS } = require('../nightly-cleanup-writer-cli.cjs');
+    const planOf = (...ids) => selectionRecord({ binding: { state: 'MATCH', servedSha: SERVED }, checkoutSha: SRC,
+        input: { request: { mode: 'custom', ids }, authorized: ids, runId: '100', attempt: 1 } }).plan;
+    const receipt = (over) => bytes({ schema: 'account-deletion-combined/v1', release: SRC, stackRun: 'billing-local-stack-100-1',
+        stackStopped: 'PASSED', stackDestroyed: 'PASSED', stripeFixturesRemoved: 'PASSED', ...over });
+    const jobs = (own) => WRITER_JOBS.map(({ job, kind, legs }) => (job === 'sandbox-deletion'
+        ? { legs, admitted: true, kind, binding: { runId: '100', attempt: 1, orchestrationSha: SRC }, jobResult: 'success', testStep: 'success', bytes: own }
+        : { legs, admitted: true, kind, binding, jobResult: 'skipped', bytes: null }));
+    const recorded = (own, ...ids) => buildCleanupRecord({ claim, jobs: jobs(own), plan: planOf(...ids) })?.legs;
+    for (const leg of ['J1.f', 'J7.d']) {
+        const other = leg === 'J1.f' ? 'J7.d' : 'J1.f';
+        assert.deepEqual(recorded(receipt({ onlyLeg: leg }), leg), { [leg]: { mayHaveLaunched: true, cleanup: 'complete' } });
+        for (const wrong of [receipt({}), receipt({ onlyLeg: other }), receipt({ onlyLeg: leg, stripeFixturesRemoved: 'NOT_PROVEN' }), null])
+            assert.equal(recorded(wrong, leg)[leg].cleanup, 'unproven');
+        assert.equal(recorded(receipt({ onlyLeg: leg }), 'J1.f', 'J7.d')[other].cleanup, 'unproven', 'a one-leg receipt never covers the pair');
+    }
+    assert.equal(recorded(receipt({}), 'J1.f', 'J7.d')['J7.d'].cleanup, 'complete');
+});

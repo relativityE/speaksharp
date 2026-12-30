@@ -186,7 +186,8 @@ test('the further rows publish their codes beside their ids; another row\'s or a
 test('J1.d says why its last row failed on the public pages, and nothing outside that vocabulary', () => {
     const row = { step: 'J1.d:return-signed-out', verdict: 'FAIL' };
     const raw = (step, verdict, evidence) => [{ step, verdict, evidence }];
-    for (const reason of ['public_help_missing', 'public_help_no_sign_in', 'share_address_wrong']) {
+    for (const reason of ['public_help_missing', 'public_help_no_sign_in', 'share_address_wrong', 'public_example_missing', 'public_price_missing',
+        'public_retired_plan_words', 'signup_sent_invalid', 'signup_email_not_explained', 'signup_password_not_explained']) {
         assert.deepEqual(observedFailCodes(row, raw('J1.d:return-signed-out', 'FAIL', { reason }), 'returning-signout-j1d'), [reason]);
     }
     assert.ok(!observedFailCodes(row, raw('J1.d:return-signed-out', 'FAIL', { reason: 'someone@example.com' }), 'returning-signout-j1d').includes('someone@example.com'));

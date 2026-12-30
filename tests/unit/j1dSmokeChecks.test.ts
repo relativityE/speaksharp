@@ -8,7 +8,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     SMOKE_EMAIL_DOMAIN, confirmationLink, confirmationMessage, loopbackTargets, quietReturnVerdict, receiptLeaks, sameAccountVerdict,
-    signedOutRedirectVerdict, smokeIdentity,
+    unconfirmedSignupVerdict, signedOutRedirectVerdict, smokeIdentity,
 } from '../smoke/j1dSmokeChecks';
 
 const API = 'http://127.0.0.1:54321';
@@ -20,6 +20,14 @@ const verify = (over: Record<string, string> = {}) => {
 };
 
 describe('j1dSmokeChecks: identity and targets', () => {
+    it('signup with confirmation on: only the check-your-email message, an unconfirmed account and no session pass', () => {
+        const ok = { checkEmail: true, problem: false, created: true, confirmed: false, session: false };
+        expect(unconfirmedSignupVerdict(ok)).toEqual({ status: 'PASS', reason: 'created_unconfirmed' });
+        for (const [change, reason] of [[{ problem: true }, 'signup_showed_an_error'], [{ checkEmail: false }, 'check_email_message_missing'], [{ created: false }, 'account_not_created'],
+            [{ confirmed: true }, 'confirmed_without_link'], [{ session: true }, 'session_before_confirmation']] as const) {
+            expect(unconfirmedSignupVerdict({ ...ok, ...change })).toEqual({ status: 'FAIL', reason });
+        }
+    });
     it('mints the J1.d run-owned grammar at the reserved namespace only', () => {
         expect(SMOKE_EMAIL_DOMAIN).toBe('speaksharp.test');
         expect(smokeIdentity(1760000000001, '4242')).toBe(ADDRESS);

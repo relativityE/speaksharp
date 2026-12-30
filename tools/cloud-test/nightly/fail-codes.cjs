@@ -59,7 +59,8 @@ const J1D_SUITE = 'returning-signout-j1d';
 const LATEST_SCORED_REASONS = Object.freeze(new Set(['not_signed_in_again', 'short_take_not_saved', 'no_earlier_score', 'card_unread', 'score_lost',
     'score_of_another_take', 'score_differs', 'no_reason_shown']));
 /** rwtJ1dJourney.ts publicPagesVerdict: why J1.d's last row failed or held after a completed sign-out. */
-const PUBLIC_PAGE_REASONS = Object.freeze(new Set(['public_pages_unread', 'public_help_missing', 'public_help_no_sign_in', 'share_address_wrong']));
+const PUBLIC_PAGE_REASONS = Object.freeze(new Set(['public_pages_unread', 'public_help_missing', 'public_help_no_sign_in', 'share_address_wrong', 'public_example_missing', 'public_price_missing', 'public_retired_plan_words',
+    'signup_sent_invalid', 'signup_email_not_explained', 'signup_password_not_explained']));
 /** rwtOracles.ts SwitchIsolationReason and rwtOneInstance.ts RefusalReason: nightly 52581830652 failed the first and held the second with no published reason. */
 const SWITCH_REASONS = Object.freeze(new Set(['rail_not_pending_before', 'no_open_mic_take', 'stale_coaching', 'focus_take_not_saved', 'saved_as_other_product',
     'rail_incomplete', 'heard_point_not_detected', 'unheard_point_detected', 'open_mic_contradictory', 'open_mic_changed', 'open_mic_unread',
@@ -67,6 +68,12 @@ const SWITCH_REASONS = Object.freeze(new Set(['rail_not_pending_before', 'no_ope
 const REFUSAL_REASONS = Object.freeze(new Set(['no_answer_seen', 'request_failed', 'answer_body_unread', 'answer_body_late', 'admitted', 'enforcement_off',
     'answer_not_boolean', 'page_unread', 'refusal_screen_missing', 'app_shown', 'start_activity_unread', 'microphone_used', 'model_requested',
     'first_browser_unread', 'first_browser_stopped']));
+/** rwtSessionImprovementShown.ts outOf100Verdict. */
+const OUT_OF_100_REASONS = Object.freeze(new Set(['score_unread', 'score_of_another_take', 'score_block_wrong', 'score_never_settled', 'saved_score_unread', 'transcript_points_not_saved',
+    'no_score', 'not_out_of_100', 'score_differs', 'breakdown_unread', 'breakdown_not_shown', 'breakdown_parts_wrong', 'breakdown_does_not_add_up']));
+/** rwtAfterStop.ts afterStopVerdict. */
+const AFTER_STOP_REASONS = Object.freeze(new Set(['after_stop_unread', 'estimate_shown', 'never_settled', 'no_draft_at_stop', 'draft_gone', 'no_finalizing_status', 'no_clock',
+    'clock_went_back', 'clock_stood_still']));
 const J6_SUITES = new Set(['one-instance-strict']);
 const oneReason = (e) => (typeof e.reason === 'string' ? [e.reason] : []);
 const FOCUS_SUITES = new Set(['focus-points-session', 'focus-points-partial']);
@@ -86,6 +93,8 @@ const MORE = Object.freeze([
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: LATEST_SCORED_REASONS },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:return-signed-out', id: 'return-signed-out', read: oneReason, vocabulary: PUBLIC_PAGE_REASONS },
     { suites: FOCUS_SUITES, step: 'take after switching products is clean', id: 'take-after-switching-products-is-clean', read: oneReason, vocabulary: SWITCH_REASONS },
+    { suites: new Set(['open-mic-first-session']), step: 'after Stop the draft stays and the finalizing time runs', id: 'after-stop-draft-and-time', read: oneReason, vocabulary: AFTER_STOP_REASONS },
+    { suites: new Set(['open-mic-first-session']), step: 'a coached take shows its score out of 100', id: 'coached-score-out-of-100', read: oneReason, vocabulary: OUT_OF_100_REASONS },
     { suites: J6_SUITES, step: 'another device is refused at the app boundary', id: 'other-device-refused', read: oneReason, vocabulary: REFUSAL_REASONS },
     { suites: J6_SUITES, step: 'Try again while the first browser records is still refused', id: 'try-again-still-refused', read: oneReason, vocabulary: REFUSAL_REASONS },
     ...ROW_CAUSES,
@@ -130,4 +139,4 @@ function publishedFailCodes(id, codes, suite) {
     return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= (vocabulary === DOWNLOAD_BAR_CODES ? BAR_MAX : MAX)
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
 }
-module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, LATEST_SCORED_REASONS, PUBLIC_PAGE_REASONS, SWITCH_REASONS, REFUSAL_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };
+module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, LATEST_SCORED_REASONS, PUBLIC_PAGE_REASONS, OUT_OF_100_REASONS, AFTER_STOP_REASONS, SWITCH_REASONS, REFUSAL_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };

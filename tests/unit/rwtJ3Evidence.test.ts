@@ -505,7 +505,7 @@ describe('J3 rows are required and written by the journey', () => {
         expect(journey).toMatch(/const repeatFixture = fixtureKey === 'focus_points_partial_tts' \? loadRwtFixture\('focus_points_partial_repeat_tts'\) : null;/);
         expect(journey).toMatch(/const repeatExpectedFinal = repeatFixture \? repeatFixture\.entry\.expectedFinal \?\? \[\] : expectedFinal;/);
         expect(step).toMatch(/expectedBriefId: firstBriefId/);
-        expect(journey).toMatch(/if \(fixtureKey === 'focus_points_partial_tts'\) \{\n\s+await test\.step\('J3\.b/);
+        expect(journey).toMatch(/if \(fixtureKey === 'focus_points_partial_tts'\) \{\n\s+stopAtCheckpoint\(receipt, 'J3\.b[^']*'\);\n\s+await test\.step\('J3\.b/);
     });
     it('saved timing reads this take\'s own objective session and its detection times', () => {
         // #14 (#2302): the same read also carries each point's saved coverage (covered / partial), which focus_points_decided must equal.

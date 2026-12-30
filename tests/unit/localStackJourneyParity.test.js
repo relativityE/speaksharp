@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
+import { deletionLegsFor } from '../billing/user-journey/deletionReceipt.mjs';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const active = read('.github/workflows/billing-local-stack-journey.yml');
@@ -135,6 +136,27 @@ function manualView(job, archived) {
         once(start.run, seed);
         start.run = start.run.replace(redirect, '').replace(seed, () => seed + auth);
     }
+    // A selected nightly may run one deletion leg: the runner, the receipt and its summary are told which. Exactly these lines, in the
+    // deletion job only; mapped back here, so everything else in those steps must still equal the contract.
+    const told = view.steps.filter(s => /DELETION_LEGS|NOT SELECTED/.test(JSON.stringify(s)));
+    if (archived.steps.some(s => s.run?.includes('> account-deletion-combined.json'))) {
+        const legs = '${{ inputs.nightly_deletion_legs }}';
+        const [runner, receipt, summary] = told;
+        expect(told).toHaveLength(3);
+        expect([runner.env.ACCOUNT_DELETION_LEGS, receipt.env.DELETION_LEGS]).toEqual([legs, legs]);
+        delete runner.env.ACCOUNT_DELETION_LEGS;
+        delete receipt.env.DELETION_LEGS;
+        once(receipt.run, ' --legs "$DELETION_LEGS" >');
+        receipt.run = receipt.run.replace(' --legs "$DELETION_LEGS" >', ' >');
+        for (const leg of ['J1.f', 'J7.d']) {
+            const now = `jq -r '.legs["${leg}"] // "NOT SELECTED"'`;
+            once(summary.run, now);
+            summary.run = summary.run.replace(now, () => `jq -r '.legs["${leg}"]'`);
+        }
+        expect(JSON.stringify(view)).not.toMatch(/DELETION_LEGS|nightly_deletion_legs|NOT SELECTED/);
+    } else {
+        expect(told).toEqual([]);
+    }
     // Deletion for paying customers: the grant step also names the TEST price, one of the settings the served worker must match.
     // Exactly that value on exactly that step; everything else in it must still equal the contract.
     const priced = view.steps.filter(s => s.id === 'grant' && s.env?.STRIPE_PRO_PRICE_ID !== undefined);
@@ -202,8 +224,13 @@ describe('disposable test-mode journey consolidation', () => {
         const calls = active.on.workflow_call.inputs;
         expect(calls.nightly_manual_state_commit).toEqual({ required: false, type: 'string' });
         expect(calls.nightly_kickoff_mode).toEqual({ required: false, type: 'string' });
-        const { nightly_manual_state_commit: manualCommit, nightly_kickoff_mode: kickoffMode, ...originalCalls } = calls;
-        expect([manualCommit, kickoffMode]).toHaveLength(2);
+        // Optional and nightly only: a run started by hand has no such input, so it reads empty and proves both deletion legs.
+        expect(calls.nightly_deletion_legs).toEqual({ required: false, type: 'string' });
+        expect(active.on.workflow_dispatch.inputs).not.toHaveProperty('nightly_deletion_legs');
+        expect(deletionLegsFor('')).toEqual(['J1.f', 'J7.d']);
+        const { nightly_manual_state_commit: manualCommit, nightly_kickoff_mode: kickoffMode, nightly_deletion_legs: deletionLegs,
+            ...originalCalls } = calls;
+        expect([manualCommit, kickoffMode, deletionLegs]).toHaveLength(3);
         expect(Object.keys(originalCalls)).toEqual(['lane', 'acknowledge_test_mode', 'commit_sha', 'journey',
             'nightly_sandbox_scope', 'nightly_served_sha', 'nightly_scope_digest']);
         expect(Object.values(originalCalls)).toEqual(Array(7).fill({ required: true, type: 'string' }));

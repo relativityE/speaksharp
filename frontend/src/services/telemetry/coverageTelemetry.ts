@@ -36,6 +36,8 @@ export interface CoveragePointObservation {
     verdict: string;
     /** Whether the cover came from the latch rather than from THIS evaluation. */
     latched: boolean;
+    /** Whether the meaning model decided this point. The match ratio and keyword count describe the word check only. */
+    meaningVerified?: boolean;
 }
 
 export interface CoverageEvaluationInput {
@@ -101,6 +103,7 @@ export function emitCoverageEvaluation(input: CoverageEvaluationInput): void {
             keyword_count: o.keywordCount,
             verdict: o.verdict,
             latched: o.latched,
+            meaning_verified: o.meaningVerified ?? false,
         }, 'LOW');
     }
 }

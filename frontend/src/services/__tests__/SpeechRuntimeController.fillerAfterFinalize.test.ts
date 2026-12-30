@@ -139,6 +139,7 @@ describe('#1258 — the saved filler count is finalized like the transcript', ()
         expect(saved().metrics?.fillerCounts?.um).toBe(4);
         expect(fillerMeasurements).toHaveLength(1);
         expect(fillerMeasurements[0].reportedFillers).toBe(4);
+        expect(fillerMeasurements[0].detectorInputFillers).toBe(4); // each filler once, not again through the total
     });
 
     it('telemetry reports the finalized count when the live preview over-counted', async () => {

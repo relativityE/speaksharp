@@ -4,7 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_PER_LEG_READBACK_STEP, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt } = require('../j8-receipt-mapping.cjs');
+const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_PER_LEG_READBACK_STEP, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt, rowLettersAgree, rowLettersOf } = require('../j8-receipt-mapping.cjs');
+const { j8RunSummary } = require('../j8-nightly-entry.cjs');
 const { splitCaseResult } = require('../case-results.cjs');
 const { rowsForLeg } = require('../journey-plan.cjs');
 
@@ -501,5 +502,62 @@ describe('J8 receipt mapping', () => {
         // A leg-scoped copy of the row is not the merged row: it holds its own leg, as any unconsumed leg step does.
         const legCopy = map(passingReceipt([{ step: `J8.a: ${step}`, verdict: 'HOLD' }]));
         expect(byLeg(legCopy)).toEqual({ 'J8.a': 'HOLD', 'J8.b': 'PASS', 'J8.c': 'PASS' });
+    });
+
+    it('each check reports its own result: a leg-wide or shared failure fails the leg, never a check it does not belong to', () => {
+        const letters = (out) => Object.fromEntries(LEGS.map((leg) => [leg, rowLettersOf(leg, out.assertions)]));
+        const all = (leg, letter) => letter.repeat(rowsForLeg(leg).length);
+        const summary = (out) => j8RunSummary({ exitCode: 1, caseResult: out });
+        const agrees = (out) => { const s = summary(out); return rowLettersAgree(s.rows, s.legs, s.reasons); };
+        const clean = Object.fromEntries(LEGS.map((l) => [l, all(l, 'P')]));
+        expect(letters(map(passingReceipt()))).toEqual(clean);
+        // An unread step of the whole journey fails every leg; no planned check is called failed for it.
+        const shared = map(passingReceipt([{ step: 'something nobody mapped', verdict: 'FAIL', detail: '' }]));
+        expect(summary(shared).legs).toEqual({ 'J8.a': 'FAIL', 'J8.b': 'FAIL', 'J8.c': 'FAIL' });
+        expect(letters(shared)).toEqual(clean);
+        expect(agrees(shared)).toBe(true);
+        // A failed setup fails its leg; its checks never ran, so they are held. The other legs keep their own results.
+        const setup = map(passingReceipt([{ step: 'J8.a: prerequisites', verdict: 'FAIL', detail: '' }]));
+        expect(summary(setup).legs['J8.a']).toBe('FAIL');
+        expect(letters(setup)).toEqual({ ...clean, 'J8.a': all('J8.a', 'H') });
+        expect(agrees(setup)).toBe(true);
+        const unopened = map(passingReceipt([{ step: 'J8.c: prerequisites', verdict: 'HOLD', detail: '' }]));
+        expect(letters(unopened)).toEqual({ ...clean, 'J8.c': all('J8.c', 'N') });
+        expect(agrees(unopened)).toBe(true);
+        // A check's own failed step stays its failure, also behind a failed setup and a shared failure.
+        const [row, sources] = Object.entries(J8_RECEIPT_MAP['J8.b']).find(([, list]) => list.some((x) => x.scope === 'leg'));
+        const step = `J8.b: ${sources.find((x) => x.scope === 'leg').step}`;
+        for (const extra of [[], [{ step: 'something nobody mapped', verdict: 'FAIL', detail: '' }], [{ step: 'J8.b: prerequisites', verdict: 'FAIL', detail: '' }]]) {
+            const out = map(withVerdict(passingReceipt(extra), step, 'FAIL'));
+            expect(letters(out)['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('F');
+            expect(agrees(out)).toBe(true);
+        }
+        // The same step recorded twice as passed proves the leg as before, but not the selected check; a failed copy stays its failure.
+        const twice = (verdict) => map(passingReceipt([{ step, verdict, detail: '' }]));
+        expect(summary(twice('PASS')).legs['J8.b']).toBe('PASS');
+        expect(letters(twice('PASS'))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('H');
+        expect(letters(twice('FAIL'))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('F');
+        // A check with no recorded step is held, and a held shared step holds the leg without holding its checks.
+        expect(letters(map(without(passingReceipt(), step)))['J8.b'][rowsForLeg('J8.b').indexOf(row)]).toBe('H');
+        const held = map(passingReceipt([{ step: 'something nobody mapped', verdict: 'HOLD', detail: '' }]));
+        expect(letters(held)).toEqual(clean);
+        expect(agrees(held)).toBe(true);
+    });
+
+    it('letters that do not fit their leg are refused: a pass with an unpassed check, or a failure or hold nothing explains', () => {
+        const rows = Object.fromEntries(LEGS.map((l) => [l, 'P'.repeat(rowsForLeg(l).length)]));
+        const legs = { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' };
+        const none = { 'J8.a': [], 'J8.b': [], 'J8.c': [] };
+        const as = (letter, verdict, reasons) => rowLettersAgree({ ...rows, 'J8.a': letter + rows['J8.a'].slice(1) }, { ...legs, 'J8.a': verdict }, { ...none, 'J8.a': reasons });
+        expect(rowLettersAgree(rows, legs, none)).toBe(true);
+        for (const letter of ['F', 'H', 'N']) expect(as(letter, 'PASS', [])).toBe(false);
+        expect(as('F', 'HOLD', ['receipt-step-held'])).toBe(false);
+        // No failed check: only a failed shared step or a failed setup explains a failed leg.
+        for (const letter of ['P', 'H']) {
+            for (const reason of ['unmapped-step-failed', 'leg-setup-failed']) expect(as(letter, 'FAIL', [reason])).toBe(true);
+            for (const reasons of [[], ['receipt-step-failed'], ['unmapped-step-held'], undefined]) expect(as(letter, 'FAIL', reasons)).toBe(false);
+        }
+        expect(as('P', 'HOLD', ['unmapped-step-held'])).toBe(true);
+        for (const reasons of [[], ['receipt-step-held'], ['case-unsettled']]) expect(as('P', 'HOLD', reasons)).toBe(false);
     });
 });

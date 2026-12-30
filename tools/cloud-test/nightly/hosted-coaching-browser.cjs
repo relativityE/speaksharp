@@ -9,7 +9,7 @@ const {REVIEW_SUITES,reviewDir}=require('./human-review-evidence.cjs');
 const validDomain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,16}$/;
 
 /** Bound to the existing single-spec browser, with J1.d on J1.a's account. Never uploads private evidence. */
-function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGrant,fallbackGrant=null,clock=Date.now,launch}={}){
+function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGrant,fallbackGrant=null,checkpointSteps=null,clock=Date.now,launch}={}){
     return async({plan,reservation}={})=>{
         // Every refusal is named (a fixed slug), so the hosted disposition can say which check failed.
         const denied=reason=>({executed:false,drained:false,reason});
@@ -27,6 +27,11 @@ function makeCoachingBrowserPort({cwd,jobEnv,occurrence,readServedSha,verifyGran
         if(fallbackGrant!==null){
             if(plan.provider!=='gemini'||typeof fallbackGrant!=='string')return denied('coaching-port-fallback-grant-unverified');
             extra.RWT_CLAUDE_FALLBACK_GRANT=fallbackGrant;
+        }
+        // A selected nightly: the receipt steps after which this journey may stop early (checkpoint-steps.cjs). Absent, it runs whole.
+        if(checkpointSteps!==null){
+            if(!Array.isArray(checkpointSteps)||checkpointSteps.length===0)return denied('coaching-port-checkpoint-steps-invalid');
+            extra.RWT_CHECKPOINT_STEPS=JSON.stringify(checkpointSteps);
         }
         // The PO's post-run reading (human-review-evidence.cjs): the synthetic coaching packet, for its two suites only.
         if(Object.hasOwn(REVIEW_SUITES,plan.dispatch)){

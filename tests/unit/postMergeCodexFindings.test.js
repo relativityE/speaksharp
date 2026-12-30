@@ -18,7 +18,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { evaluateReviewQualification, isSubstantiveImplementationFile } from '../../scripts/review-qualification.mjs';
 import {
   buildReviewReceipt, HEAD_REF_HISTORY_PAGE_SIZE, P2_TRANSFER_TARGETS, PULL_REQUEST_REVIEW_QUERY, readPullRequest,
-  REVIEW_DISPOSITION_MARKER,
+  REVIEW_DISPOSITION_MARKER, reviewStateDiagnostic,
 } from '../../scripts/collect-review-qualification.mjs';
 
 /** The reviewed head, a different commit ground to share its footer, and unrelated heads. */
@@ -609,6 +609,29 @@ describe('process item 6 — exact-head Code + Security review via codex-review-
     holds('Ready path does not override a contradicting state block', pullRequest({
       comments: [{ author: bot, body: body({ states: [state({ code: { commit_sha: COLLIDER } })], trigger: 'Draft marked ready' }), createdAt: at(25) }],
     }));
+  });
+
+  it('explains a stale Code summary beside current Security without granting credit to a clean short-SHA footer', () => {
+    const pr = nonReady({ states: [state({ code: { commit_sha: OTHER_HEAD } })] });
+    pr.comments.nodes.push({ author: bot, body: `Codex Review: Didn't find any major issues.
+**Reviewed commit:** \`${HEAD.slice(0, 10)}\``, createdAt: at(26) });
+    expect(reviewStateDiagnostic(pr, HEAD)).toEqual({ code: 'stale-head', security: 'current-completed' });
+    holds('stale metadata despite a direct comment', pr);
+    const running = nonReady({ states: [state({ security: { status: 'running' } })] });
+    expect(reviewStateDiagnostic(running, HEAD)).toEqual({ code: 'current-completed', security: 'running' });
+    holds('running security', running);
+  });
+
+  it('does not diagnose a copied, ambiguous, malformed or incomplete summary', () => {
+    for (const pr of [
+      nonReady({}, human),
+      nonReady({ states: [state(), state()] }),
+      nonReady({ states: ['<!-- codex-review-state:v1 {bad json} -->'] }),
+      { ...nonReady(), comments: { ...nonReady().comments, pageInfo: { hasPreviousPage: true } } },
+    ]) {
+      expect(reviewStateDiagnostic(pr, HEAD)).toBeNull();
+      expect(receiptFor(pr).qualified).toBe(false);
+    }
   });
 
   it('CASUALTY: incomplete, stale, unresolved, ambiguous or untrusted review state holds', () => {

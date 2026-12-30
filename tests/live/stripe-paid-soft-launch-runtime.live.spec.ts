@@ -1,6 +1,8 @@
 import { test, expect, request as playwrightRequest, type Frame, type Page } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createHmac } from 'node:crypto';
+import { STRIPE_API_VERSION } from '../../backend/supabase/functions/_shared/stripeApi';
+import { cancelSoftLaunchTestSubscription, readSoftLaunchTestCheckoutSubscription, resolveSoftLaunchTestPayment } from './helpers/softLaunchTestPayment';
 
 const SUPABASE_URL = process.env.SUPABASE_URL ?? process.env.VITE_SUPABASE_URL;
 const SUPABASE_ANON_KEY = process.env.SUPABASE_ANON_KEY ?? process.env.VITE_SUPABASE_ANON_KEY;
@@ -60,6 +62,7 @@ const postStripeForm = async (path: string, body: URLSearchParams) => {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+      'Stripe-Version': STRIPE_API_VERSION,
       'Content-Type': 'application/x-www-form-urlencoded',
     },
     body,
@@ -76,6 +79,7 @@ const deleteStripeJson = async (path: string) => {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+      'Stripe-Version': STRIPE_API_VERSION,
     },
   });
   const json = await response.json().catch(() => ({})) as StripeJson;
@@ -89,6 +93,7 @@ const getStripeJson = async (path: string) => {
   const response = await fetch(`https://api.stripe.com/v1/${path}`, {
     headers: {
       Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+      'Stripe-Version': STRIPE_API_VERSION,
     },
   });
   const json = await response.json().catch(() => ({})) as StripeJson;
@@ -103,6 +108,7 @@ const deleteStripeCustomer = async (customerId: string) => {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${STRIPE_SECRET_KEY}`,
+      'Stripe-Version': STRIPE_API_VERSION,
     },
   }).catch(() => undefined);
 };
@@ -306,29 +312,6 @@ const completeHostedStripeCheckout = async (page: Page, checkoutUrl: string, ema
   await page.waitForURL(/checkout=success/, { timeout: 90_000 });
 };
 
-const latestInvoicePaymentIntent = async (subscriptionId: string) => {
-  const subscription = await getStripeJson(
-    `subscriptions/${encodeURIComponent(subscriptionId)}?expand[]=latest_invoice.payment_intent`
-  );
-  const latestInvoice = subscription.latest_invoice as StripeJson | string | undefined;
-  const paymentIntent = typeof latestInvoice === 'object'
-    ? latestInvoice.payment_intent as StripeJson | string | undefined
-    : undefined;
-  return typeof paymentIntent === 'string' ? paymentIntent : typeof paymentIntent?.id === 'string' ? paymentIntent.id : null;
-};
-
-const latestSucceededPaymentIntentForCustomer = async (customerId: string) => {
-  const paymentIntents = await getStripeJson(`payment_intents?customer=${encodeURIComponent(customerId)}&limit=10`);
-  const data = Array.isArray(paymentIntents.data) ? paymentIntents.data as StripeJson[] : [];
-  const succeeded = data.find((paymentIntent) =>
-    paymentIntent.status === 'succeeded' &&
-    typeof paymentIntent.id === 'string' &&
-    typeof paymentIntent.amount_received === 'number' &&
-    paymentIntent.amount_received > 0
-  );
-  return typeof succeeded?.id === 'string' ? succeeded.id : null;
-};
-
 const refundPaymentIntent = async (paymentIntentId: string) => {
   const body = new URLSearchParams();
   body.set('payment_intent', paymentIntentId);
@@ -380,6 +363,19 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
 
     const token = await authTokenFor(email);
     const functionContext = await playwrightRequest.newContext({ baseURL: SUPABASE_URL });
+    let realSubscriptionId: string | null = null;
+    let hostedTestCheckoutId: string | null = null;
+    let cancellationCreated = false;
+    let primaryFailure: unknown;
+    let failed = false;
+    let cleanupFailed = false;
+    let cleanupFailure: unknown;
+    const cancelOwnedTestSubscription = async (subscriptionId: string) => {
+      await cancelSoftLaunchTestSubscription(getStripeJson, deleteStripeJson, {
+        testCheckout: COMPLETE_HOSTED_CHECKOUT && !IS_LIVE_MODE, subscriptionId, customerId,
+      });
+      cancellationCreated = true;
+    };
     try {
       const price = await getStripeJson(`prices/${encodeURIComponent(STRIPE_PRO_PRICE_ID!)}?expand[]=product`);
       expect(price.id).toBe(STRIPE_PRO_PRICE_ID);
@@ -469,16 +465,20 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
 
       let hostedCheckoutCompleted = false;
       let realWebhookPromotedBeforeSynthetic = false;
-      let realSubscriptionId: string | null = null;
       let refundCreated = false;
-      let cancellationCreated = false;
       let realWebhookDowngradedBeforeSynthetic = false;
 
       if (COMPLETE_HOSTED_CHECKOUT) {
+        hostedTestCheckoutId = checkoutSessionId!;
         await completeHostedStripeCheckout(page, checkoutBody.checkoutUrl!, email);
         hostedCheckoutCompleted = /checkout=success/.test(page.url());
         const completedCheckoutSession = await getStripeJson(`checkout/sessions/${encodeURIComponent(checkoutSessionId!)}`);
         realSubscriptionId = normalizeStripeObjectId(completedCheckoutSession.subscription);
+        expect(completedCheckoutSession.id).toBe(checkoutSessionId);
+        expect(completedCheckoutSession.customer).toBe(customerId);
+        expect(completedCheckoutSession.livemode).toBe(false);
+        expect(completedCheckoutSession.payment_status).toBe('paid');
+        expect(realSubscriptionId).toBeTruthy();
         try {
           await waitForProfile(admin, user.id, (profile) =>
             profile.subscription_status === 'pro' &&
@@ -546,16 +546,14 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
       expect(portalBody.portalUrl, portalText).toMatch(/^https:\/\/billing\.stripe\.com\//);
 
       if (realSubscriptionId) {
-        const paymentIntentId =
-          await latestInvoicePaymentIntent(realSubscriptionId) ??
-          await latestSucceededPaymentIntentForCustomer(customerId);
-        if (paymentIntentId) {
-          const refund = await refundPaymentIntent(paymentIntentId);
-          refundCreated = typeof refund.id === 'string' && refund.id.startsWith('re_');
-        }
+        const paymentIntentId = await resolveSoftLaunchTestPayment(getStripeJson, {
+          testCheckout: COMPLETE_HOSTED_CHECKOUT && !IS_LIVE_MODE,
+          subscriptionId: realSubscriptionId, customerId,
+        });
+        const refund = await refundPaymentIntent(paymentIntentId);
+        refundCreated = typeof refund.id === 'string' && refund.id.startsWith('re_');
         expect(refundCreated, 'A completed Stripe test Checkout should create a refundable test payment.').toBe(true);
-        const cancellation = await deleteStripeJson(`subscriptions/${encodeURIComponent(realSubscriptionId)}`);
-        cancellationCreated = Boolean(cancellation.deleted) || cancellation.status === 'canceled';
+        await cancelOwnedTestSubscription(realSubscriptionId);
         try {
           await waitForProfile(admin, user.id, (profile) =>
             profile.subscription_status === 'free' &&
@@ -655,8 +653,31 @@ test.describe.serial(`Stripe ${STRIPE_RUNTIME_MODE}-mode paid soft launch runtim
       if (!IS_LIVE_MODE) {
         console.log(`STRIPE_TESTMODE_PAID_SOFT_LAUNCH_RUNTIME_EVIDENCE ${JSON.stringify(evidence)}`);
       }
+    } catch (error) {
+      failed = true;
+      primaryFailure = error;
     } finally {
-      await functionContext.dispose();
+      try {
+        if (COMPLETE_HOSTED_CHECKOUT && !IS_LIVE_MODE && hostedTestCheckoutId && !cancellationCreated) {
+          // Recover the exact own session even when checkout or its first read failed.
+          const subscriptionId = await readSoftLaunchTestCheckoutSubscription(getStripeJson, {
+            testCheckout: true, checkoutId: hostedTestCheckoutId, customerId,
+          });
+          if (subscriptionId) await cancelOwnedTestSubscription(subscriptionId);
+          else if (realSubscriptionId) {
+            cleanupFailed = true;
+            cleanupFailure = new Error('Completed TEST subscription missing from checkout readback');
+          }
+        }
+      } catch (cleanupError) {
+        cleanupFailed = true;
+        cleanupFailure = cleanupError;
+      } finally {
+        await functionContext.dispose();
+      }
     }
+    if (failed && cleanupFailed) throw Object.assign(new Error('TEST billing proof and cleanup failed'), { cause: primaryFailure, cleanupError: cleanupFailure });
+    if (failed) throw primaryFailure;
+    if (cleanupFailed) throw cleanupFailure;
   });
 });

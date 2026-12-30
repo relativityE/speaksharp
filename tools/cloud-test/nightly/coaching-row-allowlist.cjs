@@ -58,6 +58,7 @@ const OPEN_MIC = [
     ['after Stop the draft stays and the finalizing time runs', 'after-stop-draft-and-time', 'J1.a'],
     ['review pace, fillers and length = saved', 'review-numbers-saved', 'J1.a'],
     ['"What went well" is labelled AI coaching only for AI text', 'what-went-well-ai-label', 'J1.a'],
+    ['a coached take shows its score out of 100', 'coached-score-out-of-100', 'J1.a'],
     ['human: spoken "uh" detected and saved (human speech)', 'human-uh-detected', 'J1.a'],
     ...FILLERS.map(([word, id]) => [`filler "${word}" vs corpus`, `filler-${id}-corpus`, 'J1.a']),
     ['Products menu opened in the session', 'products-menu-in-session', 'J1.a'],

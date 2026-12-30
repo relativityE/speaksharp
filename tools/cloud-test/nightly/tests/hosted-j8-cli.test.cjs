@@ -1,19 +1,41 @@
 "use strict";
 const assert=require('node:assert/strict');
-const {test}=require('node:test');
+const {test,after}=require('node:test');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
 const {createHash}=require('node:crypto');
 const {hostedJ8Cli}=require('../hosted-j8-cli.cjs');
 const {additionalNightlyAdmission}=require('../additional-nightly-admission.cjs');
 const {J8_SUITE}=require('../j8-receipt-mapping.cjs');
 const {J8_RUNNER_LOG}=require('../artifact-files.cjs');
+const {selectionRecord}=require('../nightly-plan.cjs');
+const {REQUIRED}=require('../schedule-node-contract.cjs');
+const {checkpointSteps}=require('../checkpoint-steps.cjs');
 const repo='relativityE/speaksharp',workflow='.github/workflows/nightly-node.yml';
 const checkoutSha='a'.repeat(40),servedSha='b'.repeat(40);
 const occurrence={repo,workflow,name:'schedule',ref:'refs/heads/main',refProtected:true,attempt:1,runId:'129',slot:'2026-12-11T03:00:00Z',sha:checkoutSha};
 const {runId,slot}=occurrence;
 const d=b=>createHash('sha256').update(b).digest('hex');
+/** Made-up grant ids for this fixture's reviewed digests. */
+const GRANTS={J1:'00000000-0000-4000-8000-000000000001','J3.b':'00000000-0000-4000-8000-000000000003'};
+const temps=[];
+after(()=>{for(const dir of temps)fs.rmSync(dir,{recursive:true,force:true});});
+/** The issuer's plan as the job downloads it. `request` absent is the full nightly. */
+function planInput({request,sourceSha=checkoutSha,served=servedSha,run=runId}={}) {
+    const r=selectionRecord({binding:{state:'MATCH',servedSha:served},checkoutSha:sourceSha,
+        input:{runId:run,attempt:1,...(request?{request,authorized:[...REQUIRED]}:{})}});
+    assert.equal(r.state,'PLANNED',r.reason);
+    const RUNNER_TEMP=fs.mkdtempSync(path.join(os.tmpdir(),'hosted-plan-'));
+    temps.push(RUNNER_TEMP);
+    const dir=path.join(RUNNER_TEMP,'nightly-plan-input','nightly-plan-'+runId+'-1');
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'nightly-plan.json'),JSON.stringify(r.plan));
+    return {plan:r.plan,env:{RUNNER_TEMP,NIGHTLY_PLAN_DIGEST:r.plan.digest}};
+}
 function fixture() {
     const approved={schema:'nightly-additional-scope-review/v1',runId,slot,attempt:1,orchestrationSha:checkoutSha,servedSha,
-        claudeGrantDigests:{'J1.b':'c'.repeat(64),'J3.b':'d'.repeat(64)},recoveryScope:'first-attempt-exact-nightly-main',
+        claudeGrantDigests:{'J1.b':d(GRANTS.J1),'J3.b':d(GRANTS['J3.b'])},recoveryScope:'first-attempt-exact-nightly-main',
         trialExpiry:{maxOwnedAccounts:1,maxExpiryWrites:1,maxCoachingProbes:1},
         sandbox:{mode:'stripe-test-mode',lanes:['conversion','account_deletion','paid_account_kept','weekly-billing'],
             maxWeeklyCustomers:1,liveCharges:false}};
@@ -98,7 +120,7 @@ test('a coaching leg publishes the digest of the files it kept for a person to s
     const {DISPOSITION_ROOM}=require('../disposition-room.cjs');
     const run=async(review,dispatch='J3.a')=>{
         const f=fixture();
-        const env={...f.env,NIGHTLY_COACHING_DISPATCH:dispatch};
+        const env={...f.env,...planInput().env,NIGHTLY_COACHING_DISPATCH:dispatch};
         return hostedJ8Cli({env,inject:{...f.inject,keepReview:async()=>review,
             makeBrowserPort:()=>async({reservation})=>({executed:true,drained:true,reservation,files:new Map([['focus-points-session.receipt.json',
                 JSON.stringify({suite:'focus-points-session',release:servedSha,rows:[{step:'receipt content-free',verdict:'PASS'},{step:'run-owned cleanup',verdict:'PASS'}]})]])}),
@@ -111,4 +133,29 @@ test('a coaching leg publishes the digest of the files it kept for a person to s
         assert.deepEqual(await run(review),rest,'nothing else in the disposition changes');
     const added=JSON.stringify({binding:{...kept.binding,runId:'9'.repeat(16)},coachingRoute:'claude',humanReview:digest}).length;
     assert.ok(DISPOSITION_ROOM+added+1<=8192);
+});
+
+// Sam, 30 Dec: a missing plan must never widen a selected journey to a whole one.
+test('J1, J3.a and J3.b reserve and launch nothing without the issuer\'s verified plan for this run and this dispatch',async()=>{
+    const attempt=async(dispatch,plan)=>{
+        const f=fixture(),seen=[];
+        const r=await hostedJ8Cli({env:{...f.env,...plan,NIGHTLY_COACHING_DISPATCH:dispatch,...(GRANTS[dispatch]?{NIGHTLY_COACHING_PROVIDER_GRANT:GRANTS[dispatch]}:{})},inject:{...f.inject,
+            makeBrowserPort:options=>{seen.push(options.checkpointSteps);return async()=>{f.calls.push('launch');return {executed:false};};}}});
+        return {r,calls:f.calls,seen};
+    };
+    const check='J3.a::AHT-02:focus-new-set',selected=planInput({request:{mode:'custom',ids:[check]}}),full=planInput();
+    const noFile={RUNNER_TEMP:planInput().env.RUNNER_TEMP+'-gone',NIGHTLY_PLAN_DIGEST:full.plan.digest};
+    for(const [name,dispatch,plan] of [['no digest','J3.a',{RUNNER_TEMP:selected.env.RUNNER_TEMP}],['empty digest','J3.a',{...selected.env,NIGHTLY_PLAN_DIGEST:''}],
+        ['another plan','J3.a',{...selected.env,NIGHTLY_PLAN_DIGEST:full.plan.digest}],['no file','J1',noFile],['no digest, J1','J1',{}],['no digest, J3.b','J3.b',{}],
+        ['another commit','J3.a',planInput({sourceSha:'d'.repeat(40)}).env],['another served build','J3.a',planInput({served:'d'.repeat(40)}).env],
+        ['another run','J3.a',planInput({run:'130'}).env],['a plan that does not launch this dispatch','J1',selected.env]]){
+        const {r,calls,seen}=await attempt(dispatch,plan);
+        assert.deepEqual([r.reason,r.admitted,r.refusedBeforeLaunch,calls,seen],['coaching-nightly-plan-unverified',false,true,[],[]],name);
+    }
+    for(const dispatch of ['J1','J3.a','J3.b']){
+        const {calls,seen}=await attempt(dispatch,full.env);
+        assert.deepEqual([calls,seen],[['reserve','launch'],[undefined]],dispatch+' runs whole on the full plan');
+    }
+    const {calls,seen}=await attempt('J3.a',selected.env);
+    assert.deepEqual([calls,seen],[['reserve','launch'],[checkpointSteps(selected.plan,'J3.a')]]);
 });

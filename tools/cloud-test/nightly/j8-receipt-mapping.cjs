@@ -315,17 +315,55 @@ function mapJ8Receipt(receipt, readback) {
                 if (o !== 'PASS') causes.add(s.scope === 'readback' ? received[leg].code : o === 'FAIL' ? 'receipt-step-failed' : 'receipt-step-held');
                 outcome = worse(outcome, o);
             }
+            // The row's own observed result, before anything that belongs to other steps: a failed step elsewhere fails the leg, never this
+            // row. Only its own source can say FAIL; a leg whose setup failed or never opened did not run it.
+            // A step written more than once is never extra proof here: which copy is this check's cannot be told, so it is held.
+            const repeated = sources.some((s) => s.scope !== 'readback' && (written.get(stepName(leg, s))?.length ?? 0) > 1);
+            const own = outcome === 'FAIL' ? 'FAIL' : repeated && prerequisites === 'PASS' ? 'HOLD' : prerequisites === 'FAIL' ? 'HOLD' : prerequisites !== 'PASS' ? 'NOT RUN' : outcome;
             for (const f of [floor.journey, floor[leg]]) if (f !== 'PASS') causes.add(f === 'FAIL' ? 'unmapped-step-failed' : 'unmapped-step-held');
             outcome = worse(worse(outcome, floor.journey), floor[leg]);
             if (prerequisites !== 'PASS') used.push(`${leg}: prerequisites`);
             // A failed setup fails the leg. A leg that never opened ran nothing: its rows are NOT RUN, unless something already FAILed.
             if (prerequisites === 'FAIL') { outcome = 'FAIL'; causes.add('leg-setup-failed'); }
             else if (prerequisites !== 'PASS' && outcome !== 'FAIL') { outcome = 'NOT RUN'; causes.add('leg-not-opened'); }
-            assertions.push({ id: reportedId(row), leg, result: toResult(outcome), sources: used, causes: orderedCauses(causes) });
+            assertions.push({ id: reportedId(row), leg, result: toResult(outcome), own: toResult(own), sources: used, causes: orderedCauses(causes) });
         }
     }
     return { caseId: 'J8', assertions, unmapped };
 }
 
-module.exports = { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
+/**
+ * J8's per-check results as the run summary carries them: one letter per plan row, in the plan's own order (`rowsForLeg`). H is held, N is
+ * not run. Each is the row's OWN observed result (`own`), so a leg can fail or hold with no failed row. Letters only, so no row text, id or receipt content travels with them.
+ */
+const ROW_LETTER = Object.freeze({ PASS: 'P', FAIL: 'F', HOLD: 'H', NOT_RUN: 'N' });
+/** One leg's letters from the case result. A row the case does not carry exactly once is held, never passed. */
+function rowLettersOf(leg, assertions) {
+    return rowsForLeg(leg).map((row) => {
+        const own = (Array.isArray(assertions) ? assertions : []).filter((a) => a?.leg === leg && a.id === reportedId(row));
+        return own.length === 1 && Object.hasOwn(ROW_LETTER, own[0].own) ? ROW_LETTER[own[0].own] : 'H';
+    }).join('');
+}
+/** The only reasons a leg may FAIL, or HOLD, while none of its own rows says so (J8_REASON_CODES). */
+const FAILED_WITHOUT_A_ROW = ['unmapped-step-failed', 'leg-setup-failed'];
+const HELD_WITHOUT_A_ROW = ['unmapped-step-held'];
+function fits(verdict, letters, named) {
+    const clean = /^P+$/.test(letters);
+    if (verdict === 'PASS') return clean;
+    if (verdict === 'FAIL') return letters.includes('F') || FAILED_WITHOUT_A_ROW.some((c) => named.includes(c));
+    return verdict === 'HOLD' && !letters.includes('F') && (!clean || HELD_WITHOUT_A_ROW.some((c) => named.includes(c)));
+}
+/**
+ * Whether a summary's letters are one per plan row of every leg and fit that leg's verdict. A PASS leg has only passed rows and a failed
+ * row always fails its leg. A leg that failed or held with no such row must name the bounded reason that explains it.
+ */
+function rowLettersAgree(rows, legs, reasons) {
+    return rows !== null && typeof rows === 'object' && !Array.isArray(rows) && sameSet(Object.keys(rows), LEGS) && LEGS.every((leg) => {
+        const s = rows[leg];
+        return typeof s === 'string' && s.length === rowsForLeg(leg).length && /^[PFHN]+$/.test(s)
+            && fits(legs?.[leg], s, Array.isArray(reasons?.[leg]) ? reasons[leg] : []);
+    });
+}
+
+module.exports = { rowLettersAgree, rowLettersOf, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
     J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };

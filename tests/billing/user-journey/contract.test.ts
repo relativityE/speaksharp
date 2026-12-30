@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { test } from 'vitest';
 import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntentCharge, STRIPE_API_VERSION,
   assertTrialCheckoutRefused, RUNNER_JOURNEYS, POLICY_PENDING_STEPS, REQUIRED_STEPS, receipt, assertTestPrice, assertInvoice,
@@ -9,7 +10,8 @@ import { invoicePaymentIntent, madeForSubscription, paidPeriodEnd, paymentIntent
   APP_MIN_SESSION_DURATION_SECONDS, RECORDING_HOLD_MS, recordingHoldRemainingMs, holdThenStop, observeCaptureLive, APP_TOO_SHORT_STATUS, WATCH_INSTALL_SCRIPT, takeStatusScript, stopGateScript, takeOutcome, optInThroughPrompt,
   privacyOptInFact, PRIVACY_PROMPT, privacyBuildState, PRIVACY_MIGRATION, privacyAnswerRecorded, historySeedFailure, seedProgressFailure,
   retentionActive, retentionActivationFailure, retentionRowsFailure, retentionViewFailure, RETENTION_POLICY_VERSION, type RetentionRowFacts,
-  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS } from './contract';
+  type RetentionDetailFacts, portalClickBlocker, PORTAL_ACTION_MS, ownerBoundVerdict, listedIds, STRIPE_ID, startPressInstallScript, START_PRESS_READ_SCRIPT, pageScript, type OwnerReads } from './contract';
+import { HarnessParityTap, START_CONTROL } from '../../live/helpers/rwtHarnessParity';
 import { finaliseLocalStackReceipt, RECEIPT_KEYS } from './localStackReceipt.mjs';
 import { stackIdentitySha256 } from './localStackResources.mjs';
 
@@ -382,13 +384,14 @@ test('(c) negative control: the destruction proof must name the kept identity li
 test('smoke (Sam): conversion proves repeated click, cancel and retry before it pays, in that order', () => {
   const steps = REQUIRED_STEPS.conversion;
   const at = (step: string) => steps.indexOf(step);
-  assert.ok(at('trial_expired') < at('repeated_click_one_session') && at('repeated_click_one_session') < at('checkout_cancelled')
-    && at('checkout_cancelled') < at('checkout_retried') && at('checkout_retried') < at('hosted_checkout'));
+  assert.ok(at('trial_expired') < at('owner_bound') && at('owner_bound') < at('paid_wall_before_payment') && at('paid_wall_before_payment') < at('repeated_click_one_session') && at('repeated_click_one_session') < at('checkout_cancelled')
+    && at('checkout_opened') < at('checkout_cancelled') && at('checkout_cancelled') < at('abandoned_checkout_stays_walled')
+    && at('abandoned_checkout_stays_walled') < at('checkout_retried') && at('checkout_retried') < at('hosted_checkout'));
   const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
   const checkout = spec.slice(spec.indexOf('async checkout(): Promise<void> {'), spec.indexOf('async record(): Promise<void> {'));
   // Two requests at the same moment, and Stripe's own list must hold exactly one session for the customer.
   assert.match(checkout, /await Promise\.all\(\[invoke\(\), invoke\(\)\]\)/);
-  assert.match(checkout, /requireFact\(\(await customerSessions\(\)\)\.join\(','\) === only, 'repeated_click_two_sessions'\)/);
+  assert.match(checkout, /const clicked = await customerSessions\(\);\n\s+this\.observed\('repeated_click_one_session', once\.size === 1 && clicked\.join\(','\) === only, 'repeated_click_two_sessions'\)/);
   // Cancel is a click on Stripe's back link, not a navigation to the cancel URL.
   assert.match(checkout, /a\[href\^="\$\{this\.targets\.app\}\/pricing\?checkout=cancelled"\]/);
   assert.doesNotMatch(checkout, /page\.goto\([^)]*checkout=cancelled/);
@@ -1239,5 +1242,119 @@ test('a checkout during the free trial must be refused for that reason and leave
     const spec = readFileSync(`tests/billing/user-journey/${file}.billing.spec.ts`, 'utf8');
     const refused = spec.indexOf('await assertTrialCheckoutRefused('), expired = spec.indexOf('trial_expires_at: new Date(Date.now() - 60_000)');
     assert.ok(refused > 0 && refused < expired, `${file}: refused while the trial runs, before the fixture ends it`);
+  }
+});
+
+test('owner check: every browser, the member session and the TEST customer are this run\'s account; unread is HOLD, different is FAIL', () => {
+  const own = { uid: 'u-own', customer: 'cus_own', marker: 'rwt-own' };
+  const good: OwnerReads = { browsers: ['u-own', 'u-own'], member: 'u-own', profileCustomer: 'cus_own', customerMarker: 'rwt-own', customerLive: false };
+  assert.equal(ownerBoundVerdict(good, own), 'PASS');
+  for (const change of [{ browsers: ['u-own', 'u-other'] }, { member: 'u-other' }, { profileCustomer: 'cus_other' }, { customerMarker: 'rwt-other' }, { customerLive: true }])
+    assert.equal(ownerBoundVerdict({ ...good, ...change }, own), 'FAIL', JSON.stringify(change));
+  for (const change of [{ browsers: [] }, { browsers: ['u-own', null] }, { member: null }, { profileCustomer: null }, { customerMarker: null }, { customerLive: null }])
+    assert.equal(ownerBoundVerdict({ ...good, ...change }, own), 'HOLD', JSON.stringify(change));
+  // A difference that was seen is never hidden behind something unread, and an unknown run identity proves nothing.
+  assert.equal(ownerBoundVerdict({ ...good, member: null, browsers: ['u-other'] }, own), 'FAIL');
+  assert.equal(ownerBoundVerdict(good, { ...own, uid: '' }), 'HOLD');
+});
+
+test('Start presses are counted on the app page only, and a page without the counter reads as unknown, not zero', () => {
+  const page: { listeners: ((e: unknown) => void)[]; window: Record<string, unknown> } = { listeners: [], window: {} };
+  const document = { addEventListener: (_type: string, listener: (e: unknown) => void) => { page.listeners.push(listener); } };
+  const inPage = (body: string): unknown => new Function('window', 'document', `return ${pageScript(body)}`)(page.window, document);
+  assert.equal(inPage(START_PRESS_READ_SCRIPT), null);
+  inPage(startPressInstallScript(START_CONTROL)); inPage(startPressInstallScript(START_CONTROL));
+  assert.equal(page.listeners.length, 1, 'installed once');
+  assert.deepEqual(inPage(START_PRESS_READ_SCRIPT), {});
+  const press = (name: string | null) => page.listeners[0]({ target: { closest: (selector: string) => { assert.equal(selector, START_CONTROL); return name ? { getAttribute: () => name } : null; } } });
+  press('mic-start'); press(null);
+  assert.deepEqual(inPage(START_PRESS_READ_SCRIPT), { 'mic-start': 1 });
+});
+
+test('the shared recorder can only watch a context: nothing is injected, and its three checks still settle', async () => {
+  const on: Record<string, (v: never) => void> = {};
+  const calls: string[] = [];
+  let closed = false;
+  const context = new Proxy({}, { get: (_t, name: string) => {
+    if (name === 'on') return (event: string, listener: (v: never) => void) => { on[event] = listener; };
+    if (name === 'pages') return () => [{ on: () => undefined, isClosed: () => closed, close: async () => { closed = true; } }];
+    return () => { calls.push(name); };
+  } });
+  const tap = new HarnessParityTap();
+  tap.observe(context as never); tap.observe(context as never);
+  assert.deepEqual(calls, [], 'no init script and no binding');
+  const rows: string[] = [];
+  const sink = { row: (step: string, verdict: string) => { rows.push(`${step}: ${verdict}`); } };
+  const budget = { total: 1, perControl: { 'mic-start': 1, 'mic-download': 1 } };
+  tap.startPressRow(sink, budget);
+  tap.addStartPresses({ 'mic-download': 1 });
+  tap.startPressRow(sink, budget);
+  tap.noCloudSttRow(sink);
+  await tap.ownedPagesClosedRow(sink);
+  tap.addStartPresses({ 'mic-start': 1 });
+  tap.startPressRow(sink, budget);
+  assert.deepEqual(rows, ['Start presses within budget: FAIL', 'Start presses within budget: PASS', 'no Cloud speech-to-text request: PASS', 'owned pages closed: PASS', 'Start presses within budget: FAIL']);
+});
+
+test('J2 and J9.a settle their shared checks last, and an unread check never names its step as the failure', () => {
+  for (const journey of ['conversion', 'paid_account_kept'] as const) {
+    assert.deepEqual(REQUIRED_STEPS[journey].slice(-4), ['owned_pages_closed', 'no_cloud_speech_request', 'start_presses_within_budget', 'cleanup']);
+    assert.equal(REQUIRED_STEPS[journey].filter(step => step === 'owner_bound').length, 1);
+  }
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  assert.match(spec, /this\.stage = verdict === 'HOLD' \? `\$\{step\}_unobserved` : step;/);
+  assert.equal(spec.match(/await this\.sharedChecks\(\);/g)?.length, 2);
+  // The zero for Cloud speech is read again after every page has closed; a request seen earlier is already the failure.
+  const shared = spec.slice(spec.indexOf('  async sharedChecks()'), spec.indexOf("/** The account's session rows as"));
+  const order = ["if (await cloud() === 'FAIL')", "this.settle('owned_pages_closed'", "ownedPagesClosedAt === null ? 'HOLD' : await cloud()", "this.settle('start_presses_within_budget'"].map(part => shared.indexOf(part));
+  assert.ok(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), order.join());
+});
+
+test('J2: a partial Stripe list, or one with a missing, malformed or repeated id, is unread and never a count', () => {
+  const read = (listed: unknown) => listedIds(listed, STRIPE_ID.checkoutSession, 'checkout_session_list_unreadable');
+  assert.deepEqual(read({ data: [], has_more: false }), []);
+  assert.deepEqual(read({ data: [{ id: 'cs_test_a1' }, { id: 'cs_test_b2' }], has_more: false }), ['cs_test_a1', 'cs_test_b2']);
+  for (const listed of [null, {}, { data: null, has_more: false }, { data: [{ id: 'cs_test_a1' }] }, { data: [{ id: 'cs_test_a1' }], has_more: true },
+    { data: [{}], has_more: false }, { data: [null], has_more: false }, { data: [{ id: 7 }], has_more: false }, { data: [{ id: '' }], has_more: false },
+    { data: [{ id: 'cs_live_a1' }], has_more: false }, { data: [{ id: 'cs_test_a1' }, {}], has_more: false },
+    { data: [{ id: 'cs_test_a1' }, { id: 'cs_test_a1' }], has_more: false }]) {
+    assert.throws(() => read(listed), /checkout_session_list_unreadable/, JSON.stringify(listed));
+  }
+  // The journey reads both lists this way, so neither can name its check on an unread one.
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  assert.match(spec, /return listedIds\(listed, STRIPE_ID\.checkoutSession, 'checkout_session_list_unreadable'\);/);
+  assert.match(spec, /listedIds\(subscriptions, STRIPE_ID\.subscription, 'cancelled_checkout_subscriptions_unreadable'\)/);
+});
+
+test('J2: a read that fails before the facts are in never names the check; only a complete contradiction does', async () => {
+  const spec = readFileSync('tests/billing/user-journey/journey.billing.spec.ts', 'utf8');
+  const start = spec.indexOf("      this.observing('abandoned_checkout_stays_walled');");
+  const stop = spec.indexOf("      this.observing('checkout_retried');", start);
+  assert.ok(start > 0 && stop > start);
+  const body = ts.transpile(`(async function (this: any) {${spec.slice(start, stop)}})`, { target: ts.ScriptTarget.ES2022 });
+  const fact = (value: unknown, code: string) => { if (!value) throw new Error(code); };
+  const run = new Function('requireFact', 'listedIds', 'STRIPE_ID', `return ${body}`)(fact, listedIds, STRIPE_ID) as (this: unknown) => Promise<void>;
+  const list = (...data: unknown[]) => ({ data, has_more: false });
+  const good = { subscriptions: list() as unknown, usage: { can_start: false } as unknown, profile: { subscription_status: 'free' } as unknown };
+  const drive = async (over: Partial<typeof good>) => {
+    const has = { ...good, ...over };
+    const read = (value: unknown) => async () => { if (value instanceof Error) throw value; return value; };
+    const self = { stage: '', customer: 'cus_test', steps: new Set<string>(), stripe: read(has.subscriptions), usage: read(has.usage), profile: read(has.profile),
+      observing(step: string) { this.stage = `${step}_unobserved`; }, observed(step: string, holds: boolean, code: string) { this.stage = step; fact(holds, code); },
+      async walledOnScreen(step: string) { this.stage = step; } };
+    const error = await run.call(self).then(() => null, (e: Error) => e.message);
+    return { stage: self.stage, error, proven: self.steps.has('abandoned_checkout_stays_walled') };
+  };
+  const step = 'abandoned_checkout_stays_walled';
+  assert.deepEqual(await drive({}), { stage: step, error: null, proven: true });
+  for (const over of [{ subscriptions: new Error('read') }, { usage: new Error('read') }, { profile: new Error('read') }, { subscriptions: {} }, { usage: {} }, { profile: {} },
+    { subscriptions: { data: [] } }, { subscriptions: { data: [], has_more: true } }, { subscriptions: { data: [{ id: 'sub_1' }], has_more: true } }, { subscriptions: list({}) },
+    { subscriptions: list(null) }, { subscriptions: list({ id: 'other' }) }, { subscriptions: list({ id: 'sub_1' }, { id: 'sub_1' }) }]) {
+    const out = await drive(over);
+    assert.deepEqual([out.stage, out.proven], [`${step}_unobserved`, false], JSON.stringify(over));
+  }
+  for (const over of [{ subscriptions: list({ id: 'sub_1' }) }, { usage: { can_start: true } }, { profile: { subscription_status: 'pro' } }]) {
+    const out = await drive(over);
+    assert.deepEqual([out.stage, out.proven], [step, false], JSON.stringify(over));
   }
 });

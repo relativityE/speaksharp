@@ -331,18 +331,19 @@ test('18. dry run browser -> local stack -> browser; add + disable by config onl
     const nc = cat({ ...CONFIG, disabled: ['J6'], subtests: { 'J1.e': TRIAL_BUNDLE } }, variant({ add: 'J9.c' }));
     const dispatches = [...DRY_DISPATCHES, { id: 'J9.c', kind: 'deployed-browser', spec: 'tests/live/new-feature.live.spec.ts',
         tests: ['new feature works'], suites: { n: ['J9.c'] } }];
-    const sel = S.resolveSelection(nc, { mode: 'custom', ids: ['J4.a', 'J1.f', 'J7.d', 'J9.c'] });
+    const sel = S.resolveSelection(nc, { mode: 'custom', ids: ['J4.a', 'J1.e', 'J1.f', 'J7.d', 'J9.c'] });
     assert.equal(sel.ok, true, sel.reason);
     const pv = S.previewLaunch(sel, dispatches);
     assert.equal(pv.ok, true, pv.reason);
-    // J1.f needs J1.e, so the trial bundle is a shown prerequisite (never silent).
-    assert.deepEqual(pv.alsoRuns, ['J1.e']);
+    // J1.f only follows J1.e in the journey's order, so without asking for J1.e it would not launch; nothing else is added.
+    assert.deepEqual(pv.alsoRuns, []);
+    assert.deepEqual(S.resolveSelection(nc, { mode: 'custom', ids: ['J1.f'] }).launch, ['J1.f'], 'this dry-run catalog has no shared deletion runner');
     // Order browser -> trial -> local-stack -> browser: the coordinator returns to a runner kind it already used.
     const order = ['J4.a', 'J1E', 'DEL', 'J9.c'];
     const runs = order.map(id => pv.runs.find(r => r.dispatch === id));
     const plan = S.buildPlan({ catalog: nc, selection: sel, run: RUN, authorized: pv.authorize, runs }).plan;
     assert.equal(S.nextRelease(plan, runs.filter(r => r.dispatch !== 'J1E'), [], []).stop, 'coordinator-runs-differ-from-plan',
-        'dropping a prerequisite runner is refused');
+        'dropping a planned runner is refused');
     assert.deepEqual(runs.map(r => r.kind), ['deployed-browser', 'trial-browser', 'local-stack', 'deployed-browser']);
     // Sam 12-17: swapping two runs is a DIFFERENT plan, never the same digest releasing a different first job.
     const swapped = [runs[3], ...runs.slice(1, 3), runs[0]];

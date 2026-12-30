@@ -154,6 +154,10 @@ export interface DeletionLegFacts {
     fallbackCleanup: 'not_run' | 'ran_deleted' | 'ran_residue' | 'ran_failed';
     /** J7.d only: the re-signup check's verdict (reuseVerdict), scored by deletionReceipt.mjs. Absent or null = not run. */
     reuse?: ReuseVerdict | null;
+    /** The signed-in browser session is this leg's own account; null when it was never read. */
+    ownerBound: boolean | null;
+    /** Every page this leg opened has closed; null when that could not be told. */
+    pagesClosed: boolean | null;
 }
 
 /** The receipt one leg writes before teardown; the scorer combines it with the stack's teardown and destruction proof. */
@@ -170,7 +174,7 @@ export function legReceipt(facts: DeletionLegFacts, run: { release: string; stac
 export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string) {
     if (!/^[0-9a-f]{64}$/.test(accountRefSha256)) throw new Error('account ref must be a sha256');
     return { accountRef: accountRefSha256, authUserAbsent: facts.authUser === 'unread' ? null : facts.authUser === 'absent', closurePhase: facts.closurePhase,
-        entryReached: facts.entryReached, fallbackCleanup: facts.fallbackCleanup === 'not_run' ? 'NOT_RUN' : 'RAN', leg: facts.leg,
+        entryReached: facts.entryReached, fallbackCleanup: facts.fallbackCleanup === 'not_run' ? 'NOT_RUN' : 'RAN', leg: facts.leg, ownerBound: facts.ownerBound, pagesClosed: facts.pagesClosed,
         residueVerified: facts.residueClear, retainedData: facts.retainedData?.verdict ?? 'UNREAD', retainedGaps: retainedGaps(facts.retainedData),
         // The re-signup check is part of the score (Sam, Dec 22): its verdict, its fixed reason words, and HOW the second
         // account was made. `admin_create` proves the signup trigger's behaviour, not the person's own signup form.
@@ -183,7 +187,7 @@ export function scorerAccount(facts: DeletionLegFacts, accountRefSha256: string)
 
 /** The scorer's combined receipt for the run (deletionReceipt.mjs DELETION_RECEIPT_KEYS), written before teardown. */
 export function combinedDeletionReceipt(accounts: ReadonlyArray<ReturnType<typeof scorerAccount>>, run: { release: string; stackRun: string }) {
-    return { accounts: [...accounts], schema: 'account-deletion-local/v3', stackRun: run.stackRun, stripeMode: 'test', testedRelease: run.release };
+    return { accounts: [...accounts], schema: 'account-deletion-local/v4', stackRun: run.stackRun, stripeMode: 'test', testedRelease: run.release };
 }
 
 /**

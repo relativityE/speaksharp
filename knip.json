@@ -14,7 +14,7 @@
         "backend/supabase/functions/*/index.ts",
         "scripts/account-closure-{offline-preflight,recover}.{mjs,ts}",
         "scripts/billing-qualification/{qualify,commercialQualify}.ts",
-        "scripts/{canary-ceiling,canary-identity-config,provision-canary,mutate-check,write-service-level-evidence}.mjs",
+        "scripts/{canary-ceiling,canary-identity-config,provision-canary,mutate-check,sca-production-high-report,write-service-level-evidence}.mjs",
         "scripts/diagnostics/vitest-{main,worker}-diagnostics.mjs",
         "scripts/efficacy-{helper-vitest.config,playwright-reporter}.mjs",
         "scripts/human-test/prepare-take.mjs",

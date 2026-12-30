@@ -11,10 +11,12 @@ const {cleanupProven,cleanupPhase,trialObservedStatus}=require('./leg-proof.cjs'
 const {J8_REASON_CODES}=require('./j8-receipt-mapping.cjs');
 const {projectTelemetryEnvelope}=require('./j8-telemetry-diagnostic.cjs');
 const {scoreSandboxFiles}=require('./billing-sandbox-receipt.cjs');
+const {DELETION_FILES,deletionFacts}=require('./j1f-j7d-sandbox-receipt.cjs');
 const {readRetentionStack}=require('./retention-stack-receipt.cjs');
 const {ORDINARY_ROW_ALLOWLIST,ROW_ALLOWLIST,readDiagnostics}=require('./coaching-row-allowlist.cjs');
-const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
+const {ORDINARY_LEGS,ROW_VERDICT_LEGS,creditedRows,factChecks,humanOpen,ordinaryChecks,ownStackRows,plannedCheckReport,plannedRowsOf,readChecks}=require('./planned-checks.cjs');
 const {isCoachingPair}=require('./hosted-coaching-entry.cjs');
+const {FAILED_LEGS}=require('./test-selection.cjs');
 const SHA=/^[a-f0-9]{40}$/;
 const DIGEST=/^[a-f0-9]{64}$/;
 
@@ -74,6 +76,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     const suffix=binding.runId+'-1';
     // PO 12-25 (no quiet NOT RUN): why a leg with no executed receipt did not execute, from a closed set only
     // (hosted-nightly-report.cjs NOT_EXECUTED_REASONS), and the checks a leg carries that did not run.
+    const neverEntered=[];
     const notExecuted={};
     const checksNotRun=[];
     const artifacts=new Map();
@@ -126,6 +129,11 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         for(const id of owned)human[id]=humanOpen(id,coachingDiagnostics);
         // G9/G17: a leg of an executed dispatch with no PASS/FAIL row of its own did not execute. Not reached because the leg
         // that owns its account stopped first (J1.d on J1.a) is named so; any other is a leg with no evaluated row of its own.
+        // A leg its job's own receipt shows was never entered (checkpoint-steps.cjs). Its account is the one this job created and deleted, so it
+        // counts only with that job's cleanup proven, and only for a leg nobody asked for (hosted-nightly-report.cjs).
+        const untouched=Array.isArray(report.neverEntered)&&report.stop===false&&cleanupProven.coaching(report)&&new Set(report.neverEntered).size===report.neverEntered.length&&
+            report.neverEntered.every(id=>owned.includes(id)&&!report.executedLegs.includes(id))?report.neverEntered:[];
+        neverEntered.push(...untouched);
         for(const id of owned.filter(x=>!report.executedLegs.includes(x)))
             notExecuted[id]=Array.isArray(report.notReached)&&report.notReached.includes(id)?'not-reached-setup-dependency':'no-own-evaluated-row';
         for(const id of report.executedLegs){
@@ -151,6 +159,8 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         else if(repeated===null&&partial.reason==='named-browser-check-observed')partial.reason='coaching-not-compared-with-other-speech';
     }
     let trialBrowser=null;
+    // The trial and local-stack legs' own facts, for the per-check report only: no leg verdict reads them.
+    const facts={};
     const trial=await exactFile(root,'nightly-trial-J1e-'+suffix,'nightly-trial-browser-disposition.json');
     if(trial){
         try{
@@ -173,6 +183,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                     observedProduct:{crossing:trialObservedStatus(report.observedProduct?.crossing),
                         freshSignIn:trialObservedStatus(report.observedProduct?.freshSignIn)},
                     cleanupFailurePhase:assertions.cleanup==='FAIL'?cleanupPhase(report.cleanupFailurePhase):null};
+                facts['J1.e']=report.facts;
                 const product=keys.filter(k=>k!=='cleanup').map(k=>assertions[k]);
                 if(report.executed===true&&assertions.crossing!=='NOT RUN'){
                     // G18: the crossing ran, so J1.e executed. A product row that is not PASS or FAIL holds it (HOLD); it is never
@@ -210,22 +221,26 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // artifact's exact files (checksums, the finaliser's rescore, the test-mode binding, the failed step NOT_PROVEN), says FAIL.
     // The report has no GitHub step outcome, so the spec's recorded failure stands for the journey step's `failure`. Anything the
     // scorer cannot read or bind stays HOLD.
-    const recordedFailure=async (artifact,journey,id,r)=>{
-        if(r.result!=='NOT_PROVEN'||!Array.isArray(r.defects)||!r.defects.includes('failure_recorded')||!cleanupProven.sandbox(r))return false;
+    const rescored=async (artifact,journey,id,steps)=>{
         const files=new Map();
         for(const file of ['receipt.json','receipt.sha256','combined.json','combined.sha256','destroyed.json','identity.json']){
             const bytes=await exactFile(root,artifact,'billing-local-stack-'+file,65536);
-            if(!bytes)return false;
+            if(!bytes)return null;
             files.set('billing-local-stack-'+file,bytes);
         }
-        const scored=scoreSandboxFiles({leg:id,journey,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix,files,
-            steps:{journeys:'failure',stackStopped:'success',stackDestroyed:'success',stripeClean:'success'}});
-        return scored.outcome==='FAIL'&&scored.cleanupVerified===true;
+        return scoreSandboxFiles({leg:id,journey,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix,files,
+            steps:{journeys:steps,stackStopped:'success',stackDestroyed:'success',stripeClean:'success'}});
     };
+    const recordedFailure=(r,scored)=>r.result==='NOT_PROVEN'&&Array.isArray(r.defects)&&r.defects.includes('failure_recorded')&&cleanupProven.sandbox(r)
+        &&scored?.outcome==='FAIL'&&scored.cleanupVerified===true;
     for(const [journey,id] of [['conversion','J2'],['paid_account_kept','J9.a']]){
         const artifact='billing-local-stack-'+journey+'-'+binding.runId;
         const r=await readSandbox(artifact,'billing-local-stack-combined.json','billing-local-stack-combined/v4');
-        if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??''))addSandbox(id,r,r.result,await recordedFailure(artifact,journey,id,r));
+        if(r?.journey===journey&&DIGEST.test(r.rawReceiptSha256??'')){
+            const scored=await rescored(artifact,journey,id,r.result==='PASSED'?'success':'failure');
+            addSandbox(id,r,r.result,recordedFailure(r,scored));
+            facts[id]=Object.fromEntries((scored?.assertions??[]).map(a=>[a.step,a.outcome]));
+        }
     }
     // G12 (Dec 25): J5.c's two isolated checks run on their OWN disposable local stack, in their own job beside J1 (never on J2's
     // stack after J2). Each counts only when its receipt is this run's on that stack and its exact bytes are the ones that stack's own
@@ -254,6 +269,7 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
         j5c[0].product='PASS';
         j5c[0].rows={...j5c[0].rows,...Object.fromEntries(J5C_ISOLATED_ROWS.map(id=>[id,'PASS']))};
     }
+    const plan=await readPlan(root,binding.runId,planDigest);
     const deleted=await readSandbox('account-deletion-local-stack-'+binding.runId,'account-deletion-combined.json',
         'account-deletion-combined/v1');
     const unboundDeletionRun=new Set(['receipt_shape','receipt_schema','stripe_mode','release_mismatch',
@@ -263,9 +279,12 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
     // is still there by design, and a check that was never read has its own code, so neither is ever a FAIL.
     const failedDeletion=new Set(['auth_user_present','residue_not_zero','sign_in_not_refused','terminal_ui_not_deleted',
         'retained_data_violation','resignup_failed']);
-    if(deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
+    // A selected nightly may launch one of the two alone. Its receipt must then name exactly that leg, and no other receipt may.
+    const deletionLegs=plan?.scope==='subset'?['J1.f','J7.d'].filter(id=>plan.legs.includes(id)):['J1.f','J7.d'];
+    const onlyLeg=deletionLegs.length===1?deletionLegs[0]:undefined;
+    if(deletionLegs.length>0&&deleted?.onlyLeg===onlyLeg&&deleted?.accountRemoval==='SCORED_FROM_PRE_TEARDOWN_DELETION_ONLY'&&Array.isArray(deleted.defects?.run)&&
         !deleted.defects.run.some(defect=>unboundDeletionRun.has(defect))){
-        for(const id of ['J1.f','J7.d']){
+        for(const id of deletionLegs){
             const defects=deleted.defects[id];
             // Teardown and a combined diagnostic can exist without a browser
             // receipt. Credit only a leg with its own observed pre-teardown entry.
@@ -274,16 +293,27 @@ async function reportFromHostedArtifacts({root,binding,planDigest,jobResults,job
                 !defects.includes('verification_not_observed')&&defects.some(defect=>failedDeletion.has(defect)));
             else notExecuted[id]='sandbox-leg-entry-not-reached';
         }
+        const files=new Map();
+        for(const file of Object.values(DELETION_FILES)){
+            const bytes=await exactFile(root,'account-deletion-local-stack-'+binding.runId,file,65536);
+            if(bytes)files.set(file,bytes);
+        }
+        Object.assign(facts,Object.fromEntries(deletionLegs.map(id=>[id,{}])),await deletionFacts({files,sha:binding.orchestrationSha,stackRun:'billing-local-stack-'+suffix,
+            ...(deletionLegs.length===1?{legs:deletionLegs[0]}:{})}));
     }
     for(const x of (ordinary?.rows??[]).filter(x=>x.executed&&ORDINARY_LEGS.includes(x.id)))
         checks[x.id]=ordinaryChecks(x.id,{rows:x.rows,isolated:closedTabRetention,diagnostics:ordinaryDiagnostics.get(x.id)});
+    for(const [id,own] of Object.entries(facts))checks[id]=factChecks(id,own);
     // No row credit for a leg with no executed receipt of its own, even for a check it shares with a leg that ran (J1.b on J1.a's receipt).
     const executedLegs=new Set(rows.filter(r=>r.executed).map(r=>r.id));
     for(const id of new Set([...Object.keys(checks),...Object.keys(human)]))if(!executedLegs.has(id)){delete checks[id];delete human[id];}
     // J5.c's two own-stack rows, each by its own validated receipt, apart from whether J5.c itself can pass (above).
     const isolatedRows=ownStackRows(closedTabRetention);
-    const plan=await readPlan(root,binding.runId,planDigest);
-    const execution={notExecuted,checksNotRun,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
+    // A picked check of a leg that has no ordinary rows is judged on its own planned-row result (hosted-nightly-report.cjs). A full
+    // nightly and the failed-legs diagnostic keep their strict leg verdicts, so nothing is added there.
+    if(plan?.scope==='subset'&&plan.mode!==FAILED_LEGS)for(const r of rows)
+        if(r.plannedRows===undefined&&!ORDINARY_LEGS.includes(r.id)&&checks[r.id])r.plannedRows=plannedRowsOf(r.id,checks[r.id]);
+    const execution={notExecuted,checksNotRun,neverEntered,...(jobNextSafe&&typeof jobNextSafe==='object'?{nextSafe:jobNextSafe}:{}),
         ...(jobOutputs&&typeof jobOutputs==='object'?{outputs:jobOutputs}:{})};
     const report=buildHostedNightlyReport({binding,receipts:rows,plan,jobResults,execution,ownStack:isolatedRows});
     // Only the legs this run planned; with no verified plan, every leg.

@@ -33,9 +33,13 @@ export const LOCAL_STACK_JOURNEYS = Object.freeze([...RUNNER_JOURNEYS, ...PAID_L
 export const RUNNER_MODES = Object.freeze(['smoke', 'full']);
 
 const PAID = ['hosted_checkout', 'first_invoice', 'stripe_delivery', 'paid_entitlement'];
+/** The nightly's shared checks for a journey that records: its Start presses, no Cloud speech request, and every page it opened closed. */
+const SHARED_CHECKS = ['owned_pages_closed', 'no_cloud_speech_request', 'start_presses_within_budget'];
 export const REQUIRED_STEPS = Object.freeze({
-  conversion: Object.freeze(['trial_granted', 'trial_expired', 'repeated_click_one_session', 'checkout_cancelled',
-    'checkout_retried', ...PAID, 'returned_to_app', 'paid_ui', 'reload', 'sign_in_again', 'next_recording', 'cleanup']),
+  // J2: each planned check has its own step, so one failed step never stands for another (Sam, 30 Dec).
+  conversion: Object.freeze(['trial_granted', 'trial_expired', 'owner_bound', 'paid_wall_before_payment', 'repeated_click_one_session',
+    'checkout_opened', 'checkout_cancelled', 'abandoned_checkout_stays_walled',
+    'checkout_retried', ...PAID, 'returned_to_app', 'paid_ui', 'reload', 'sign_in_again', 'next_recording', ...SHARED_CHECKS, 'cleanup']),
   renewal_recovery: Object.freeze([...PAID,
     'renewal_paid', 'renewal_delivery', 'failure_observed', 'failure_delivery', 'access_revoked',
     'recovery_paid', 'recovery_delivery', 'access_restored', 'cleanup']),
@@ -63,8 +67,8 @@ export const REQUIRED_STEPS = Object.freeze({
     ...PAID, 'returned_to_app', 'single_charge', 'paid_ui', 'history_restored', 'portal_plan', 'next_recording', 'cleanup']),
   // J9.a: earlier sessions seeded during the trial, then paid once by test card. A fresh sign-in keeps Pro, finds the
   // sessions and Progress, asks for no new coaching, and sees the $10 monthly plan as current in Manage billing.
-  paid_account_kept: Object.freeze(['history_seeded', 'trial_expired', ...PAID, 'sign_in_again', 'entitlement_kept',
-    'history_opens', 'progress_opens', 'no_new_coaching', 'portal_plan_shown', 'cleanup']),
+  paid_account_kept: Object.freeze(['history_seeded', 'trial_expired', ...PAID, 'sign_in_again', 'owner_bound', 'entitlement_kept',
+    'history_opens', 'progress_opens', 'no_new_coaching', 'portal_plan_shown', ...SHARED_CHECKS, 'cleanup']),
   // #2051 rehearsal: Stripe delivers the same granting event twice (the Stripe CLI's resend through this run's own listener). The
   // second delivery is answered, the webhook skips it, and the ledger row, the one subscription, the one charge and access are unchanged.
   webhook_redelivery: Object.freeze([...PAID, 'redelivery_sent', 'redelivery_answered', 'redelivery_skipped', 'ledger_unchanged',

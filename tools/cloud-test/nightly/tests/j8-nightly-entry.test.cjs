@@ -1287,10 +1287,12 @@ describe('J8 run summary and admin transport (the protected runner scripts/rwt-j
         const d = dirs();
         const ok = entry.j8RunSummary(await run(d, fixtures(d.runDir).deps));
         const none = { 'J8.a': [], 'J8.b': [], 'J8.c': [] };
-        expect(ok).toEqual({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, reasons: none, cleanup: 'complete', createJournal: 'resolved', stepDeadline: 'clear' });
+        // One letter per plan row, in the plan's order.
+        const letters = (c) => Object.fromEntries(['J8.a', 'J8.b', 'J8.c'].map((l) => [l, c.repeat(require('../journey-plan.cjs').rowsForLeg(l).length)]));
+        expect(ok).toEqual({ exitCode: 0, legs: { 'J8.a': 'PASS', 'J8.b': 'PASS', 'J8.c': 'PASS' }, reasons: none, rows: letters('P'), cleanup: 'complete', createJournal: 'resolved', stepDeadline: 'clear' });
         const held = entry.j8RunSummary({ exitCode: 78, caseResult: entry.holdAll('x'), cleanup: { result: 'incomplete' }, createJournal: 'unresolved', stepDeadline: 'held' });
         const unsettled = { 'J8.a': ['case-unsettled'], 'J8.b': ['case-unsettled'], 'J8.c': ['case-unsettled'] };
-        expect(held).toEqual({ exitCode: 78, legs: { 'J8.a': 'HOLD', 'J8.b': 'HOLD', 'J8.c': 'HOLD' }, reasons: unsettled, cleanup: 'incomplete', createJournal: 'unresolved', stepDeadline: 'held' });
+        expect(held).toEqual({ exitCode: 78, legs: { 'J8.a': 'HOLD', 'J8.b': 'HOLD', 'J8.c': 'HOLD' }, reasons: unsettled, rows: letters('H'), cleanup: 'incomplete', createJournal: 'unresolved', stepDeadline: 'held' });
         // An unknown reason travels only as the generic label, never as its text.
         expect(JSON.stringify(held)).not.toContain('"x"');
         const failed = entry.holdAll('x');

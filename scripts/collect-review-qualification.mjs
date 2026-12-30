@@ -159,6 +159,34 @@ function reviewStateBindsHead(body, head) {
     && (security.has_unresolved_findings === null || security.has_unresolved_findings === false);
 }
 
+/**
+ * Operator diagnostic only: explain which half of the structured review summary
+ * is not current. The footer on an individual comment is never authority.
+ * Do not use this output to grant qualification or carry a review forward.
+ */
+export function reviewStateDiagnostic(pullRequest, head) {
+  if (!FULL_HEAD.test(head ?? '') || pullRequest?.comments?.pageInfo?.hasPreviousPage) return null;
+  const summaries = (pullRequest?.comments?.nodes ?? []).filter(comment =>
+    isCodex(comment?.author?.login) && String(comment?.body ?? '').includes(SUMMARY_MARKER));
+  if (summaries.length !== 1) return null;
+  const body = String(summaries[0].body ?? '');
+  const blocks = [...body.matchAll(REVIEW_STATE)];
+  if (blocks.length !== 1 || [...body.matchAll(REVIEW_STATE_MARKER)].length !== 1) return null;
+  let state;
+  try { state = JSON.parse(blocks[0][1]); } catch { return null; }
+  const describe = (review, security = false) => {
+    if (!FULL_HEAD.test(review?.commit_sha ?? '')) return 'missing-head';
+    if (review.commit_sha !== head) return 'stale-head';
+    if (review.status === 'running') return 'running';
+    if (review.status !== 'completed') return 'not-completed';
+    if (review.has_unresolved_findings !== false && !(security && review.has_unresolved_findings === null)) {
+      return 'findings-unresolved-or-unknown';
+    }
+    return 'current-completed';
+  };
+  return { code: describe(state?.code_review), security: describe(state?.security_review, true) };
+}
+
 function findTrustedCompletionMetadata({ pullRequest, head, historical }) {
   const blocks = (pullRequest?.comments?.nodes ?? [])
     .filter((comment) => isCodex(comment?.author?.login))
@@ -932,12 +960,21 @@ async function main() {
       baseRef: process.env.GITHUB_BASE_REF_FOR_PUSH ?? '',
     });
     // On a push this is the reviewed head, not the pushed merge commit — see resolveQualificationTarget.
-    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha });
+    let observedPullRequest;
+    const receipt = await collectLiveReviewReceipt({ repository, number, token, expectedHeadSha: reviewedSha,
+      readPull: async params => {
+        observedPullRequest = await readPullRequest(params);
+        return observedPullRequest;
+      } });
     if (process.env.REVIEW_QUALIFICATION_FILE) {
       writeFileSync(process.env.REVIEW_QUALIFICATION_FILE, `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
     }
     console.log(formatReviewQualification(receipt));
-    if (!receipt.qualified) process.exit(1);
+    if (!receipt.qualified) {
+      const diagnostic = reviewStateDiagnostic(observedPullRequest, reviewedSha);
+      if (diagnostic) console.log(`REVIEW STATE (diagnostic only): code=${diagnostic.code}; security=${diagnostic.security}`);
+      process.exit(1);
+    }
   } catch (error) {
     console.error(`NOT REVIEW-QUALIFIED: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);

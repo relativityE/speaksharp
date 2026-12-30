@@ -4,7 +4,7 @@
  * Content-free: word counts and times only, never a word of the draft.
  *
  * On screen: `transcript-live-indicator` while recording, then `transcript-finalizing-banner` with `transcript-finalizing-timer`
- * (" 00:07 (about 00:15)"), over the draft in `transcript-content` or `transcript-draft-at-stop`. Before the fix the draft gave way
+ * (" 00:07": the time so far, never an estimate), over the draft in `transcript-content` or `transcript-draft-at-stop`. Before the fix the draft gave way
  * to "Loading your transcript…" and the time was a fixed estimate.
  */
 export const AFTER_STOP_ROW = 'after Stop the draft stays and the finalizing time runs';
@@ -24,6 +24,8 @@ export interface AfterStopRecord {
     longestWithoutDraftMs: number;
     /** The clock's first and last reading, in seconds, and whether it ever ran backwards; null when it was never shown. */
     firstClock: number | null; lastClock: number | null; wentBack: boolean;
+    /** The time line ever held a second time or "about": an estimate of how long it will take. */
+    estimateShown: boolean;
     /** The take was saved, or its final transcript shown, before the read. */
     settled: boolean;
 }
@@ -37,7 +39,7 @@ export function armAfterStopInPage(a: { record: string; sampleMs: number; env?: 
     const now = a.env?.now ?? (() => performance.now());
     const every = a.env?.every ?? ((fn: () => void, ms: number) => setInterval(fn, ms));
     if (win[`${a.record}Timer`] !== undefined) clearInterval(win[`${a.record}Timer`] as number);
-    const rec: AfterStopRecord = { draftWords: 0, waitMs: 0, finalizingMs: 0, longestWithoutDraftMs: 0, firstClock: null, lastClock: null, wentBack: false, settled: false };
+    const rec: AfterStopRecord = { draftWords: 0, waitMs: 0, finalizingMs: 0, longestWithoutDraftMs: 0, firstClock: null, lastClock: null, wentBack: false, estimateShown: false, settled: false };
     const words = (sel: string) => ((doc.querySelector(sel)?.textContent ?? '').match(/\S+/g) ?? []).length;
     const shown = (id: string) => doc.querySelector(`[data-testid="${id}"]`) !== null;
     const savedAtArm = doc.documentElement.getAttribute('data-session-persisted-id');
@@ -61,7 +63,9 @@ export function armAfterStopInPage(a: { record: string; sampleMs: number; env?: 
         rec.longestWithoutDraftMs = Math.max(rec.longestWithoutDraftMs, without);
         if (!finalizing) return;
         rec.finalizingMs += step;
-        const clock = /(\d+):(\d\d)/.exec(doc.querySelector('[data-testid="transcript-finalizing-timer"]')?.textContent ?? '');
+        const line = doc.querySelector('[data-testid="transcript-finalizing-timer"]')?.textContent ?? '';
+        if (/about/i.test(line) || (line.match(/\d+:\d\d/g) ?? []).length > 1) rec.estimateShown = true;
+        const clock = /(\d+):(\d\d)/.exec(line);
         if (!clock) return;
         const seconds = Number(clock[1]) * 60 + Number(clock[2]);
         if (rec.lastClock !== null && seconds < rec.lastClock) rec.wentBack = true;
@@ -100,6 +104,8 @@ const s = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 /** HOLD only when the page was never watched. Everything a person would see wrong is a FAIL that names it. */
 export function afterStopVerdict(r: AfterStopRecord | null | undefined): AfterStopVerdict {
     if (!r) return v('HOLD', 'after_stop_unread', 'the screen between Stop and the saved take was not watched');
+    // First: an estimate is wrong however short the wait was.
+    if (r.estimateShown) return v('FAIL', 'estimate_shown', 'the finalizing line promised how long it would take, not only the time so far');
     if (!r.settled) return v('FAIL', 'never_settled', `the take had not finished saving when the screen was read (${s(r.waitMs)} after Stop)`);
     if (r.draftWords === 0) return v('FAIL', 'no_draft_at_stop', 'no live words were on screen when the take was stopped');
     if (r.longestWithoutDraftMs > GAP_MS) return v('FAIL', 'draft_gone', `the ${r.draftWords}-word draft was off the screen for ${s(r.longestWithoutDraftMs)} before the final transcript`);
