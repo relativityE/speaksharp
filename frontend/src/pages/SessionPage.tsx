@@ -34,7 +34,6 @@ import { chooseFocusPoints, chooseOpenMic, isTakeInFlight } from '@/services/pra
 import { usePracticeHistory } from '@/hooks/usePracticeHistory';
 import { useTranscriptionContext } from '@/providers/useTranscriptionContext';
 import { useSessionStore } from '@/stores/useSessionStore';
-import { estimateFinalizeSeconds } from '@/services/transcription/finalizeRateStore';
 import { reconciliationStatusCopy } from '@/utils/finalizedSessionAnalysis';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import AISuggestions from '@/components/session/AISuggestions';
@@ -264,7 +263,6 @@ export const SessionPage: React.FC = () => {
     React.useEffect(() => () => { setupTokenRef.current += 1; }, []);
     // #891 — engine-specific finalize RTF (self-corrects from real decodes) for the "Finalizing… ~Ns"
     // countdown; the estimate itself is computed below once the recording duration is in scope.
-    const activeEngineVersion = useSessionStore(state => state.activeEngineVersion);
 
     const {
         isListening,
@@ -710,8 +708,6 @@ export const SessionPage: React.FC = () => {
     // authoritative projection (runtime FSM + isActiveStt + finalizing + pendingResolutionKind) — no second
     // lock model. The controller's recording lifecycle is INITIATING/ENGINE_INITIALIZING/RECORDING/STOPPING.
     const scoringDurationSeconds = completedSessionDurationSeconds ?? elapsedTime;
-    // #891 — estimate now that the recording duration is in scope; feeds the "Finalizing… ~Ns" countdown.
-    const finalizeEstimateSeconds = estimateFinalizeSeconds(activeEngineVersion, scoringDurationSeconds);
 
     const helpOverlayAvailable = !(
         // engineSelectionLocked is set synchronously on Start INTENT (before the FSM reaches INITIATING),
@@ -1200,7 +1196,6 @@ export const SessionPage: React.FC = () => {
                     interimTranscript={interimTranscript}
                     isFinalizing={isTranscriptFinalizing && !leftTakeStillSaving}
                     startBlockedNotice={leftTakeNotice}
-                    finalizeEstimateSeconds={finalizeEstimateSeconds}
                     draftAtStop={draftAtStop}
                     objectivePoints={activeObjectiveBrief?.points ?? null}
                     objectiveTopic={activeObjectiveBrief?.topic ?? null}

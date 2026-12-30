@@ -190,8 +190,6 @@ export interface SessionOverhaulViewProps {
     focusStartHeld?: boolean;
     /** Why, for the control itself. Null while the speech model has its own status to show there. */
     focusStartNotice?: { label: string; reason: string } | null;
-    /** #891 — finalize-time estimate (s), shown beside the running "Finalizing…" counter in the transcript banner. */
-    finalizeEstimateSeconds?: number | null;
     /** PO 2026-12-27: the words on screen when Stop was pressed. Shown, dimmed, until the finished transcript replaces them. */
     draftAtStop?: string | null;
     /**
@@ -296,7 +294,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     startBlockedNotice = null,
     focusStartHeld = false,
     focusStartNotice = null,
-    finalizeEstimateSeconds,
     draftAtStop,
     objectivePoints,
     objectiveTopic,
@@ -1360,7 +1357,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 // Until the post questions are answered or skipped, nothing measured is shown (rail, highlights, counts).
                 rail={confidencePostPending ? null : <>{afterRail}{inAfter && improvementTake && <AfterTakeImprovement {...improvementTake} />}</>}
                 finalizing={isFinalizing}
-                finalizeEstimateSeconds={finalizeEstimateSeconds}
                 // #1046 Focus Points: highlights mean coverage here, not fillers — the footer says so, and
                 // the filler breakdown is deferred to the delivery strip below (spec §4/§5).
                 transcriptIncomplete={inAfter && transcriptIncomplete}

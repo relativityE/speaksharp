@@ -7,7 +7,6 @@ import logger from '@/lib/logger';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import type { CoverageStatus } from '@/services/rehearsal/outcomeScorecard';
 import { SttStatus, HistorySegment } from '@/types/transcription';
-import type { FinalizeEngineKey } from '@/services/transcription/finalizeRateStore';
 import type { PauseMetrics } from '@/services/audio/pauseDetector';
 import { ENV } from '@/config/TestFlags';
 import type { PracticeFocus } from '@/constants/practiceFocus';
@@ -151,9 +150,6 @@ export interface SessionState {
     sttMode: TranscriptionMode | null;
     modelLoadingProgress: number | null;
     activeEngine: TranscriptionMode | 'none' | null;
-    // #34 resolved finalize-rate key for the active engine (private_v2/private_v4/native/cloud),
-    // used to drive an engine-aware, self-correcting finalize-time estimate.
-    activeEngineVersion: FinalizeEngineKey | null;
     history: Array<HistorySegment>;
     /** `pauses`: where the speaker paused in a finished Focus Points transcript, for the meaning check after Stop. */
     chunks: Array<{ transcript: string; timestamp: number; isFinal: boolean; pauses?: SpokenPauses }>;
@@ -313,7 +309,6 @@ interface SessionActions {
     setSTTStatus: (status: SttStatus) => void;
     setSTTMode: (mode: TranscriptionMode | null) => void;
     setActiveEngine: (engine: TranscriptionMode | 'none' | null) => void;
-    setActiveEngineVersion: (key: FinalizeEngineKey | null) => void;
     setModelLoadingProgress: (progress: number | null) => void;
     setStartTime: (time: number | null) => void;
     tick: () => void;
@@ -412,7 +407,6 @@ const initialState: SessionState = {
     sttMode: null,
     modelLoadingProgress: null,
     activeEngine: null,
-    activeEngineVersion: null,
     history: [],
     chunks: [],
     frozenTranscriptAtStop: null,
@@ -535,7 +529,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
             isListening: false,
             startTime: null,
             activeEngine: null,
-            activeEngineVersion: null,
             modelLoadingProgress: null,
             sttStatus: { type: 'idle', message: 'Ready to record' },
         });
@@ -639,7 +632,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
                     elapsedTime: 0,
                     startTime: null,
                     activeEngine: null,
-                    activeEngineVersion: null,
                     sessionSaved: false,
                     pauseMetrics: initialState.pauseMetrics,
                     pauseMeasuredTake: null,
@@ -656,12 +648,6 @@ export const useSessionStore = create<SessionStore>((set, get) => {
         set((state) => {
             if (state.activeEngine === engine) return state;
             return { activeEngine: engine };
-        }),
-
-    setActiveEngineVersion: (key) =>
-        set((state) => {
-            if (state.activeEngineVersion === key) return state;
-            return { activeEngineVersion: key };
         }),
 
     setModelLoadingProgress: (progress) => {
