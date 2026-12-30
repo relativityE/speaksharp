@@ -185,6 +185,8 @@ export const SOURCE_CONTRACTS=Object.freeze([
   // with the turn-key STT browser proof. Wiring only: this consumer records nothing and never runs either file.
   'tests/local/ten-minute-take.spec.ts',
   'tests/e2e/helpers/isolatedRealWorkerApp.ts',
+  // What every browser test's page fails on. Wiring only: the browser tests that use it run in their own CI jobs.
+  'tests/e2e/fixtures.ts',
   ...WORKFLOW_CONSOLIDATION_INPUTS,
   ...PRIVATE_BENCHMARK_SOURCES,
 ]);
@@ -730,6 +732,11 @@ const wiring={
     "await expect(stop, 'stops by itself at the limit').toBeHidden({ timeout: 60_000 });",
     "expect(found.filter((m) => m.word < 0).map((m) => m.says), 'every part of the talk was saved').toEqual([]);",
     "expect(blocked, 'nothing left this computer').toEqual([]);",
+  ],
+  'tests/e2e/fixtures.ts':[
+    "if (upperText.includes('CONTENT SECURITY POLICY')) throw new Error(`[E2E_CONTENT_SECURITY_POLICY] ${text}`);",
+    'throw new Error(`[E2E_FATAL_CONSOLE_ERROR] ${text}`);',
+    "page.on('pageerror', error => {",
   ],
   'tests/e2e/helpers/isolatedRealWorkerApp.ts':[
     'assertNoRootDotenv(process.cwd(), BUILD_MODE);',
