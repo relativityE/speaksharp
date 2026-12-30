@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { holdsSoftSpeech, isLoneWordAudio } from '../quietSpeech';
+import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn } from '../quietSpeech';
 
 const SR = 16_000;
 const ROOM = 0.0016;
@@ -35,5 +35,19 @@ describe('speech judged against the room it is spoken in', () => {
         expect(isLoneWordAudio(make(2, between(1, 1.05, () => 0.3)))).toBe(false);
         expect(isLoneWordAudio(make(2, () => ROOM))).toBe(false);
         expect(isLoneWordAudio(new Float32Array(0))).toBe(false);
+    });
+
+    it('gives back the quiet before a lone word that starts its piece, and only then', () => {
+        const quiet = make(LEAD_IN_SAMPLES / SR, () => ROOM);
+        const word = make(1, between(0.04, 0.36, () => 0.2));
+        expect(isLoneWordAudio(word), 'taken for a scrap without it').toBe(false);
+        expect(needsLeadIn(word, quiet)).toBe(true);
+        expect(isLoneWordAudio(Float32Array.from([...quiet, ...word]))).toBe(true);
+
+        expect(needsLeadIn(word, make(0.2, between(0.15, 0.2, () => 0.2))), 'the word began before the cut').toBe(false);
+        expect(needsLeadIn(word, new Float32Array(0)), 'the start of the take').toBe(false);
+        expect(needsLeadIn(make(1, between(0.3, 0.62, () => 0.2)), quiet), 'it has its own quiet').toBe(false);
+        expect(needsLeadIn(make(3, words(0.2)), quiet), 'a sentence').toBe(false);
+        expect(needsLeadIn(make(1, () => ROOM), quiet), 'no sound').toBe(false);
     });
 });

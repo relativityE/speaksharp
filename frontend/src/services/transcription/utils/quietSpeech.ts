@@ -20,6 +20,9 @@ const SOFT_SPEECH_SECONDS = 0.6;
 const LONE_WORD_SECONDS = 0.15;
 const LONE_WORD_QUIET_SECONDS = 0.1;
 
+/** How much of the quiet before a lone word is given back to it. */
+export const LEAD_IN_SAMPLES = Math.round(SR * 0.2);
+
 function speechFrames(audio: Float32Array): boolean[] {
   const levels: number[] = [];
   for (let at = 0; at + FRAME <= audio.length; at += FRAME) {
@@ -34,6 +37,24 @@ function speechFrames(audio: Float32Array): boolean[] {
 const seconds = (frames: readonly boolean[]): number => (frames.filter(Boolean).length * FRAME) / SR;
 
 export const holdsSoftSpeech = (audio: Float32Array): boolean => seconds(speechFrames(audio)) >= SOFT_SPEECH_SECONDS;
+
+/**
+ * Live pieces are taken on a timer, so one can begin right at a word: its quiet went to the piece before. Without it "Um." is
+ * heard as "on.", and a lone "Yes." looks like a scrap of a cut word. True when `audio` is one short sound that starts at once
+ * and `before`, the audio just ahead of it, is quiet.
+ */
+export function needsLeadIn(audio: Float32Array, before: Float32Array): boolean {
+  if (before.length < LEAD_IN_SAMPLES) return false;
+  const joined = new Float32Array(before.length + audio.length);
+  joined.set(before);
+  joined.set(audio, before.length);
+  const frames = speechFrames(joined);
+  const starts = before.length / FRAME;
+  const spoken = seconds(frames);
+  return spoken >= LONE_WORD_SECONDS && spoken < SOFT_SPEECH_SECONDS
+    && !frames.slice(0, starts).some(Boolean)
+    && frames.slice(starts, starts + Math.round((LONE_WORD_QUIET_SECONDS * SR) / FRAME)).some(Boolean);
+}
 
 /** One short sound with quiet on both sides ("Yes."), so it can't be a scrap of a word that was cut. */
 export function isLoneWordAudio(audio: Float32Array): boolean {

@@ -21,6 +21,7 @@ import { PRIV_CLOUD_AUDIO, PRIV_STT, PRIV_STT_DERIVED, SESSION_PAUSE } from '../
 import { emptyFocusDetectionStats, type FocusDetectionStats } from '../../utils/focusDetectionPass';
 import { OPEN_MIC_MAX_WAIT_SECONDS, WORD_SAFE_SEARCH_SECONDS } from '../../utils/wordSafeCut';
 import { mergeFinalTranscriptUpdate, selectStopTranscript } from '../../TranscriptionService';
+import { LEAD_IN_SAMPLES } from '../../utils/quietSpeech';
 
 // Global mocks to prevent resolution errors
 vi.mock('@xenova/transformers', () => ({}));
@@ -1770,10 +1771,10 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     const t = i / SR;
                     return (i % 2 ? 1 : -1) * (t >= from && t < to && (t - from) % 0.28 < 0.2 ? loudness : 0.0016);
                 });
-                const after = async (audio: Float32Array, text: string) => {
+                const after = async (audio: Float32Array, text: string, endOfFirst = 0) => {
                     await begin(0, undefined, false);
                     scripted(['our main goal is to win back customers', text], () => 0);
-                    const first = batch(); first.fill(0, first.length - Math.round(0.2 * SR));
+                    const first = batch(); first.fill(0, first.length - Math.round(0.2 * SR)); first.fill(endOfFirst, first.length - Math.round(0.18 * SR), first.length - Math.round(0.12 * SR));
                     frame?.(first); await vi.advanceTimersByTimeAsync(PRIV_STT.PROCESSING_INTERVAL_MS);
                     frame?.(audio); await vi.advanceTimersByTimeAsync(1000);
                     const shown = updates().filter((u) => u.final !== undefined).map((u) => u.final).slice(1);
@@ -1793,8 +1794,18 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     expect(await after(said(2.5, 0.8, 1.28, 0.3), 'Yes.')).toEqual(['Yes.']);
                 });
 
-                it('CONTROL: the same text from a sound cut at its start is still dropped', async () => {
-                    expect(await after(said(2.5, 0, 0.48, 0.3), 'Yes.')).toEqual([]);
+                it('CONTROL: the same text from a sound that runs on from another is still dropped', async () => {
+                    expect(await after(said(2.5, 0, 0.48, 0.3), 'Yes.', 0.02)).toEqual([]);
+                });
+
+                it('a lone word that starts its piece gets back the quiet the piece before took, and shows live', async () => {
+                    const word = said(2.5, 0.04, 0.52, 0.3);
+                    expect(await after(word, 'Yes.')).toEqual(['Yes.']);
+                    const live = audioCalls().filter((c) => !c.final);
+                    const heard: Float32Array = live[live.length - 1].audio;
+                    expect(heard.length).toBe(word.length + LEAD_IN_SAMPLES);
+                    expect(heard.slice(LEAD_IN_SAMPLES)).toEqual(word);
+                    expect(heard.slice(0, LEAD_IN_SAMPLES).every((v) => v === 0)).toBe(true);
                 });
             });
 

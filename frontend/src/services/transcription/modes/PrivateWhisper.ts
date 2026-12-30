@@ -48,7 +48,7 @@ import { MicStream } from '../utils/types';
 import { MicReadinessGate } from '../utils/micReadiness';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
-import { holdsSoftSpeech, isLoneWordAudio } from '../utils/quietSpeech';
+import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn } from '../utils/quietSpeech';
 import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
@@ -1827,6 +1827,13 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         focusPieceEndedMidSpeech = wordSafeCarry !== null || tailIsVoiced(processedAudio);
       }
 
+      // The whole live buffer is the end of the take, so what came just before it is still in the take.
+      const wholeBuffer = !force && !this.retryAudioBuffer && processedAudio.length + (wordSafeCarry?.length ?? 0) === concatenated.length;
+      const before = wholeBuffer ? this.takeAudioBefore(concatenated.length, LEAD_IN_SAMPLES) : null;
+      const decodedAudio = before && needsLeadIn(processedAudio, before)
+        ? inheritPcmConcat(concatenateFloat32Arrays([before, processedAudio]), [before, processedAudio], 'live-concat')
+        : processedAudio;
+
       // Atomically capture and clear live frames in the same synchronous tick.
       // New frames that arrive while inference is running will be appended to a
       // fresh buffer by the mic listener and processed on a later interval.
@@ -1859,15 +1866,15 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
           peak: Number(energy.peak.toFixed(6)),
         }, '[PRIVATE_TRACE] model_inference_start');
       }
-      const capturedAudioIndex = capturePrivateInferenceAudio(processedAudio);
+      const capturedAudioIndex = capturePrivateInferenceAudio(decodedAudio);
       // `force` IS the finality signal: `processAudio({ force: true })` is the stop-commit and every
       // other call is a live window. Passing it through is what lets a streaming engine finalize once
       // instead of guessing -- and guessing closed the session stream on the first live decode.
-      this.pcmReceiptCapture?.decode(processedAudio, force);
+      this.pcmReceiptCapture?.decode(decodedAudio, force);
       const mainDecodeStartedAtMs = performance.now();
       const takeStats = this.focusDetectStats; // this take's own: a pass that outlives its take never touches the next one's
       if (this.focusDetectEnabled && !force) { takeStats.mainRunningSinceMs = Date.now(); this.publishFocusDetectStats(); }
-      const result = await this.privateSTT.transcribe(processedAudio, { final: force }).finally(() => {
+      const result = await this.privateSTT.transcribe(decodedAudio, { final: force }).finally(() => {
         if (takeStats.mainRunningSinceMs === null || force) return;
         takeStats.mainRunningSinceMs = null;
         if (takeStats === this.focusDetectStats) this.publishFocusDetectStats();
@@ -2251,7 +2258,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         // A lone "um" is what this app is for: it shows live like any other word.
         && !LONE_HESITATION.test(newText)
         // So does a lone "Yes" with a pause on both sides. What is dropped here is a scrap of a word that was cut.
-        && !isLoneWordAudio(processedAudio)) {
+        && !isLoneWordAudio(decodedAudio)) {
         pushPrivateTimeline('tiny_post_transcript_fragment_drop', {
           serviceId: this.serviceId,
           runId: this.instanceId,
@@ -3024,6 +3031,20 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
       this.utteranceAudioChunks.push(inheritPcmSlice(chunk, chunk.slice(0), 0, 'utterance-copy'));
       this.utteranceSampleCount += chunk.length;
     }
+  }
+
+  /** The `length` samples of the take that end `fromEnd` samples before its end. Empty when the take is shorter than that. */
+  private takeAudioBefore(fromEnd: number, length: number): Float32Array {
+    const kept: Float32Array[] = [];
+    let held = 0;
+    for (let i = this.utteranceAudioChunks.length - 1; i >= 0 && held < fromEnd + length; i -= 1) {
+      kept.unshift(this.utteranceAudioChunks[i]);
+      held += this.utteranceAudioChunks[i].length;
+    }
+    if (held < fromEnd + length) return new Float32Array(0);
+    const audio = inheritPcmConcat(concatenateFloat32Arrays(kept), kept, 'live-concat');
+    const at = held - fromEnd - length;
+    return inheritPcmSlice(audio, audio.slice(at, at + length), at, 'live-cap');
   }
 
   /** Fire the one-shot capture-limit signal (status + callback + diagnostics) exactly once per recording. */
