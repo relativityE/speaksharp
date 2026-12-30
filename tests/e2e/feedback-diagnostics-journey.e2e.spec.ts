@@ -15,7 +15,7 @@ import { boundaryRecord, installFeedbackDiagnosticsBoundary, scriptBoundary, typ
 import { validateFeedbackDiagnostics } from '../live/helpers/feedbackDiagnosticContract';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const SAVED_COPY = "The review didn't load. Your session is saved.";
+const SAVED_COPY = "AI coaching is unavailable right now. Your session is saved.";
 const UNKNOWN_REVIEW_COPY = 'Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.';
 
 /** One saved Open Mic take whose automatic coaching request gets `coaching`. Returns the saved session id. */

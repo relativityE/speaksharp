@@ -31,7 +31,9 @@ async function readSettledImprovement(sessionId: string, ownerId: string, signal
  * take has a score: until then, and when it can have none, the reason does.
  * PO 2026-12-27: `reviewed` = this take's coaching is on screen, so an Open Mic score out of 80 is read again for its transcript points.
  */
-export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: { sessionId: string; ownerId: string; reviewed?: boolean }) {
+export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coachingUnavailable = false }: {
+    sessionId: string; ownerId: string; reviewed?: boolean; coachingUnavailable?: boolean;
+}) {
     const client = useQueryClient();
     // A take that was already reviewed when it appeared is read once, with everything in it.
     const readAfterReview = useRef(reviewed ? sessionId : null);
@@ -50,7 +52,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: {
         void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
     }, [reviewed, sessionId, ownerId, client]);
     const score = sessionImprovementScoreLabel(query.data);
-    const note = partialTotalNote(query.data);
+    const note = partialTotalNote(query.data, coachingUnavailable);
     return (
         <section
             className="mt-3.5 rounded-[14px] border border-neutral-border-strong bg-white px-5 py-[18px]"

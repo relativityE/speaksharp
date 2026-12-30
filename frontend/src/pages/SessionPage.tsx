@@ -445,6 +445,7 @@ export const SessionPage: React.FC = () => {
      */
     const [reviewReadAttempt, setReviewReadAttempt] = React.useState(0);
     const [reviewShownFor, setReviewShownFor] = React.useState<string | null>(null);
+    const [reviewUnavailableFor, setReviewUnavailableFor] = React.useState<string | null>(null);
     const reviewReadTimedOut = reviewReadAttempt >= REVIEW_READ_MAX_ATTEMPTS;
     // NOTE: an extra "recovering between attempts" flag was added here and then REMOVED as redundant.
     // Mutating it away left the casualty that asserts the surface still reads `pending` after the first
@@ -1085,7 +1086,7 @@ export const SessionPage: React.FC = () => {
                     reviewTotals={reviewTotals}
                     reviewPauses={reviewPauses}
                     improvementTake={savedTakeInput.saveConfirmed && reviewSessionId && authUserId && !signedOutByUser
-                        ? { sessionId: reviewSessionId, ownerId: authUserId, reviewed: reviewShownFor === reviewSessionId } : null}
+                        ? { sessionId: reviewSessionId, ownerId: authUserId, reviewed: reviewShownFor === reviewSessionId, coachingUnavailable: reviewUnavailableFor === reviewSessionId } : null}
                     isListening={isListening}
                     sttStatus={sttStatus}
                     elapsedTime={elapsedTime}
@@ -1159,6 +1160,7 @@ export const SessionPage: React.FC = () => {
                             // Points, its written point results), never a saved transcript.
                             savedSessionReady={reviewReadyForRequest && focusResultsReady}
                             onReviewShown={setReviewShownFor}
+                            onReviewUnavailable={setReviewUnavailableFor}
                             firstPartOnly={coachingReadsFirstPartOnly(reviewTranscript)}
                             product={reviewIsFocusPoints ? 'focus_points' : 'open_mic'}
                             takeMeaning={takeMeaning}

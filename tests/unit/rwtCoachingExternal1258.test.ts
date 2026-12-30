@@ -976,7 +976,7 @@ describe('current coaching error headlines and local-deadline classification', (
         },
     }) as never;
     it.each([
-        "The review didn't load. Your session is saved.", localTimeoutHeadline, providerHeadline,
+        "The review didn't load. Your session is saved.", 'AI coaching is unavailable right now. Your session is saved.', localTimeoutHeadline, providerHeadline,
         'UNKNOWN (local normalization): Unknown error. Your session is saved.',
         'RESOURCE_EXHAUSTED: The service rate limit was exceeded. Your session is saved.',
         'RESOURCE_EXHAUSTED: The service credit balance is depleted. Your session is saved.',

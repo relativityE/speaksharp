@@ -64,6 +64,16 @@ describe('SignInPage — forgot password from the primary sign-in page (P1, anti
         expect(screen.queryByText(/whatever|not found|no account/i)).not.toBeInTheDocument();
     });
 
+    it('U05: a reset request that never left says so', async () => {
+        const user = userEvent.setup();
+        mockResetPasswordForEmail.mockResolvedValue({ error: { name: 'AuthRetryableFetchError', message: 'Failed to fetch', status: 0 } });
+        render(<SignInPage />);
+        await user.type(screen.getByTestId('email-input'), 'real@example.com');
+        await user.click(screen.getByTestId('forgot-password-button'));
+        expect(await screen.findByTestId('auth-error-message')).toHaveTextContent('We couldn’t connect. Check your connection, then try again.');
+        expect(screen.queryByTestId('auth-message')).not.toBeInTheDocument();
+    });
+
     it('does not call the provider with an empty email (prompts to enter one, no enumeration)', async () => {
         const user = userEvent.setup();
         render(<SignInPage />);

@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
+import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
 import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
@@ -17,13 +18,15 @@ type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
 const friendlyErrors: Record<string, string> = {
   'Invalid login credentials': 'The email or password you entered is incorrect.',
   'User already registered': 'An account with this email already exists. Please sign in.',
-  'Email not confirmed': 'Confirm your email first. Open the link we sent you, then sign in.',
+  'Email not confirmed': EMAIL_NOT_CONFIRMED,
   'email rate limit exceeded': 'Too many emails were requested. Wait a few minutes, then try again.',
   'Request rate limit reached': 'Too many attempts. Wait a few minutes, then try again.',
-  'Failed to fetch': 'We couldn’t connect. Check your connection, then try again.',
 };
 
-const mapError = (message: string) => {
+const mapError = (message: string, err?: unknown) => {
+  const outage = authOutage(err);
+  if (outage === 'no_connection') return AUTH_NO_CONNECTION;
+  if (outage === 'service_down') return 'Sign-in and sign-up are unavailable right now. Try again in a few minutes.';
   try {
     // Handle JSON-formatted Supabase errors
     const parsed = JSON.parse(message);
@@ -109,7 +112,7 @@ export default function AuthPage() {
           // Credentials failed — stay on page, show inline error (red bold)
           const weak = isWeakPasswordError(signUpError);
           if (weak) setInlineErrorField('password');
-          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message));
+          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message, signUpError));
           setIsSubmitting(false);
           return;
         }
@@ -134,7 +137,9 @@ export default function AuthPage() {
           // Log the error class only (no email, no token); the UI response stays neutral regardless.
           logger.warn({ name: resetError.name }, '[AuthPage] Password reset request error (suppressed from UI)');
         }
-        setMessage("If an account exists for this email, we'll send reset instructions.");
+        // A request that never left says nothing about the account, so it can be reported.
+        if (authOutage(resetError) === 'no_connection') setError(AUTH_NO_CONNECTION);
+        else setMessage("If an account exists for this email, we'll send reset instructions.");
         return;
       }
 
@@ -163,7 +168,7 @@ export default function AuthPage() {
       } else if (typeof err === 'object' && err !== null && 'message' in err) {
         errorMessage = (err as { message: string }).message;
       }
-      setError(mapError(errorMessage));
+      setError(mapError(errorMessage, err));
     } finally {
       setIsSubmitting(false);
     }

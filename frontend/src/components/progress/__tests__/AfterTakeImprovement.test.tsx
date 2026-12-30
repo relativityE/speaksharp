@@ -117,6 +117,21 @@ describe('#51 — Session improvement right after recording', () => {
         const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
         const note = () => screen.queryByTestId('score-partial-total');
 
+        it('U17: says so when coaching was on but unavailable, and only beside a score out of 80', async () => {
+            const card = (sessionId: string) => (
+                <QueryClientProvider client={client}><AfterTakeImprovement sessionId={sessionId} ownerId="owner-1" coachingUnavailable /></QueryClientProvider>
+            );
+            load.mockResolvedValueOnce(OF_80).mockResolvedValue(OF_100);
+            const { rerender } = render(card('take-1'));
+            await settle();
+            expect(value()).toHaveTextContent('80 / 80');
+            expect(note()).toHaveTextContent('Out of 80: AI coaching was unavailable, so the other 20 points weren’t scored.');
+            rerender(card('take-2'));
+            await settle();
+            expect(value()).toHaveTextContent('96 / 100');
+            expect(note()).toBeNull();
+        });
+
         it('is out of 80 and says why, then out of 100 once the feedback is shown', async () => {
             load.mockResolvedValueOnce(OF_80).mockResolvedValue(OF_100);
             const { rerender } = render(show());

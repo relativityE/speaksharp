@@ -78,6 +78,16 @@ describe('AuthPage — forgot password (anti-enumeration)', () => {
         expect(screen.queryByText(/whatever|not found|no account|doesn't exist/i)).not.toBeInTheDocument();
     });
 
+    it('U05: a reset request that never left says so', async () => {
+        const user = userEvent.setup();
+        mockResetPasswordForEmail.mockResolvedValue({ error: { name: 'AuthRetryableFetchError', message: 'Failed to fetch', status: 0 } });
+        await openForgotPassword(user);
+        await user.type(screen.getByTestId('email-input'), 'real@example.com');
+        await user.click(screen.getByTestId('sign-in-submit'));
+        expect(await screen.findByText('We couldn’t connect. Check your connection, then try again.')).toBeInTheDocument();
+        expect(screen.queryByText(NEUTRAL)).not.toBeInTheDocument();
+    });
+
     it('does not reveal account existence: existing and non-existing inputs render the same message', async () => {
         // existing
         const user1 = userEvent.setup();

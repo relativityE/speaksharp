@@ -104,6 +104,20 @@ describe('AuthPage signup email validation', () => {
         expect(screen.queryByText('An unexpected error occurred.')).not.toBeInTheDocument();
     });
 
+    it.each([
+        [0, 'We couldn’t connect. Check your connection, then try again.'],
+        [503, 'Sign-in and sign-up are unavailable right now. Try again in a few minutes.'],
+    ])('U05: sign-up says so when the service cannot answer (status %d)', async (status, shown) => {
+        const user = userEvent.setup();
+        mockSignUp.mockResolvedValueOnce({ data: { user: null, session: null },
+            error: Object.assign(new Error('{}'), { name: 'AuthRetryableFetchError', status }) });
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent(shown);
+    });
+
     it.each(['{"code":"internal","message":"relation auth.users row 7 locked"}', 'relation auth.users row 7 locked', 'toString'])(
         'an unknown sign-in answer stays generic and is never shown: %s', async (serverMessage) => {
             const user = userEvent.setup();

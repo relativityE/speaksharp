@@ -10,15 +10,18 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Mail } from 'lucide-react';
 import logger from '../lib/logger';
+import { AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
 
 const getSafeSignInError = (err: unknown): string => {
     const rawMessage = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
     const message = rawMessage.toLowerCase();
 
-    if (err instanceof TypeError && message.includes('failed to fetch')) {
-        return 'Unable to reach sign-in. Check your connection and try again.';
-    }
-    if (message.includes('invalid login') || message.includes('invalid credentials') || message.includes('email not confirmed')) {
+    const outage = authOutage(err);
+    if (outage === 'no_connection') return AUTH_NO_CONNECTION;
+    if (outage === 'service_down') return 'Sign-in is unavailable right now. Your account is safe. Try again in a few minutes.';
+    // The server says this only after the password matched, so it tells a stranger nothing.
+    if (message.includes('email not confirmed')) return EMAIL_NOT_CONFIRMED;
+    if (message.includes('invalid login') || message.includes('invalid credentials')) {
         return 'Email or password not recognized. Check your details or use a sign-in link.';
     }
     if (message.includes('rate') || message.includes('too many')) {
@@ -65,18 +68,23 @@ export default function SignInPage() {
             return;
         }
         setIsSendingReset(true);
+        let sent = true;
         try {
             const supabase = getSupabaseClient();
             // Anti-enumeration: fire the provider reset (only emails a registered, verified address)
             // and ALWAYS show the same neutral response. The link lands on /auth/reset. No email or
             // token is logged.
-            await supabase.auth.resetPasswordForEmail(normalizedEmail, {
+            const { error: resetError } = await supabase.auth.resetPasswordForEmail(normalizedEmail, {
                 redirectTo: `${window.location.origin}/auth/reset`,
             });
+            sent = authOutage(resetError) !== 'no_connection';
         } catch (err: unknown) {
             logger.warn({ name: (err as { name?: string })?.name }, '[SignInPage] password reset request error (suppressed from UI)');
+            sent = authOutage(err) !== 'no_connection';
         } finally {
-            setMessage("If an account exists for this email, we'll send reset instructions.");
+            // A request that never left says nothing about the account, so it can be reported.
+            if (sent) setMessage("If an account exists for this email, we'll send reset instructions.");
+            else setError(AUTH_NO_CONNECTION);
             setIsSendingReset(false);
         }
     };
@@ -118,6 +126,7 @@ export default function SignInPage() {
             return;
         }
         setIsSendingMagicLink(true);
+        let sent = true;
         try {
             const supabase = getSupabaseClient();
             // Anti-circumvention: `shouldCreateUser: false` issues a sign-in link ONLY to an
@@ -127,17 +136,20 @@ export default function SignInPage() {
             // ALWAYS show the same neutral message (an unknown email now errors with "Signups not
             // allowed for otp"; surfacing that would reveal whether the account exists) — mirrors the
             // password-reset path above.
-            await supabase.auth.signInWithOtp({
+            const { error: linkError } = await supabase.auth.signInWithOtp({
                 email: normalizedEmail,
                 options: {
                     shouldCreateUser: false,
                     emailRedirectTo: `${window.location.origin}${magicLinkPath}`,
                 },
             });
+            sent = authOutage(linkError) !== 'no_connection';
         } catch (err: unknown) {
             logger.warn({ name: (err as { name?: string })?.name }, '[SignInPage] magic-link request error (suppressed from UI)');
+            sent = authOutage(err) !== 'no_connection';
         } finally {
-            setMessage("If an account exists for this email, we'll send a sign-in link.");
+            if (sent) setMessage("If an account exists for this email, we'll send a sign-in link.");
+            else setError(AUTH_NO_CONNECTION);
             setIsSendingMagicLink(false);
         }
     };
