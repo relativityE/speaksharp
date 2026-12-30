@@ -192,14 +192,14 @@ jobs:
       # the runner links this checkout to a project. Vercel's unlinked-CI contract needs BOTH
       # VERCEL_ORG_ID and VERCEL_PROJECT_ID; with only the project id the command is not reliably bound
       # and `--yes` is not authentication — it accepts defaults, which can infer a different project or
-      # create and link an unintended one. Both are read from the `preview` environment and neither is
-      # ever printed.
+      # create and link an unintended one. Read the project ID from the configured GitHub variable
+      # and the organization ID from its existing secret binding; neither is ever printed.
       - name: Deploy to Vercel Preview
         id: deploy
         env:
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: |
           set -euo pipefail
           # FAIL CLOSED ON EITHER IDENTITY. Deploying with one of the two absent is precisely the
@@ -224,7 +224,7 @@ jobs:
         env:
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           PREVIEW_URL: ${{ steps.deploy.outputs.preview_url }}
         run: |
           set -euo pipefail
