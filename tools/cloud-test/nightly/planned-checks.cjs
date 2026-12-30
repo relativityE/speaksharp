@@ -119,7 +119,7 @@ const RECEIPT_STEPS = Object.freeze({
  * The ordinary browser legs: their planned rows ARE their receipt's reviewed rows, so each row's own check has the row's id. The job
  * publishes the evaluated ones as `rows` and every other recorded one in `diagnostics`.
  */
-const ORDINARY_LEGS = Object.freeze(['J1.d', 'J4.a', 'J5.c', 'J6']);
+const ORDINARY_LEGS = Object.freeze(['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']);
 /** J5.c's two rows that run on their own disposable stack, by the check that proves each (hosted-nightly-report-cli.cjs closedTabRetention). */
 const ISOLATED_ROWS = Object.freeze({ 'late-retry-save-saves-once': 'late_retry_save', 'never-return-take-keeps-nothing-past-its-keep': 'never_return' });
 
