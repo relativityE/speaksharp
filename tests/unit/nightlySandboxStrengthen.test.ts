@@ -416,6 +416,20 @@ describe('wiring guards', () => {
         expect(j1e).toContain('wall: withSavedDetail(wall, detailWall) };');
         expect(j1e).not.toContain('async function readWall(');
     });
+    it('J1.e records its own four shared checks after its pages close and before its account is deleted', () => {
+        const j1e = src('tests/live/rwt-trial-expiry-crossing.live.spec.ts');
+        const at = (text: string) => { expect(j1e.split(text)).toHaveLength(2); return j1e.indexOf(text); };
+        // Every context is watched before its first page action.
+        expect(at('await parity.attach(page.context());')).toBeLessThan(at("await prepareRunOwnedAccount(page, receipt, owner, 'trial-crossing', admin, key)"));
+        expect(at('await parity.attach(fresh);')).toBeLessThan(at('const freshPage = await fresh.newPage();'));
+        const order = ['parity.ownedPagesClosedRow(aliveReceipt(receipt, alive))', 'parity.noCloudSttAfterCloseRow(aliveReceipt(receipt, alive));',
+            'parity.startPressRow(aliveReceipt(receipt, alive), J1E_START_PRESS_BUDGET);', 'signedInOwnerBoundVerdict({', "steps.step('close owned browser contexts'"].map(at);
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        // Both routes to the owned deletion close the browser first.
+        expect(j1e).toMatch(/await closeBrowser\(\);\n\s+if \(owner\.email\) await finalizeOwnedCleanup\(/);
+        expect(j1e).toMatch(/await closeBrowser\(\);\n\s+return !!owner\.email && \(await cleanup\.settle\(/);
+        expect(j1e).toContain("const J1E_START_PRESS_BUDGET: StartPressBudget = { total: 1, perControl: { 'mic-download': 1, 'mic-start': 1 } };");
+    });
     it('J2 conversion shows the wall on screen before paying and after the cancelled Checkout; J9.a judges the Progress numbers', () => {
         const spec = src('tests/billing/user-journey/journey.billing.spec.ts');
         const conversion = spec.slice(spec.indexOf("if (this.journey === 'conversion') {\n      // Nightly audit"), spec.indexOf("} else if (this.journey === 'failed_checkout')"));

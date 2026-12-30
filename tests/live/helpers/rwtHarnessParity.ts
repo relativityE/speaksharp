@@ -171,6 +171,19 @@ export class HarnessParityTap {
     }
 
     /**
+     * The no-Cloud row for a journey that reads it after closing its pages (Sam, Dec 30): a request already seen FAILs whatever else is
+     * true, and zero counts only once every owned page is proven closed, so a request sent while closing cannot be missed.
+     */
+    noCloudSttAfterCloseRow(receipt: RowSink): void {
+        if (this.cloudSttRequests === 0 && this.cloudSttSockets === 0 && this.ownedPagesClosedAt === null) {
+            receipt.row('no Cloud speech-to-text request', 'HOLD', 'a page of the journey was not proven closed, so the final count is not known',
+                { cloudSttRequests: 0, cloudSttSockets: 0, contextsAttached: this.contexts.size, pagesObserved: this.pages.size });
+            return;
+        }
+        this.noCloudSttRow(receipt);
+    }
+
+    /**
      * `budget` is the journey's DESIGNED Start presses: a total and a maximum per control (a control not listed allows none), or
      * null while not yet settled (HOLD with the counts). At least one press is required: a journey that never started proves nothing.
      */

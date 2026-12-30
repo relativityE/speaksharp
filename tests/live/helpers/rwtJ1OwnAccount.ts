@@ -106,6 +106,22 @@ export function ownerBoundVerdict(o: { signup: string | null; canaryClaim: strin
         : { status: 'FAIL', reason: 'saved-take-not-owners', detail: 'a take this journey saved is not read back under its own run-owned account' };
 }
 
+/**
+ * owner-bound for a journey that signs in again: the saved take is this owner's (`ownerBoundVerdict`), and every browser the journey
+ * used was signed in as exactly that account. `signedInAs` is the account id each browser held, null when it was not read. Another
+ * account in any browser is a FAIL; an unread one HOLDs.
+ */
+export function signedInOwnerBoundVerdict(o: Parameters<typeof ownerBoundVerdict>[0] & { signedInAs: readonly (string | null)[] }): ReturnType<typeof ownerBoundVerdict> {
+    const saved = ownerBoundVerdict(o);
+    if (saved.status === 'FAIL') return saved;
+    if (o.ownerUid && o.signedInAs.some((uid) => uid !== null && uid !== o.ownerUid)) {
+        return { status: 'FAIL', reason: 'browser-not-owner', detail: 'a browser of this journey was signed in to another account' };
+    }
+    if (saved.status !== 'PASS') return saved;
+    return o.signedInAs.length > 0 && o.signedInAs.every((uid) => uid === o.ownerUid) ? saved
+        : { status: 'HOLD', reason: 'browser-owner-unread', detail: 'which account a browser of this journey was signed in to was not read' };
+}
+
 /** What J1.c's finalization judges probe-save-isolation on: its captured first take, or why the probe pair was not reached. */
 export type J1cProbe = { captured: string } | { hold: string };
 /** The probe-save-isolation input from what J1.c observed: the pair exists only when the first take saved and the short Stop was a probe. */
