@@ -75,7 +75,8 @@ describe('Private-only public product copy contract (#1254)', () => {
     // locked to the CONTROL'S REAL NAME — telling a user to use a button that no longer exists is the
     // failure this contract exists to prevent, so the lock moves with the rename rather than pinning
     // a stale name.
-    expect(surfaces.legal).toContain('Deleting a session or your account also removes the associated restricted recovery copy from the app database.');
+    expect(surfaces.legal).toContain('After a newer transcript is successfully saved, the current retention process clears older transcript text and its recovery copy from the app database.');
+    expect(surfaces.legal).toContain('Deleting your account also removes its restricted recovery copies from the app database.');
     expect(surfaces.legal).toContain('A fixed retention and deletion timeline for other retained records has not been published; use Share Feedback for a data-retention request.');
     expect(surfaces.legal).toContain('use Share Feedback for account, privacy, retention, or data questions');
     expect(surfaces.legal).toContain('Use Account to request account deletion.');

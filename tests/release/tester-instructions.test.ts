@@ -23,7 +23,8 @@ describe('canonical tester and customer instructions', () => {
     expect(userGuide).toMatch(/AI coaching is a separate opt-in and requires transcript saving/i);
     expect(userGuide).toMatch(/If you opt in, SpeakSharp can send saved transcript text/i);
     expect(userGuide).toMatch(/only the most recent saved transcript remains available in your session history/i);
-    expect(userGuide).toMatch(/older text can remain in a restricted recovery copy/i);
+    expect(userGuide).toMatch(/current retention process clears older text and its recovery copy from the app database/i);
+    expect(userGuide).toMatch(/Text from before this rule can remain in a restricted recovery copy/i);
     expect(userGuide).not.toMatch(/coaching starts automatically|server-side copy of removed text/i);
   });
 
