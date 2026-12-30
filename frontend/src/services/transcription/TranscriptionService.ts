@@ -1515,9 +1515,11 @@ export default class TranscriptionService {
         await engineStopping;
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
         countedTranscript = (this.strategy as { getCountedTranscript?: () => CountedTranscript | null }).getCountedTranscript?.() ?? null;
-        transcriptIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.() ?? false;
+        const engineSaysIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.();
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
+        // An engine that reports this has no text of its own: any words kept are only the preview, never a finished transcript.
+        transcriptIncomplete = engineSaysIncomplete === true || (engineSaysIncomplete === false && !strategyTranscript && transcript.length > 0);
         // #891 data-integrity (FLAG-ONLY): preserve the saved transcript. We previously collapsed
         // repetition loops here for "saved-transcript integrity", but a hallucinated loop cannot be
         // reliably distinguished from genuine repeated speech, so we keep the raw authoritative text

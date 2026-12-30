@@ -39,7 +39,7 @@ const afterProps = {
 describe('SessionAfterState — the shared slot map', () => {
     it('CR-2: says some words may be missing, above the transcript, only for a take whose final transcript was not finished', () => {
         const { rerender } = render(<SessionAfterState {...afterProps} transcriptIncomplete />);
-        expect(TRANSCRIPT_INCOMPLETE_COPY).toBe("Some words may be missing. We couldn't finish the final transcript for this recording.");
+        expect(TRANSCRIPT_INCOMPLETE_COPY).toBe('Some words may be missing. This recording took too long to process on this computer.');
         const notice = screen.getByTestId('transcript-incomplete-notice');
         expect(notice).toHaveTextContent(TRANSCRIPT_INCOMPLETE_COPY);
         expect(notice.compareDocumentPosition(screen.getByTestId('review-transcript')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

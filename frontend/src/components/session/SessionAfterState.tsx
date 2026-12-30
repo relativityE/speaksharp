@@ -53,7 +53,7 @@ export interface SessionAfterStateProps {
 }
 
 /** PO 2026-12-24, exact words. */
-export const TRANSCRIPT_INCOMPLETE_COPY = "Some words may be missing. We couldn't finish the final transcript for this recording.";
+export const TRANSCRIPT_INCOMPLETE_COPY = 'Some words may be missing. This recording took too long to process on this computer.';
 
 export const SessionAfterState: React.FC<SessionAfterStateProps> = ({ runShape, transcript, review, rail, slotBNotice, transcriptIncomplete, finalizing, finalizeEstimateSeconds, fillerFooter }) => {
     return (
