@@ -36,6 +36,12 @@ const MockAuthProvider: React.FC<{ children: React.ReactNode; value?: Partial<Au
     );
 };
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock Supabase
 vi.mock('@/lib/supabaseClient');
 
