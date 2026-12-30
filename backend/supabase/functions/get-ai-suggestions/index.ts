@@ -1597,12 +1597,21 @@ export async function handler(
           fallbackDiagnostic!.claude = 'no_time';
           continue;
         }
-        const spendAttemptId = crypto.randomUUID();
-        const reservation = await reserveFallbackSpend(createServiceRoleSupabase() as never, {
-          attemptId: spendAttemptId, requestId: diagnosticRequestId, provider: claude.providerId, model: claude.model,
-          capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt, asksTranscriptPoints)),
-        }, callerSignal, bookkeepingMs(SPEND_RPC_MS));
-        console.info('AI_COACHING_FALLBACK_SPEND_RESERVE', JSON.stringify({ outcome: reservation.reserved ? 'reserved' : reservation.why }));
+        // One more try when the first reservation could not be read (nightly 52816912474: a single unread reservation skipped Claude and
+        // the person got no coaching). Each try has its own id, so a first one that did land is only counted as used, never sent on; a
+        // reached cap is an answer and is never asked again. The second try needs the same room in the budget as the first.
+        let spendAttemptId = '';
+        let reservation: Awaited<ReturnType<typeof reserveFallbackSpend>> = { reserved: false, why: 'unavailable' };
+        for (let reserveTry = 1; reserveTry <= 2; reserveTry += 1) {
+          spendAttemptId = crypto.randomUUID();
+          reservation = await reserveFallbackSpend(createServiceRoleSupabase() as never, {
+            attemptId: spendAttemptId, requestId: diagnosticRequestId, provider: claude.providerId, model: claude.model,
+            capNano: auto.plan.capNanoUsd, reserveNano: claude.metered.reservationNano(claude.metered.bodyBytes(prompt, asksTranscriptPoints)),
+          }, callerSignal, bookkeepingMs(SPEND_RPC_MS));
+          console.info('AI_COACHING_FALLBACK_SPEND_RESERVE', JSON.stringify({ outcome: reservation.reserved ? 'reserved' : reservation.why }));
+          if (reservation.reserved || reservation.why !== 'unavailable' || callerSignal.aborted
+            || budgetLeft() < SPEND_RPC_MS + FALLBACK_CLAUDE_MIN_MS + claudeTailMs) break;
+        }
         if (!reservation.reserved) {
           fallbackDiagnostic!.claude = reservation.why === 'cap_reached' ? 'cap_reached' : 'cap_unavailable';
           await leaveClaude(reservation.why);

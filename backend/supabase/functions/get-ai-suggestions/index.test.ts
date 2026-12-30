@@ -4491,17 +4491,32 @@ Deno.test('PO 2026-12-04 fallback: a Claude failure, a refused cap or no Claude 
     assertEquals(r.status, 200);
     assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `claude:${SONNET}:429`, 'settle', `gemini:${HYDROGEN}:200`]);
   });
-  for (const [label, reserve, claudeOutcome] of [
-    ['the monthly cap is reached', { data: { reserved: false, reason: 'cap_reached' }, error: null }, 'cap_reached'],
-    ['the cap cannot be verified', { data: null, error: { code: '08006' } }, 'cap_unavailable'],
+  const unread = { data: null, error: { code: '08006' } };
+  for (const [label, reserves, claudeOutcome] of [
+    ['the monthly cap is reached (an answer, so it is asked once)', [{ data: { reserved: false, reason: 'cap_reached' }, error: null }], 'cap_reached'],
+    ['the cap cannot be verified in two tries', [unread, unread], 'cap_unavailable'],
+    ['the cap is unread, then reached', [unread, { data: { reserved: false, reason: 'cap_reached' }, error: null }], 'cap_reached'],
   ] as const) {
     await t.step(`${label}: Claude is skipped — nothing is sent to Anthropic — and the other Gemini serves`, async () => {
-      const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], reserve: [reserve], state: ranked });
+      const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], reserve: [...reserves], state: ranked });
       assertEquals(r.status, 200);
-      assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, 'reserve', `gemini:${HYDROGEN}:200`]);
+      assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, ...reserves.map(() => 'reserve'), `gemini:${HYDROGEN}:200`]);
       assertEquals([r.anthropicBodies.length, r.d.fallback_path, r.d.fallback_claude], [0, 'selected_gemini>other_gemini', claudeOutcome]);
     });
   }
+  await t.step('one unread reservation: a second one, with its own id, lets Claude serve, and only that one is settled', async () => {
+    const r = await fallbackRun({ gemini: [{ hang: true }], claude: [{ status: 200 }], reserve: [unread], state: ranked, rpcMs: SLOW_RPCS });
+    assertEquals([r.status, r.d.fallback_claude, r.d.fallback_path], [200, 'reserved', 'selected_gemini>claude']);
+    assertEquals(r.calls, [`gemini:${INCUMBENT}:hang`, 'reserve', 'reserve', `claude:${SONNET}:200`, 'settle']);
+    const ids = r.rpc('reserve_coaching_fallback_spend_v1').map((c) => c.p_attempt_id);
+    assertEquals([new Set(ids).size, r.rpc('settle_coaching_fallback_spend_v1').map((c) => c.p_attempt_id)], [2, [ids[1]]]);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
+  await t.step('an unread reservation that used up the time is not tried again', async () => {
+    const r = await fallbackRun({ gemini: [{ hang: true }], reserve: [unread], state: ranked, rpcMs: { reserve_coaching_fallback_spend_v1: 25_000 } });
+    assertEquals([r.anthropicBodies.length, r.rpc('reserve_coaching_fallback_spend_v1').length, r.d.fallback_claude], [0, 1, 'cap_unavailable']);
+    assertEquals(r.elapsed <= PROVIDER_BUDGET_MS, true, `ends by 45 s (took ${r.elapsed} ms)`);
+  });
   await t.step('no Anthropic key: Claude is skipped without a reservation', async () => {
     const r = await fallbackRun({ gemini: [{ status: 503 }, { status: 200 }], anthropicKey: false, state: ranked });
     assertEquals(r.calls, [`gemini:${INCUMBENT}:503`, `gemini:${HYDROGEN}:200`]);
