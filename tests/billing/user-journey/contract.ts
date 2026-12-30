@@ -373,7 +373,7 @@ export async function optInThroughPrompt(deps: {
 }
 
 export function invalidFieldToken(attrs: { id: string | null; name: string | null }): string {
-  for (const key of [attrs.id, attrs.name]) if (typeof key === 'string' && Object.hasOwn(INVALID_FIELD_TOKENS, key)) return INVALID_FIELD_TOKENS[key];
+  for (const key of [attrs.id, attrs.name]) if (typeof key === 'string' && Object.prototype.hasOwnProperty.call(INVALID_FIELD_TOKENS, key)) return INVALID_FIELD_TOKENS[key];
   return 'other';
 }
 
