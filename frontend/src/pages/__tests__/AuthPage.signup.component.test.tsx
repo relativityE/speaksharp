@@ -88,6 +88,33 @@ describe('AuthPage signup email validation', () => {
         expect(mockUseAuthProvider.mock.results[0]?.value.setSession).not.toHaveBeenCalled();
     });
 
+    it.each([
+        ['Email not confirmed', 'Confirm your email first. Open the link we sent you, then sign in.'],
+        ['Request rate limit reached', 'Too many attempts. Wait a few minutes, then try again.'],
+        ['Failed to fetch', 'We couldn’t connect. Check your connection, then try again.'],
+        ['{"code":"email_not_confirmed","message":"Email not confirmed"}', 'Confirm your email first. Open the link we sent you, then sign in.'],
+    ])('sign-in says what to do when the server answers "%s"', async (serverMessage, shown) => {
+        const user = userEvent.setup();
+        mockSignInWithPassword.mockResolvedValueOnce({ data: { user: null, session: null }, error: new Error(serverMessage) });
+        render(<AuthPage />, { route: '/auth/signin', path: '/auth/signin' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
+        await user.click(screen.getByTestId('sign-in-submit'));
+        expect(await screen.findByRole('alert')).toHaveTextContent(shown);
+        expect(screen.queryByText('An unexpected error occurred.')).not.toBeInTheDocument();
+    });
+
+    it.each(['{"code":"internal","message":"relation auth.users row 7 locked"}', 'relation auth.users row 7 locked', 'toString'])(
+        'an unknown sign-in answer stays generic and is never shown: %s', async (serverMessage) => {
+            const user = userEvent.setup();
+            mockSignInWithPassword.mockResolvedValueOnce({ data: { user: null, session: null }, error: new Error(serverMessage) });
+            render(<AuthPage />, { route: '/auth/signin', path: '/auth/signin' });
+            await user.type(screen.getByTestId('email-input'), 'person@example.test');
+            await user.type(screen.getByTestId('password-input'), 'plain words are fine');
+            await user.click(screen.getByTestId('sign-in-submit'));
+            expect(await screen.findByRole('alert')).toHaveTextContent(/^An unexpected error occurred\.$/);
+        });
+
     it('associates input errors with the affected field and describes the current password requirement', async () => {
         const user = userEvent.setup();
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });

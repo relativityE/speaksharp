@@ -2221,7 +2221,7 @@ export default class TranscriptionService {
           }
           state.setSTTStatus({
             type: 'downloading',
-            message: `Downloading private model... ${percent}%`,
+            message: `Downloading first-time setup files... ${percent}%`,
             detail: 'Keep this tab open until the local model is cached. Your audio stays on your machine.',
             progress: percent
           });
@@ -2330,7 +2330,7 @@ export default class TranscriptionService {
       }; break;
       case 'DOWNLOADING': status = {
         type: 'downloading',
-        message: 'Downloading private model...',
+        message: 'Downloading first-time setup files...',
         detail: 'Keep this tab open until the model is cached.'
       }; break;
       case 'DOWNLOAD_COMPLETE': status = {

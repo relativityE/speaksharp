@@ -297,7 +297,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
 
     it.each([
         [false, FACTUAL_CHIPS],
-        [true, [...FACTUAL_CHIPS, 'Membership continues only after Stripe confirmation']],
+        [true, [...FACTUAL_CHIPS, 'Your paid access begins when your payment is confirmed']],
     ])('payments enabled=%s: the two factual chips, and a payment chip only when there is a payment', (enabled, expected) => {
         paymentsEnabled.mockReturnValue(enabled);
         render(<PracticePage />);
@@ -323,7 +323,7 @@ describe('#1475 G12 Rev 2 — pricing (both payment states)', () => {
         expect(rendered).not.toContain('Paid continuation opens later');
         expect(rendered).not.toContain('nothing is charged');
         expect(rendered).not.toMatch(/nothing (is|will be) charged/i);
-        expect(rendered).not.toContain('Membership continues only after Stripe confirmation');
+        expect(rendered).not.toContain('Your paid access begins when your payment is confirmed');
     });
 });
 

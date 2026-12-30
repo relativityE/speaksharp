@@ -22,7 +22,7 @@ afterEach(async () => { await service.destroy(); useSessionStore.getState().rese
 it('RED: at 1% it is downloading at 1%, not “Download complete”', () => {
     inside.processModelLoadProgress(0);
     inside.processModelLoadProgress(1);
-    expect(shown()).toEqual({ bar: 1, type: 'downloading', percent: 1, says: 'Downloading private model... 1%' });
+    expect(shown()).toEqual({ bar: 1, type: 'downloading', percent: 1, says: 'Downloading first-time setup files... 1%' });
 });
 
 it('a download that fails leaves no percent behind, and a retry starts from 0', () => {

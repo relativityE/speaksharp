@@ -17,18 +17,22 @@ type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
 const friendlyErrors: Record<string, string> = {
   'Invalid login credentials': 'The email or password you entered is incorrect.',
   'User already registered': 'An account with this email already exists. Please sign in.',
+  'Email not confirmed': 'Confirm your email first. Open the link we sent you, then sign in.',
+  'email rate limit exceeded': 'Too many emails were requested. Wait a few minutes, then try again.',
+  'Request rate limit reached': 'Too many attempts. Wait a few minutes, then try again.',
+  'Failed to fetch': 'We couldn’t connect. Check your connection, then try again.',
 };
 
 const mapError = (message: string) => {
   try {
     // Handle JSON-formatted Supabase errors
     const parsed = JSON.parse(message);
-    if (parsed.message) return friendlyErrors[parsed.message] || parsed.message;
+    if (Object.prototype.hasOwnProperty.call(friendlyErrors, parsed.message)) return friendlyErrors[parsed.message];
   } catch (err) {
     // Not a JSON string, fall through to direct mapping.
     logger.debug({ err, message }, '[AuthPage] Supabase error message not JSON');
   }
-  return friendlyErrors[message] || 'An unexpected error occurred.';
+  return Object.prototype.hasOwnProperty.call(friendlyErrors, message) ? friendlyErrors[message] : 'An unexpected error occurred.';
 };
 
 const isEmailFormatValid = (value: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
@@ -271,7 +275,7 @@ export default function AuthPage() {
                 {signupErrorFor(null)}
 
                 {error && (
-                  <div className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
+                  <div role="alert" className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">
                     {error}
                   </div>
                 )}

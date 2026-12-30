@@ -88,5 +88,5 @@ export function landingDisclosureChips(
         'Private transcription keeps audio local',
         'AI coaching is your choice; it sends saved transcripts to an AI service',
     ];
-    return paymentsEnabled ? [...factual, 'Membership continues only after Stripe confirmation'] : factual;
+    return paymentsEnabled ? [...factual, 'Your paid access begins when your payment is confirmed'] : factual;
 }
