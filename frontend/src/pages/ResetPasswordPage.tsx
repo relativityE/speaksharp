@@ -6,7 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import logger from '../lib/logger';
-import { isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
+import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 /**
  * ResetPasswordPage — the landing page for the Supabase password-reset link.
@@ -76,7 +76,7 @@ export default function ResetPasswordPage() {
     e.preventDefault();
     setError(null);
 
-    if (password.length < MIN_NEW_PASSWORD_LENGTH) {
+    if (isNewPasswordTooShort(password)) {
       setError(PASSWORD_TOO_SHORT);
       return;
     }

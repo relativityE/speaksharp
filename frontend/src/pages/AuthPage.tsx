@@ -9,7 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
-import { isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
+import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
 type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
@@ -80,7 +80,7 @@ export default function AuthPage() {
         return;
       }
 
-      if (view === 'sign_up' && password.length < MIN_NEW_PASSWORD_LENGTH) {
+      if (view === 'sign_up' && isNewPasswordTooShort(password)) {
         setInlineErrorField('password');
         setInlineError(PASSWORD_TOO_SHORT);
         setIsSubmitting(false);

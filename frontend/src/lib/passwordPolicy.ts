@@ -5,6 +5,9 @@
  */
 export const MIN_NEW_PASSWORD_LENGTH = 15;
 
+/** Counts characters as the standard does (Unicode code points), so an emoji is one, not two. */
+export const isNewPasswordTooShort = (password: string): boolean => [...password].length < MIN_NEW_PASSWORD_LENGTH;
+
 export const PASSWORD_TOO_SHORT = `Your password must be at least ${MIN_NEW_PASSWORD_LENGTH} characters long.`;
 
 /** The provider refused the new password itself, not the session or the reset link. */
