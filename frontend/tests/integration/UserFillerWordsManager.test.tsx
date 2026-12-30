@@ -8,6 +8,9 @@ import { useUserFillerWords } from '@/hooks/useUserFillerWords';
 import { useUserProfile } from '@/hooks/useUserProfile';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 const queryClient = new QueryClient({
     defaultOptions: {
         queries: {
