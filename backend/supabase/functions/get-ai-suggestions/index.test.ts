@@ -98,6 +98,8 @@ interface MockOptions {
   authorityError?: unknown;
   authorityResult?: boolean;
   authorityReadback?: Array<Record<string, unknown>>;
+  appInstance?: boolean;
+  appInstanceError?: unknown;
   /**
    * Sam on #2059 (second review): how long a database call takes on the injected clock (no real time passes). `consent` and
    * `entitlement` are per read, in order (the admission read first); `persist` is the save, whose write still lands when
@@ -106,13 +108,14 @@ interface MockOptions {
   slow?: { consent?: number[]; entitlement?: number[]; persist?: number; persistLands?: boolean; settle?: number; evidence?: number;
     /**
      * PO 2026-12-04 (pre-timer bounds): the calls made BEFORE the 45 s budget starts. `getUserRejects`: the signed-in user
-     * check's late answer is a failure (a dropped connection) instead of the user. `session` is per read (the legacy column
+     * check's late answer is a failure (a dropped connection) instead of the user. `getUser` as a list and `appInstance` are per
+     * try, in order. `session` is per read (the legacy column
      * retry second); `focus.objective` is the Focus objective read, and `focus.brief`, `focus.batch` (the points) and
      * `focus.evidence` the three reads that share a bound; `admission` is per claim, in order (the first, then any repeat), and
      * `admissionLands` says whether a cut claim's write still reached the database before its reply was lost ('before'), only
      * after the handler answered ('after'), or never (the default). `quotaLands`: a cut quota call still spent its unit.
      */
-    profile?: number; getUser?: number; getUserRejects?: boolean; session?: number[];
+    profile?: number; getUser?: number | number[]; getUserRejects?: boolean; appInstance?: number[]; session?: number[];
     focus?: { objective?: number; brief?: number; batch?: number; evidence?: number };
     admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number; quotaLands?: boolean;
     cacheReceipt?: number; authorityRead?: number };
@@ -353,6 +356,8 @@ function mockSupabase(options: MockOptions = {}) {
     // "how many slots did this one generation action spend?".
     quotaCount: 0,
     entitlementChecks: 0,
+    userChecks: 0,
+    instanceChecks: 0,
     admissionArgs: null as Record<string, unknown> | null,
     settlementArgs: null as Record<string, unknown> | null,
     localRetirementArgs: null as Record<string, unknown> | null,
@@ -388,7 +393,8 @@ function mockSupabase(options: MockOptions = {}) {
         const answer = userId
           ? { data: { user: { id: userId } }, error: null }
           : { data: { user: null }, error: { message: 'Unauthorized' } };
-        const ms = slow.getUser;
+        const check = state.userChecks++;
+        const ms = Array.isArray(slow.getUser) ? slow.getUser[check] : slow.getUser;
         if (!ms) return Promise.resolve(answer);
         // auth-js takes no abort signal. A bound the handler made for this check fires on the injected clock, and the answer
         // itself still comes, late: once the test has the response (or, if nothing raced it, after a real 2 s, with the
@@ -413,7 +419,10 @@ function mockSupabase(options: MockOptions = {}) {
       },
     },
     rpc: (name: string, args?: Record<string, unknown>) => {
-      if (name === 'check_app_instance') return Promise.resolve({ data: true, error: null });
+      if (name === 'check_app_instance') {
+        const check = state.instanceChecks++;
+        return abortableCall(slow.appInstance?.[check], () => ({ data: options.appInstance ?? true, error: options.appInstanceError ?? null }));
+      }
       if (name === 'begin_account_coaching_v1') {
         state.admissionArgs = args ?? null;
         state.admissionCalls.push({ ...(args ?? {}) });
@@ -4936,13 +4945,39 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 4_000, []]);
     nothingSpent(r);
   });
-  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 1 s', async () => {
+  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): asked twice, then 503 by 2 s', async () => {
     for (const getUserRejects of [false, true]) {
       const r = await preClockRun({ slow: { getUser: STALL_MS, getUserRejects } });
-      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', READ, []],
+      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 2 * READ, []],
         `late answer is ${getUserRejects ? 'a failure' : 'the user'}`);
       nothingSpent(r);
     }
+  });
+  await t.step('live, Dec 30 (503 after 1.46 s): one account check that gives no answer is asked once more, and the review is written', async () => {
+    for (const [label, slow, checks] of [
+      ['the signed-in user', { getUser: [STALL_MS] }, [2, 1, 2]],
+      ['the active instance', { appInstance: [STALL_MS] }, [1, 2, 2]],
+      ['the entitlement', { entitlement: [STALL_MS] }, [1, 1, 3]],
+    ] as const) {
+      const r = await preClockRun({ slow: slow as MockOptions['slow'] });
+      assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, READ], label);
+      assertEquals([r.state.userChecks, r.state.instanceChecks, r.state.entitlementChecks], checks, label);
+      assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
+    }
+  });
+  await t.step('the active-instance check: no answer twice is a 503 by 2 s; a refusal or a read error is final at the first answer', async () => {
+    const stalled = await preClockRun({ slow: { appInstance: [STALL_MS, STALL_MS] } });
+    assertEquals([stalled.status, stalled.body.code, stalled.elapsed, stalled.state.instanceChecks], [503, 'profile_unavailable', 2 * READ, 2]);
+    nothingSpent(stalled);
+    const refused = await preClockRun({ appInstance: false });
+    assertEquals([refused.status, refused.body.code, refused.state.instanceChecks], [409, 'app_instance_not_admitted', 1]);
+    nothingSpent(refused);
+    const late = await preClockRun({ appInstance: false, slow: { appInstance: [STALL_MS] } });
+    assertEquals([late.status, late.body.code, late.state.instanceChecks], [409, 'app_instance_not_admitted', 2], 'the second answer can still refuse');
+    nothingSpent(late);
+    const errored = await preClockRun({ appInstanceError: { code: 'XX000' } });
+    assertEquals([errored.status, errored.body.code, errored.state.instanceChecks], [503, 'profile_unavailable', 1]);
+    nothingSpent(errored);
   });
   await t.step('the session read, and the legacy column retry after it: 503 by 2.5 s, never "session not found", and a cut read is never taken for a missing column', async () => {
     const r = await preClockRun({ slow: { session: [STALL_MS] } });
@@ -4974,17 +5009,19 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.entitlementChecks], [503, 'consent_unavailable', TABLE, 0]);
     nothingSpent(r);
   });
-  await t.step('the entitlement check: refused by 1 s exactly as today\'s failed check is, never access', async () => {
+  await t.step('the entitlement check: asked twice, then refused by 2 s exactly as today\'s failed check is, never access', async () => {
     const failedCheck = await preClockRun({ entitlementError: { code: 'XX000' } });
-    const r = await preClockRun({ slow: { entitlement: [STALL_MS] } });
-    assertEquals([r.status, r.body.code, r.d.reason, r.elapsed], [failedCheck.status, failedCheck.body.code, failedCheck.d.reason, READ]);
-    assertEquals(r.status, 503);
+    const r = await preClockRun({ slow: { entitlement: [STALL_MS, STALL_MS] } });
+    assertEquals([r.status, r.body.code, r.d.reason, r.elapsed], [failedCheck.status, failedCheck.body.code, failedCheck.d.reason, 2 * READ]);
+    assertEquals([r.status, r.state.entitlementChecks, failedCheck.state.entitlementChecks], [503, 2, 1], 'an answered failure is final');
     nothingSpent(r);
   });
-  await t.step('a saved review\'s replay: a stalled entitlement check is refused by 1 s; a stalled receipt and authority read still replay by 2.5 s', async () => {
+  await t.step('a saved review\'s replay: an entitlement check stalled twice is refused by 2 s; a stalled receipt and authority read still replay by 2.5 s', async () => {
     const cached = { session: savedSession({ ai_suggestions: suggestionA }) };
-    const refused = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS] } });
-    assertEquals([refused.status, refused.elapsed, refused.state.authorityRpcCount], [503, READ, 0]);
+    const refused = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS, STALL_MS] } });
+    assertEquals([refused.status, refused.elapsed, refused.state.authorityRpcCount], [503, 2 * READ, 0]);
+    const second = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS] } });
+    assertEquals([second.status, second.body.suggestions?.what_worked, second.elapsed], [200, suggestionA.what_worked, READ]);
     const replay = await preClockRun({ ...cached, slow: { cacheReceipt: STALL_MS, authorityRead: STALL_MS } });
     assertEquals([replay.status, replay.body.suggestions?.what_worked, replay.elapsed], [200, suggestionA.what_worked, WRITE + READ]);
     nothingSpent(replay);

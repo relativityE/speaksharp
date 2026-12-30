@@ -33,7 +33,7 @@ Deno.test('coaching rejects a missing, wrong or unconfirmed app instance before 
 });
 
 
-Deno.test('bounds both app-instance admission checks at 1s and returns a retryable 503 without downstream work', async () => {
+Deno.test('bounds both app-instance admission checks at 1s, asks once more, and returns a retryable 503 without downstream work', async () => {
   const uuid = '11111111-1111-4111-8111-111111111111';
   const previousTimeout = deadlineHooks.timeout;
   try {
@@ -75,8 +75,8 @@ Deno.test('bounds both app-instance admission checks at 1s and returns a retryab
       () => { throw Error('a timed-out instance reached the privileged provider path'); }, () => true, undefined,
       { selection: () => null, auto: () => true });
       assert.equal(response.status, 503);
-      assert.deepEqual(bounds, readiness ? [PRE_CLOCK_PROFILE_READ_MS, 1000] : [PRE_CLOCK_PROFILE_READ_MS, 1000, 1000]);
-      assert.equal(checks, 1);
+      assert.deepEqual(bounds, readiness ? [PRE_CLOCK_PROFILE_READ_MS, 1000, 1000] : [PRE_CLOCK_PROFILE_READ_MS, 1000, 1000, 1000]);
+      assert.equal(checks, 2);
       if (readiness) assert.equal(await response.text(), '');
       else assert.notEqual((await response.json()).code, 'app_instance_not_admitted');
     }

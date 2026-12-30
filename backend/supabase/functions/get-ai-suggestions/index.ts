@@ -87,8 +87,10 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
 /**
  * PO 2026-12-04 (pre-timer bounds): the 45 s budget starts only once a request is admitted, so the calls BEFORE it get their own
  * bound, in every mode:
- * - PRE_CLOCK_READ_MS for a check that is never retried: the signed-in user check, the entitlement check, a replay's
- *   authority read.
+ * - PRE_CLOCK_READ_MS for a check no library retries: the signed-in user check, the active-instance check, the entitlement check,
+ *   a replay's authority read. The first three decide whether anyone gets coaching at all, so one that gives no answer within its
+ *   bound is asked once more, with the same bound (live, Dec 29 and Dec 30: one slow answer ended the whole request). They only
+ *   read, an answer is always final, and no answer twice still refuses.
  * - PRE_CLOCK_RETRIED_READ_MS for a table read (the session, each Focus Points read, the first consent read).
  *   The initial profile read alone has its own bounded 4 s window after the observed live timeout.
  *   postgrest-js retries such a GET after a 503, a 520 or a network error, the first time 1 s later; a 1 s bound would always
@@ -1076,20 +1078,36 @@ export async function handler(
 
     // Refuse a second instance before reading a take, spending quota or calling a provider.
     const appInstance = req.headers.get('x-speaksharp-app-instance');
-    const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
+    const readAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable' | 'no_answer'> => {
       // The database owns rollout state. A timeout or read error is not evidence of a different active instance.
       const instance = appInstance && DIAGNOSTIC_UUID.test(appInstance) ? appInstance : null;
       const deadline = preClockRead();
-      if (deadline.aborted) return 'unavailable';
+      if (deadline.aborted) return 'no_answer';
       try {
         const query = supabaseClient.rpc('check_app_instance', { p_instance_id: instance });
         const request = typeof query.abortSignal === 'function' ? query.abortSignal(deadline) : query;
         const result = await withinBound(Promise.resolve(request), deadline);
-        if (!result || deadline.aborted || result.error) return 'unavailable';
+        if (!result || deadline.aborted) return 'no_answer';
+        if (result.error) return 'unavailable';
         return result.data === true ? 'allowed' : result.data === false ? 'refused' : 'unavailable';
       } catch {
-        return 'unavailable';
+        return deadline.aborted ? 'no_answer' : 'unavailable';
       }
+    };
+    const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
+      const first = await readAppAdmission();
+      const answer = first === 'no_answer' ? await readAppAdmission() : first;
+      return answer === 'no_answer' ? 'unavailable' : answer;
+    };
+    // The entitlement read before the 45 s budget: new coaching and a saved pair's replay ask it the same way.
+    const readEntitlementBeforeBudget = async () => {
+      const read = async () => {
+        const deadline = preClockRead();
+        const answer = await supabaseClient.rpc('check_usage_limit').abortSignal(deadline);
+        return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
+      };
+      const first = await read();
+      return first.cut ? await read() : first;
     };
 
     // A synthetic readiness probe has separate admission: it never enters the session/usage/write path.
@@ -1144,8 +1162,11 @@ export async function handler(
 
     // auth-js takes no abort signal: the check is raced against its bound, and a cut one is a 503 (profile_unavailable), never
     // "not signed in".
-    const userDeadline = preClockRead();
-    const userAnswer = await withinBound(supabaseClient.auth.getUser(), userDeadline);
+    const readUser = () => {
+      const deadline = preClockRead();
+      return withinBound(supabaseClient.auth.getUser(), deadline);
+    };
+    const userAnswer = await readUser() ?? await readUser();
     if (!userAnswer) {
       console.error('The signed-in user check did not answer within its bound.');
       return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
@@ -1262,8 +1283,7 @@ export async function handler(
       // PO 2026-11-14 payment wall: an expired, unpaid account has no access to saved work, so a saved coaching pair
       // is replayed only through the same server entitlement seam as new analysis. Refused before any cache receipt.
       diagnosticPhase = 'entitlement';
-      const { data: replayEntitlement, error: replayEntitlementError } = await supabaseClient.rpc('check_usage_limit')
-        .abortSignal(preClockRead());
+      const { data: replayEntitlement, error: replayEntitlementError } = await readEntitlementBeforeBudget();
       if (replayEntitlementError) {
         console.error('Entitlement check failed:', replayEntitlementError);
         return finish({ error: 'Unable to verify analysis access' }, 503);
@@ -1345,8 +1365,7 @@ export async function handler(
     // Generating new coaching is an analysis operation, so it uses the same server-authoritative
     // commercial entitlement seam as recording. A marked active trial and a paid subscription both
     // pass; an expired/unpaid account fails closed, as it does for the cached replay above.
-    const { data: entitlement, error: entitlementError } = await supabaseClient.rpc('check_usage_limit')
-      .abortSignal(preClockRead());
+    const { data: entitlement, error: entitlementError } = await readEntitlementBeforeBudget();
     if (entitlementError) {
       console.error('Entitlement check failed:', entitlementError);
       return finish({ error: 'Unable to verify analysis access' }, 503);
