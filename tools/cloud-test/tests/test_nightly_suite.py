@@ -121,6 +121,7 @@ NIGHTLY_TEST_FILES = (
     "row-causes.test.cjs",
     "run-owned-browser.test.cjs",
     "same-run-ordinary-child.test.cjs",
+    "sandbox-start-recovery.test.cjs",
     "schedule-fixture-carrier.test.cjs",
     "schedule-node-contract.test.cjs",
     "scheduled-node-preflight.test.cjs",

@@ -17,9 +17,12 @@
  *   - GitHub's own record of the pinned job shows this run, attempt 1, this source commit, and the exact step contract
  *     below: the stack start and the stop failed, every step that could create anything was skipped, and the Stripe check
  *     and the residue check succeeded;
+ *   - the job ran on the pinned GitHub-hosted machine and has finished: GitHub retires that machine when its job ends, and the
+ *     stack was local to it (every address on loopback, no other Docker host), so nothing of it can remain;
  *   - that job's own log holds the pinned combined receipt bytes followed by their SHA-256 line, exactly once;
  *   - that log shows why there is nothing to stop, in this order and exactly once each: the start refused by the config file,
  *     no container of this stack found, the start step's own failure line, and the stop refused by the same config file.
+ * The records say 'ephemeral sandbox retired before journey'. They never say the stack was stopped or destroyed.
  * The target, the step contract and every pinned byte are reviewed constants, never dispatch inputs. No database, Auth,
  * Stripe or browser access. The writer job holds only its own token (contents: write, actions: read).
  */
@@ -42,6 +45,9 @@ const SANDBOX_START_RECOVERY_TARGET = Object.freeze({
     legs: Object.freeze(['J1.f', 'J7.d']),
     jobId: 163438758749,
     jobName: 'sandbox-deletion / account deletion J1.f + J7.d (local stack, test mode)',
+    /** The GitHub-hosted machine that ran it, and when the job ended (GitHub's own job record). */
+    labels: Object.freeze(['ubuntu-24.04']), runnerGroupId: 0, runnerGroupName: 'GitHub Actions', runnerName: 'GitHub Actions 1000212035',
+    completedAt: '2026-12-30T17:21:49Z',
 });
 
 /** The claim exactly as stored on the state ref. */
@@ -83,6 +89,8 @@ function jobMatches(job, target = SANDBOX_START_RECOVERY_TARGET) {
     if (job === null || typeof job !== 'object' || job.id !== target.jobId || job.name !== target.jobName ||
         String(job.run_id) !== target.runId || job.run_attempt !== target.attempt || job.head_sha !== target.sourceSha ||
         job.status !== 'completed' || job.conclusion !== 'failure' || !Array.isArray(job.steps)) return false;
+    if (!isDeepStrictEqual(job.labels, [...target.labels]) || job.runner_group_id !== target.runnerGroupId ||
+        job.runner_group_name !== target.runnerGroupName || job.runner_name !== target.runnerName || job.completed_at !== target.completedAt) return false;
     for (const [name, conclusion] of STEP_CONTRACT) {
         const found = job.steps.filter(s => s?.name === name);
         if (found.length !== 1 || found[0].status !== 'completed' || found[0].conclusion !== conclusion) return false;
@@ -120,6 +128,20 @@ function logShowsNothingCreated(log) {
     return isDeepStrictEqual(seen, [...NOTHING_CREATED]);
 }
 
+/** The stack's own addresses as the job's steps printed them: all on this machine. */
+const LOOPBACK = Object.freeze({ LOCAL_API_URL: 'http://127.0.0.1:54321', LOCAL_APP_URL: 'http://localhost:5173', LOCAL_MAIL_URL: 'http://127.0.0.1:54324' });
+
+/** A GitHub-hosted machine, every stack address on loopback each time it is printed, and no other Docker host named anywhere. */
+function logShowsHostedLocalOnly(log) {
+    if (typeof log !== 'string' || /DOCKER_HOST|DOCKER_CONTEXT/.test(log)) return false;
+    const lines = log.split(/\r?\n/).map(l => l.replace(STAMP, ''));
+    if (lines.filter(l => l === 'Hosted Compute Agent').length !== 1) return false;
+    return Object.entries(LOOPBACK).every(([name, url]) => {
+        const printed = lines.filter(l => l.startsWith(`  ${name}: `));
+        return printed.length > 0 && printed.every(l => l === `  ${name}: ${url}`);
+    });
+}
+
 /** The receipt itself says what the steps say: stop not proven, Stripe clean, both legs not proven, this release and run. */
 function receiptIsNothingStarted(target = SANDBOX_START_RECOVERY_TARGET) {
     let r;
@@ -140,8 +162,9 @@ function buildSandboxStartRecords({ claim, recovery, target = SANDBOX_START_RECO
     if (!receiptIsNothingStarted(target)) return null;
     return target.legs.map(leg => ({ schema: 'speaksharp-nightly-recovery/v1', slot: claim.slot, runId: claim.runId,
         attempt: claim.attempt, sourceSha: claim.sourceSha, servedSha: claim.servedSha, leg, outcome: 'cleared',
-        evidence: { kind: 'sandbox-stack-start-failed-before-any-journey', jobId: target.jobId, receiptSha256: RECEIPT_SHA256,
-            stripeFixturesRemoved: 'PASSED', stackStopped: 'NOT_PROVEN', stackStart: 'config-refused-no-container' },
+        evidence: { kind: 'ephemeral-sandbox-retired-before-journey', jobId: target.jobId, receiptSha256: RECEIPT_SHA256,
+            stripeFixturesRemoved: 'PASSED', stackStart: 'config-refused-no-container', stackStopped: 'NOT_PROVEN', stackDestroyed: 'NOT_PROVEN',
+            runner: { name: target.runnerName, group: target.runnerGroupName, jobCompletedAt: target.completedAt } },
         recovery: { runId: recovery.runId, attempt: 1, sha: recovery.sha } }));
 }
 
@@ -227,6 +250,7 @@ async function run(env = process.env, { api, readJobLog, target = SANDBOX_START_
         const log = await readJobLog(target.jobId);
         if (!logHoldsReceipt(log)) return no('sandbox-recovery-receipt-not-in-log');
         if (!logShowsNothingCreated(log)) return no('sandbox-recovery-nothing-created-not-in-log');
+        if (!logShowsHostedLocalOnly(log)) return no('sandbox-recovery-hosted-local-only-not-in-log');
         const records = buildSandboxStartRecords({ claim: CLAIM, target, recovery: { runId: env.GITHUB_RUN_ID, attempt: 1, sha: env.GITHUB_SHA } });
         if (!records) return no('sandbox-recovery-records-unbuildable');
         const written = await writeSandboxStartRecords({ records, api, target });
@@ -257,7 +281,7 @@ function makeJobLogReader(token) {
 }
 
 module.exports = { SANDBOX_START_RECOVERY_TARGET, CLAIM, CLEANUP_BASE_BYTES, CLEANUP_BASE_SHA256, RECEIPT_BYTES, RECEIPT_SHA256,
-    STEP_CONTRACT, NOTHING_CREATED, jobMatches, logShowsNothingCreated, logHoldsReceipt, receiptIsNothingStarted, buildSandboxStartRecords, writeSandboxStartRecords, run };
+    STEP_CONTRACT, NOTHING_CREATED, jobMatches, logShowsNothingCreated, logShowsHostedLocalOnly, logHoldsReceipt, receiptIsNothingStarted, buildSandboxStartRecords, writeSandboxStartRecords, run };
 
 if (require.main === module) {
     const { makeGh } = require('./prepare-hosted-browser-admission.cjs');

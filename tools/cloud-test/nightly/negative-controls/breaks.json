@@ -956,9 +956,9 @@
     },
     {
       "id": "P34-failed-legs-any-leg-allowed",
-      "guards": "trial, sandbox, billing and J8 legs stay refused in a failed-legs plan",
+      "guards": "trial, billing and J8 legs stay refused in a failed-legs plan",
       "file": "failed-legs-diagnostic.cjs",
-      "find": "    return hasEvaluatedRowAdapter(leg) || LEG_VERDICT_LEGS.includes(leg);",
+      "find": "    return hasEvaluatedRowAdapter(leg) || LEG_VERDICT_LEGS.includes(leg) || SANDBOX_DELETION_LEGS.includes(leg);",
       "replace": "    return true;",
       "test": "tests/nightly-failed-legs.test.cjs"
     },
