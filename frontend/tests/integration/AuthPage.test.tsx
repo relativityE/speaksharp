@@ -36,6 +36,12 @@ const MockAuthProvider: React.FC<{ children: React.ReactNode; value?: Partial<Au
     );
 };
 
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
+
 // Mock Supabase
 vi.mock('@/lib/supabaseClient');
 
@@ -219,13 +225,13 @@ describe('AuthPage Integration', () => {
             await user.click(screen.getByText(/create an account/i));
 
             await user.type(screen.getByTestId('email-input'), 'newuser@example.com');
-            await user.type(screen.getByTestId('password-input'), 'StrongPass123!');
+            await user.type(screen.getByTestId('password-input'), 'four plain spoken words');
             await user.click(screen.getByTestId('sign-up-submit'));
 
             await waitFor(() => {
                 expect(mockSupabaseClient.auth.signUp).toHaveBeenCalledWith({
                     email: 'newuser@example.com',
-                    password: 'StrongPass123!'
+                    password: 'four plain spoken words'
                 });
             });
         });

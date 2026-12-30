@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
+import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
 type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
@@ -16,7 +17,6 @@ type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
 const friendlyErrors: Record<string, string> = {
   'Invalid login credentials': 'The email or password you entered is incorrect.',
   'User already registered': 'An account with this email already exists. Please sign in.',
-  'Password should be at least 6 characters': 'Your password must be at least 6 characters long.',
 };
 
 const mapError = (message: string) => {
@@ -80,14 +80,9 @@ export default function AuthPage() {
         return;
       }
 
-      if (password.length < 6 && view !== 'forgot_password') {
-        const msg = friendlyErrors['Password should be at least 6 characters'];
-        if (view === 'sign_up') {
-          setInlineErrorField('password');
-          setInlineError(msg);
-        } else {
-          setError(msg);
-        }
+      if (view === 'sign_up' && isNewPasswordTooShort(password)) {
+        setInlineErrorField('password');
+        setInlineError(PASSWORD_TOO_SHORT);
         setIsSubmitting(false);
         return;
       }
@@ -108,7 +103,9 @@ export default function AuthPage() {
         if (signUpError) {
           logger.error({ err: signUpError }, '[AuthPage] Sign-up error');
           // Credentials failed — stay on page, show inline error (red bold)
-          setInlineError(mapError(signUpError.message));
+          const weak = isWeakPasswordError(signUpError);
+          if (weak) setInlineErrorField('password');
+          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message));
           setIsSubmitting(false);
           return;
         }
@@ -256,7 +253,7 @@ export default function AuthPage() {
                       onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
                       className="h-11"
                     />
-                    {view === 'sign_up' && <p id="signup-password-guidance" className="text-sm text-muted-foreground">Use at least 6 characters. A longer, unique password is safer.</p>}
+                    {view === 'sign_up' && <p id="signup-password-guidance" className="text-sm text-muted-foreground">Use at least {MIN_NEW_PASSWORD_LENGTH} characters. A few unrelated words work well.</p>}
                     {signupErrorFor('password')}
                   </div>
                 )}

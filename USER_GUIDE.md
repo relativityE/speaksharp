@@ -40,7 +40,7 @@ unavailable checkout never grants access.
 
 Customer recordings use on-device Private transcription. Audio is never uploaded or saved.
 
-- **Transcript saving is opt-in.** If you choose to save transcripts, only the most recent saved transcript remains available in your session history; older text can remain in a restricted recovery copy. Older session measurements and the structured next action can remain without the older transcript.
+- **Transcript saving is opt-in.** If you choose to save transcripts, only the most recent saved transcript remains available in your session history. After a newer transcript is successfully saved, the current retention process clears older text and its recovery copy from the app database. Text from before this rule can remain in a restricted recovery copy until processed or your account is deleted. Older session measurements and the structured next action can remain without the older transcript.
 - **AI coaching is a separate opt-in and requires transcript saving.** If you opt in, SpeakSharp can send saved transcript text and relevant session measurements to a third-party AI service as explained in the Privacy Policy. For Focus Points, this can also include your saved topic, points, and results. On-device transcription does not make this downstream processing local.
 - **Session measurements** such as pace, fillers, clarity and pauses can be saved without saving transcript text.
 

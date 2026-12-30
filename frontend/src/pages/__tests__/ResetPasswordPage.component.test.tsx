@@ -1,8 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, waitFor, act } from '../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
+import { AuthWeakPasswordError } from '@supabase/supabase-js';
 import ResetPasswordPage from '../ResetPasswordPage';
 import * as supabaseClient from '@/lib/supabaseClient';
+
+// Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 vi.mock('@/lib/supabaseClient');
 const mockGetSupabaseClient = vi.mocked(supabaseClient.getSupabaseClient);
@@ -90,11 +97,11 @@ describe('ResetPasswordPage (basic password-reset completion)', () => {
         await screen.findByTestId('set-new-password-form');
         expect(mockUpdateUser).not.toHaveBeenCalled();
 
-        await user.type(screen.getByTestId('new-password-input'), 'newStrongPass1');
-        await user.type(screen.getByTestId('confirm-password-input'), 'newStrongPass1');
+        await user.type(screen.getByTestId('new-password-input'), 'a new strong pass');
+        await user.type(screen.getByTestId('confirm-password-input'), 'a new strong pass');
         await user.click(screen.getByTestId('update-password-submit'));
 
-        await waitFor(() => expect(mockUpdateUser).toHaveBeenCalledWith({ password: 'newStrongPass1' }));
+        await waitFor(() => expect(mockUpdateUser).toHaveBeenCalledWith({ password: 'a new strong pass' }));
         expect(await screen.findByTestId('reset-password-success')).toHaveTextContent(
             /your password has been updated\. you can sign in with your new password\./i,
         );
@@ -107,12 +114,26 @@ describe('ResetPasswordPage (basic password-reset completion)', () => {
         render(<ResetPasswordPage />);
         await screen.findByTestId('set-new-password-form');
 
-        await user.type(screen.getByTestId('new-password-input'), 'newStrongPass1');
-        await user.type(screen.getByTestId('confirm-password-input'), 'newStrongPass1');
+        await user.type(screen.getByTestId('new-password-input'), 'a new strong pass');
+        await user.type(screen.getByTestId('confirm-password-input'), 'a new strong pass');
         await user.click(screen.getByTestId('update-password-submit'));
 
         expect(await screen.findByTestId('reset-password-invalid')).toBeInTheDocument();
         expect(screen.queryByText(/token expired/i)).not.toBeInTheDocument();
+    });
+
+    it('keeps the form open when the server refuses the new password as weak, instead of blaming the link', async () => {
+        setRecoveryHash();
+        mockUpdateUser.mockResolvedValue({ error: new AuthWeakPasswordError('Password is known to be weak', 422, ['pwned']) });
+        const user = userEvent.setup();
+        render(<ResetPasswordPage />);
+        await user.type(await screen.findByTestId('new-password-input'), 'a new strong pass');
+        await user.type(screen.getByTestId('confirm-password-input'), 'a new strong pass');
+        await user.click(screen.getByTestId('update-password-submit'));
+
+        expect(await screen.findByTestId('reset-password-error')).toHaveTextContent('Choose a stronger password. A longer one works best.');
+        expect(screen.getByTestId('set-new-password-form')).toBeInTheDocument();
+        expect(screen.queryByTestId('reset-password-invalid')).not.toBeInTheDocument();
     });
 
     it('rejects a too-short password before calling the provider', async () => {
@@ -121,11 +142,11 @@ describe('ResetPasswordPage (basic password-reset completion)', () => {
         render(<ResetPasswordPage />);
         await screen.findByTestId('set-new-password-form');
 
-        await user.type(screen.getByTestId('new-password-input'), '123');
-        await user.type(screen.getByTestId('confirm-password-input'), '123');
+        await user.type(screen.getByTestId('new-password-input'), 'fourteen chars');
+        await user.type(screen.getByTestId('confirm-password-input'), 'fourteen chars');
         await user.click(screen.getByTestId('update-password-submit'));
 
-        expect(await screen.findByTestId('reset-password-error')).toHaveTextContent(/at least 6 characters/i);
+        expect(await screen.findByTestId('reset-password-error')).toHaveTextContent(/at least 15 characters/i);
         expect(mockUpdateUser).not.toHaveBeenCalled();
     });
 
@@ -135,7 +156,7 @@ describe('ResetPasswordPage (basic password-reset completion)', () => {
         render(<ResetPasswordPage />);
         await screen.findByTestId('set-new-password-form');
 
-        await user.type(screen.getByTestId('new-password-input'), 'newStrongPass1');
+        await user.type(screen.getByTestId('new-password-input'), 'a new strong pass');
         await user.type(screen.getByTestId('confirm-password-input'), 'differentPass1');
         await user.click(screen.getByTestId('update-password-submit'));
 

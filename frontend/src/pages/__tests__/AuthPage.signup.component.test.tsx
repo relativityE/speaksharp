@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '../../../tests/support/test-utils';
 import userEvent from '@testing-library/user-event';
+import { AuthWeakPasswordError } from '@supabase/supabase-js';
 import AuthPage from '../AuthPage';
 import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
@@ -52,7 +53,7 @@ describe('AuthPage signup email validation', () => {
         const user = userEvent.setup();
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
 
-        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
         await user.click(screen.getByTestId('sign-up-submit'));
 
         expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
@@ -65,7 +66,7 @@ describe('AuthPage signup email validation', () => {
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
 
         await user.type(screen.getByTestId('email-input'), 'not-an-email');
-        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
         fireEvent.submit(screen.getByTestId('auth-form'));
 
         expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
@@ -78,7 +79,7 @@ describe('AuthPage signup email validation', () => {
         mockSignUp.mockResolvedValueOnce({ data: { user: { id: 'test-user' }, session: null }, error: null });
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
         await user.type(screen.getByTestId('email-input'), 'person@example.test');
-        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
         await user.click(screen.getByTestId('sign-up-submit'));
         expect(await screen.findByRole('status')).toHaveTextContent('Please check your email for a confirmation link');
         expect(screen.queryByTestId('signup-inline-error')).not.toBeInTheDocument();
@@ -92,18 +93,41 @@ describe('AuthPage signup email validation', () => {
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
         const email = screen.getByTestId('email-input');
         const password = screen.getByTestId('password-input');
-        expect(password).toHaveAccessibleDescription('Use at least 6 characters. A longer, unique password is safer.');
+        expect(password).toHaveAccessibleDescription('Use at least 15 characters. A few unrelated words work well.');
         await user.click(screen.getByTestId('sign-up-submit'));
         expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
         expect(email).toHaveAttribute('aria-invalid', 'true');
         expect(email).toHaveAccessibleDescription('Email not valid');
         await user.type(email, 'person@example.test');
+        await user.type(password, 'fourteen chars');
         await user.click(screen.getByTestId('sign-up-submit'));
-        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Your password must be at least 6 characters long.');
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Your password must be at least 15 characters long.');
         expect(email).toHaveAttribute('aria-invalid', 'false');
         expect(password).toHaveAttribute('aria-invalid', 'true');
-        expect(password).toHaveAccessibleDescription(/Your password must be at least 6 characters long/);
+        expect(password).toHaveAccessibleDescription(/Your password must be at least 15 characters long/);
         expect(mockSignUp).not.toHaveBeenCalled();
+    });
+
+    it('accepts exactly 15 pasted characters, with no required symbols, digits or capitals', async () => {
+        const user = userEvent.setup();
+        mockSignUp.mockResolvedValueOnce({ data: { user: { id: 'test-user' }, session: null }, error: null });
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.click(screen.getByTestId('password-input'));
+        await user.paste('fifteen letters');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        await waitFor(() => expect(mockSignUp).toHaveBeenCalledWith({ email: 'person@example.test', password: 'fifteen letters' }));
+    });
+
+    it('says the password is the problem when the server refuses it as weak', async () => {
+        const user = userEvent.setup();
+        mockSignUp.mockResolvedValueOnce({ data: { user: null, session: null }, error: new AuthWeakPasswordError('Password is known to be weak', 422, ['pwned']) });
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Choose a stronger password. A longer one works best.');
+        expect(screen.getByTestId('password-input')).toHaveAttribute('aria-invalid', 'true');
     });
 
     it('reuses an auto-confirmed signup session instead of opening a second login', async () => {
@@ -113,7 +137,7 @@ describe('AuthPage signup email validation', () => {
         render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
 
         await user.type(screen.getByTestId('email-input'), 'person@example.test');
-        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
         await user.click(screen.getByTestId('sign-up-submit'));
 
         await waitFor(() => expect(mockUseAuthProvider.mock.results[0]?.value.setSession).toHaveBeenCalledWith(session));

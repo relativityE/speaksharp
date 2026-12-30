@@ -195,9 +195,12 @@ External GitHub Actions in active workflows and composite actions resolve to rev
 The `newest_one_v1` migration uses a two-stage rollout: install the reviewed schema/functions with
 `activation_status=installed_inert`, then activate only through the service-role-only
 `activate_transcript_retention_newest_one()` boundary after the real-world test and a green aggregate
-preflight. Installation therefore cannot retire text. Expiry copies the exact transcript into the
-client-inaccessible `transcript_retention_tombstones` table before clearing it from the user-readable session;
-session and account deletion cascade through that recovery copy.
+preflight. Installation therefore cannot retire text. The original expiry design copied the transcript into a
+client-inaccessible recovery table before clearing it from the user-readable session. The later content-free
+retention evidence migration (`20261025021046`) clears older text and its recovery row after a successful eligible
+replacement and keeps non-content evidence instead. Legacy recovery rows may persist until processed or the
+account is deleted; account deletion cascades through the recovery copy. This is app-database source behavior,
+not a claim about a provider backup purge or proof that every historical live recovery record has been removed.
 
 This two-stage path is primary because the standalone read-only preflight can describe the current cohort but
 cannot prevent a migration runner from applying definitions immediately afterward, cannot make a bad policy
