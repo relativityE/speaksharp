@@ -84,7 +84,7 @@ describe('AuthPage — forgot password (anti-enumeration)', () => {
         await openForgotPassword(user);
         await user.type(screen.getByTestId('email-input'), 'real@example.com');
         await user.click(screen.getByTestId('sign-in-submit'));
-        expect(await screen.findByText('We couldn’t connect. Check your connection, then try again.')).toBeInTheDocument();
+        expect(await screen.findByText('Can’t connect. Check your connection.')).toBeInTheDocument();
         expect(screen.queryByText(NEUTRAL)).not.toBeInTheDocument();
     });
 

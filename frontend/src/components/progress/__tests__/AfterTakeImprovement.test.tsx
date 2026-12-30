@@ -125,7 +125,7 @@ describe('#51 — Session improvement right after recording', () => {
             const { rerender } = render(card('take-1'));
             await settle();
             expect(value()).toHaveTextContent('80 / 80');
-            expect(note()).toHaveTextContent('Out of 80: AI coaching was unavailable, so the other 20 points weren’t scored.');
+            expect(note()).toHaveTextContent('Out of 80: AI coaching was down.');
             rerender(card('take-2'));
             await settle();
             expect(value()).toHaveTextContent('96 / 100');

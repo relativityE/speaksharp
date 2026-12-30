@@ -150,7 +150,7 @@ export const UNAVAILABLE_HEADLINE = "The review didn't load. Your session is sav
 // provider message with an appended assurance as proof, or copy its text into a receipt.
 const UNAVAILABLE_PREFIXES = [
     "The review didn't load.",
-    'AI coaching is unavailable right now.',
+    'AI coaching is down.',
     'CANCELLED: The operation was cancelled.',
     'UNKNOWN: Unknown error.',
     'INVALID_ARGUMENT: The request contains an invalid argument.',

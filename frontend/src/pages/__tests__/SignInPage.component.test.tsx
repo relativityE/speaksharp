@@ -204,8 +204,8 @@ describe('SignInPage', () => {
         });
 
         const outage = (status: number, message = 'x') => Object.assign(new Error(message), { name: 'AuthRetryableFetchError', status });
-        const NO_CONNECTION = 'We couldn’t connect. Check your connection, then try again.';
-        const DOWN = 'Sign-in is unavailable right now. Your account is safe. Try again in a few minutes.';
+        const NO_CONNECTION = 'Can’t connect. Check your connection.';
+        const DOWN = 'Sign-in is down. Try again soon.';
         it.each<[string, Error, string]>([
             ['no connection, as the sign-in library reports it', outage(0, 'Failed to fetch'), NO_CONNECTION],
             ['no connection in Safari', outage(0, 'Load failed'), NO_CONNECTION],
@@ -213,7 +213,7 @@ describe('SignInPage', () => {
             ['the service is down', outage(503, '{}'), DOWN],
             ['the service failed', Object.assign(new Error('Database error querying schema'), { name: 'AuthApiError', status: 500 }), DOWN],
             ['the email is not confirmed', Object.assign(new Error('Email not confirmed'), { name: 'AuthApiError', status: 400 }),
-                'Confirm your email first. Open the link we sent you, then sign in.'],
+                'Confirm your email first. Check your inbox.'],
             ['a wrong password', Object.assign(new Error('Invalid login credentials'), { name: 'AuthApiError', status: 400 }),
                 'Email or password not recognized. Check your details or use a sign-in link.'],
             ['too many attempts', Object.assign(new Error('Request rate limit reached'), { name: 'AuthApiError', status: 429 }),

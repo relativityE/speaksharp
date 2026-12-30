@@ -70,7 +70,7 @@ describe('SignInPage — forgot password from the primary sign-in page (P1, anti
         render(<SignInPage />);
         await user.type(screen.getByTestId('email-input'), 'real@example.com');
         await user.click(screen.getByTestId('forgot-password-button'));
-        expect(await screen.findByTestId('auth-error-message')).toHaveTextContent('We couldn’t connect. Check your connection, then try again.');
+        expect(await screen.findByTestId('auth-error-message')).toHaveTextContent('Can’t connect. Check your connection.');
         expect(screen.queryByTestId('auth-message')).not.toBeInTheDocument();
     });
 

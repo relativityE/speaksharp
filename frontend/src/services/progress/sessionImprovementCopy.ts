@@ -39,7 +39,7 @@ export const TRANSCRIPT_NOT_SCORED_COPY = 'Transcript: not scored, so this sessi
 /** Beside a score out of 80, on the card itself; null for any other. `coachingUnavailable`: coaching was on, but the service gave no answer. */
 export const partialTotalNote = (improvement: SessionImprovement | undefined, coachingUnavailable = false): string | null =>
     (improvement?.status === 'comparison' || improvement?.status === 'baseline') && improvement.current.content === undefined
-        ? coachingUnavailable ? 'Out of 80: AI coaching was unavailable, so the other 20 points weren’t scored.'
+        ? coachingUnavailable ? 'Out of 80: AI coaching was down.'
             : 'Out of 80: AI feedback has not scored this transcript.' : null;
 
 /** What kept a short session from having a score: "62 words, needs 75". */

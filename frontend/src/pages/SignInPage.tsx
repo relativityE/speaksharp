@@ -18,7 +18,7 @@ const getSafeSignInError = (err: unknown): string => {
 
     const outage = authOutage(err);
     if (outage === 'no_connection') return AUTH_NO_CONNECTION;
-    if (outage === 'service_down') return 'Sign-in is unavailable right now. Your account is safe. Try again in a few minutes.';
+    if (outage === 'service_down') return 'Sign-in is down. Try again soon.';
     // The server says this only after the password matched, so it tells a stranger nothing.
     if (message.includes('email not confirmed')) return EMAIL_NOT_CONFIRMED;
     if (message.includes('invalid login') || message.includes('invalid credentials')) {

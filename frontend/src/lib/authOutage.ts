@@ -2,8 +2,8 @@
  * U05: a sign-in problem that is not the person's email or password. The sign-in library reports a request that never got an
  * answer, and a 502/503/504 answer, as one error type; only the status tells them apart (0 or none = no answer).
  */
-export const AUTH_NO_CONNECTION = 'We couldn’t connect. Check your connection, then try again.';
-export const EMAIL_NOT_CONFIRMED = 'Confirm your email first. Open the link we sent you, then sign in.';
+export const AUTH_NO_CONNECTION = 'Can’t connect. Check your connection.';
+export const EMAIL_NOT_CONFIRMED = 'Confirm your email first. Check your inbox.';
 
 export type AuthOutage = 'no_connection' | 'service_down';
 

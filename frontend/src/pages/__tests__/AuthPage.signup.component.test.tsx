@@ -89,10 +89,10 @@ describe('AuthPage signup email validation', () => {
     });
 
     it.each([
-        ['Email not confirmed', 'Confirm your email first. Open the link we sent you, then sign in.'],
+        ['Email not confirmed', 'Confirm your email first. Check your inbox.'],
         ['Request rate limit reached', 'Too many attempts. Wait a few minutes, then try again.'],
-        ['Failed to fetch', 'We couldn’t connect. Check your connection, then try again.'],
-        ['{"code":"email_not_confirmed","message":"Email not confirmed"}', 'Confirm your email first. Open the link we sent you, then sign in.'],
+        ['Failed to fetch', 'Can’t connect. Check your connection.'],
+        ['{"code":"email_not_confirmed","message":"Email not confirmed"}', 'Confirm your email first. Check your inbox.'],
     ])('sign-in says what to do when the server answers "%s"', async (serverMessage, shown) => {
         const user = userEvent.setup();
         mockSignInWithPassword.mockResolvedValueOnce({ data: { user: null, session: null }, error: new Error(serverMessage) });
@@ -105,8 +105,8 @@ describe('AuthPage signup email validation', () => {
     });
 
     it.each([
-        [0, 'We couldn’t connect. Check your connection, then try again.'],
-        [503, 'Sign-in and sign-up are unavailable right now. Try again in a few minutes.'],
+        [0, 'Can’t connect. Check your connection.'],
+        [503, 'Accounts are down. Try again soon.'],
     ])('U05: sign-up says so when the service cannot answer (status %d)', async (status, shown) => {
         const user = userEvent.setup();
         mockSignUp.mockResolvedValueOnce({ data: { user: null, session: null },

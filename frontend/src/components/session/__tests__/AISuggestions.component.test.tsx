@@ -318,11 +318,11 @@ describe('AISuggestions Integration', () => {
 
         it('CASUALTY: a 503 carrying service_configuration is terminal — one request, its own copy, one terminal report', async () => {
             mockSupabaseClient.functions.invoke.mockResolvedValue(
-                httpErrorWithBody(503, async () => ({ error: 'AI coaching is unavailable right now.', code: 'service_configuration' })),
+                httpErrorWithBody(503, async () => ({ error: 'AI coaching is down.', code: 'service_configuration' })),
             );
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-config" retryBackoffMs={10} />);
 
-            await waitFor(() => expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is unavailable right now. Your session is saved."));
+            await waitFor(() => expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is down. Your session is saved."));
             await sleep(60);
             expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(1);
             // A TERMINAL failure schedules nothing, so the RETRYING chip must not appear: claiming coaching
@@ -379,7 +379,7 @@ describe('AISuggestions Integration', () => {
         it.each([
             ['malformed JSON', async () => { throw new SyntaxError('Unexpected token'); }],
             ['an unknown code', async () => ({ code: 'database_role_missing' })],
-            ['no code', async () => ({ error: 'AI coaching is unavailable right now.' })],
+            ['no code', async () => ({ error: 'AI coaching is down.' })],
         // #1486 — these prove the CLASSIFICATION fallback. The reason is still `unavailable`; what changed is that
         // `unavailable` no longer re-enters the edge function, so the fallback now settles on its first answer.
         ])('CONTROL: a 503 with %s falls back to the status classification and is not retried from here', async (_label, body) => {
@@ -474,7 +474,7 @@ describe('AISuggestions Integration', () => {
             expect(trackPracticeLoopReviewFailed, 'reported as the outage it was').toHaveBeenCalledWith('unavailable');
             expect(trackPracticeLoopReviewFailed).not.toHaveBeenCalledWith('rate_limited');
             expect(screen.queryByText(/temporarily limited/i), 'never a limit the user did not reach').toBeNull();
-            expect(await screen.findByText("AI coaching is unavailable right now. Your session is saved.")).toBeInTheDocument();
+            expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         });
 
         it('#1258 (PM 6171519534): after a provider 5xx outage the unavailable message and an enabled Try again are shown, and one press sends ONE new request', async () => {
@@ -491,7 +491,7 @@ describe('AISuggestions Integration', () => {
             render(<AISuggestions transcript="Hello world" canReview sessionId="s-provider-outage" retryBackoffMs={10} />);
 
             await waitFor(() => expect(card()).toHaveAttribute('data-review-state', 'error'));
-            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is unavailable right now. Your session is saved.");
+            expect(screen.getByTestId('ai-suggestions-headline')).toHaveTextContent("AI coaching is down. Your session is saved.");
             const retry = screen.getByTestId('ai-suggestions-retry');
             expect(retry).toHaveTextContent('Try again');
             await waitFor(() => expect(retry).toBeEnabled());
@@ -1449,7 +1449,7 @@ describe('#1422 P1 — the Open Mic review receipt belongs to the rendered revie
         mockSupabaseClient.functions.invoke.mockResolvedValue(edgeFailure(502, { reason: 'provider_http_5xx' }));
 
         render(<AISuggestions transcript="hello" sessionId="session-failed" />);
-        await screen.findByText("AI coaching is unavailable right now. Your session is saved.");
+        await screen.findByText("AI coaching is down. Your session is saved.");
 
         expect({ count: receipts().length, ...stages() }).toEqual({ count: 0, ready: false, rendered: false });
     });
@@ -1585,7 +1585,7 @@ describe('#1258 punch list D3 — manual Try again policy by failure reason (PM 
         const { rerender } = render(<AISuggestions transcript="Hello world" canReview sessionId="s-a" />);
         expect(await screen.findByRole('button', { name: /^try again$/i })).toBeInTheDocument();
         rerender(<AISuggestions transcript="Hello world" canReview sessionId="s-b" />);
-        await waitFor(() => expect(screen.queryByText("AI coaching is unavailable right now. Your session is saved.")).toBeNull());
+        await waitFor(() => expect(screen.queryByText("AI coaching is down. Your session is saved.")).toBeNull());
         expect(screen.queryByRole('button', { name: /^try again$/i })).toBeNull();
     });
 });
@@ -1606,7 +1606,7 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
     it('a retryable failure shows one message, a real Try again button, the disclosure under it, and no counts panel', async () => {
         mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(502, { reason: 'provider_http_5xx' }));
         render(<AISuggestions transcript="Hello world" canReview sessionId="s-d3" onDeviceCounts={{ fillers: 0, wordsPerMinute: 95 }} />);
-        expect(await screen.findByText("AI coaching is unavailable right now. Your session is saved.")).toBeInTheDocument();
+        expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /^try again$/i })).toBeEnabled();
         const band = screen.getByTestId('ai-suggestions-still-coming');
         expect(band.textContent ?? '').not.toMatch(/\bfillers\b|words ?\/ ?min/i);
@@ -1642,7 +1642,7 @@ describe('#1258 punch list D3 (Rev 2 §2) — the failed review band', () => {
     it('a terminal service-setup failure shows its message and no Try again', async () => {
         mockSupabaseClient.functions.invoke.mockResolvedValue(httpError(503, { code: 'service_configuration' }));
         render(<AISuggestions transcript="Hello world" canReview sessionId="s-d3-terminal" />);
-        expect(await screen.findByText("AI coaching is unavailable right now. Your session is saved.")).toBeInTheDocument();
+        expect(await screen.findByText("AI coaching is down. Your session is saved.")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
     });
 });
