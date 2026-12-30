@@ -7,6 +7,8 @@ import type { IPrivateSTT } from '@/contracts/IPrivateSTT';
 import type { MicStream } from '../../utils/types';
 import { PRIV_STT, PRIV_STT_DERIVED } from '../../sttConstants';
 
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 // frontend/tests/setup.ts mocks this strategy globally; this control must exercise the real product strategy.
 vi.unmock('@/services/transcription/modes/PrivateWhisper');
 

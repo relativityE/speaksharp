@@ -4,7 +4,7 @@ import { createProgressAggregator, type ProgressEvent } from './progressAggregat
 import { watchEngineFile, withEngineFile } from './engineFileArrival';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
-import { decodePauseWindows, joinWindows, pauseWindows } from '../utils/pauseWindows';
+import { decodePauseWindows, finishedTake, joinWindows, pauseWindows } from '../utils/pauseWindows';
 import { mergeHintedFillers } from '../fillerHintMerge';
 import { addPreferredFillers } from '../fillerPreference';
 import { createVerifiedLibraryLoader, installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
@@ -406,9 +406,9 @@ async function transcribe(
         resultShape = typeof result === 'string' ? 'string' : Object.keys(result).sort().join(',');
         return typeof result === 'string' ? result : result.text ?? result.transcript ?? '';
     };
-    const windows = finalWindowSeconds === undefined ? null : pauseWindows(audio, finalWindowSeconds);
-    const parts = windows ? await decodePauseWindows(windows, options, decode) : undefined;
-    const transcript = parts ? joinWindows(parts) : await decode(audio, options);
+    const take = finalWindowSeconds === undefined ? { windows: null, audio } : finishedTake(audio, finalWindowSeconds);
+    const parts = take.windows ? await decodePauseWindows(take.windows, options, decode) : undefined;
+    const transcript = parts ? joinWindows(parts) : await decode(take.audio, options);
 
     post({
         id,

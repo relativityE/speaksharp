@@ -6,6 +6,7 @@ import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
 
 vi.mock('@/contexts/AuthProvider');
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('@/lib/supabaseClient');
 
 const mockUseAuthProvider = vi.mocked(AuthProvider.useAuthProvider);

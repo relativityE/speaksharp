@@ -11,6 +11,7 @@ import { PRIV_STT, PRIV_STT_DERIVED } from '../../sttConstants';
 
 const engine = vi.hoisted(() => ({ transcribe: vi.fn(), init: vi.fn(), start: vi.fn(), stop: vi.fn() }));
 vi.mock('@xenova/transformers', () => ({}));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../../audio/pauseDetector', () => ({ PauseDetector: vi.fn(() => ({
   isMeaningfullySilent: () => false, processAudioFrame: () => {}, getCurrentSilenceDurationSeconds: () => 0,
 })) }));

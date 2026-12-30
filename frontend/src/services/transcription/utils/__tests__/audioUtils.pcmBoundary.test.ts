@@ -10,6 +10,7 @@ const engine = vi.hoisted(() => ({
 }));
 vi.unmock('../../modes/PrivateWhisper');
 vi.mock('@xenova/transformers', () => ({}));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../../../audio/pauseDetector', () => ({ PauseDetector: vi.fn(() => ({
   isMeaningfullySilent: () => false, processAudioFrame: () => {}, getCurrentSilenceDurationSeconds: () => 0,
 })) }));

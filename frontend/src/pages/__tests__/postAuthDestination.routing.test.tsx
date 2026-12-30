@@ -14,6 +14,7 @@ import { LegacyProgressRedirect } from '@/App';
 // deep-link wins, otherwise → /practice. No PostHog is consulted. This suite proves that composition at the
 // page level (already-authenticated / just-completed-auth → the resolved destination).
 vi.mock('@/contexts/AuthProvider');
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 const signInWithOtp = vi.hoisted(() => vi.fn().mockResolvedValue({ error: null }));
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ auth: { signInWithOtp } }) }));
 

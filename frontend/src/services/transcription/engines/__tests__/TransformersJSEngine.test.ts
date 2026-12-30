@@ -248,9 +248,12 @@ describe('TransformersJSEngine (Unit)', () => {
             const decode = vi.fn(() => Promise.resolve({ text: 'the whole take' }));
             await engineWith(decode);
             decode.mockClear();
-            const steady = new Float32Array(70 * 16_000).fill(0.1);
+            const steady = new Float32Array(70 * 16_000).fill(0.1, 0, 60 * 16_000).fill(0.002, 60 * 16_000);
             expect(await engine.transcribe(steady, { final: true, spokenFillers: true, budgetMs: 220_000 })).toEqual({ isOk: true, data: 'the whole take' });
-            expect(decode).toHaveBeenCalledExactlyOnceWith(steady, expect.objectContaining({ chunk_length_s: 30, stride_length_s: 5, return_timestamps: true }));
+            expect(decode).toHaveBeenCalledExactlyOnceWith(expect.any(Float32Array), expect.objectContaining({ chunk_length_s: 30, stride_length_s: 5, return_timestamps: true }));
+            const [heard] = decode.mock.calls[0] as unknown as [Float32Array];
+            expect(heard).toHaveLength(steady.length);
+            expect(heard[65 * 16_000], 'the soft last phrase is raised, as it is in a cut take').toBeCloseTo(0.02, 3);
         });
 
         it('an answer in time is the whole text, and a live decode has no such limit', async () => {

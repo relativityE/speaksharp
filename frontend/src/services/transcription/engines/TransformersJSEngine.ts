@@ -36,7 +36,7 @@ import { ENGINE_FILE, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
 import { FILLER_MARKS, type NewFillerMark } from '@/contracts/fillerMethod';
-import { decodePauseWindows, joinWindows, pauseWindows } from '../utils/pauseWindows';
+import { decodePauseWindows, finishedTake, joinWindows } from '../utils/pauseWindows';
 import {
     mintAcquisitionAttempt, receiptMatches,
     type AcquisitionAttempt, type AcquisitionReceipt,
@@ -832,14 +832,14 @@ export class TransformersJSEngine extends STTEngine {
             const decode = this.transcriber as (audio: Float32Array, options: Record<string, unknown>) => Promise<string | TranscriptionResult>;
             const textOf = (value: string | TranscriptionResult) => (typeof value === 'string' ? value : value.text ?? value.transcript ?? '');
             // A finished take is cut at its pauses, exactly as in the worker.
-            const windows = options?.final ? pauseWindows(audio, profile.windowSeconds) : null;
+            const { windows, audio: whole } = options?.final ? finishedTake(audio, profile.windowSeconds) : { windows: null, audio };
             const run = this.trackMainThreadRun(windows
                 ? decodePauseWindows(windows, decodeOptions, async (part, partOptions) => {
                     // Nobody reads the rest of an abandoned take: past its limit, or after teardown, no further window may start.
                     if (this.isTerminated || this.workerLost || (deadline !== null && performance.now() >= deadline)) throw new Error('The take was abandoned.');
                     return textOf(await decode(part, partOptions));
                 }).then(joinWindows)
-                : decode(audio, decodeOptions));
+                : decode(whole, decodeOptions));
             const result = deadline === null ? await run : await this.withinFinalBudget(run, deadline - performance.now());
 
             const latency = performance.now() - start;

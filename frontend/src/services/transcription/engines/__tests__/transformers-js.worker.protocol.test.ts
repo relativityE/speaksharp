@@ -203,12 +203,15 @@ describe('transformers-js.worker protocol contract', () => {
         it('decodes a long take that never pauses whole, with the overlap its options ask for, and offers no parts for a filler pass', async () => {
             const { reply, pipe } = await start();
             pipe.mockClear();
-            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio: speechWithoutPause(70), finalWindowSeconds: 30 });
+            // Loud speech, then a last phrase 34 dB softer with no pause before it.
+            const audio = speechWithoutPause(70).map((x, i) => (i < 60 * SECOND ? x : x / 50));
+            dispatchWorkerMessage({ id: 2, type: 'transcribe', audio, finalWindowSeconds: 30 });
             const result = await reply(2);
             expect(result).toMatchObject({ transcript: 'the next take' });
             expect(result).not.toHaveProperty('parts');
             const calls = pipe.mock.calls as unknown as Array<[Float32Array, Record<string, unknown>]>;
-            expect(calls.map(([audio, options]) => [audio.length, options.chunk_length_s, options.stride_length_s, options.return_timestamps])).toEqual([[70 * SECOND, 30, 5, true]]);
+            expect(calls.map(([heard, options]) => [heard.length, options.chunk_length_s, options.stride_length_s, options.return_timestamps])).toEqual([[70 * SECOND, 30, 5, true]]);
+            expect(calls[0][0][65 * SECOND], 'the soft last phrase is raised, as it is in a cut take').toBeCloseTo(0.02, 3);
         });
 
         it('stops inside a window when the budget runs out, and gives no text of the part it read', async () => {
