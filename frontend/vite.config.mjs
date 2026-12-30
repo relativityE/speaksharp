@@ -99,6 +99,8 @@ export default defineConfig(({ mode }) => {
         transformIndexHtml() {
           return [{
             tag: 'script',
+            // Not run by the browser: src/config/appRelease.ts reads it. An inline script would need an exception in the CSP.
+            attrs: { type: 'text/plain', id: 'app-release' },
             injectTo: 'head-prepend',
             children: `window.__APP_RELEASE__=${JSON.stringify(releaseId)};`,
           }];

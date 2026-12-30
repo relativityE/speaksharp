@@ -8,12 +8,9 @@ import { fileURLToPath } from 'node:url';
  * Security response headers for every route the site serves (outside code review: no CSP, HSTS, framing or referrer
  * policy on the general route; #1794: a restrictive CSP for /models/).
  *
- * Enforced now: HSTS, X-Frame-Options DENY, Referrer-Policy, and a narrow Content-Security-Policy (framing, <base>,
- * plugins) that cannot block any script, worker, model or network request.
- *
- * Report-only for now: the full fetch/script policy. The app loads blob: workers, WASM, Supabase, PostHog, Sentry and
- * remote model hosts, and index.html carries an inline release script whose hash changes every build, so the full
- * policy is observed before it is enforced.
+ * Enforced: HSTS, X-Frame-Options DENY, Referrer-Policy, and one Content-Security-Policy that also limits scripts, workers
+ * and network requests. No inline script is allowed: the release marker in index.html is a text/plain block the browser never
+ * runs (frontend/src/config/appRelease.ts).
  *
  * Effective headers are computed with the matcher Vercel's routing uses (path-to-regexp 6, strict, case-sensitive),
  * as tests/evidence/__tests__/modelPackageImport.test.ts does.
@@ -63,13 +60,6 @@ describe('security headers on every served path', () => {
         }
     });
 
-    it('enforces nothing on the general route that could block a script, worker, model or request', () => {
-        const [policy] = valuesFor('/', 'Content-Security-Policy');
-        const names = [...directives(policy).keys()].sort();
-        expect(names).toEqual(['base-uri', 'form-action', 'frame-ancestors', 'object-src']);
-        expect(directives(policy).get('form-action')).toEqual(["'self'"]);
-    });
-
     it.each(APP_PATHS)('%s keeps microphone access available only to the app and disables unused device permissions', pathname => {
         expect(valuesFor(pathname, 'Permissions-Policy')).toEqual(['microphone=(self), camera=(), geolocation=()']);
     });
@@ -80,12 +70,13 @@ describe('security headers on every served path', () => {
     });
 });
 
-describe('report-only CSP for the whole app', () => {
-    const [policy] = valuesFor('/', 'Content-Security-Policy-Report-Only');
+describe('enforced CSP for the whole app', () => {
+    const [policy] = valuesFor('/', 'Content-Security-Policy');
     const d = directives(policy ?? '');
 
     it('is declared once, on the general route', () => {
-        expect(valuesFor('/', 'Content-Security-Policy-Report-Only')).toHaveLength(1);
+        expect(valuesFor('/', 'Content-Security-Policy')).toHaveLength(1);
+        expect(valuesFor('/', 'Content-Security-Policy-Report-Only')).toEqual([]);
     });
 
     it("starts from 'self' and allows no inline or eval script", () => {

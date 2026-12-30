@@ -45,6 +45,13 @@ describe('#1314 — the build still injects the marker the guard reads', () => {
     expect(viteConfig).toMatch(/injectTo:\s*'head-prepend'/);
   });
 
+  it('is a block the browser never runs, read before the app starts', () => {
+    // An inline script would be refused by the enforced CSP, and the app would then have no release id.
+    expect(viteConfig).toMatch(/attrs:\s*\{\s*type:\s*'text\/plain',\s*id:\s*'app-release'\s*\}/);
+    const imports = [...readFileSync(path.join(REPO_ROOT, 'frontend/src/main.tsx'), 'utf8').matchAll(/^import .*$/gm)].map(([line]) => line);
+    expect(imports.slice(0, 2)).toEqual(["import './services/accountDeletionVerification';", "import './config/appRelease';"]);
+  });
+
   it('keeps the release OUT of a JS define, so the marker cannot be stale-cached with a chunk', () => {
     // A `define`-inlined SHA would rotate chunk hashes AND ship the id inside the very bundle whose freshness
     // we are testing — the check would then compare a stale value against itself.
