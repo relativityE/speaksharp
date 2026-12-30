@@ -166,14 +166,16 @@ test('every coaching dispatch reserves and launches nothing without the issuer\'
 
 test('J8 stopped before its takes reports J8.b and J8.c as never entered, and only on the journey\'s own word',async()=>{
     const {rowsForLeg}=require('../journey-plan.cjs');
-    const run=async(meta,extra=[])=>{
+    const run=async(meta,extra=[],bound={'J8.a':'journey-a','J8.b':'','J8.c':''})=>{
         const f=fixture();
         f.inject.makeJ8Port=()=>async({reservation})=>{
-            const rows=[{step:'receipt content-free',verdict:'PASS'},{step:'J8.a: no coaching before any take',verdict:'PASS'},...extra];
+            const rows=[{step:'receipt content-free',verdict:'PASS'},{step:'J8.a: no coaching before any take',verdict:'PASS'},
+                {step:'J8 leg readback bindings',verdict:'PASS',evidence:bound},...extra];
             const summary={exitCode:78,legs:{'J8.a':'PASS','J8.b':'HOLD','J8.c':'HOLD'},reasons:{'J8.a':[],'J8.b':['leg-not-opened'],'J8.c':['leg-not-opened']},
                 rows:{'J8.a':'P'.repeat(rowsForLeg('J8.a').length),'J8.b':'N'.repeat(rowsForLeg('J8.b').length),'J8.c':'N'.repeat(rowsForLeg('J8.c').length)},
                 cleanup:'complete',createJournal:'resolved',stepDeadline:'clear'};
-            return {executed:true,drained:true,reservation,files:new Map([[J8_SUITE+'.receipt.json',JSON.stringify({suite:J8_SUITE,release:servedSha,meta,rows})],
+            return {executed:true,drained:true,reservation,files:new Map([[J8_SUITE+'.receipt.json',JSON.stringify({suite:J8_SUITE,release:servedSha,meta,rows,
+                readback:{journeys:[{journeyId:'journey-a',stages:['share_feedback']}],reportedJourneyIds:[],missingBindings:[]}})],
                 [J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify(summary)]])};
         };
         return hostedJ8Cli({...f,env:{...f.env,...planInput({request:{mode:'custom',ids:['J8.a::AHT-08:fresh-acknowledgment']}}).env}});
@@ -181,7 +183,7 @@ test('J8 stopped before its takes reports J8.b and J8.c as never entered, and on
     const stopped={takesEntered:false,checkpointStoppedBefore:'J8.b — two saved takes'};
     const ok=await run(stopped);
     assert.deepEqual([ok.executedLegs,ok.neverEntered,ok.stop,ok.legs],[['J8.a'],['J8.b','J8.c'],false,{'J8.a':'PASS','J8.b':'HOLD','J8.c':'HOLD'}]);
-    for(const [meta,extra] of [[{...stopped,takesEntered:true},[]],[{checkpointStoppedBefore:stopped.checkpointStoppedBefore},[]],[{...stopped,checkpointStoppedBefore:'elsewhere'},[]],
-        [stopped,[{step:'J8.b: two saved takes',verdict:'PASS'}]]])
-        assert.equal((await run(meta,extra)).neverEntered,undefined,JSON.stringify(meta));
+    for(const [meta,extra,bound] of [[{...stopped,takesEntered:true},[]],[{checkpointStoppedBefore:stopped.checkpointStoppedBefore},[]],[{...stopped,checkpointStoppedBefore:'elsewhere'},[]],
+        [stopped,[{step:'J8.b: two saved takes',verdict:'PASS'}]],[stopped,[],{'J8.a':'journey-a','J8.b':'journey-b','J8.c':''}]])
+        assert.equal((await run(meta,extra,bound)).neverEntered,undefined,JSON.stringify([meta,extra,bound]));
 });

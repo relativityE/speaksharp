@@ -45,17 +45,24 @@ const J8_SUITE = 'feedback-association-boundaries-j8';
 const J8_STOP_BEFORE_TAKES = 'J8.b — two saved takes';
 /**
  * Whether the receipt says outright that J8's takes never began, so J8.b and J8.c were never entered. It needs the journey's own witness to
- * be exactly false, that one stop, J8.a's last check recorded exactly once, and no J8.b or J8.c step. Anything missing, repeated, malformed,
- * true or contradicted is no. The reviewed finalizer applies the same rule (rwtAcceptance.ts j8TakesNeverBegan).
+ * be exactly false, that one stop, J8.a's last check recorded exactly once, no J8.b or J8.c step, and one bound journey, J8.a's alone. Anything
+ * missing, repeated, malformed, true or contradicted is no. The reviewed finalizer applies the same rule (rwtAcceptance.ts j8TakesNeverBegan).
  */
+const onlyJ8aBound = (receipt) => {
+    const rows = receipt.rows.filter((r) => r?.step === 'J8 leg readback bindings'), of = rows.length === 1 ? rows[0].evidence : null;
+    const { journeys, missingBindings } = receipt.readback ?? {}, id = of?.['J8.a'];
+    return typeof id === 'string' && id !== '' && !id.includes(',') && of['J8.b'] === '' && of['J8.c'] === '' && Array.isArray(journeys) && journeys.length === 1
+        && journeys[0]?.journeyId === id && Array.isArray(journeys[0].stages) && journeys[0].stages.length === 1 && journeys[0].stages[0] === 'share_feedback'
+        && Array.isArray(missingBindings) && missingBindings.length === 0;
+};
 const takesNeverBegan = (receipt) => receipt?.meta?.takesEntered === false && receipt.meta.checkpointStoppedBefore === J8_STOP_BEFORE_TAKES
     && Array.isArray(receipt.rows) && receipt.rows.filter((r) => r?.step === 'J8.a: no coaching before any take').length === 1
-    && !receipt.rows.some((r) => /^J8\.[bc]: /.test(String(r?.step)));
+    && !receipt.rows.some((r) => /^J8\.[bc]: /.test(String(r?.step))) && onlyJ8aBound(receipt);
 /**
- * What a journey that stopped before its takes must prove once for the whole run before any J8.a check counts: every feedback write settled and
- * inside its window, its one journey bound, nothing left behind and its events received. Each is one row that says exactly PASS.
+ * What a journey that stopped before its takes must prove once for the whole run before any J8.a check counts: its write fence opened and closed,
+ * every feedback write settled and inside its window, its one journey bound, nothing left behind and its events received. Each is one row that says exactly PASS.
  */
-const STOPPED_RUN_PROOF = Object.freeze(['feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']);
+const STOPPED_RUN_PROOF = Object.freeze(['feedback fence open', 'feedback fence close', 'feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']);
 const LEGS = Object.freeze(['J8.a', 'J8.b', 'J8.c']);
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);

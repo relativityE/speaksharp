@@ -688,12 +688,19 @@ const J8_LAST_ROW_BEFORE_TAKES = 'J8.a: no coaching before any take';
 const J8_TAKE_ROW = /^J8\.[bc]: /;
 /**
  * Whether a J8 receipt says outright that its takes never began: the journey's own witness is exactly false, it stopped at that one checkpoint,
- * J8.a's last check is recorded exactly once, and no J8.b or J8.c row exists. Such a receipt owes no J8.b or J8.c row, and still owes every
+ * J8.a's last check is recorded exactly once, no J8.b or J8.c row exists, and the one bound journey is J8.a's alone. Such a receipt owes no J8.b or J8.c row, and still owes every
  * account, fence, cleanup, binding and J8.a row. Anything missing, repeated or contradicted owes them all. Same rule as takesNeverBegan.
  */
 function j8TakesNeverBegan(receipt: ReceiptForFinalization): boolean {
+    const bound = receipt.rows.filter((r) => r.step === 'J8 leg readback bindings');
+    const of = bound.length === 1 ? bound[0].evidence : undefined;
+    const id = of?.['J8.a'];
+    const { journeys = [], missingBindings } = receipt.readback ?? {};
+    const onlyJ8a = typeof id === 'string' && id !== '' && !id.includes(',') && of?.['J8.b'] === '' && of['J8.c'] === '' && journeys.length === 1
+        && journeys[0].journeyId === id && journeys[0].stages.length === 1 && journeys[0].stages[0] === 'share_feedback'
+        && Array.isArray(missingBindings) && missingBindings.length === 0;
     return receipt.suite === FEEDBACK_J8_SUITE && receipt.meta?.takesEntered === false && receipt.meta.checkpointStoppedBefore === J8_STOP_BEFORE_TAKES
-        && receipt.rows.filter((r) => r.step === J8_LAST_ROW_BEFORE_TAKES).length === 1 && !receipt.rows.some((r) => J8_TAKE_ROW.test(r.step));
+        && receipt.rows.filter((r) => r.step === J8_LAST_ROW_BEFORE_TAKES).length === 1 && !receipt.rows.some((r) => J8_TAKE_ROW.test(r.step)) && onlyJ8a;
 }
 const PENDING_START_PRODUCT_ROWS = Object.freeze([
     // J5.a (#1835): this run's own account chose Save: Yes, Coaching: No on Practice, read back before each capture-capable press.

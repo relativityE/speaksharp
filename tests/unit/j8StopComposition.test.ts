@@ -54,7 +54,7 @@ function stoppedReceipt(attempt: string, steps: string | undefined): Written {
             step === 'J8 leg readback bindings' ? { 'J8.a': 'journey-a', 'J8.b': '', 'J8.c': '' } : undefined);
     }
     // The write path's own proof, and the Start count a stopped journey holds because its takes were never due.
-    receipt.row('feedback writer drained', 'PASS', 'observed');
+    for (const step of ['feedback fence open', 'feedback fence close', 'feedback writer drained']) receipt.row(step, 'PASS', 'observed');
     receipt.row('Start presses within budget', 'HOLD', 'no take was due');
     expect(() => stopAtCheckpoint(receipt, 'J8.b — two saved takes', steps)).toThrow(CheckpointReached);
     return { suite: J8_SUITE, release: SERVED, meta: { ...receipt.meta }, rows: [...receipt.rows],
@@ -62,6 +62,9 @@ function stoppedReceipt(attempt: string, steps: string | undefined): Written {
 }
 const without = (step: string) => (r: Written): Written => ({ ...r, rows: r.rows.filter((x) => x.step !== step) });
 const verdict = (step: string, to: ReceiptRow['verdict']) => (r: Written): Written => ({ ...r, rows: r.rows.map((x) => (x.step === step ? { ...x, verdict: to } : x)) });
+const repeated = (step: string) => (r: Written): Written => ({ ...r, rows: [...r.rows, r.rows.find((x) => x.step === step)!] });
+const binding = (evidence: Record<string, string>) => (r: Written): Written => ({ ...r, rows: r.rows.map((x) => (x.step === 'J8 leg readback bindings' ? { ...x, evidence } : x)) });
+const readbackOf = (over: Record<string, unknown>) => (r: Written): Written => ({ ...r, readback: { ...r.readback, ...over } });
 
 /** One selected run, from the plan to the report. */
 async function selectedRun({ edit = (r: Written) => r, qualified = true, deleted = true, residue = 0 } = {}) {
@@ -134,12 +137,21 @@ describe('J8 stopped before its takes, from the plan to the report', () => {
 
     const missing: Array<[string, Parameters<typeof selectedRun>[0]]> = [
         ['no terminal J8.a row', { edit: without(J8A_LAST_STEP) }],
-        ['a repeated terminal J8.a row', { edit: (r) => ({ ...r, rows: [...r.rows, r.rows.find((x) => x.step === J8A_LAST_STEP)!] }) }],
+        ['a repeated terminal J8.a row', { edit: repeated(J8A_LAST_STEP) }],
         ['no writer proof', { edit: without('feedback writer drained') }],
         ['no write-window proof', { edit: without('J8 write windows') }],
         ['a held writer', { edit: verdict('feedback writer drained', 'HOLD') }],
         ['no zero-residue proof from the fence', { edit: without('zero residue') }],
         ['no leg binding', { edit: without('J8 leg readback bindings') }],
+        ...['feedback fence open', 'feedback fence close'].flatMap((step): Array<[string, Parameters<typeof selectedRun>[0]]> => [
+            [`no ${step} row`, { edit: without(step) }], [`a held ${step} row`, { edit: verdict(step, 'HOLD') }], [`a repeated ${step} row`, { edit: repeated(step) }]]),
+        ['a J8.b journey bound beside it', { edit: binding({ 'J8.a': 'journey-a', 'J8.b': 'journey-b', 'J8.c': '' }) }],
+        ['a J8.c journey bound beside it', { edit: binding({ 'J8.a': 'journey-a', 'J8.b': '', 'J8.c': 'journey-c' }) }],
+        ['two journeys bound to J8.a', { edit: binding({ 'J8.a': 'journey-a,journey-b', 'J8.b': '', 'J8.c': '' }) }],
+        ['a binding that names another journey', { edit: binding({ 'J8.a': 'journey-z', 'J8.b': '', 'J8.c': '' }) }],
+        ['a second journey to read back', { edit: readbackOf({ journeys: ['journey-a', 'journey-b'].map((journeyId) => ({ journeyId, stages: ['share_feedback'] })) }) }],
+        ['another stage to read back', { edit: readbackOf({ journeys: [{ journeyId: 'journey-a', stages: ['share_feedback', 'recording'] }] }) }],
+        ['a missing binding', { edit: readbackOf({ missingBindings: ['J8.b:share_feedback'] }) }],
         ['no readback of its journey', { qualified: false }],
         ['an account that was not deleted', { deleted: false }],
         ['something left behind', { residue: 1 }],

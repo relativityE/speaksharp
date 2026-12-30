@@ -92,7 +92,9 @@ test('J8 may stop only for J8.a\'s own checks; a journey-wide check, J8.b, J8.c 
 });
 
 test('J8 was stopped before its takes only when the journey itself says so, at its one stop, with no J8.b or J8.c step', () => {
-    const receipt = (meta, ...steps) => ({ meta: { takesEntered: false, checkpointStoppedBefore: 'J8.b — two saved takes', ...meta }, rows: steps.map((step) => ({ step, verdict: 'PASS' })) });
+    const receipt = (meta, ...steps) => ({ meta: { takesEntered: false, checkpointStoppedBefore: 'J8.b — two saved takes', ...meta },
+        rows: [{ step: 'J8 leg readback bindings', verdict: 'PASS', evidence: { 'J8.a': 'journey-a', 'J8.b': '', 'J8.c': '' } }, ...steps.map((step) => ({ step, verdict: 'PASS' }))],
+        readback: { journeys: [{ journeyId: 'journey-a', stages: ['share_feedback'] }], reportedJourneyIds: [], missingBindings: [] } });
     assert.deepEqual(neverEntered('J8', receipt({}, 'run-owned signup', J8A_LAST_STEP)), ['J8.b', 'J8.c']);
     for (const takesEntered of [true, undefined, null, 'false', 0]) assert.deepEqual(neverEntered('J8', receipt({ takesEntered }, J8A_LAST_STEP)), [], String(takesEntered));
     for (const checkpointStoppedBefore of ['J8.b', '', 1, undefined]) assert.deepEqual(neverEntered('J8', receipt({ checkpointStoppedBefore }, J8A_LAST_STEP)), [], String(checkpointStoppedBefore));

@@ -575,7 +575,7 @@ describe('J8 receipt mapping', () => {
         expect(rowOf(held, 'J8.a', 'AHT-08:received-feedback-proof').own).toBe('HOLD');
         // A stopped run credits no J8.a check until its shared proof is whole: each of these rows exactly once, and exactly PASS.
         expect(letters(held)).toEqual(['H', 'N', 'N']);
-        for (const step of ['feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']) {
+        for (const step of ['feedback fence open', 'feedback fence close', 'feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']) {
             const at = r.rows.find((x) => x.step === step) ?? { step, verdict: 'PASS', detail: '' }, others = r.rows.filter((x) => x.step !== step);
             for (const changed of [[], [{ ...at, verdict: 'HOLD' }], [at, at]]) {
                 const out = { ...r, rows: [...others, ...changed] };
