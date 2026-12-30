@@ -191,7 +191,8 @@ export function acceptBaseOnlyAudit(proof, env) {
 export async function acceptEngineeringAudit(proof, env, { read, readArtifact } = {}) {
     if (acceptBaseOnlyAudit(proof, env)) return true;
     const from = Number(proof?.runAttempt), now = Number(env.GITHUB_RUN_ATTEMPT), id = Number(env.GITHUB_RUN_ID);
-    if (proof?.kind !== 'verified-ready-engineering-reuse' || !positive(from) || !positive(now) || from >= now
+    const reopened = proof?.kind === 'verified-reopened-engineering-reuse';
+    if ((!reopened && proof?.kind !== 'verified-ready-engineering-reuse') || !positive(from) || !positive(now) || from >= now
         || !positive(id) || !acceptBaseOnlyAudit(proof, { ...env, GITHUB_RUN_ATTEMPT: String(from) })) return false;
     const token = env.EVIDENCE_READ_TOKEN;
     if ((!read || !readArtifact) && (typeof token !== 'string' || !token || /[\r\n]/.test(token))) return false;
@@ -224,7 +225,8 @@ export async function acceptEngineeringAudit(proof, env, { read, readArtifact } 
             || pull.base?.repo?.full_name !== REPO || pull.base.ref !== 'main' || pull.head.sha !== proof.target.head
             || pull.base.sha !== proof.target.base || !exactRun(first,from) || first.status !== 'completed' || !exactRun(current,now)
             || evidence?.id !== proof.source.runId || evidence.run_attempt !== proof.source.attempt
-            || evidence.head_sha !== proof.source.head || evidence.status !== 'completed') return false;
+            || evidence.head_sha !== proof.source.head || evidence.status !== 'completed'
+            || (reopened && evidence.conclusion !== 'success')) return false;
         const original = scope(oldJobs), latest = scope(latestJobs);
         if (!original || !latest || (Object.hasOwn(original,'run_attempt') && original.run_attempt !== from)) return false;
         const scopeStart = date(original.started_at), scopeEnd = date(original.completed_at);

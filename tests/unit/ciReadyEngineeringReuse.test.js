@@ -147,9 +147,14 @@ it('the actual workflow report reuses Ready evidence, but the merge job still re
     expect(refused.status).not.toBe(0);
 });
 
-it('a failed-only retry may read the same Ready scope receipt, never another run or a replaced scope', async () => {
-    const proof = { ...await fixture().verify(), runId:'42', runAttempt:'1' };
-    const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:'ready_for_review',
+it.each(['ready_for_review','reopened'])('a failed-only retry for %s may read the same scope receipt, never another run or a replaced scope', async action => {
+    const f = fixture();
+    if (action === 'reopened') {
+        f.source.conclusion = 'success';
+        f.jobs.forEach(job => { job.conclusion = 'success'; });
+    }
+    const proof = { ...await f.verify({ event:{ action,pull_request:pull } }), runId:'42', runAttempt:'1' };
+    const env = { GITHUB_REPOSITORY:repository, GITHUB_EVENT_NAME:'pull_request', PR_ACTION:action,
         PR_NUMBER:'2203', GITHUB_RUN_ID:'42', GITHUB_RUN_ATTEMPT:'2', PR_HEAD_SHA:head, PR_BASE_SHA:base, GITHUB_SHA:checkout };
     const scope = { name:'scope', id:50, run_id:42, run_attempt:1, head_sha:head, status:'completed',
         conclusion:'success', started_at:date, completed_at:completed };
@@ -171,7 +176,9 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
         ['reissued job reported on the wrong attempt', { latest:{ ...scope,id:52,run_attempt:3,created_at:retryCreated } }, false],
         ['unverified original scope', { old:{...scope,conclusion:'failure'} }, false],
         ['a failed engineering job in the latest attempt', { latestExtra:{ ...scope,id:53,name:'unit-coverage-merge',conclusion:'failure' } }, false],
-        ['failed or re-run source', { source:{...prior,run_attempt:2} }, false],
+        ['re-run source', { source:{...f.source,run_attempt:2} }, false],
+        ['wrong lifecycle event', { environment:{...env,PR_ACTION:action === 'reopened' ? 'ready_for_review' : 'reopened'} }, false],
+        ...(action === 'reopened' ? [['previously green reopened source is no longer successful', { source:{...f.source,conclusion:'failure'} }, false]] : []),
         ['another run', { environment:{...env,GITHUB_RUN_ID:'43'} }, false],
         ['changed proof', { archived:{ ...proof, checkout:sha('9') } }, false],
         ['copied artifact', { archive:{ ...artifact, workflow_run:{id:43,head_sha:head} } }, false],
@@ -188,7 +195,7 @@ it('a failed-only retry may read the same Ready scope receipt, never another run
                 return { total_count:jobs.length, jobs };
             }
             if (path.includes('/artifacts?')) return { total_count:1, artifacts:[variant.archive ?? artifact] };
-            if (path.endsWith('/runs/41')) return variant.source ?? prior;
+            if (path.endsWith('/runs/41')) return variant.source ?? f.source;
             throw Error(path);
         };
         const accepted = await acceptEngineeringAudit(proof,variant.environment ?? env,{ read,readArtifact:async()=>variant.archived??proof });
