@@ -29,7 +29,7 @@ describe('soft-launch exact TEST invoice payment resolution', () => {
         [2,{data:[payment],has_more:true}], [2,{data:[payment,payment],has_more:false}],
         [2,{data:[{...payment,invoice:'in_other'}],has_more:false}], [2,{data:[{...payment,livemode:true}],has_more:false}],
         [3,{...intent,customer:'cus_other'}],[3,{...intent,livemode:true}],[3,{...intent,amount_received:1}],
-    ] as const)('fails closed for invalid read at position %s, without another customer fallback',async (index,bad)=>{
+    ] as const)('case %# fails closed for invalid read at position %s, without another customer fallback',async (index,bad)=>{
         const records: Record<string,unknown>[]=data.map(row=>({...row})); records[index]=bad;
         const read=reader(records);
         await expect(resolveSoftLaunchTestPayment(read,identity)).rejects.toThrow('BILLING_JOURNEY:');
@@ -56,7 +56,7 @@ describe('disposable TEST checkout cleanup', () => {
         expect(remove).not.toHaveBeenCalled();
     });
     it.each([{...active,livemode:true},{...active,customer:'cus_other'},{...active,id:'sub_other'}])(
-        'refuses a non-owned or live subscription', async (bad) => {
+        'case %# refuses a non-owned or live subscription', async (bad) => {
             const remove = cancel();
             await expect(cancelSoftLaunchTestSubscription(reader([bad]),remove,identity)).rejects.toThrow('soft_launch_subscription_identity');
             expect(remove).not.toHaveBeenCalled();
@@ -82,7 +82,7 @@ describe('disposable TEST checkout cleanup', () => {
         await expect(readSoftLaunchTestCheckoutSubscription(reader([{...checkout,subscription:null}]),checkoutBinding)).resolves.toBeNull();
     });
     it.each([{...checkout,customer:'cus_other'},{...checkout,livemode:true},{...checkout,id:'cs_test_other'},{...checkout,mode:'payment'},{...checkout,subscription:'bad'}])(
-        'rejects malformed or foreign checkout details', async (bad) => {
+        'case %# rejects malformed or foreign checkout details', async (bad) => {
             await expect(readSoftLaunchTestCheckoutSubscription(reader([bad]),checkoutBinding)).rejects.toThrow('BILLING_JOURNEY:');
         });
 });

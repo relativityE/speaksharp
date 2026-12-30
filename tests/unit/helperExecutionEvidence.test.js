@@ -124,6 +124,19 @@ test('AHT-02 through AHT-15 helpers select exact offline callable consumers on h
   assert.equal(HELPER_CONTRACTS.some(item=>item.helperFile==='tests/live/helpers/rwtAdverseJourney.ts'),false,
     'source-reviewed journey must not acquire live execution credit');
 });
+test('disposable Stripe TEST payment helper has an executable, not live, evidence route',()=>{
+  const helperFile='tests/live/helpers/softLaunchTestPayment.ts';
+  const testFile='tests/unit/softLaunchTestPayment.test.ts';
+  const callables=['resolveSoftLaunchTestPayment','cancelSoftLaunchTestSubscription','readSoftLaunchTestCheckoutSubscription'];
+  assert.deepEqual(registeredHelper(helperFile),{helperFile,testFile,callables});
+  const route=executionRoute(helperFile,root);
+  assert.equal(route.runner,'vitest-helper');
+  assert.equal(route.applicable,true);
+  const selected=selectExecutionContracts(root,[helperFile]);
+  assert.equal(selected.length,1);
+  assert.equal(selected[0].testFile,testFile);
+  assert.deepEqual(selected[0].callables,callables);
+});
 test('J1.b coaching collector routes to its real unit consumer, never UNCOVERED',()=>{
   // Run 45253840361 attempt 2: full-evidence reported this helper UNCOVERED because it had no registered consumer.
   const helperFile='tests/live/helpers/rwtCoachingCollector.ts',testFile='tests/unit/rwtCoachingRetentionEvidence1593.test.ts';

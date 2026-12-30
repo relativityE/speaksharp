@@ -134,6 +134,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
     'isCorrelatedDelivery','assertSandboxConfiguration','historySeedFailure','retentionActive','retentionActivationFailure',
     'retentionRowsFailure','retentionViewFailure','portalClickBlocker'],
 }, {
+  // Disposable Stripe TEST checkout: exact invoice attribution and ownership-fenced cleanup, no live provider execution.
+  helperFile:'tests/live/helpers/softLaunchTestPayment.ts',testFile:'tests/unit/softLaunchTestPayment.test.ts',
+  callables:['resolveSoftLaunchTestPayment','cancelSoftLaunchTestSubscription','readSoftLaunchTestCheckoutSubscription'],
+}, {
   // Run 44203911253: the hosted-Checkout email step the conversion journey calls (browser counterpart: tests/e2e spec).
   helperFile:'tests/billing/user-journey/hostedEmail.ts',testFile:'tests/billing/user-journey/hostedEmail.test.ts',
   callables:['fillHostedEmail'],
