@@ -25,8 +25,23 @@ export const PIPELINE_FILES = ['config.json', 'generation_config.json', 'onnx/de
     'preprocessor_config.json', 'tokenizer.json', 'tokenizer_config.json'];
 export const REAL_WORKER = /^\/assets\/transformers-js\.worker-.*\.js$/;
 
-/** The ONLY Supabase identity the isolated build may carry (nothing listens there; the network fakes answer every Supabase path). */
-const FAKE_SUPABASE_URL = 'http://127.0.0.1:54321';
+/**
+ * Every spec on this app launches Chrome with this: no name resolves except this computer, so nothing, a WebSocket included, can
+ * reach a real service.
+ */
+export const OFFLINE_CHROME = '--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1';
+/** What the site's enforced Content-Security-Policy blocked, as Chrome reports it. A spec asserts that this stays empty. */
+export function policyViolations(page: Page): string[] {
+    const seen: string[] = [];
+    page.on('console', (message) => { if (/Content Security Policy/i.test(message.text())) seen.push(message.text().slice(0, 300)); });
+    return seen;
+}
+/**
+ * The ONLY Supabase identity the isolated build may carry. It has the shape the site's policy allows, so the app runs under that exact
+ * policy. It is no real project (a project name is 20 letters), it never resolves (`OFFLINE_CHROME`), and the network fakes answer
+ * every Supabase path.
+ */
+const FAKE_SUPABASE_URL = 'https://isolated-local.supabase.co';
 const FAKE_ANON_KEY = 'isolated-local-anon-key';
 const PROJECT_URL = /https:\/\/[a-z0-9]{20}\.supabase\.co/;
 /** The isolated build's Vite mode; it also names the repo-root dotenv files the build's own config would read. */

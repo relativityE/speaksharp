@@ -243,6 +243,8 @@ const counts = (names: string): Type => each('num?', names);
 const FILLERS = counts('actually ah basically i_mean kind_of like literally oh so sort_of uh um you_know er hmm');
 const PAUSES = counts('totalPauses averagePauseDuration longestPause pausesPerMinute silencePercentage transitionPauses extendedPauses');
 /** #1818: a finished save may also carry one constant saying a complete filler pass was used. Exactly 1, and never in a checkpoint. */
+/** #1818: the listed ways a take's fillers were counted (frontend/src/contracts/fillerMethod.ts). 1 is only ever a draft kept from before an update. */
+const FILLER_MARK_VALUES: readonly number[] = [1, 2, 3, 4, 5];
 const SAVED_PAUSES: Type = { ...(PAUSES as Record<string, Type>), 'fillerPass?': 'fillerPass' };
 const ID = { p_instance_id: 'pageId' } as const;
 const LEASE = { p_lease_id: 'leaseId' } as const;
@@ -419,7 +421,7 @@ function mismatch(value: unknown, type: Type, c: Ctx): Bad | null {
     if (kind === 'fillers') return mismatch(value, FILLERS, c);
     if (kind === 'pauses') return mismatch(value, PAUSES, c);
     if (kind === 'savedPauses') return mismatch(value, SAVED_PAUSES, c);
-    if (kind === 'fillerPass') return value === 2 ? null : { code: 'wrong_type' };
+    if (kind === 'fillerPass') return FILLER_MARK_VALUES.includes(value as number) ? null : { code: 'wrong_type' };
     if (typeof value !== 'string') return { code: 'wrong_type' };
     if (kind === 'transcript' && value !== '' && !c.scope.saving) return { code: 'transcript_while_saving_off', violation: true };
     return TEXT[kind]!(value, c) ? null : { code: 'wrong_type' };

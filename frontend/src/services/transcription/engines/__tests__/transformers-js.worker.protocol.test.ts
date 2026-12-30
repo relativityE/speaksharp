@@ -144,7 +144,7 @@ describe('transformers-js.worker protocol contract', () => {
         it('reads every window of the take and says the pass is complete', async () => {
             const { log, reply, pass } = await start();
             pass(2, 70);
-            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, agreed: true, settled: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
             expect(log.filter((l) => l === 'pass in')).toHaveLength(3);
             expect(log.filter((l) => l === 'gaps'), 'then the model is asked about the remaining gaps of each window').toHaveLength(3);
         });
@@ -152,7 +152,7 @@ describe('transformers-js.worker protocol contract', () => {
         it('keeps the agreed fillers of the whole take when there is no time left for the remaining gaps', async () => {
             const { log, reply, pass } = await start({ gapMs: 40_000 });
             pass(2, 70);
-            expect(await reply(2)).toMatchObject({ complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
+            expect(await reply(2)).toMatchObject({ complete: true, agreed: true, settled: false, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3 });
             expect(log.filter((l) => l === 'gaps')).toHaveLength(1);
         });
 
@@ -160,7 +160,7 @@ describe('transformers-js.worker protocol contract', () => {
             const { reply, pass, pipe } = await start();
             pipe.model.mockRejectedValueOnce(new TypeError('no scores'));
             pass(2, 70);
-            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3, gapError: 'TypeError' });
+            expect(await reply(2)).toMatchObject({ type: 'fillers', complete: true, text: 'Um, So we begin today Um, So we begin today Um, So we begin today', added: 3, gapError: 'TypeError', agreed: true, settled: false });
         });
 
         it('a failed last step is a failed pass when it was the only one to read the whole take', async () => {
@@ -210,7 +210,7 @@ describe('transformers-js.worker protocol contract', () => {
             pass(2, 300); // ten windows or more, of 8 s each to decode again
             const answer = await reply(2);
             const windows = pauseWindows(speech(300), 30)!.length;
-            expect(answer).toMatchObject({ complete: true, added: 0, text: Array(windows).fill(said).join(' ') });
+            expect(answer).toMatchObject({ complete: true, agreed: false, settled: true, added: 0, text: Array(windows).fill(said).join(' ') });
             expect(log.filter((l) => l === 'pass in')).toHaveLength(1);
             expect(log.filter((l) => l === 'gaps')).toHaveLength(windows);
             expect(clock.ms).toBe(8_000 + windows * 10);

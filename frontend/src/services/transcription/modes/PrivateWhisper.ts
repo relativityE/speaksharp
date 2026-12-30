@@ -30,6 +30,7 @@
  * @see docs/ARCHITECTURE.md - "Dual-Engine Private STT"
  */
 
+import type { CountedTranscript } from '@/contracts/fillerMethod';
 import logger from '../../../lib/logger';
 import { redactTranscript } from '../../../lib/logRedaction';
 import { sanitizeTranscriptText } from '../transcriptSanitizer';
@@ -866,8 +867,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // #891: index of the FIRST loud-speech frame; a long quiet run before it = room tone to trim.
   private utteranceFirstLoudSamples: number = -1;
   private wholeUtteranceTranscript: string = '';
-  /** #1818: the committed transcript of this take when a complete filler pass produced it; null for a plain decode. */
-  private fillerPassTranscript: string | null = null;
+  /** #1818: the committed transcript of this take, with how its fillers were found; null when the finished decode did not say. */
+  private countedTranscript: CountedTranscript | null = null;
   /** The final decode ran out of time: this take's text is only what was decoded while speaking. */
   private finalDecodeTimedOut = false;
   // Timing anchors (diagnostics only) for explaining first-text / final-decode
@@ -1041,7 +1042,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.status = 'uninitialized';
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
-    this.fillerPassTranscript = null;
+    this.countedTranscript = null;
     this.finalDecodeTimedOut = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
@@ -1211,7 +1212,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.currentThreshold = PRIV_STT.SPEECH_START_RMS_THRESHOLD;
     this.currentTranscript = '';
     this.wholeUtteranceTranscript = '';
-    this.fillerPassTranscript = null;
+    this.countedTranscript = null;
     this.finalDecodeTimedOut = false;
     this.utteranceAudioChunks = [];
     this.utteranceSampleCount = 0;
@@ -2506,8 +2507,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   }
 
   /** #1818: read beside `getTranscript()`, so the save can tell which way its fillers were counted. */
-  public getFillerPassTranscript(): string | null {
-    return this.fillerPassTranscript;
+  public getCountedTranscript(): CountedTranscript | null {
+    return this.countedTranscript;
   }
 
   /** Read beside `getTranscript()`: true when that text may be missing words because the final decode ran out of time. */
@@ -3196,7 +3197,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.markFirstFinal();
     const replacedRollingTranscript = this.currentTranscript;
     this.wholeUtteranceTranscript = transcript;
-    this.fillerPassTranscript = result.fillerPass ? transcript : null;
+    this.countedTranscript = result.fillerMark ? { text: transcript, mark: result.fillerMark } : null;
     this.currentTranscript = transcript;
     pushPrivateTimeline('whole_utterance_commit_accept', {
       serviceId: this.serviceId,

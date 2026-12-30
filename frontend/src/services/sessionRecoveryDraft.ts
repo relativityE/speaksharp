@@ -3,7 +3,7 @@ import type { TranscriptionMode } from '@/services/transcription/TranscriptionPo
 import type { NextActionSignal } from '@/contracts/nextActionSignal';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
-import { FILLER_PASS_KEY, FILLER_PASS_VERSION } from '@/contracts/fillerMethod';
+import { FILLER_PASS_KEY, isFillerMark } from '@/contracts/fillerMethod';
 import { sanitizeRecordingSubject, type RecordingSubject } from '@/services/telemetry/recordingSubject';
 
 const RECOVERY_DRAFT_KEY = 'speaksharp_unsaved_session_draft';
@@ -76,7 +76,7 @@ function sanitizePauseMetrics(obj: unknown): Record<string, number> | undefined 
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
   const out: Record<string, number> = {};
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    if (k === FILLER_PASS_KEY && (v === FILLER_PASS_VERSION || v === 1)) { out[k] = v; continue; } // #1818: these exact constants only; 1 is a draft kept from before an update
+    if (k === FILLER_PASS_KEY && isFillerMark(v)) { out[k] = v; continue; } // #1818: the listed constants only; a draft may be from before an update
     if (k === PAUSES_MEASURED_KEY && v === PAUSES_MEASURED) { out[k] = v; continue; } // the same rule for the measured-zero mark
     if (!APPROVED_PAUSE_KEYS.includes(k)) return undefined;               // unknown key → whole map unavailable
     if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;   // bad value → fail closed

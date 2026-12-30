@@ -35,6 +35,7 @@ import { createProgressAggregator, type ProgressEvent } from './progressAggregat
 import { ENGINE_FILE, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
+import { FILLER_MARKS, type NewFillerMark } from '@/contracts/fillerMethod';
 import { decodePauseWindows, joinWindows, pauseWindows } from '../utils/pauseWindows';
 import {
     mintAcquisitionAttempt, receiptMatches,
@@ -94,7 +95,7 @@ type WorkerResponse =
         parts?: string[];
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
-    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string }
+    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string; agreed: boolean; settled: boolean }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -654,7 +655,7 @@ export class TransformersJSEngine extends STTEngine {
     }
 
     /** #1818: the finished transcript with the fillers a second, prompted decode agrees on. Any failure or delay keeps it as it is. */
-    private async addSpokenFillers(transcript: string, parts: string[], audio: Float32Array, hint: string, windowSeconds: number): Promise<{ text: string; used: boolean }> {
+    private async addSpokenFillers(transcript: string, parts: string[], audio: Float32Array, hint: string, windowSeconds: number): Promise<{ text: string; mark: NewFillerMark }> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
             const again = audio.slice(0);
@@ -667,14 +668,14 @@ export class TransformersJSEngine extends STTEngine {
                 this.workerRelease = release;
             }
             // A pass that covered only part of the take is not used: its fillers would count one part of the take and not the rest.
-            if (response?.type !== 'fillers' || !response.complete) return { text: transcript, used: false };
+            if (response?.type !== 'fillers' || !response.complete) return { text: transcript, mark: FILLER_MARKS.pauseCutPlain };
             logger.info({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, latency_ms: response.latencyMs, added: response.added, complete: response.complete, gapError: response.gapError ?? null },
                 '[TransformersJS] Filler pass complete.');
-            return { text: response.text, used: true };
+            return { text: response.text, mark: !response.settled ? FILLER_MARKS.agreedOnly : response.agreed ? FILLER_MARKS.agreedAndSettled : FILLER_MARKS.settledOnly };
         } catch (error) {
             logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, errorClass: error instanceof Error ? error.name : 'Error' },
                 '[TransformersJS] Filler pass failed; the transcript is kept as decoded.');
-            return { text: transcript, used: false };
+            return { text: transcript, mark: FILLER_MARKS.pauseCutPlain };
         } finally {
             if (timer) clearTimeout(timer);
         }
@@ -811,11 +812,12 @@ export class TransformersJSEngine extends STTEngine {
                 this.updateHeartbeat();
                 // #1818: not begun without the time to finish or be given up: the take must be saved before the finalize ceiling.
                 const timeForPass = deadline === null || deadline - performance.now() >= FILLER_PASS_GIVE_UP_MS + FILLER_PASS_RELEASE_MS;
-                if (options?.final && options.spokenFillers && timeForPass && profile.fillerHint && response.parts && response.transcript.trim()) {
+                if (options?.final && options.spokenFillers && response.parts && response.transcript.trim()) {
+                    if (!timeForPass || !profile.fillerHint) return { isOk: true, data: response.transcript, fillerMark: FILLER_MARKS.pauseCutPlain };
                     const pass = await this.addSpokenFillers(response.transcript, response.parts, audio, profile.fillerHint, profile.windowSeconds);
                     this.currentTranscript = pass.text;
                     this.updateHeartbeat();
-                    if (pass.used) return { isOk: true, data: pass.text, fillerPass: true };
+                    return { isOk: true, data: pass.text, fillerMark: pass.mark };
                 }
                 return { isOk: true, data: this.currentTranscript };
             }
@@ -870,7 +872,7 @@ export class TransformersJSEngine extends STTEngine {
 
             this.currentTranscript = transcript; // Sync with orchestrator buffer
             this.updateHeartbeat();
-            return { isOk: true, data: transcript };
+            return { isOk: true, data: transcript, ...(windows && options?.spokenFillers && transcript.trim() ? { fillerMark: FILLER_MARKS.pauseCutPlain } : {}) };
         } catch (error) {
             const e = error instanceof Error ? error : new Error(String(error));
             logger.error({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, err: e }, '[TransformersJS] Transcription failed.');

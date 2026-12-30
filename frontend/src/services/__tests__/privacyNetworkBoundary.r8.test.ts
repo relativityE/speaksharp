@@ -528,8 +528,8 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
             ['aligned history read with a different owner', alignedRead(OTHER, TAKE), 'unproven: address_field'],
             ['aligned history read with a different session', alignedRead(OWNER, OTHER), 'unproven: address_field'],
             ['aligned history read with an added transcript column', alignedRead(OWNER, TAKE, ',transcript'), 'unproven: address_field'],
-            // #1818: a finished save may carry the one current constant; nothing else, and never in a checkpoint.
-            ...(complete ? [[2, verdictOf(complete)], [1, 'unproven: wrong_type'], [3, 'unproven: wrong_type'], ['2', 'unproven: wrong_type'], [true, 'unproven: wrong_type'], [null, 'unproven: wrong_type']] as const : [])
+            // #1818: a finished save may carry one of the listed constants (1 only from a draft kept across an update); nothing else, and never in a checkpoint.
+            ...(complete ? [...([1, 2, 3, 4, 5] as const).map((mark) => [mark, verdictOf(complete)] as const), [6, 'unproven: wrong_type'], [0, 'unproven: wrong_type'], [2.5, 'unproven: wrong_type'], ['2', 'unproven: wrong_type'], [true, 'unproven: wrong_type'], [null, 'unproven: wrong_type']] as const : [])
                 .map(([mark, verdict]): [string, ObservedRequest, string] => [`the filler-pass mark ${JSON.stringify(mark)} in a save`,
                     altered(complete!, (b) => { b.p_pause_metrics = { totalPauses: 2, fillerPass: mark }; }), verdict]),
             ...(complete ? [['an unlisted name beside the mark', altered(complete, (b) => { b.p_pause_metrics = { fillerPass: 2, fillerPassNote: 1 }; }), 'unproven: unknown_field'] as [string, ObservedRequest, string]] : []),

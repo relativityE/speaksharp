@@ -2,6 +2,7 @@ import { Session } from '@supabase/supabase-js';
 import { NavigateFunction } from 'react-router-dom';
 // Unused import removed
 import { SttStatus } from '../../../types/transcription';
+import type { NewFillerMark } from '@/contracts/fillerMethod';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import type { FocusCut } from '../utils/focusDetectionPass';
 import { STTStrategy } from '../STTStrategy';
@@ -19,8 +20,8 @@ export class FinalDecodeTimeoutError extends Error {
   }
 }
 
-/** `fillerPass` (#1818): a complete filler pass produced this text. */
-export type Result<T, E = Error> = { isOk: true; data: T; fillerPass?: true } | { isOk: false; error: E };
+/** `fillerMark` (#1818): how the fillers in this finished text were found. Absent on every other text. */
+export type Result<T, E = Error> = { isOk: true; data: T; fillerMark?: NewFillerMark } | { isOk: false; error: E };
 
 export const Result = {
   ok: <T>(data: T): Result<T, never> => ({ isOk: true, data }),

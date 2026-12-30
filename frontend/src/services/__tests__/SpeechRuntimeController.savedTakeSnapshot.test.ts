@@ -10,6 +10,7 @@
  * Harness: the #1429 C1 batch-engine harness (as SpeechRuntimeController.fillerAfterFinalize); only the persistence
  * boundary is mocked.
  */
+import type { NewFillerMark } from '@/contracts/fillerMethod';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -50,7 +51,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(calls.length).toBeGreaterThan(0);
         return calls[calls.length - 1][1] as Row;
     };
-    const engine = (trailing: string | null, fillerPassTranscript?: string | null, wholeTake = false): ITranscriptionService => ({
+    const engine = (trailing: string | null, counted?: string | null, wholeTake = false, mark: NewFillerMark = 2): ITranscriptionService => ({
         getMode: vi.fn().mockReturnValue('private'),
         getStartTime: vi.fn().mockReturnValue(Date.now() - 30_000),
         stopTranscription: vi.fn(async () => {
@@ -58,7 +59,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
                 (controller as unknown as { handleTranscriptUpdate: (u: unknown) => void })
                     .handleTranscriptUpdate({ transcript: { final: trailing, partial: '', ...(wholeTake ? { replacesRollingTranscript: true } : {}) } });
             }
-            return { transcript: '', stats: { accuracy: 0.95, total_words: 20, filler_words: {} }, fillerPassTranscript };
+            return { transcript: '', stats: { accuracy: 0.95, total_words: 20, filler_words: {} }, countedTranscript: typeof counted === 'string' ? { text: counted, mark } : counted };
         }),
         destroy: vi.fn().mockResolvedValue(undefined),
         isServiceDestroyed: () => false,
@@ -112,14 +113,14 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(Object.isFrozen(snap?.metrics.fillerCounts)).toBe(true);
     });
 
-    describe('#1818: the save says when its fillers came from a complete filler pass', () => {
-        const saved = async (fillerPassTranscript?: string | null, wholeTake = true) => {
-            (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING, fillerPassTranscript, wholeTake);
+    describe('#1818: the save says how its fillers were found', () => {
+        const saved = async (counted?: string | null, wholeTake = true, mark: NewFillerMark = 2) => {
+            (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING, counted, wholeTake, mark);
             await controller.stopRecording();
             return lastRow().metrics?.pauseMetrics;
         };
-        it('marks the take whose saved text the pass produced', async () => {
-            expect(await saved(DECODED_DURING_FINALIZING)).toMatchObject({ fillerPass: 2 });
+        it.each([2, 3, 4, 5] as const)('marks the take whose saved text was counted way %i', async (mark) => {
+            expect(await saved(DECODED_DURING_FINALIZING, true, mark)).toMatchObject({ fillerPass: mark });
         });
         it.each([['a plain decode', null], ['an engine without the pass', undefined], ['a pass whose text is not the one saved', 'um some other decode']])('no mark for %s', async (_name, text) => {
             expect(await saved(text)).not.toHaveProperty('fillerPass');

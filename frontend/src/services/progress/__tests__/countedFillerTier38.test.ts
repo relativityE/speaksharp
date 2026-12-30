@@ -72,7 +72,9 @@ describe('#38 a filler repeat is re-measured on both sides or not at all', () =>
 
     it.each([
         ['the plain decode, then the filler pass', null, { fillerPass: 1 }], ['the filler pass, then its plain fallback', { fillerPass: 1 }, { totalPauses: 2 }],
-        ['the first filler pass, then the current one', { fillerPass: 1 }, { fillerPass: 2 }], ['an unknown mark on both', { fillerPass: 3 }, { fillerPass: 3 }],
+        ['the first filler pass, then the current one', { fillerPass: 1 }, { fillerPass: 2 }], ['a take read in full, then a long one read by the last step alone', { fillerPass: 2 }, { fillerPass: 3 }],
+        ['a full reading, then one whose last step did not finish', { fillerPass: 2 }, { fillerPass: 4 }], ['the older plain decode, then the new one', null, { fillerPass: 5 }],
+        ['an unknown mark on both', { fillerPass: 6 }, { fillerPass: 6 }],
     ])('#1818: one recording counted two ways is not eight more fillers (%s)', (_name, first, second) => {
         // The same minute of speech: 4 fillers heard by the plain decode, 12 with the filler pass.
         expect(countedFillerRepeat(rec, { before: 4, after: 12 }, take({ um: 4 }, 100, first), take({ um: 12 }, 100, second)))

@@ -152,10 +152,11 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         assert.equal(m.pairSha256,sha(Object.keys(m.files).sort().map(x=>x+':'+m.files[x]+'\n').join('')));
     }
     // The real saved-input collector always adds this closed eligibility boolean; #1818 can additionally add
-    // the single fixed filler-pass version to saved pause metrics. Both remain evidence-only, not provider output.
+    // one of the listed filler-counting marks to saved pause metrics. Both remain evidence-only, not provider output.
     for(const dispatch of ['J1','J3.a']) for(const metrics of [
         {pace_action_words_verified:true},{pace_action_words_verified:false},{pause_metrics:{totalPauses:2,fillerPass:1}},
         {pace_action_words_verified:true,pause_metrics:{totalPauses:2,fillerPass:2}},
+        ...[3,4,5].map(fillerPass=>({pause_metrics:{totalPauses:2,fillerPass}})),
     ]){
         const {result,names,out,suite}=await run(dispatch,{edit:g=>Object.assign(g.packet.review.promptInputs.metrics,metrics)});
         assert.deepEqual(result,{kept:true,reason:'kept',pairSha256:await pairOf(out)},dispatch+' exact saved metric shape');
@@ -179,7 +180,7 @@ test('human-review evidence: only J1 and J3.a, bound to the run and to each othe
         ...[{receipt:{readback:{journeys:[],owner:'x'}}},{receipt:{rows:[]}}].map(edit=>['receipt-projection-unverified','J3.a',edit]),
         ['readback-verdicts-unverified','J3.a',{readback:{extra:true}}],
         ...[g=>{g.packet.review.promptInputs.metrics.pace_action_words_verified='true';},
-            g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:3};},
+            g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:6};},
             g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:'1'};},
             g=>{g.packet.review.promptInputs.metrics.pause_metrics={fillerPass:1,extra:'x'};}]
             .map(edit=>['packet-schema-unverified','J3.a',{edit}]),

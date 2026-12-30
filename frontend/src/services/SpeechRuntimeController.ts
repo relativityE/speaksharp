@@ -62,7 +62,7 @@ import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/c
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
-import { FILLER_PASS_KEY, FILLER_PASS_VERSION, savedFromFillerPass } from '@/contracts/fillerMethod';
+import { FILLER_PASS_KEY, savedFromFinalDecode } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '../lib/supabaseClient';
 import type { UserProfile } from '@/types/user';
 import type { TranscriptUpdate, HistorySegment, SttStatus } from '@/types/transcription';
@@ -6832,7 +6832,7 @@ export class SpeechRuntimeController {
                             const pausesMeasured = store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake;
                             if (!hasValidPauseEvidence(finalPauseMetrics) && hasValidPauseEvidence(finalPauseMetrics, pausesMeasured)) finalPauseMetrics[PAUSES_MEASURED_KEY] = PAUSES_MEASURED;
                             // #1818: `finalFillerCounts` was counted on `finalTranscript`; say which way that text was decoded.
-                            if (savedFromFillerPass(finalTranscript, result.fillerPassTranscript)) finalPauseMetrics[FILLER_PASS_KEY] = FILLER_PASS_VERSION;
+                            if (result.countedTranscript && savedFromFinalDecode(finalTranscript, result.countedTranscript.text)) finalPauseMetrics[FILLER_PASS_KEY] = result.countedTranscript.mark;
                             const finalMetrics = {
                                 totalWords: wordCount,
                                 clarityScore,

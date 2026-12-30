@@ -1,4 +1,5 @@
 import type { IPrivateSTT } from '../../contracts/IPrivateSTT';
+import type { CountedTranscript } from '@/contracts/fillerMethod';
 import { Session } from '@supabase/supabase-js';
 import { NavigateFunction } from 'react-router-dom';
 import { isEqual } from 'lodash-es';
@@ -1456,7 +1457,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; fillerPassTranscript?: string | null; transcriptIncomplete?: boolean } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1499,7 +1500,7 @@ export default class TranscriptionService {
 
     try {
       let transcript = '';
-      let fillerPassTranscript: string | null = null; // #1818
+      let countedTranscript: CountedTranscript | null = null; // #1818
       let transcriptIncomplete = false;
       // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
       // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
@@ -1513,7 +1514,7 @@ export default class TranscriptionService {
       if (this.strategy) {
         await engineStopping;
         const strategyTranscript = (await this.strategy.getTranscript()).trim();
-        fillerPassTranscript = (this.strategy as { getFillerPassTranscript?: () => string | null }).getFillerPassTranscript?.() ?? null;
+        countedTranscript = (this.strategy as { getCountedTranscript?: () => CountedTranscript | null }).getCountedTranscript?.() ?? null;
         transcriptIncomplete = (this.strategy as { isTranscriptIncomplete?: () => boolean }).isTranscriptIncomplete?.() ?? false;
         const visibleTranscript = (this.currentTranscript || this.partialTranscript).trim();
         transcript = selectStopTranscript(visibleTranscript, strategyTranscript);
@@ -1560,7 +1561,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, fillerPassTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
+      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });

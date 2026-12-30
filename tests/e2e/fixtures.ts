@@ -54,6 +54,8 @@ export const test = base.extend<TestFixtures, WorkerFixtures>({
       if (msg.type() === 'error') {
         const text = msg.text();
         const upperText = text.toUpperCase();
+        // The live site's own policy (scripts/serve-e2e.mjs): anything it blocks here is broken for real people.
+        if (upperText.includes('CONTENT SECURITY POLICY')) throw new Error(`[E2E_CONTENT_SECURITY_POLICY] ${text}`);
 
         // Identify expected non-fatal network/STT errors
         const isNetworkError = upperText.includes('NET::ERR_') ||
