@@ -4,6 +4,9 @@ import { SessionOverhaulView, type SessionOverhaulViewProps } from '../SessionOv
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { SttStatus } from '@/types/transcription';
 
+// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+
 // #1354 CASE 4/6 — the RENDERED gate, for both entry points.
 //
 // A disabled button is a cue, never the gate: `startRecording` re-reads the durable queue on every
@@ -147,12 +150,15 @@ describe('#1533 — after-session Practice again / Retry are fenced by the live 
 
         const retry = screen.getByTestId('focus-points-retry');
         expect(retry).toBeDisabled();
-        expect(retry).toHaveAttribute('aria-describedby', 'run-shape-blocked-reason');
+        const hint = screen.getByText('Starts another recording with the same points when ready.');
+        expect(hint.id).not.toBe('');
+        expect(retry).toHaveAttribute('aria-describedby', `${hint.id} run-shape-blocked-reason`);
         staleActivate(retry);
         expect(onRetryPoints, 'no rebind / Start while the gate is published').not.toHaveBeenCalled();
 
         act(() => { useSessionStore.getState().setProgressGate(null); });
         expect(screen.getByTestId('focus-points-retry')).toBeEnabled();
+        expect(screen.getByTestId('focus-points-retry')).toHaveAttribute('aria-describedby', hint.id);
         fireEvent.click(screen.getByTestId('focus-points-retry'));
         expect(onRetryPoints).toHaveBeenCalledTimes(1);
     });
@@ -203,10 +209,13 @@ describe('#1258 R1 — repeat actions are disabled while the take is still savin
         const onRetryPoints = vi.fn();
         const { rerender } = render(<SessionOverhaulView {...after} {...focus} isButtonDisabled onRetryPoints={onRetryPoints} />);
         expect(screen.getByTestId('focus-points-retry')).toBeDisabled();
-        expect(screen.getByTestId('focus-points-retry')).not.toHaveAttribute('aria-describedby');
+        const hint = screen.getByText('Starts another recording with the same points when ready.');
+        expect(hint.id).not.toBe('');
+        expect(screen.getByTestId('focus-points-retry')).toHaveAttribute('aria-describedby', hint.id);
 
         rerender(<SessionOverhaulView {...after} {...focus} isButtonDisabled={false} onRetryPoints={onRetryPoints} />);
         expect(screen.getByTestId('focus-points-retry')).toBeEnabled();
+        expect(screen.getByTestId('focus-points-retry')).toHaveAttribute('aria-describedby', hint.id);
         fireEvent.click(screen.getByTestId('focus-points-retry'));
         expect(onRetryPoints).toHaveBeenCalledTimes(1);
     });

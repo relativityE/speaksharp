@@ -66,7 +66,12 @@ describe('security headers on every served path', () => {
     it('enforces nothing on the general route that could block a script, worker, model or request', () => {
         const [policy] = valuesFor('/', 'Content-Security-Policy');
         const names = [...directives(policy).keys()].sort();
-        expect(names).toEqual(['base-uri', 'frame-ancestors', 'object-src']);
+        expect(names).toEqual(['base-uri', 'form-action', 'frame-ancestors', 'object-src']);
+        expect(directives(policy).get('form-action')).toEqual(["'self'"]);
+    });
+
+    it.each(APP_PATHS)('%s keeps microphone access available only to the app and disables unused device permissions', pathname => {
+        expect(valuesFor(pathname, 'Permissions-Policy')).toEqual(['microphone=(self), camera=(), geolocation=()']);
     });
 
     it('keeps the cross-origin isolation headers unchanged', () => {

@@ -17,7 +17,7 @@ import { mapToRuntimeState } from '../../frontend/src/lib/forensicAnchors';
 import { createProgressAggregator } from '../../frontend/src/services/transcription/engines/progressAggregator';
 import { BetweenFilesHold, ModelTransferTracker, readPendingStartSnapshot } from '../live/helpers/rwtAdverse';
 import type { SessionRowFacts } from '../live/helpers/rwtSaveRetry';
-import { expectedReviewNumbers, formatTimerOf, readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from '../live/helpers/rwtReviewNumbers';
+import { expectedReviewNumbers, formatTimerOf, livePaceVerdict, liveReadInPage, readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from '../live/helpers/rwtReviewNumbers';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const AJ_PATH = path.resolve(here, '../live/helpers/rwtAdverseJourney.ts');
@@ -1377,6 +1377,29 @@ describe('rwtReviewNumbers.ts (M2): the review numbers, through the J7 recovery 
         const els = Object.fromEntries(Object.entries({ ...RIGHT, ...over }).filter(([, v]) => v !== undefined)) as Record<string, string[]>;
         return readReviewNumbersInPage(doc(els, html));
     };
+
+    describe('J1.a: the pace shown while speaking agrees with the saved pace, with no silent-microphone notice over speech', () => {
+        const live = { midPace: 190, endPace: 194, silentNotice: false };
+        it.each([
+            ['agrees', live, 192, 'PASS'],
+            ['a slower opening is still the same take', { ...live, midPace: 150 }, 192, 'PASS'],
+            ['no pace yet part-way', { ...live, midPace: null }, 192, 'PASS'],
+            ['the clock counted words not yet heard: 122 for a 192 speaker', { ...live, midPace: 122 }, 192, 'FAIL'],
+            ['far too fast', { ...live, endPace: 300 }, 192, 'FAIL'],
+            ['never shown', { ...live, endPace: null }, 192, 'FAIL'],
+            ['said it heard nothing over speech', { ...live, silentNotice: true }, 192, 'FAIL'],
+            ['page unread', null, 192, 'HOLD'],
+            ['no saved pace', live, null, 'HOLD'],
+        ] as const)('%s', (_label, shown, savedWpm, status) => expect(livePaceVerdict({ live: shown, savedWpm }).status).toBe(status));
+        it('reads the number and the notice from the page, or neither', () => {
+            const page = (texts: Record<string, string>) => ({ querySelector: (s: string) => {
+                const id = /data-testid="([^"]+)"/.exec(s)![1];
+                return id in texts ? { textContent: texts[id] } : null;
+            } }) as unknown as Document;
+            expect(liveReadInPage(page({}))).toEqual({ pace: null, silentNotice: false });
+            expect(liveReadInPage(page({ 'this-run-pace': '128', 'mic-silent-notice': 'x' }))).toEqual({ pace: 128, silentNotice: true });
+        });
+    });
 
     describe('the review shows the saved pace, counted fillers and length (nightly audit Dec 24, M2)', () => {
         it('names the J7 row', () => {

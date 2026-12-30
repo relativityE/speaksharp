@@ -75,8 +75,10 @@ describe('J5.c: the closed tab\'s take is recovered, as interrupted, on return',
         await act(async () => { await vi.advanceTimersByTimeAsync(8_000); });
         expect(settle).toHaveBeenCalledTimes(1);
         expect(result.current.recoveryDraft).toBeNull(); // held while the take may still be saved
+        expect(result.current.checkingInterrupted).toBe(true); // but the page already says the take was interrupted
         await act(async () => { await vi.advanceTimersByTimeAsync(1_500); });
         await waitFor(() => expect(result.current.closedTabSaved).toEqual({ durationSeconds: 30, count: 1 }));
+        expect(result.current.checkingInterrupted).toBe(false);
         expect(settle).toHaveBeenCalledTimes(2);
         expect(getSessionRecoveryDraft()).toBeNull();
     });

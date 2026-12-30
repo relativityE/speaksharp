@@ -5,6 +5,7 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
+import { advanceHeard, micSilent, nothingHeardYet } from '@/utils/micSilence';
 import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
 
 const LIVE_PACE: ReviewPace = { kind: 'live' };
@@ -119,6 +120,8 @@ export interface SessionOverhaulViewProps {
      *  Points review (coverage pace + per-point timestamps) as 0:00. Defaults to `elapsedTime`. */
     scoringElapsedSeconds?: number;
     micLevel: number;
+    /** Sound at speaking level right now (useVocalAnalysis). */
+    hasSpeechActivity?: boolean;
     transcriptContent: string;
     /**
      * #1416 F-05 — the AFTER-state transcript, resolved from the retained authority.
@@ -165,7 +168,6 @@ export interface SessionOverhaulViewProps {
     isButtonDisabled?: boolean;
     /** #1222 S12b — live coaching (during) + verdict (after) sources. */
     fillerData?: FillerCounts | null;
-    wpm?: number | null;
     /** The saved session's two takeaways (after-state verdict); null → honest deterministic fallback. */
     /**
      * #1422 — RETIRED AND UNREAD. The coaching prose this carried is retired (#1306) and the after-state
@@ -263,6 +265,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     elapsedTime,
     scoringElapsedSeconds,
     micLevel,
+    hasSpeechActivity = false,
     transcriptContent,
     reviewTranscript,
     localReviewText,
@@ -281,7 +284,6 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     onDownloadModel,
     isButtonDisabled,
     fillerData,
-    wpm,
     /*
      * #1422 P1 `3994409733`: unused here again. The generated-review receipt moved to `AISuggestions`,
      * which owns the validated result, so this view no longer reads the prop production never passes.
@@ -325,6 +327,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const captureLiveForState = useSessionStore((st) => st.captureLive);
     // J3.b: this take's live text may miss words; latched in the store for the take only.
     const liveTextIncomplete = useSessionStore((st) => st.liveTextIncomplete === true);
+    const liveHeardSeconds = useSessionStore((st) => st.liveHeardSeconds ?? null);
     // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
     const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
     const focusCut = useSessionStore((st) => st.focusCut);
@@ -679,11 +682,11 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const reviewFillerData = reviewFillerSnapshot.counts;
     // #1472 (Browser PM 6101465442 / 6102096434) — the completed take's filler claim comes from THE rule every persisted
     // surface uses (`fillerEvidenceKind`, contracts/fillerEvidence): a positive count is observed; otherwise the retained
-    // word count decides — no words → no_speech, words with zero fillers → unobservable (never "no fillers" / "clean
-    // delivery"), an unknown word count or an unavailable snapshot → withheld, never a zero claim. Before/during keep
+    // word count decides — no words → no_speech; a count that ran over the words and found none → a best-effort zero, worded
+    // "0 detected (best effort)"; no sign that a count ran → unobservable; an unknown word count or an unavailable snapshot → withheld, never a zero claim. Before/during keep
     // the live count, a running tally rather than a verdict.
     const reviewFillerEvidence: FillerEvidenceKind = inAfter
-        ? fillerEvidenceKind({ available: reviewFillerSnapshot.available, total: reviewFillerSnapshot.total, words: shownReviewWords })
+        ? fillerEvidenceKind({ available: reviewFillerSnapshot.available, total: reviewFillerSnapshot.total, words: shownReviewWords, countRan: reviewFillerSnapshot.countRan })
         : (reviewFillerSnapshot.available ? 'observed' : 'unavailable');
     const reviewFillerCountClaimable = fillerCountClaimable(reviewFillerEvidence) || (!inAfter && reviewFillerSnapshot.available);
     const reviewFillerCount = reviewFillerSnapshot.available && reviewFillerCountClaimable ? reviewFillerSnapshot.total : null;
@@ -756,7 +759,10 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     }, [lastKind, readSample, takePrompt]);
 
     // #1222 S12b — one live coaching tip (during), held ≥8s (useHeldTip). Candidate is null when idle.
-    const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
+    // Live text arrives seconds after it is spoken, so pace divides by the audio those words were heard in, never by the take's clock.
+    // An engine that doesn't report it keeps the clock.
+    const livePace = isListening ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
+    const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm: livePace, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
     const heldTip = useHeldTip(tipCandidate);
 
     // Sample the scalar mic level into a rolling buffer while recording; the captured envelope must SURVIVE
@@ -778,13 +784,18 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
      * it had one. Entering `during` from any other state is a new attempt — a first take from `before`, or a
      * Retry from `after` — so both observations start empty there, before this render samples or latches.
      */
+    const heardRef = React.useRef(nothingHeardYet);
     const previousMicObservationState = React.useRef(sessionState);
     if (sessionState === 'during' && previousMicObservationState.current !== 'during') {
         levelsRef.current = [];
         stopControlRenderedRef.current = false;
+        heardRef.current = nothingHeardYet;
     }
     previousMicObservationState.current = sessionState;
     if (isListening) stopControlRenderedRef.current = true;
+    if (isListening) {
+        heardRef.current = advanceHeard(heardRef.current, { elapsedSec: elapsedTime, soundActive: hasSpeechActivity, words: `${transcriptContent} ${interimTranscript ?? ''}` });
+    }
     if (isListening) {
         // Keep the FULL recording envelope (capped generously) so the after-state waveform can peak-
         // downsample the WHOLE take to its track — not just the most recent samples (which showed only the tail).
@@ -1207,13 +1218,14 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     footer: isObjective ? 'Highlighted spans are where a point landed.' : undefined,
                     coverageMode: isObjective ? 'during' : undefined,
                     liveTextIncomplete,
+                    micSilent: isListening && micSilent(heardRef.current, elapsedTime),
                 }}
                 rail={objectiveDuringSlotC || objectiveDuringSlotD
                     ? <>{objectiveDuringSlotC}{objectiveDuringSlotD}</>
                     : (
                         <ThisRunRail
                             fillerCount={metricsFillerCount}
-                            wordsPerMinute={liveWordsPerMinute(words, elapsedTime)}
+                            wordsPerMinute={livePace}
                             tip={heldTip?.headline ?? null}
                         />
                     )}

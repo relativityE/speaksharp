@@ -49,7 +49,8 @@ describe('the repeat is scored on the pace goal the person was given', () => {
         ['told to slow down at 172, repeat at 158: slower, but not inside the goal', SLOW_DOWN, 172, 158, 'not yet'],
         ['told to slow down at 160, repeat at 120: overshot below the goal', SLOW_DOWN, 160, 120, 'not yet'],
         ['told to speed up at 118, repeat at 136', SPEED_UP, 118, 136, 'achieved'],
-        ['told to speed up at 110, repeat at 125', SPEED_UP, 110, 125, 'not yet'],
+        ['told to speed up at 110, repeat at 122', SPEED_UP, 110, 122, 'not yet'],
+        ['told to speed up at 110, repeat at 128: the review would call it on track too', SPEED_UP, 110, 128, 'close enough to count'],
     ] as const)('%s', async (_label, target, before, after, verdict) => {
         await show(repeatOf(target, before, after));
         expect(screen.getByTestId('repeat-origin-goal'))

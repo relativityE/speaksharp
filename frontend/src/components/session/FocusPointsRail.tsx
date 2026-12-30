@@ -142,6 +142,7 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
     onNewSet,
     detection,
 }) => {
+    const retryHintId = React.useId();
     const isAfter = sessionState === 'after';
     const unavailable = isAfter && checkUnavailable;
     const checking = isAfter && coveragePending && !unavailable;
@@ -307,17 +308,20 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
             {isAfter && (onRetry || onNewSet) && (
                 <div className="mt-auto pt-5">
                     {onRetry && (
+                        <>
                         <button
                             type="button"
                             onClick={onRetry}
                             disabled={retryDisabled || retryStarting}
                             aria-disabled={retryStarting || undefined}
-                            aria-describedby={retryDisabled ? retryDescribedBy : undefined}
+                            aria-describedby={[retryHintId, retryDisabled ? retryDescribedBy : undefined].filter(Boolean).join(' ')}
                             data-testid="focus-points-retry"
                             className="w-full rounded-lg bg-signature px-4 py-3 text-[15px] font-bold text-ink hover:brightness-95 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                             {retryStarting ? 'Starting…' : 'Retry this set'}
                         </button>
+                        <p id={retryHintId} className="mt-1 text-[12px] text-neutral-secondary">Starts another recording with the same points when ready.</p>
+                        </>
                     )}
                     {onNewSet && (
                         <button

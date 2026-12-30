@@ -78,7 +78,7 @@ jobs:
       # held neither file and the job died activating pnpm, before it could build anything. Root is also
       # the safer default: any step that forgets a `working-directory` lands in reviewed code.
       - name: Checkout trusted control (main) at the workspace root
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: main
           fetch-depth: 0
@@ -102,7 +102,7 @@ jobs:
 
       # The SUBJECT tree. Built and deployed, never executed as control logic.
       - name: Checkout subject commit (detached)
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ inputs.source_sha }}
           fetch-depth: 0

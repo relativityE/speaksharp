@@ -19,7 +19,7 @@ describe('parallel quality preserves required merge evidence', () => {
     expect(quality.if).toBe("(needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(quality.steps.filter((step) => step.run === 'pnpm quality')).toHaveLength(1);
     expect(coverage.steps.some((step) => step.run === 'pnpm quality')).toBe(false);
-    expect(quality.steps.find((step) => step.uses === 'actions/checkout@v6').with?.ref).toBeUndefined();
+    expect(quality.steps.find((step) => step.uses === 'actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803').with?.ref).toBeUndefined();
     expect(quality.steps.find((step) => step.run === 'pnpm quality')['continue-on-error']).toBeUndefined();
   });
 

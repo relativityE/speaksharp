@@ -311,6 +311,13 @@ export const STRIPE_REFUND_FOLLOWUPS_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
+// Reconcile service-only ACLs on a fully qualified current baseline; no function bodies or data change.
+export const SERVICE_ONLY_RPC_GRANTS_MIGRATION = Object.freeze({
+    version: '20261229210000', file: '20261229210000_service_only_rpc_grants.sql',
+    sha256: '92354449dbf302324438a789f46e1918f7b140ef59c4b59d71d4c30316100f5c',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -667,6 +674,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     FEEDBACK_REPLY_EMAIL_MIGRATION,
     PAID_ACCOUNT_DELETION_MIGRATION,
     STRIPE_REFUND_FOLLOWUPS_MIGRATION,
+    SERVICE_ONLY_RPC_GRANTS_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -788,6 +796,16 @@ export function resolveExactMigrationConfig(env = process.env) {
                 excludedMigrations: predecessor.excludedMigrations.filter(m => m.version !== target.version),
             };
         }
+        if (target === SERVICE_ONLY_RPC_GRANTS_MIGRATION) {
+            // Apply only to the reviewed current full staged baseline; preserve unrelated ledger state.
+            const requiredAppliedVersions = [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex)
+                .filter(m => m.version !== APPLIED_WEBHOOK_PREREQUISITE).map(m => m.version)];
+            return {
+                targetVersion: target.version, targetFile: target.file, targetSha256: target.sha256,
+                classification: target.classification, requiresIncludeAll: false, allowlisted: true, requiredAppliedVersions,
+                excludedMigrations: EXACT_MIGRATION_ALLOWLIST.slice(targetIndex + 1).map(({ version, file }) => ({ version, file })),
+            };
+        }
         if (target === STRIPE_REFUND_FOLLOWUPS_MIGRATION) {
             // Last of this release: everything paying-customer deletion requires, that migration, transcript points and the reply address.
             const predecessor = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: PAID_ACCOUNT_DELETION_MIGRATION.version });
@@ -881,7 +899,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== ONE_COACHING_GENERATION_MIGRATION.version && version !== COACHING_CHARGED_DAY_MIGRATION.version
                             && version !== FOCUS_DECIDED_BY_MIGRATION.version && version !== TRANSCRIPT_POINTS_MIGRATION.version
                             && version !== FEEDBACK_REPLY_EMAIL_MIGRATION.version && version !== PAID_ACCOUNT_DELETION_MIGRATION.version
-                            && version !== STRIPE_REFUND_FOLLOWUPS_MIGRATION.version)
+                            && version !== STRIPE_REFUND_FOLLOWUPS_MIGRATION.version && version !== SERVICE_ONLY_RPC_GRANTS_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -905,7 +923,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
                         NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1349,6 +1367,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     // Deletion for paying customers: every routine of the deletion path and its grants exact, deletion dormant (read-only).
     Object.freeze({ id: 'postflight_20261227190000', targetFile: '20261227190000_account_deletion_for_paying_customers' }),
     Object.freeze({ id: 'postflight_20261112130000', targetFile: '20261112130000_stripe_refund_followups' }),
+    Object.freeze({ id: 'postflight_20261229210000', targetFile: '20261229210000_service_only_rpc_grants' }),
 ]);
 
 /**

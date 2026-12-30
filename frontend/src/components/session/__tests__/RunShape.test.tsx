@@ -84,7 +84,7 @@ describe('RunShape — the mic returns and the run is a picture (S-11)', () => {
 
     it.each([
         [null, 'Filler detection unavailable'],
-        [0, 'No detected fillers'],
+        [0, 'Fillers: 0 detected (best effort)'],
     ] as const)('suppresses even stale filler marks when count is %s', (fillerCount, label) => {
         render1({ fillerCount });
         expect(screen.getByTestId('run-shape-legend')).toHaveTextContent(label);

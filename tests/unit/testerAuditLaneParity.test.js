@@ -1,8 +1,13 @@
+import { projectReviewedActionPins } from '../../scripts/lib/workflowConsolidationSourceEvidence.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
-const read = (path) => parse(readFileSync(path, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (path) => {
+    const parsed = parse(readFileSync(path, 'utf8'));
+    return path.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const active = read('.github/workflows/diagnostics.yml');
 
 describe('protected two-mode tester audit', () => {

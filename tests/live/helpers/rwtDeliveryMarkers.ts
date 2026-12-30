@@ -52,7 +52,8 @@ export function savedFillerRate(fillerCounts: unknown, durationSec: unknown): Sa
         return { state: 'unavailable', reason: 'malformed_filler_map' };
     }
     const counted = COUNTED_FILLER_KEYS.reduce((n, k) => n + (((fillerCounts as Record<string, number>)[k]) ?? 0), 0);
-    if (counted === 0) return { state: 'unavailable', reason: 'no_counted_filler' };
+    // A real count writes its own 0 for every counted word (contracts/fillerEvidence.ts fillerCountRan): that is a best-effort 0, shown as 0.0.
+    if (counted === 0 && !COUNTED_FILLER_KEYS.every((k) => k in fillerCounts)) return { state: 'unavailable', reason: 'no_counted_filler' };
     if (typeof durationSec !== 'number' || !Number.isFinite(durationSec) || durationSec <= 0) return { state: 'unavailable', reason: 'no_duration' };
     return { state: 'measured', value: shownRate(counted, durationSec) };
 }

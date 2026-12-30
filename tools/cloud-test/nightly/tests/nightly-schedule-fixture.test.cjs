@@ -260,7 +260,7 @@ test('children run only on the issuer run_mode, which is emitted last, after the
     const { jobs } = simulate({ event: 'schedule', vars: { NIGHTLY_SCHEDULE_RUN: 'enabled' } });
     for (const n of [...CHILDREN, ...AFTER])
         assert.match(jobs[n].if, /needs\.reviewed-browser-issuer\.outputs\.run_mode == 'full-once'/, n);
-    const step = YML.slice(YML.indexOf('        id: issue\n'), YML.indexOf('      - uses: actions/upload-artifact@v6', YML.indexOf('        id: issue\n')));
+    const step = YML.slice(YML.indexOf('        id: issue\n'), YML.indexOf('      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6', YML.indexOf('        id: issue\n')));
     const outputs = [...step.matchAll(/echo "([a-z_]+)=/g)].map(m => m[1]);
     assert.equal(outputs.at(-1), 'run_mode');
     assert.ok(outputs.indexOf('state_commit') < outputs.indexOf('run_mode'));
@@ -281,7 +281,7 @@ test('a scheduled run without a reviewed standing scope digest is refused before
 function runIssuerStep({ stdout, rc }) {
     const start = YML.indexOf('        id: issue\n');
     const block = YML.slice(YML.indexOf('        run: |\n', start) + '        run: |\n'.length,
-        YML.indexOf('      - uses: actions/upload-artifact@v6', start));
+        YML.indexOf('      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6', start));
     const script = block.split('\n').map(l => l.slice(10)).join('\n');
     const cmd = 'node tools/cloud-test/nightly/prepare-hosted-browser-admission.cjs';
     assert.equal(script.split(cmd).length, 2, 'the step runs the issuer exactly once');

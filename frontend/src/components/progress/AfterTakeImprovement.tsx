@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScoreBreakdown } from './ScoreBreakdown';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
 import {
-    partialTotalNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel,
+    BASELINE_ASSESSMENT_COPY, partialTotalNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel,
 } from '@/services/progress/sessionImprovementCopy';
 
 /** The take's evaluation is written just after its save, and a Focus Points take's points may land after that, so an early "unavailable" or "partial", or a read that failed, is read again before it is said. */
@@ -65,6 +65,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false }: {
                 {query.isError && score === null ? 'Session improvement couldn’t load. You can see it in Progress.'
                     : sessionImprovementChangeLabel(query.data) ?? sessionImprovementReason(query.data)}
             </p>
+            {query.data?.status === 'baseline' && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="baseline-assessment-explainer">{BASELINE_ASSESSMENT_COPY}</p>}
             {note && <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="score-partial-total">{note}</p>}
         </section>
     );

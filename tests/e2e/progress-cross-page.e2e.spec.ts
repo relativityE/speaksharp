@@ -310,7 +310,10 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     const pdfPath = testInfo.outputPath('u3-session.pdf');
     await download.saveAs(pdfPath);
     const pdfText = await extractPdfText(pdfPath);
-    expect(pdfText).toContain(SESSION_ID);
+    // The report is this session's (its title and numbers) and carries no internal identifier.
+    expect(pdfText).toContain('U3 Cross-page Session');
+    expect(pdfText).not.toContain(SESSION_ID);
+    expect(pdfText).not.toContain('Session ID');
     // #1306 Step 3: this session has no retained transcript (not-captured, above), so the artifact
     // carries none — and free-form AI coaching prose stays excluded regardless of transcript state.
     // The retained-transcript-reaches-PDF claim is proven in saved-session-metrics-journey, against a

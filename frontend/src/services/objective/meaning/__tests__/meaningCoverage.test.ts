@@ -338,6 +338,32 @@ describe('guards choose among candidate windows; named third parties (Codex P2s 
     });
 });
 
+describe('a point that names nobody, made by talking about colleagues', () => {
+    // The model already accepts every sentence here; only the guard decides. Live and saved must agree.
+    const status = async (point: string, text: string) => {
+        const always: NliFn = async () => ({ entail: 0.99, contradict: 0 });
+        const [saved] = await computeMeaningCoverage([point], [seg(5, text)], always);
+        const [live] = await computeMeaningCoverage([point], [seg(5, text)], always, { live: true });
+        expect(live.status).toBe(saved.status);
+        return saved.status;
+    };
+
+    it.each([
+        ['People are burning out', 'Engineers burned out last year.'],
+        ['Updates get lost across scattered tools', 'Employees keep losing updates across too many tools.'],
+        ['The current tool is slow', 'Designers wait minutes for the current tool to load.'],
+    ])('%s: "%s" makes it', async (point, text) => expect(await status(point, text)).toBe('covered'));
+
+    it.each([
+        ['another party', 'Costs dropped by a third', 'Competitors cut their costs by a third.'],
+        ['another party’s colleagues', 'Costs dropped by a third', 'Engineers at a competitor cut costs by a third.'],
+        ['colleagues’ reported view', 'The new process saves time', 'Engineers say the new process saves time.'],
+        ['the speaker’s own plan, done by someone else', 'We will ship in March', 'Developers will ship in March.'],
+        ['a named group’s point', 'Managers approve every purchase', 'Engineers approve every purchase.'],
+        ['a named colleague’s point', 'Engineers approve every purchase', 'Designers approve every purchase.'],
+    ])('CONTROL, %s: no credit', async (_why, point, text) => expect(await status(point, text)).toBe('missing'));
+});
+
 describe('imperatives and one-segment transcripts (Codex P2s on #1995, round 3)', () => {
     it('an imperative whose OBJECT is a third party ("Hire two engineers") is the speaker\'s own claim', async () => {
         const segments = [seg(6, 'Hire two engineers in March.')];

@@ -125,7 +125,8 @@ const retentionPinsFixture = Object.freeze({
   sha256:'e2284ebe3a3b499df71da7a5c24ab577e34affa3fe5e23c4cfa0955eaf22d95c',
   consumerSha256:'27533d504979c2e888aa2de5454dc58878f47d663aa004c84f167651097751c3',
   workflowFile:'.github/workflows/db-contract-matrix.yml', protocol:'retention-pins',
-  workflowSha256:'90a72829c04649cddfca5f2f80a4771f9eb6bb82c5c2bbf06c4bc5430dd0b9ca',
+  // Reviewed exact immutable-action projection of the original workflow (37 references; all other bytes identical).
+  workflowSha256:'27d5ffdf37610bc6bcf253c77fca9aabb23d81f28ac20fbbf1a29d19506ee774',
   resolverSha256:'63935ffc8708aba82aa2721b224cd4da3c3a2e3d19b748477ec469d6478fdfd3',
 });
 // Only this exact additional reader maintains the historical fixture contract while recognizing the new prompt.

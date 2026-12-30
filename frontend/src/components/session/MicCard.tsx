@@ -1,4 +1,5 @@
 import React from 'react';
+import { SPEECH_MODEL_DOWNLOAD_MB } from '@/lib/localModelDownloadSize';
 import { emitJourneyStep } from '@/services/telemetry/journeyStep';
 import { pageModelLoadSource, type PageModelLoadSource } from '@/services/transcription/pageModelStatus';
 
@@ -237,6 +238,7 @@ export const MicCard: React.FC<MicCardProps> = ({
                     <span>
                         <span className="block text-[17px] font-extrabold text-neutral-body">{primaryTitle}</span>
                         {primarySub && <span className="block text-[13px] text-neutral-secondary">{primarySub}</span>}
+                        {isColdStart && <span data-testid="speech-download-size" className="block text-[13px] text-neutral-secondary">Typical first setup: about {SPEECH_MODEL_DOWNLOAD_MB} MB of speech model files, plus supporting runtime files.</span>}
                     </span>
                 </button>
                 {/* G16 D5 (Designer 2026-09-19): the device status sits RIGHT, where statuses go — out of the

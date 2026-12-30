@@ -11,8 +11,10 @@ import { SpeechRuntimeController } from '../SpeechRuntimeController';
 import { useSessionStore } from '@/stores/useSessionStore';
 import type { TranscriptUpdate } from '@/types/transcription';
 
-// The evidence run links packages from outside its copy, where Vite refuses the speech runtime's own wasm files.
-vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 
 vi.mock('../../lib/logger', () => ({
     default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() },
@@ -98,6 +100,18 @@ describe('J3.b — live-text-incomplete latch (controller → store)', () => {
         c.state = 'STOPPING';
         c.handleTranscriptUpdate({ transcript: { liveTextIncomplete: true } });
         expect(latched()).toBe(false);
+    });
+
+    it('keeps how much audio the live text was heard in, for live pace only, and never from outside RECORDING', () => {
+        const heard = () => useSessionStore.getState().liveHeardSeconds;
+        expect(heard()).toBeNull();
+        c.handleTranscriptUpdate({ transcript: { final: 'first words of the take', heardSeconds: 12.5 } });
+        expect(heard()).toBe(12.5);
+        c.state = 'STOPPING';
+        c.handleTranscriptUpdate({ transcript: { partial: 'late words', heardSeconds: 30 } });
+        expect(heard()).toBe(12.5);
+        useSessionStore.getState().resetSession();
+        expect(heard()).toBeNull();
     });
 
     it('the next take starts without the notice', () => {

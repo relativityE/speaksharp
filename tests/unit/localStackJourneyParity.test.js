@@ -4,6 +4,13 @@ import { describe, expect, it } from 'vitest';
 
 const read = (path) => parse(readFileSync(path, 'utf8'));
 const active = read('.github/workflows/billing-local-stack-journey.yml');
+const pins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const tagFor = Object.fromEntries(Object.entries(pins).map(([tag, pin]) => [pin, tag]));
+const reviewedStep = step => {
+    if (typeof step.uses !== 'string' || step.uses.startsWith('./')) return step;
+    expect(tagFor[step.uses], `unreviewed action identity ${step.uses}`).toBeTruthy();
+    return { ...step, uses: tagFor[step.uses] };
+};
 const directManual = "(github.event_name == 'workflow_dispatch' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/billing-local-stack-journey.yml@refs/heads/main' && inputs.nightly_sandbox_scope == '')";
 const approvedNightly = "(inputs.nightly_sandbox_scope != '' && github.repository == 'relativityE/speaksharp' && github.workflow_ref == 'relativityE/speaksharp/.github/workflows/nightly-node.yml@refs/heads/main' && github.ref == 'refs/heads/main' && github.ref_protected && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.nightly_kickoff_mode == 'full-once' && inputs.nightly_manual_state_commit != '')) && github.run_attempt == '1')";
 const exactNightly = "${{ inputs.nightly_sandbox_scope != '' }}";
@@ -26,6 +33,8 @@ function manualView(job, archived) {
         STRIPE_TEST_PRO_PRICE_ID: '${{ secrets.STRIPE_TEST_PRO_PRICE_ID }}',
     });
     const view = structuredClone(job);
+    // Compare the reviewed action identity with the archived tag only after exact immutable-pin validation.
+    view.steps = view.steps.map(reviewedStep);
     view.environment = 'billing-local-stack';
     delete view.permissions;
     view.steps = view.steps.slice(5);
@@ -209,7 +218,7 @@ describe('disposable test-mode journey consolidation', () => {
         expect(guard).toBe("${{ inputs.lane == 'commercial_lifecycle' && " + directManual + " }}");
         const { steps: oldSteps, ...oldSettings } = oldCommercial;
         expect(settings).toEqual(oldSettings);
-        expect(steps.slice(1)).toEqual(oldSteps.slice(1));
+        expect(steps.slice(1).map(reviewedStep)).toEqual(oldSteps.slice(1));
         expect(steps[0].run).toContain('test "$GITHUB_SHA" = "$EXPECTED_SHA"');
         expect(steps[0].run).toContain('if [ "$ACK"');
         expect(steps[0].run).not.toContain('inputs.');

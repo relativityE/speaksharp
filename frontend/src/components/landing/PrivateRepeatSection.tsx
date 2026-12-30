@@ -35,7 +35,7 @@ export const PrivateRepeatSection = () => (
                     The Practice Loop
                 </h3>
                 <p className="mb-[18px] text-[17px] font-medium leading-[1.6] text-ink-text">
-                    Every run ends with one thing to change — then you run it again. Same loop in Open Mic and Focus Points.
+                    When there is enough evidence, choose one thing to improve, then practice again. Same loop in Open Mic and Focus Points.
                 </p>
                 <ol className="flex flex-wrap items-center gap-[10px]">
                     {LOOP_STEPS.map((step, index) => (
@@ -57,5 +57,17 @@ export const PrivateRepeatSection = () => (
                 </ol>
             </div>
         </div>
+        <article aria-label="Example Focus Points review" className="mt-7 max-w-2xl rounded-[14px] border border-neutral-border-strong bg-white p-5 md:p-6">
+            <p className="text-xs font-extrabold uppercase tracking-wider text-neutral-secondary">Illustrative example · Focus Points</p>
+            <h3 className="mt-2 text-xl font-extrabold text-neutral-heading">A better weekly handoff</h3>
+            <p className="mt-1 text-sm text-neutral-body">2 of 3 points detected in a sample practice.</p>
+            <ul className="mt-3 divide-y divide-neutral-border-soft text-sm" aria-label="Example point results">
+                <li className="flex flex-wrap justify-between gap-2 py-2"><span>Explain why updates get lost</span><span className="font-semibold text-success">Detected</span></li>
+                <li className="flex flex-wrap justify-between gap-2 py-2"><span>Propose one shared board</span><span className="font-semibold text-success">Detected</span></li>
+                <li className="flex flex-wrap justify-between gap-2 py-2"><span>Set a two-week pilot</span><span className="font-semibold text-neutral-secondary">Not detected</span></li>
+            </ul>
+            <p className="mt-3 rounded-lg bg-signature-ground p-3 text-sm text-neutral-heading"><strong>What to improve:</strong> In the next take, name the pilot length and who will try it.</p>
+            <p className="mt-2 text-xs text-neutral-secondary">Example only, not a real recording. Detection is best effort; an undetected point may have been spoken.</p>
+        </article>
     </section>
 );

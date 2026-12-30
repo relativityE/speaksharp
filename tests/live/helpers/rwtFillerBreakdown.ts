@@ -11,7 +11,7 @@ import { withDeadline } from './rwtMainThreadTrace';
  * change what the spec already recorded.
  *
  * Nightly audit Dec 23 (#5, #8): `headline` is ONLY the after-stats "N fillers" number. The empty state is no longer turned
- * into 0: it is reported as `emptyShown` with its own `data-evidence` (unobservable / no_speech / unavailable / verified_zero),
+ * into 0: it is reported as `emptyShown` with its own `data-evidence` (unobservable / no_speech / unavailable / zero_detected),
  * so an unverified zero can never read as a measured one. `stats` is the after-stats line itself, kept in memory for the
  * word-count check (it carries counts only, never transcript text).
  */

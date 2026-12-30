@@ -212,8 +212,8 @@ describe('Requests observed: Progress evaluation and debt (recordProgress.ts, pr
 
     it('a take with a saved pace cue settles in the same four requests: the cue rides on the evaluation read', async () => {
         // #2157: the recommendation is recorded on the pace goal the person was shown (the session's saved cue, here
-        // "slow down" from 151 wpm) while the evaluation reads 149. That cue costs no request of its own.
-        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 302, wpm: 151, countedFillerTotal: 0 });
+        // "slow down" from 157 wpm) while the evaluation reads 149. That cue costs no request of its own.
+        const cue = deriveNextActionSignal({ durationSeconds: 120, wordCount: 314, wpm: 157, countedFillerTotal: 0 });
         expect(cue.actionCode).toBe('SLOW_DOWN');
         handlers.set('rpc:record_progress_evaluation', () => ok('eval-1'));
         handlers.set('from:progress_recommendations', (i) => ok(i === 0 ? null : { id: 'rec-1' }));

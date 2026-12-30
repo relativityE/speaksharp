@@ -48,6 +48,17 @@ const customerCopy = customerSourceFiles
   .join('\n');
 
 describe('Private-only public product copy contract (#1254)', () => {
+  it('uses the actual public origin and matching image format for share previews', () => {
+    const html = read('frontend/index.html');
+    expect(html).toContain('property="og:url" content="https://speaksharp-public.vercel.app"');
+    expect(html).toContain('property="og:image" content="https://speaksharp-public.vercel.app/og-image.png"');
+    expect(html).toContain('property="og:image:type" content="image/png"');
+    const png = readFileSync(resolve(process.cwd(), 'frontend/public/og-image.png'));
+    expect(png.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(png.readUInt32BE(16)).toBe(640);
+    expect(png.readUInt32BE(20)).toBe(640);
+  });
+
   it('locks the exact product truth on every customer surface', () => {
     // #1266 commercial model: ONE product, free for 30 days, then $10/month Pro. No permanent Free tier,
     // no $9.99, no feature-tiered Private, no invented fair-use numbers.
@@ -66,6 +77,7 @@ describe('Private-only public product copy contract (#1254)', () => {
     // a stale name.
     expect(surfaces.legal).toContain('Retention duration and deletion timing for retained records are still being finalized; use Share Feedback for a data-retention request.');
     expect(surfaces.legal).toContain('use Share Feedback for account, privacy, retention, or data questions');
+    expect(surfaces.legal).toContain('Use Account to request account deletion.');
     expect(surfaces.legal).toContain('continued access is $10/month');
     expect(surfaces.legal).toContain('Paid continuation is $10/month, but checkout is not yet enabled');
     expect(surfaces.testerGuide).toContain('Every customer practice session uses Private transcription on your device');

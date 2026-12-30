@@ -99,6 +99,7 @@ const AccountPage = React.lazy(() => import('./pages/AccountPage'));
 const AccountDeletionPage = React.lazy(() => import('./pages/AccountDeletionPage'));
 const TranscriptionProvider = React.lazy(() => import('./providers/TranscriptionProvider').then(module => ({ default: module.TranscriptionProvider })));
 const NotFoundPage = React.lazy(() => import('./pages/NotFoundPage').then(module => ({ default: module.NotFoundPage })));
+const HelpPage = React.lazy(() => import('./pages/HelpPage'));
 const TermsPage = React.lazy(() => import('./pages/LegalPage').then(module => ({ default: module.TermsPage })));
 const PrivacyPage = React.lazy(() => import('./pages/LegalPage').then(module => ({ default: module.PrivacyPage })));
 
@@ -510,6 +511,7 @@ const App: React.FC = () => {
                   <Route path={ACCOUNT_DELETION_PATH} element={<PageTransition><AccountDeletionPage /></PageTransition>} />
                   {/* The FAQ is no longer a page: it is an inline dropdown opened from the global nav
                       (see @/components/faq/FaqMenu), so it never has its own route. */}
+                  <Route path="/help" element={<PageTransition><HelpPage /></PageTransition>} />
                   <Route path="/terms" element={<PageTransition><TermsPage /></PageTransition>} />
                   <Route path="/privacy" element={<PageTransition><PrivacyPage /></PageTransition>} />
                   <Route path="/design" element={<InternalRoute><PageTransition><DesignSystemPage /></PageTransition></InternalRoute>} />

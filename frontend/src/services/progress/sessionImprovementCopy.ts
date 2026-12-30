@@ -7,6 +7,7 @@ export const SESSION_IMPROVEMENT_FAILED_COPY = 'Session improvement couldn’t l
 
 const { MIN_DURATION_SECONDS, MIN_WORD_COUNT } = PROGRESS_ELIGIBILITY;
 const FIRST_SCORE_COPY = 'Your first scored session sets your baseline.';
+export const BASELINE_ASSESSMENT_COPY = 'This is a delivery assessment, not a change from an earlier session.';
 
 /** PO 2026-12-27: each part's name and what earns its full points, from the scorer's own targets. */
 export const SCORE_PART_COPY: Readonly<Record<ScoreMetric, { name: string; rule: string }>> = {
@@ -81,6 +82,7 @@ const sessions = (n: number) => `${n} earlier matching ${n === 1 ? 'session' : '
 
 /** Which earlier sessions the average uses, for a comparison; null otherwise. */
 export const sessionImprovementWindowDetail = (improvement: SessionImprovement | undefined): string | null => {
+    if (improvement?.status === 'baseline') return BASELINE_ASSESSMENT_COPY;
     if (improvement?.status !== 'comparison') return null;
     const { earlierTakes, skipped } = improvement;
     const used = earlierTakes === 1 ? `Compared with your ${sessions(1)}.` : `Your recent average uses your ${sessions(earlierTakes)}.`;

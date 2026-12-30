@@ -2,6 +2,8 @@ import { useRef, useEffect, useState } from 'react';
 import { PauseDetector, PauseMetrics } from '@/services/audio/pauseDetector';
 import { useSessionStore } from '@/stores/useSessionStore';
 
+export const LOW_VOLUME_WARNING = 'Microphone volume too low.';
+
 export const useVocalAnalysis = () => {
     const [isActive, setIsActive] = useState(false);
     const pauseDetectorRef = useRef<PauseDetector | null>(null);
@@ -126,11 +128,11 @@ export const useVocalAnalysis = () => {
             if (lowVolumeStartRef.current === null) {
                 lowVolumeStartRef.current = now;
             } else if (now - lowVolumeStartRef.current >= 5000) {
-                setMicWarning('Microphone volume too low.');
+                setMicWarning(LOW_VOLUME_WARNING);
             }
         } else {
             lowVolumeStartRef.current = null;
-            if (micWarning === 'Microphone volume too low.') {
+            if (micWarning === LOW_VOLUME_WARNING) {
                 setMicWarning(null);
             }
         }

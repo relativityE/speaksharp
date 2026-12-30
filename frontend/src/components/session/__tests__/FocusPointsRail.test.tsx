@@ -72,6 +72,7 @@ describe('FocusPointsRail — topic line + rename (#1046 G6/G7)', () => {
         ];
         render(<FocusPointsRail rows={mixed} sessionState="after" onRetry={() => {}} />);
         expect(screen.getByTestId('focus-points-retry')).toHaveTextContent('Retry this set');
+        expect(screen.getByTestId('focus-points-retry')).toHaveAccessibleDescription('Starts another recording with the same points when ready.');
         expect(screen.getByTestId('focus-points-retry')).not.toHaveTextContent('2 points');
     });
 

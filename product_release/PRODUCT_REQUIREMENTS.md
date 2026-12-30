@@ -100,7 +100,7 @@ The active customer journey is:
 
 > Public Home → Account Access → Practice Home → Open Mic or optional Focus Points → Practice Session → saved review and Progress.
 
-Existing authenticated users may skip Account Access. Public, signup, Practice, Pricing, Analytics, legal, and tester surfaces must all describe the same Private-only product.
+Existing authenticated users may skip Account Access. Public `/help` exposes sign-in recovery and privacy/account-deletion guidance without requiring authentication; the landing sample is explicitly illustrative, not a customer recording or performance claim. Public, signup, Practice, Pricing, Analytics, legal, and tester surfaces must all describe the same Private-only product.
 
 Guided Rehearsal and Live Meeting Companion are not active customer products. They must not appear as available choices or entitlements.
 
@@ -110,7 +110,7 @@ Guided Rehearsal and Live Meeting Companion are not active customer products. Th
 
 - Every customer recording uses **Private**, on-device speech-to-text.
 - Audio used for Private transcription does not leave the user's device.
-- A one-time model download may require a network connection. After setup, transcription runs locally subject to documented platform limitations.
+- A one-time model download may require a network connection. The first-use UI quotes the approximate pinned speech-model file size and the additional Focus Points meaning-model file size; supporting runtime files and browser caching affect actual transfer. After setup, transcription runs locally subject to documented platform limitations.
 - A recording has exactly one STT producer. There is no mid-recording engine switch and no silent fallback.
 - Browser and Cloud transcription are not customer choices or entitlements.
 - Native exists only as an isolated deterministic E2E hook. It is not a customer entitlement, production fallback, or public product term.
@@ -129,7 +129,7 @@ The implementation and attribution contracts belong to `STT.md`.
 - During a session, the interface may show the transcript and delivery evidence supported by Private STT.
 - After save, the interface shows one authoritative completion/status surface with review and next actions.
 - A recording is evaluated only after the mode-specific save requirements are satisfied. Focus Points evaluation additionally requires confirmed objective registration.
-- **Filler counts are a lower bound.** The on-device model misses or mislabels many short fillers in real speech (see Known limits, §8.1), so a filler count means "at least N". The interface labels it that way and discloses the limit in one line. A filler count is never the next action, a Progress target, or praise ("very few fillers"). A missing or unverified count is shown as unavailable, never as zero. *This is a requirement, not a deployed-state claim: the "at least" label and the removal of filler next actions are not yet deployed, and live state belongs in `RELEASE_STATUS.md`.*
+- **Filler counts are a lower bound.** The on-device model misses or mislabels many short fillers in real speech (see Known limits, §8.1), so a filler count means "at least N". The interface labels it that way and discloses the limit in one line. A filler count is never the next action, a Progress target, or praise ("very few fillers"). A missing or unverified count is shown as unavailable, never as zero. In the follow-up candidate, an explicit valid count for every counted filler key over real spoken words can show "0 detected (best effort)" consistently in review, Progress, PDF and assessment; it is not proof there were no spoken fillers. *This is a requirement, not a deployed-state claim; live state belongs in `RELEASE_STATUS.md`.*
 
 ### C10 — Honest Start and repeat-take readiness
 

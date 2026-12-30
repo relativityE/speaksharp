@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { projectReviewedActionPins } from '../../scripts/lib/workflowConsolidationSourceEvidence.mjs';
 import {readFileSync, existsSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {runInNewContext} from 'node:vm';
@@ -7,7 +8,11 @@ import {describe, expect, it} from 'vitest';
 
 const active = '.github/workflows/';
 const archive = 'product_release/evidence/retained/workflow-contracts/';
-const read = file => parse(readFileSync(file, 'utf8'));
+const reviewedPins = JSON.parse(readFileSync('.github/action-pins.json', 'utf8'));
+const read = (file) => {
+    const parsed = parse(readFileSync(file, 'utf8'));
+    return file.startsWith('product_release/evidence/') ? projectReviewedActionPins(parsed, reviewedPins) : parsed;
+};
 const carrier = read(active + 'apply-exact-allowlisted-migration.yml');
 const oldWebhook = read(archive + 'apply-webhook-db-prerequisite.yml');
 const oldPostflight = read(archive + 'postflight-only-1314.yml');

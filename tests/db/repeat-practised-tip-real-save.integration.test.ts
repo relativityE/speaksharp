@@ -89,6 +89,8 @@ const AFTER_D2 = [
     // The feedback reply address and paying-customer deletion: no save, retention or tip function changes.
     '20261227181000_feedback_reply_email.sql',
     '20261227190000_account_deletion_for_paying_customers.sql',
+    // Service-only grants: takes EXECUTE on seven service functions from the API roles; no function body, save or retention change.
+    '20261229210000_service_only_rpc_grants.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

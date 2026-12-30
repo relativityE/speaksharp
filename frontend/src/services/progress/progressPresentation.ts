@@ -11,7 +11,7 @@
  * Prohibited by §2 and enforced here by construction: no absolute score, no grade, no ranking, no
  * cross-user comparison, no "overall speaking quality" claim, and no fabricated positive.
  */
-import { pacePracticeFor, PACE_PRACTICE, PACE_MIN_WPM, PACE_MAX_WPM } from '@/contracts/pacePractice';
+import { pacePracticeFor, PACE_PRACTICE, paceOnTrack } from '@/contracts/pacePractice';
 import type { NextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressEvaluation } from './buildProgressEvaluation';
 
@@ -194,12 +194,12 @@ export function buildTakeaways(
     let whatWorked: string;
     // PO/Sam 2026-12-24: never the older clear-delivery comparison ("Clearer than your previous…"). Session improvement is the
     // app's one comparison, so this observation is a fact about this take alone.
-    if (current.wpm !== null && current.wpm >= PACE_MIN_WPM && current.wpm <= PACE_MAX_WPM) {
+    if (current.wpm !== null && paceOnTrack(current.wpm)) {
         whatWorked = 'Pace stayed in range';
     } else {
         // No valid positive: a neutral MEASURED observation — a fact about this session's delivery, not
         // praise, not improvement, and never "you finished / you showed up".
-        whatWorked = current.fillerCount !== null
+        whatWorked = current.fillerCount === 0 ? '0 fillers detected (best effort)' : current.fillerCount !== null
             ? `At least ${current.fillerCount} filler words`
             : 'Pace measured this session';
     }

@@ -261,14 +261,14 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(snap?.metrics.wordCount, 'the live count at Stop is not what was saved').not.toBe(liveWords);
     });
 
-    it('control: a take with words but no fillers is unobservable, never a counted zero', async () => {
+    it('a take whose count ran and found no fillers publishes 0, the same zero the saved row gives', async () => {
         useSessionStore.getState().updateTranscript('We should start the pilot next week with one team', '');
         useSessionStore.getState().updateFillerData(countFillerWords('We should start the pilot next week with one team'));
         (controller as unknown as { service: unknown }).service = engine(null);
         await controller.stopRecording();
         const snap = useSessionStore.getState().savedTakeSnapshot;
-        expect(snap?.metrics.fillerEvidenceKind).toBe('unobservable');
-        expect(snap?.metrics.fillerCount, 'a zero is not claimed when the recognizer may have dropped fillers').toBeNull();
+        expect(snap?.metrics.fillerEvidenceKind).toBe('zero_detected');
+        expect(snap?.metrics.fillerCount).toBe(0);
     });
 
     it('a failed save publishes no numbers (no success for a save that did not land)', async () => {

@@ -636,6 +636,36 @@ export function recoveryNoticeVerdict(o: {
     return { status: 'PASS', detail: 'the recovery notice matches what the server holds for the left take' };
 }
 
+/** What a reopened page may say about a take its closing or refresh ended: still being checked, recovered, or not saved. */
+export const INTERRUPTED_TOLD = '[data-testid="session-interrupted-checking"], [data-testid="session-closed-tab-saved"], [data-testid="session-recovery-actions"]';
+/** Generous for a slow runner; the independent review saw nothing at all after a refresh. */
+export const INTERRUPTED_TOLD_LIMIT_MS = 10_000;
+/** The person is told at once that the take ended, not only once its recovery is decided. */
+export function toldAtOnceVerdict(told: boolean): Verdict {
+    return told ? { status: 'PASS', detail: 'the reopened page said at once that the last take was interrupted' }
+        : { status: 'FAIL', detail: `the reopened page said nothing about the interrupted take within ${INTERRUPTED_TOLD_LIMIT_MS / 1_000} s` };
+}
+
+/** A muted microphone (independent review: about two minutes of silence without a word). The product waits 25 s after speech was last heard. */
+export const MUTED_MIC_ROW = 'a muted microphone is said on screen and clears when sound returns';
+export const MUTED_SHOWN_LIMIT_MS = 45_000;
+/** The recording has 15 s of silence before it loops, so speech can take that long to come back. */
+export const MUTED_CLEARED_LIMIT_MS = 30_000;
+export function mutedMicVerdict(o: { mutedTracks: number; shownBefore: boolean; shownWhileMuted: boolean; clearedAfter: boolean }): Verdict {
+    if (o.mutedTracks === 0) return { status: 'HOLD', detail: 'the test found no live microphone to mute' };
+    if (o.shownBefore) return { status: 'FAIL', detail: 'the page said it could not hear anything while the person was speaking' };
+    if (!o.shownWhileMuted) return { status: 'FAIL', detail: 'the microphone was muted and the page never said so' };
+    if (!o.clearedAfter) return { status: 'FAIL', detail: 'the notice stayed after the microphone was heard again' };
+    return { status: 'PASS', detail: 'the page said it could not hear anything while muted, and stopped saying it once sound returned' };
+}
+/** In-page: mute or unmute the live microphone tracks the app holds, as a headset switch does. Returns how many. */
+export function setMicMutedInPage(muted: boolean): number {
+    const streams = (window as unknown as { __rwtMicStreams__?: MediaStream[] }).__rwtMicStreams__ ?? [];
+    const live = streams.flatMap((s) => s.getAudioTracks()).filter((t) => t.readyState === 'live');
+    for (const track of live) track.enabled = !muted;
+    return live.length;
+}
+
 /**
  * The next take saves only itself: exactly one new row, completed, the one the page bound; and no row of the account is
  * left `active` (the abandoned take is closed, not orphaned).

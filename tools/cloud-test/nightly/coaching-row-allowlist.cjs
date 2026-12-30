@@ -362,6 +362,7 @@ const ABANDON_NAVIGATE_ONLY = Object.freeze([
     ['leaving saved the left take', 'leaving-saved-the-left-take'],
     // Audit Dec 23 (#11): the cold first press's own row (was a throw recorded only as scenario execution).
     ['cold first press keeps the mic disabled while the model loads', 'cold-first-press-mic-disabled-while-loading'],
+    ['a muted microphone is said on screen and clears when sound returns', 'muted-mic-said-and-clears'],
 ]);
 const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
     ['left take recovered once, as interrupted, after the tab closed', 'left-take-recovered-once-as-interrupted'],

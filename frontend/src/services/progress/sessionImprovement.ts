@@ -1,4 +1,4 @@
-import { countedFillerEvidence } from '@/contracts/fillerEvidence';
+import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { readTranscriptLevels, transcriptShare, type TranscriptLevels } from '@/contracts/transcriptPoints';
 import { loadSavedFocusPointsCoverage, type SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
@@ -66,11 +66,11 @@ const inBand = (n: number, [lo, hi]: [number, number], tolerance: number) => cla
 
 /**
  * PO 2026-12-27: a take whose saved count found no filler counts as 0 and gets full filler marks, accepting that a missed filler flatters
- * the score. Only a count that was really saved over real words says that; a missing or invalid one still gives no score.
+ * the score. Only a count that really ran over real words says that (`fillerCountRan`); a missing or invalid one gives no score. The review
+ * and Progress read the same evidence, so all three agree.
  */
 function countedFillers(row: ImprovementEvaluation, session: ImprovementSession): number | null {
-    const evidence = countedFillerEvidence({ filler_counts: session.filler_counts, total_words: row.word_count });
-    return evidence.kind === 'observed' ? evidence.total : evidence.kind === 'unobservable' ? 0 : null;
+    return measuredFillerTotal(countedFillerEvidence({ filler_counts: session.filler_counts, total_words: row.word_count }));
 }
 
 /** The numbers a scored take was read from; only called for a take whose measures were all valid. */

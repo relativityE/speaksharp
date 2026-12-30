@@ -5,7 +5,7 @@ import {
     deepLinkExactReturnVerdict, deepLinkRenderedOwnDetailVerdict, digestOf, historyPreservedVerdict, historyResponseIds,
     isOwnerHistoryRead, J1D_ADMISSION_ENV, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, type J1dObservations,
     j1dRunnerAdmission, j1dVerdicts, noRecordingOrSessionWriteVerdict, RECENT_SESSIONS_SHOWN, returnOwnerPreservedVerdict,
-    newestSavedProduct, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
+    newestSavedProduct, publicPagesVerdict, readSavedTakeFacts, savedTakeFactsOf, savedValuesShownVerdict, type SavedTakeFacts,
 } from '../live/helpers/rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, type MarkerRead } from '../live/helpers/rwtDeliveryMarkers';
 import { SIGNOUT_MIN_OBSERVATION_MS, type SignOutObservation } from '../live/helpers/rwtSignOutRecorder';
@@ -79,7 +79,7 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     ownerBefore: OWNER, ownerAfterReturn: OWNER,
     // The product's history read, newest first; Recent sessions shows its first two rows.
     historyResponse: [TAKE_D, TAKE_C, TAKE_B, TAKE_A],
-    listedAfterReturn: [TAKE_D, TAKE_C], reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true },
+    listedAfterReturn: [TAKE_D, TAKE_C], olderListedAfterReturn: [TAKE_B, TAKE_A], reopened: { [TAKE_A]: true, [TAKE_B]: true, [TAKE_C]: true, [TAKE_D]: true },
     micAfterSignOut: OFF,
     signOut: { logoutCompleted: true, sessionAfter: false },
     deepLink: { requested: '/session/abc?tab=review', landed: '/session/abc?tab=review' },
@@ -88,6 +88,7 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     micAtReturnEntry: OFF, micOnDeepLink: OFF,
     writes: { recordingStarts: 0, sessionWrites: 0, windowClosed: true },
     finalSignOut: { logoutCompleted: true, sessionAfter: false },
+    publicPages: { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app' },
     recorder: recorderPass(),
     savedTakes: SAVED,
     shownTranscripts: {
@@ -225,7 +226,7 @@ describe('j1dVerdicts', () => {
     it('holds every row when nothing was observed', () => {
         const none: J1dObservations = {
             knownTakeDigests: [], knownTakesHold: null, historyResponse: null,
-            ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+            ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, olderListedAfterReturn: null, reopened: null, micAfterSignOut: null,
             signOut: null, deepLink: null, rendered: null, requestedTakeDigest: null, micAtReturnEntry: null, micOnDeepLink: null, writes: null,
             finalSignOut: null, recorder: null,
             // harness author W2-1: the saved-values evidence E-0002 added is unobserved too, so this control also covers those rows.
@@ -346,6 +347,9 @@ describe('history-preserved', () => {
         // The captured pair is not among the visible rows, by design.
         expect(good().listedAfterReturn).not.toContain(TAKE_A);
         expect(good().listedAfterReturn).not.toContain(TAKE_B);
+        expect(good().olderListedAfterReturn).toEqual([TAKE_B, TAKE_A]);
+        expect(historyPreservedVerdict(good({ olderListedAfterReturn: [TAKE_B] })).status).toBe('FAIL');
+        expect(historyPreservedVerdict(good({ olderListedAfterReturn: null })).status).toBe('HOLD');
     });
     it('fails when a known take is missing from the owner\'s history response', () => {
         const v = historyPreservedVerdict(good({ historyResponse: [TAKE_D, TAKE_C, TAKE_B] }));
@@ -357,7 +361,7 @@ describe('history-preserved', () => {
     it('the recent rows follow the product\'s own order, not the journey\'s', () => {
         // If the history read put take 1 first, take 1 must be a visible row.
         expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B] })).status).toBe('FAIL');
-        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B], listedAfterReturn: [TAKE_A, TAKE_D] })).status)
+        expect(historyPreservedVerdict(good({ historyResponse: [TAKE_A, TAKE_D, TAKE_C, TAKE_B], listedAfterReturn: [TAKE_A, TAKE_D], olderListedAfterReturn: [TAKE_C, TAKE_B] })).status)
             .toBe('PASS');
     });
     it('fails when a known take does not reopen', () => {
@@ -470,6 +474,27 @@ describe('sign-out rows', () => {
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: true, sessionAfter: true } }))[row].status).toBe('FAIL');
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: false, sessionAfter: false } }))[row].status).toBe('FAIL');
         expect(j1dVerdicts(good({ [field]: { logoutCompleted: true, sessionAfter: null } }))[row].status).toBe('HOLD');
+    });
+});
+
+describe('return-signed-out also reads the pages a visitor without an account needs', () => {
+    const PAGES = { helpShown: true, signInLinked: true, shareUrl: 'https://speaksharp-public.vercel.app/' };
+    const row = (publicPages: unknown) => j1dVerdicts(good({ publicPages: publicPages as never }))['return-signed-out'];
+    it('passes when help opens, leads to sign in, and the site shares its own address', () => {
+        expect(row(PAGES).status).toBe('PASS');
+    });
+    it.each([
+        [null, 'HOLD', 'public_pages_unread'],
+        [{ ...PAGES, helpShown: false, signInLinked: false }, 'FAIL', 'public_help_missing'],
+        [{ ...PAGES, signInLinked: false }, 'FAIL', 'public_help_no_sign_in'],
+        [{ ...PAGES, shareUrl: null }, 'FAIL', 'share_address_wrong'],
+        [{ ...PAGES, shareUrl: 'https://speaksharp.app' }, 'FAIL', 'share_address_wrong'],
+    ])('%j → %s %s', (read, status, reason) => {
+        expect(row(read)).toMatchObject({ status, reason });
+    });
+    it('never covers a sign-out that did not complete', () => {
+        const failed = publicPagesVerdict({ status: 'FAIL', detail: 'still signed in' }, PAGES);
+        expect(failed).toEqual({ status: 'FAIL', detail: 'still signed in' });
     });
 });
 

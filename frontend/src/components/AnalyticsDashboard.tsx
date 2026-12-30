@@ -1,11 +1,13 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { getSessionById, resolveTranscriptView } from '@/lib/storage';
+import { getSessionById, getSessionHistory, resolveTranscriptView } from '@/lib/storage';
+import { DASHBOARD_PAGINATION_LIMIT } from '@/config/env';
 import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { isValidMetric, formatDurationMinutes, NOT_ENOUGH_DATA } from '@/utils/metricValidity';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import { NavLink } from 'react-router-dom';
 import { TrendingUp, Clock, Layers, Download, Target, Gauge, BarChart, Settings, Activity, Mic, ChevronDown, AudioLines } from 'lucide-react';
 import logger from '../lib/logger';
+import { toast } from '@/lib/toast';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -26,6 +28,7 @@ import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
 import { SavedFocusPointsCoverage } from './analytics/SavedFocusPointsCoverage';
+import { loadSavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 import { SavedPracticeLoopReview } from './analytics/SavedPracticeLoopReview';
 import { ProgressHeader } from './analytics/ProgressHeader';
 import { RuleCard } from './analytics/RuleCard';
@@ -80,7 +83,7 @@ import { latestScoredNote, sessionImprovementChangeLabel, sessionImprovementReas
  * #1258 (RWT run 36955422629): a history-list row is the metrics-only LIST select (#1306 Step 3) and never carries
  * `transcript`, so a PDF built from it could never include the transcript page. A list download therefore reads THIS
  * one session's detail row first — the same single-session read as opening it — and builds the PDF from that. If the
- * detail read fails, the PDF is built from the list row as before (metrics, no transcript page). The detail surface
+ * detail read fails, report it rather than silently exporting a different, incomplete report. The detail surface
  * already holds the detail row.
  */
 const downloadSessionPdf = (
@@ -88,7 +91,7 @@ const downloadSessionPdf = (
 ): void => {
     // #1573 Codex P1 (review 5460913397; 4223017340): bound to the signed-in owner AND the auth epoch that started it. A
     // sign-out or account switch while the detail/progress reads are in flight moves the epoch and discards the work — no
-    // previous-account PDF (transcript or metrics fallback), no success event — even when the sign-in time is unknown.
+    // previous-account PDF, no success event — even when the sign-in time is unknown.
     // No owner at the start fails closed. Nothing is aborted at the wire (#1422); the late answer is simply not used.
     const startedOwner = currentOwnerId();
     const startedEpoch = authEpoch();
@@ -96,12 +99,24 @@ const downloadSessionPdf = (
     if (!stillCurrent()) return;
     const source = surface === 'session_detail'
         ? Promise.resolve(session)
-        : getSessionById(session.id).then((detail) => detail ?? session, () => session);
-    void source.then((pdfSession) => {
-        const foreignRow = typeof pdfSession.user_id === 'string' && pdfSession.user_id !== startedOwner;
-        if (!stillCurrent() || foreignRow) return false;
+        : getSessionById(session.id);
+    const reportUnavailable = () => {
+        if (stillCurrent()) toast.error('Unable to load this session report. Please try again.');
+        return false;
+    };
+    void source.then(async (pdfSession) => {
+        if (!stillCurrent()) return false;
+        if (!pdfSession || pdfSession.id !== session.id) return reportUnavailable();
+        const foreignRow = pdfSession.user_id !== startedOwner;
+        if (foreignRow) return false;
+        if (pdfSession.product === 'focus_points') {
+            const coverage = await loadSavedFocusPointsCoverage(pdfSession.id).catch(() => ({ kind: 'error' } as const));
+            if (!stillCurrent()) return false;
+            if (coverage.kind === 'error') return reportUnavailable();
+            return generateSessionPdf(pdfSession, username, isPro, sessionsForDay, stillCurrent, coverage);
+        }
         return generateSessionPdf(pdfSession, username, isPro, sessionsForDay, stillCurrent);
-    }).then(
+    }, reportUnavailable).then(
         (saved) => { if (saved) trackSessionPdfDownloaded(surface); },
         () => undefined,
     );
@@ -526,8 +541,8 @@ const takeRates = (session: PracticeSession) => {
     };
 };
 
-/** A count was saved over this take's words and found no filler (it can miss some, so it is never called a measured zero). */
-const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'unobservable';
+/** A count ran over this take's words and found no filler. Its 0.0 is shown with "best effort", because a count can miss some. */
+const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'zero_detected';
 
 /** PO 2026-12-27: Compare was a small tick box nobody would find. It is now the first thing under Recent sessions, with its answer started. */
 const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionComparisonDialog>['sessions']; onCompare: () => void }> = ({ sessions: [before, after], onCompare }) => {
@@ -565,7 +580,8 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
         wpm === null ? missingReason('Pace', 'was') : null,
         pausesPerMin === null ? pauseReason : null,
         // PO 2026-12-27: a saved count that found none says that, and that it can miss some; a missing count claims neither.
-        fillersPerMin === null ? (!hasLength ? missingReason('Fillers', 'were') : noneDetected(session) ? '0 fillers detected, best effort' : 'Filler count not verified for this take') : null,
+        fillersPerMin === null ? (!hasLength ? missingReason('Fillers', 'were') : 'Filler count not verified for this take')
+            : noneDetected(session) ? '0 fillers detected, best effort' : null,
     ].filter((r): r is string => r !== null);
     const product = session.product ?? null;
     const when = `${shortDate(session.created_at)}, ${shortTime(session.created_at)}`;
@@ -616,6 +632,54 @@ const SessionHistoryItem: React.FC<SessionHistoryItemProps> = ({ session, sessio
                     {missing.join('. ')}.
                 </p>
             )}
+        </div>
+    );
+};
+
+/** The recent two remain the dashboard default; older saved takes are discoverable on demand.
+ * Page reads are bounded and owner-keyed, and never change the Progress calculation window. */
+const OlderSessionHistory: React.FC<{
+    ownerId: string;
+    history: PracticeSession[];
+    total: number | null;
+    isPro: boolean;
+    profileName: string;
+}> = ({ ownerId, history, total, isPro, profileName }) => {
+    const [expanded, setExpanded] = useState(false);
+    const [page, setPage] = useState(0);
+    const offset = history.length + Math.max(0, page - 1) * DASHBOARD_PAGINATION_LIMIT;
+    const older = useQuery({
+        queryKey: ['olderSessionHistory', ownerId, history[0]?.id ?? null, offset],
+        queryFn: async () => {
+            const rows = await getSessionHistory(ownerId, { limit: DASHBOARD_PAGINATION_LIMIT, offset });
+            if (rows.some(row => row.user_id !== ownerId)) throw new Error('Unable to load older sessions.');
+            return rows;
+        },
+        enabled: expanded && page > 0,
+    });
+    const rows = page === 0 ? history.slice(2) : older.data ?? [];
+    const possiblyMore = page === 0
+        ? (total !== null ? total > history.length : history.length >= DASHBOARD_PAGINATION_LIMIT)
+        : rows.length === DASHBOARD_PAGINATION_LIMIT && (total === null || offset + rows.length < total);
+    if (history.length < 2 || (history.length === 2 && total !== null && total <= 2)) return null;
+    return (
+        <div className="mt-3">
+            <Button variant="outline" data-testid="show-older-sessions" aria-expanded={expanded} aria-controls="older-sessions-panel"
+                onClick={() => { setExpanded(!expanded); setPage(0); }}>
+                {expanded ? 'Hide older sessions' : 'Show older sessions'}
+            </Button>
+            {expanded && <section id="older-sessions-panel" aria-label="Older saved sessions" className="mt-3 space-y-3">
+                {page > 0 && older.isPending ? <p role="status">Loading older sessions…</p>
+                    : page > 0 && older.isError ? <div role="alert">Unable to load older sessions. <Button variant="outline" onClick={() => void older.refetch()}>Retry</Button></div>
+                    : <div className="divide-y divide-neutral-border-soft overflow-hidden rounded-[14px] border border-neutral-border-strong bg-white" data-testid="older-session-history-list">
+                        {rows.length ? rows.map(session => <SessionHistoryItem key={session.id} session={session} sessionHistory={page === 0 ? history : rows}
+                            isPro={isPro} profileName={profileName} />) : <p className="p-4 text-neutral-secondary">No older sessions on this page.</p>}
+                    </div>}
+                <div className="flex flex-wrap gap-2">
+                    {page > 0 && <Button variant="outline" onClick={() => setPage(value => value - 1)}>Newer sessions</Button>}
+                    {possiblyMore && <Button variant="outline" disabled={page > 0 && (older.isPending || older.isError)} onClick={() => setPage(value => value + 1)}>More older sessions</Button>}
+                </div>
+            </section>}
         </div>
     );
 };
@@ -719,7 +783,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             product: s.product ?? null, wpm, measurements: s.pause_metrics,
             pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
             silencePercent: hasValidPauseEvidence(s.pause_metrics) ? s.pause_metrics?.silencePercentage ?? null : null,
-            fillersPerMin: fillersPerMin !== null ? Number(fillersPerMin) : noneDetected(s) ? 0 : null,
+            fillersPerMin: fillersPerMin === null ? null : Number(fillersPerMin),
         };
     }), [sessionHistory]);
     /** PO 2026-12-27: the newest session against the one before it in the same product, or simply the one before it. Older first. */
@@ -1255,8 +1319,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
 
                         {/* Session History Section - Moved below carousel */}
                         <div id="session-history-section">
-                            {/* #G4 §5: "Recent sessions" — exactly the 2 most recent (the retention window, not a
-                                truncation). #1258 D9: one white card, rows divided by a hairline. */}
+                            {/* #G4 §5: "Recent sessions" — exactly the 2 most recent (the default recent window; older sessions are available below). #1258 D9: one white card, rows divided by a hairline. */}
                             <div className="mb-3 flex items-start justify-between gap-3">
                                 <h2 className="text-[20px] font-extrabold text-neutral-heading">Recent sessions</h2>
                             </div>
@@ -1278,6 +1341,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     </div>
                                 )}
                             </div>
+                            {improvementOwnerId && <OlderSessionHistory key={`${improvementOwnerId}:${sessionHistory[0]?.id ?? ''}`}
+                                ownerId={improvementOwnerId} history={sessionHistory} total={allTime.status === 'complete' ? allTime.stats.totalSessions : null}
+                                isPro={isProUser} profileName={profile?.email || 'User'} />}
                             <InterruptedTakesSection takes={interruptedTakes} readFailed={interruptedTakesReadFailed} />
                         </div>
 

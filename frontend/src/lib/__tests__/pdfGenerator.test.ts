@@ -91,19 +91,19 @@ describe('generateSessionPdf', () => {
       startY: 70,
       body: expect.arrayContaining([
         ['Metric', 'Value'],
-        ['Session ID', '123'],
         ['Total Words', '120'],
         ['Speaking Pace (WPM)', '140 (Optimal Range)'],
         // #1306 + #1231: the headline is the TRUE-filler tier — um(5). "like"(3) is a discourse marker, excluded
         // from the headline and from the per-word table (PO/Sam 2026-12-24).
         ['Total Filler Words', '5'],
         ['Transcription Mode', 'Not recorded'],
-        ['Engine Details', 'Not recorded'],
       ])
     }));
 
     // The retired per-session custom-word rows must never appear.
     const analyticsBody = vi.mocked(autoTable).mock.calls[0][1].body as string[][];
+    expect(analyticsBody.flat()).not.toContain('Session ID');
+    expect(analyticsBody.flat()).not.toContain('Engine Details');
     expect(analyticsBody.flat()).not.toContain('Tracked Custom Words');
     expect(analyticsBody.flat()).not.toContain('Custom Words Detected');
 
@@ -122,7 +122,7 @@ describe('generateSessionPdf', () => {
     expect(savedPdf.text).toContain('(Duration: 5 minutes) Tj');
     // No transcript ever crosses into the export.
     expect(savedPdf.text).not.toContain('(Transcript) Tj');
-    expect(savedPdf.filename).toBe('TestUser_session_0_20250923.pdf');
+    expect(savedPdf.filename).toBe('SpeakSharp_session_0_20250923.pdf');
   });
 
   it('exports the one saved action and no second action or clear-delivery comparison', async () => {
@@ -131,6 +131,7 @@ describe('generateSessionPdf', () => {
     const savedPdf = await getSavedPdf();
     // PO/Sam 2026-12-24: the older Progress page repeated an action and a clear-delivery movement the app no longer shows.
     expect(savedPdf.text).toContain('(Your Next Action) Tj');
+    expect(savedPdf.text).toContain('Page 1 of 1');
     expect(savedPdf.text.match(/\(Your Next Action\) Tj/g)).toHaveLength(1);
     expect(savedPdf.text).toContain('(Session Metrics) Tj');
     for (const gone of ['Comparable Progress', 'Practice this next', 'Cut filler words toward', 'Clearer than your']) expect(savedPdf.text).not.toContain(gone);
@@ -148,7 +149,7 @@ describe('generateSessionPdf', () => {
     expect(vi.mocked(toast.error).mock.calls.some((c) => String(c[0]).includes('Failed to generate PDF report'))).toBe(true);
   });
 
-  it('names same-day sessions by user, session number, and date', () => {
+  it('names same-day sessions without account identifiers, using session number and date', () => {
     const firstSession = {
       ...mockSession,
       id: 'session-a',
@@ -166,11 +167,42 @@ describe('generateSessionPdf', () => {
     };
 
     expect(getSessionPdfFilename(firstSession, 'speaker@example.com', [firstSession, secondSession, nextDaySession]))
-      .toBe('speaker_example_com_session_0_20250923.pdf');
+      .toBe('SpeakSharp_session_0_20250923.pdf');
     expect(getSessionPdfFilename(secondSession, 'speaker@example.com', [firstSession, secondSession, nextDaySession]))
-      .toBe('speaker_example_com_session_1_20250923.pdf');
+      .toBe('SpeakSharp_session_1_20250923.pdf');
     expect(getSessionPdfFilename(nextDaySession, 'speaker@example.com', [firstSession, secondSession, nextDaySession]))
-      .toBe('speaker_example_com_session_0_20250924.pdf');
+      .toBe('SpeakSharp_session_0_20250924.pdf');
+  });
+
+  it('exports saved Focus results and the same missed-point action, not generic maintenance praise', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 280, wpm: 140, countedFillerTotal: 0 });
+    const session = { ...mockSession, product: 'focus_points', next_action_signal } as Session;
+    await generateSessionPdf(session, 'TestUser', false, [], undefined, {
+      kind: 'coverage', total: 3, detected: 2, brief: null, points: [
+        { label: 'Explain the problem', status: 'detected', meaningVerified: true, detectedAtSeconds: 20 },
+        { label: 'Name the owner', status: 'detected', meaningVerified: true, partial: true, detectedAtSeconds: 30 },
+        { label: 'Set the deadline', status: 'not_detected', meaningVerified: true, detectedAtSeconds: null },
+      ],
+    });
+    const { text } = await getSavedPdf();
+    expect(text).toContain('Focus Points results');
+    expect(text).toContain('Detected: Explain the problem');
+    expect(text).toContain('Partly detected: Name the owner');
+    expect(text).toContain('Not detected: Set the deadline');
+    expect(text).toContain('Set the deadline: Say it before you close.');
+    expect(text).not.toContain('Keep it up');
+  });
+
+  it('does not claim a Focus result or generic action with missing meaning evidence', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 280, wpm: 140, countedFillerTotal: 0 });
+    await generateSessionPdf({ ...mockSession, product: 'focus_points', next_action_signal } as Session, 'TestUser', false, [], undefined, {
+      kind: 'coverage', total: 1, detected: 1, brief: null,
+      points: [{ label: 'Name the owner', status: 'detected', meaningVerified: false, detectedAtSeconds: 20 }],
+    });
+    const { text } = await getSavedPdf();
+    expect(text).toContain('Meaning unverified: Name the owner');
+    expect(text).toContain('No verified Focus Points action is available for this take.');
+    expect(text).not.toContain('Keep it up');
   });
 
   it('formats short session durations in seconds instead of rounding to 0 minutes', async () => {
@@ -317,9 +349,11 @@ describe('generateSessionPdf', () => {
     ['Free', false],
     ['Pro', true],
   ])('adds the SpeakSharp watermark to every generated page for %s exports', async (_tier, isPro) => {
-    // A next action gives the report a second page, so the watermark must appear across multiple pages.
+    // Long saved speech spans multiple pages; each one must carry unobtrusive footer branding.
     await generateSessionPdf({
       ...mockSession,
+      transcript_state: 'available',
+      transcript: 'Speech practice content. '.repeat(900),
       next_action_signal: {
         reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none',
         value: 0, comparator: 'within_target', templateVersion: 'rec_v1',
@@ -328,7 +362,9 @@ describe('generateSessionPdf', () => {
     const savedPdf = await getSavedPdf();
 
     const visibleWatermarkCommands = savedPdf.text.match(/\(SpeakSharp\) Tj/g) ?? [];
-    expect(visibleWatermarkCommands.length).toBeGreaterThanOrEqual(8);
+    const pageFooters = savedPdf.text.match(/Page \d+ of \d+/g) ?? [];
+    expect(pageFooters.length).toBeGreaterThan(1);
+    expect(visibleWatermarkCommands).toHaveLength(pageFooters.length);
     expect(savedPdf.text).not.toContain('(Generated by SpeakSharp) Tj');
     expect(document.body).toHaveAttribute('data-pdf-token', 'watermarked');
   });

@@ -85,7 +85,7 @@ describe('PracticePage — one canonical auth-aware page (#1061)', () => {
       expect(root().textContent ?? '').not.toMatch(/Public Impact/i);
       // Product cards own their actions.
       expect(screen.getByTestId('practice-card-freeform')).toHaveAccessibleName(/start your session/i);
-      expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName(/start focus points/i);
+      expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName('Set your focus points');
     });
 
     it('Freeform navigates DIRECTLY to /session', () => {

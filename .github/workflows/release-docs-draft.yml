@@ -30,12 +30,12 @@ jobs:
       attempt: ${{ steps.plan.outputs.attempt }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Check trusted candidate and plan draft
@@ -55,12 +55,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Recheck trusted checkout and validate inputs
@@ -73,7 +73,7 @@ jobs:
           [[ "$RECORD_RUN_ID" =~ ^[1-9][0-9]*$ && "$RECORD_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
           [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$BASE_SHA" ]]
       # Dedicated repository-only App; installation and enabling require separate PO approval.
-      - uses: actions/create-github-app-token@v2
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         id: publisher
         with:
           app-id: ${{ vars.RELEASE_DOCS_APP_ID }}

@@ -83,8 +83,8 @@ test('NEGATIVE: a key without the playwright-core pin, without the lockfile, or 
         'no lockfile in the save': (() => { const i = ACTION.lastIndexOf(KEY); return ACTION.slice(0, i) + KEY.replace("-${{ hashFiles('pnpm-lock.yaml') }}", '') + ACTION.slice(i + KEY.length); })(),
         'no arch': ACTION.split(KEY).join(KEY.replace('-${{ runner.arch }}', '')),
         'restore-keys added': ACTION.replace(`        key: ${KEY}\n`, `        key: ${KEY}\n        restore-keys: pw-chromium-\n`),
-        'restore without a playwright-core pin': ACTION.replace("      if: steps.pw-img.outputs.version != '' && steps.pw-img.outputs.playwright != ''\n      uses: actions/cache/restore@v4",
-            "      if: steps.pw-img.outputs.version != ''\n      uses: actions/cache/restore@v4"),
+        'restore without a playwright-core pin': ACTION.replace("      if: steps.pw-img.outputs.version != '' && steps.pw-img.outputs.playwright != ''\n      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4",
+            "      if: steps.pw-img.outputs.version != ''\n      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4"),
     };
     for (const [name, text] of Object.entries(mutants)) {
         assert.notEqual(text, ACTION, name);
@@ -105,7 +105,7 @@ function warmProblems(text) {
     const idStep = steps.findIndex((s) => /^\s*id: pw-img$/m.test(s));
     if (idStep < 0 || lookup < 0 || warm < 0 || !(idStep < lookup && lookup < warm)) return ['identity, lookup, warm are not in that order'];
     if (!/^          lookup-only: true$/m.test(steps[lookup])) p.push('lookup restores files');
-    if (!steps[lookup].includes('uses: actions/cache/restore@v4')) p.push('lookup is not restore-only');
+    if (!steps[lookup].includes('uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4')) p.push('lookup is not restore-only');
     const exactHit = "steps.pw-lookup.outputs.cache-hit == 'true' && steps.pw-lookup.outputs.cache-matched-key == steps.pw-lookup.outputs.cache-primary-key";
     if (!steps[warm].includes(`if: steps.pw-lookup.outcome == 'success' && !(${exactHit})`)) p.push('warm work is not skipped on an exact hit');
     if (steps.filter((s) => /setup-environment|pnpm (install|exec)|playwright install|actions\/setup-node/.test(s)).length !== 1) p.push('install work outside the gated step');
@@ -201,12 +201,12 @@ test('NEGATIVE: a saving pnpm store, a warming leg, a saving cache step, a crede
     const ord = wf.get('.github/workflows/nightly-ordinary-journey.yml');
     const withFile = (file, text) => new Map([...wf, [file, text]]);
     const cases = {
-        'pnpm store saves in restore mode': [ACTION.replace("      if: inputs.playwright-cache != 'restore'\n      uses: actions/cache@v4", '      uses: actions/cache@v4'), wf],
+        'pnpm store saves in restore mode': [ACTION.replace("      if: inputs.playwright-cache != 'restore'\n      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4", '      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4'), wf],
         'browser save outside warm': [ACTION.replace("      if: inputs.playwright-cache == 'warm' && steps.pw-browser-cache.outcome", "      if: steps.pw-browser-cache.outcome"), wf],
         'a leg warms': [ACTION, withFile('.github/workflows/nightly-ordinary-journey.yml', ord.replace("          playwright-cache: 'restore'", "          playwright-cache: 'warm'"))],
         'a leg with no cache mode': [ACTION, withFile('.github/workflows/nightly-ordinary-journey.yml', ord.replace("          playwright-cache: 'restore'\n", ''))],
         'a saving cache step in a workflow': [ACTION, withFile('.github/workflows/nightly-ordinary-journey.yml', ord.replace('      - uses: ./.github/actions/setup-environment\n',
-            '      - uses: actions/cache@v4\n        with:\n          path: x\n          key: y\n      - uses: ./.github/actions/setup-environment\n'))],
+            '      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4\n        with:\n          path: x\n          key: y\n      - uses: ./.github/actions/setup-environment\n'))],
         'the warm job gets a secret': [ACTION, withFile('.github/workflows/nightly-node.yml', node.replace("          playwright-cache: 'warm'\n",
             "          playwright-cache: 'warm'\n        env:\n          K: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}\n"))],
         'the warm lookup restores files': [ACTION, withFile('.github/workflows/nightly-node.yml', node.replace('          lookup-only: true\n', ''))],

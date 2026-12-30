@@ -14,7 +14,7 @@ import { extractUidFromAuthStorage } from './proofAuthority';
 import { waitForAppVisibleReady } from '../../e2e/helpers';
 import { liveMicTracks, micAcquisitions, signOutThroughProduct } from './rwtJourney';
 import { classifyJourneyWrite, digestOf, historyResponseIds, isOwnerHistoryRead, pollUntil, RECENT_SESSIONS_SHOWN, type J1dObservations,
-    loadedReviewSessionId, type MicState, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
+    loadedReviewSessionId, type MicState, type PublicPagesRead, type RecentRowValues, type SavedTakeFacts, type ShownTranscript } from './rwtJ1dJourney';
 import { DELIVERY_KEYS, type DeliveryKey, readSessionRowMarkersInPage } from './rwtDeliveryMarkers';
 import { PR_A_MARKERS } from './rwtPrAReviewChecks';
 import { type CompareObservation, GOAL_PICKS, type GoalCardRead, type GoalsRead, readCompareDialogInPage, readGoalCardInPage, readPracticeSpellingInPage,
@@ -226,6 +226,16 @@ async function micState(page: Page): Promise<MicState> {
     return { recording: runtime === null ? null : runtime === 'RECORDING', liveTracks: tracks };
 }
 
+/** On the signed-out page: the help page and its way to sign in, and the address the site's own markup shares. */
+async function readPublicPages(page: Page): Promise<PublicPagesRead> {
+    await page.goto('/help');
+    const help = page.getByTestId('public-help-page');
+    const helpShown = await help.waitFor({ state: 'visible', timeout: 20_000 }).then(() => true, () => false);
+    const signInLinked = helpShown && await help.locator('a[href="/auth/signin"]').first().isVisible().catch(() => false);
+    const shareUrl = await page.locator('meta[property="og:url"]').first().getAttribute('content', { timeout: 5_000 }).catch(() => null);
+    return { helpShown, signInLinked, shareUrl };
+}
+
 /**
  * One read of `sessions?id=eq.<take>` from the page itself, with whatever session the page holds now (its own stored access token,
  * or the anon key alone when signed out). The anon key is taken from the page's own earlier requests; nothing is injected.
@@ -314,7 +324,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
 
     const obs: J1dObservations = {
         knownTakeDigests, knownTakesHold: ctx.knownTakesHold ?? null, historyResponse: null,
-        ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, reopened: null, micAfterSignOut: null,
+        ownerBefore: null, ownerAfterReturn: null, listedAfterReturn: null, olderListedAfterReturn: null, reopened: null, micAfterSignOut: null,
         signOut: null, deepLink: null, rendered: null, requestedTakeDigest: requestedId ? digestOf(requestedId) : null,
         micAtReturnEntry: null, micOnDeepLink: null, writes: null, finalSignOut: null, recorder: null,
         savedTakes: ctx.savedTakes ? Object.fromEntries(Object.entries(ctx.savedTakes).map(([id, f]) => [digestOf(id), f])) : null,
@@ -415,6 +425,25 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             }
             obs.listedAfterReturn = listed;
             obs.recentRowValues = values;
+            const olderIds = historyIds.slice(RECENT_SESSIONS_SHOWN).filter(id => known.includes(id));
+            if (olderIds.length) {
+                const toggle = page.getByTestId('show-older-sessions');
+                const panel = page.getByTestId('older-session-history-list');
+                if (await toggle.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+                    if (await toggle.click({ timeout: 5_000 }).then(() => true, () => false)
+                        && await panel.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+                        const olderLinked: string[] = [];
+                        for (const id of olderIds) {
+                            const link = panel.getByTestId(`open-session-detail-${id}`);
+                            if (await link.waitFor({ state: 'visible', timeout: 5_000 }).then(() => true, () => false)
+                                && await link.getAttribute('href').catch(() => null) === `/progress/${id}`) olderLinked.push(digestOf(id));
+                        }
+                        obs.olderListedAfterReturn = olderLinked;
+                        await toggle.click({ timeout: 5_000 }).catch(() => undefined);
+                    }
+                }
+            } else obs.olderListedAfterReturn = [];
+
             // Elon's UI review Dec 24: what the person reads on this same Progress page (no write, no extra navigation).
             obs.goals = await rankedGoals(page);
             obs.ruleMethod = await ruleMethodAfterTap(page);
@@ -474,6 +503,8 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         // Writes are judged only when every visited document's mic counter was read (Codex-style fail-closed: unread is not zero).
         obs.writes = acquisitionReadFailed || acquisitionsByDocument.size === 0
             ? null : { recordingStarts: recordingStarts + micStarts(), sessionWrites, windowClosed: true };
+        // Last, and only once signed out: what a visitor without an account can reach. A failed load stays unread (HOLD).
+        if (finallySignedOut) obs.publicPages = await readPublicPages(page).catch(() => null);
     } finally {
         context.off('request', onRequest);
         context.off('response', onResponse);

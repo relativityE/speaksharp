@@ -2,6 +2,7 @@ import React from 'react';
 import { SessionShell } from './SessionShell';
 import { RecorderBar, type RecorderBarProps } from './RecorderBar';
 import { TranscriptCard } from './TranscriptCard';
+import { MIC_SILENT_NOTICE } from '@/utils/micSilence';
 import { LiveTranscript, type TranscriptToken } from './LiveTranscript';
 import { formatLiveMeta } from '@/utils/sessionFormat';
 import { CoachingCard, type CoachingCardProps } from './CoachingCard';
@@ -45,6 +46,8 @@ export interface SessionDuringStateProps {
         onReopenPin?: () => void;
         /** J3.b: live decoding dropped audio this take, so the live text may miss words. */
         liveTextIncomplete?: boolean;
+        /** Nothing has been heard for longer than an ordinary pause (utils/micSilence.ts). */
+        micSilent?: boolean;
     };
     /** Slot D content. */
     rail: React.ReactNode;
@@ -121,6 +124,14 @@ export const SessionDuringState: React.FC<SessionDuringStateProps> = ({ recorder
                             Need a prompt?
                         </button>
                     )}
+                    {/* The live region stays mounted so a screen reader announces the notice when it appears. */}
+                    <div role="status" data-testid="mic-silent-region">
+                        {transcript.micSilent && (
+                            <p data-testid="mic-silent-notice" className="mb-3 rounded-lg border border-signature-border bg-signature-ground px-3 py-2 text-[14px] font-bold text-signature-text">
+                                {MIC_SILENT_NOTICE}
+                            </p>
+                        )}
+                    </div>
                     <LiveTranscript tokens={transcript.tokens} coverageMode={transcript.coverageMode} />
                     {transcript.liveTextIncomplete && (
                         <p data-testid="live-text-incomplete" role="status" className="mt-3 text-[13px] font-semibold text-neutral-secondary">

@@ -1,6 +1,5 @@
 // Native runner observations are execution evidence, never native database or live acceptance.
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
@@ -80,6 +79,11 @@ export const SQL_CONTRACTS=Object.freeze([
   Object.freeze({consumer:'tests/db/paid-account-deletion.integration.test.ts',
     files:Object.freeze(['backend/supabase/migrations/20261227190000_account_deletion_for_paying_customers.sql',
       'scripts/account-deletion-db-postflight.sql'])}),
+  // Service-only grants: the exact migration and its read-only check (with negative controls) run in PGlite on the shipped chain, over
+  // Supabase's default function grants. The native PostgreSQL replay is goal-sync-fresh-stack-replay-realpg. No live database.
+  Object.freeze({consumer:'tests/db/service-only-rpc-grants.integration.test.ts',
+    files:Object.freeze(['backend/supabase/migrations/20261229210000_service_only_rpc_grants.sql',
+      'scripts/service-only-rpc-grants-db-verify.sql'])}),
   // Enrolling one invited person for LIVE Stripe: the script itself runs in PGlite and the Edge function's own rule judges the row.
   Object.freeze({consumer:'tests/db/enroll-live-customer.integration.test.ts',
     files:Object.freeze(['scripts/enroll-live-customer.sql'])}),
@@ -970,7 +974,13 @@ const coachingStripe2026Profiles=coachingTranscriptPointsProfiles.map(item=>({..
     'backend/supabase/functions/deno.json':'ec35b5da84601188a2cfda3904010de46ec58736c05390fe242f63528b0d7443',
     'backend/supabase/functions/deno.lock':'de0cf3667d5f0132b41688360e94a172b636fc82f93e5a8125dd1774558646c0',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles];
+// 2026-12-29 reviewed security-compatible root dependency pins only. Edge source/tests and the Deno import
+// config/lock remain byte-identical; retain historical profiles and the same synthetic-only denial policy.
+const coachingRootHardeningProfiles=coachingStripe2026Profiles.map(item=>({...item,files:{...item.files,
+    'package.json':'1d7e26165c4ab1959e2c877dd626a612a396f6b66a0feccc6db88267a52b0e56',
+    'pnpm-lock.yaml':'7288a66810951e3cb7440fdeb13e4f55c0e0d88194ad271b745ffa39f180940f',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).

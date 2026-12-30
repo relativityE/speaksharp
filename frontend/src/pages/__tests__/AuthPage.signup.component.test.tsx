@@ -73,6 +73,39 @@ describe('AuthPage signup email validation', () => {
         expect(mockSignInWithPassword).not.toHaveBeenCalled();
     });
 
+    it('shows email confirmation instead of trying to sign in when signup has no session', async () => {
+        const user = userEvent.setup();
+        mockSignUp.mockResolvedValueOnce({ data: { user: { id: 'test-user' }, session: null }, error: null });
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'validpass123');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(await screen.findByRole('status')).toHaveTextContent('Please check your email for a confirmation link');
+        expect(screen.queryByTestId('signup-inline-error')).not.toBeInTheDocument();
+        expect(mockSignUp).toHaveBeenCalledTimes(1);
+        expect(mockSignInWithPassword).not.toHaveBeenCalled();
+        expect(mockUseAuthProvider.mock.results[0]?.value.setSession).not.toHaveBeenCalled();
+    });
+
+    it('associates input errors with the affected field and describes the current password requirement', async () => {
+        const user = userEvent.setup();
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        const email = screen.getByTestId('email-input');
+        const password = screen.getByTestId('password-input');
+        expect(password).toHaveAccessibleDescription('Use at least 6 characters. A longer, unique password is safer.');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
+        expect(email).toHaveAttribute('aria-invalid', 'true');
+        expect(email).toHaveAccessibleDescription('Email not valid');
+        await user.type(email, 'person@example.test');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Your password must be at least 6 characters long.');
+        expect(email).toHaveAttribute('aria-invalid', 'false');
+        expect(password).toHaveAttribute('aria-invalid', 'true');
+        expect(password).toHaveAccessibleDescription(/Your password must be at least 6 characters long/);
+        expect(mockSignUp).not.toHaveBeenCalled();
+    });
+
     it('reuses an auto-confirmed signup session instead of opening a second login', async () => {
         const user = userEvent.setup();
         const session = { user: { id: 'test-user' }, access_token: 'test-access' };

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, closedTabReplacementHistoryVerdict, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
+    MUTED_MIC_ROW, mutedMicVerdict, setMicMutedInPage, toldAtOnceVerdict,
     TWO_TAB_SUITE, RECOVERY_NOTICE_COPY, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, nextTakeOnlyItselfVerdict, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict, returnStartVerdict,
     secondTabBlockedVerdict, takeOverRowsVerdict, takeOverVerdict, leaseRefusalWindowVerdict, modelWorkBeforeRefusal, type LeaseRefusalWindow, type ObservationClose, pressPrivateStartForLease,
 } from '../live/helpers/rwtAbandonTakeover';
@@ -30,6 +31,36 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const src = (f: string) => readFileSync(path.join(ROOT, f), 'utf8');
 const idle: TabState = { runtimeState: 'READY', recorderVisible: false, liveTracks: 0 };
 const live: TabState = { runtimeState: 'RECORDING', recorderVisible: true, liveTracks: 1 };
+
+describe('the independent review: a muted microphone, and a take ended by a refresh', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const good = { mutedTracks: 1, shownBefore: false, shownWhileMuted: true, clearedAfter: true };
+    it.each([
+        ['said while muted, gone once heard', good, 'PASS'],
+        ['never said', { ...good, shownWhileMuted: false, clearedAfter: false }, 'FAIL'],
+        ['said over ordinary speech', { ...good, shownBefore: true }, 'FAIL'],
+        ['never cleared', { ...good, clearedAfter: false }, 'FAIL'],
+        ['nothing was muted', { ...good, mutedTracks: 0 }, 'HOLD'],
+    ] as const)('%s', (_label, facts, status) => expect(mutedMicVerdict(facts).status).toBe(status));
+
+    it('mutes only the live microphone tracks, and gives them back', () => {
+        const track = (readyState: string) => ({ readyState, enabled: true });
+        const [on, ended] = [track('live'), track('ended')];
+        vi.stubGlobal('window', { __rwtMicStreams__: [{ getAudioTracks: () => [on, ended] }] });
+        expect(setMicMutedInPage(true)).toBe(1);
+        expect([on.enabled, ended.enabled]).toEqual([false, true]);
+        setMicMutedInPage(false);
+        expect(on.enabled).toBe(true);
+    });
+
+    it('a page that says nothing after the take was cut off fails; J5.b carries the muted microphone as a required row', () => {
+        expect([toldAtOnceVerdict(true).status, toldAtOnceVerdict(false).status]).toEqual(['PASS', 'FAIL']);
+        expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).toContain(MUTED_MIC_ROW);
+        expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain(MUTED_MIC_ROW);
+        for (const id of ['session-interrupted-checking', 'session-closed-tab-saved', 'session-recovery-actions']) expect(src('frontend/src/pages/SessionPage.tsx')).toContain(id);
+        expect(src('frontend/src/components/session/SessionDuringState.tsx')).toContain('mic-silent-notice');
+    });
+});
 
 describe('case 11 first activation waits for the cold/warm decision, never for a cold download', () => {
     afterEach(() => vi.unstubAllGlobals());

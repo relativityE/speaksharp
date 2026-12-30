@@ -2139,6 +2139,7 @@ export default class TranscriptionService {
           final: this.currentTranscript,
           replacesRollingTranscript: transcript.replacesRollingTranscript,
           ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}),
+          ...(transcript.heardSeconds === undefined ? {} : { heardSeconds: transcript.heardSeconds }),
         }
       });
     }
@@ -2146,7 +2147,8 @@ export default class TranscriptionService {
     if (transcript.partial) {
       this.partialTranscript = transcript.partial;
       this.options.onTranscriptUpdate?.({
-        transcript: { partial: this.partialTranscript, ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}) }
+        transcript: { partial: this.partialTranscript, ...(transcript.liveTextIncomplete ? { liveTextIncomplete: true } : {}),
+          ...(transcript.heardSeconds === undefined ? {} : { heardSeconds: transcript.heardSeconds }) }
       });
     }
 

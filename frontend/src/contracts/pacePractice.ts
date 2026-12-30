@@ -1,6 +1,9 @@
 // The same pace band, target and copy drive the coaching cue and its repeat comparison.
 export const PACE_MIN_WPM = 130;
 export const PACE_MAX_WPM = 150;
+/** 128 and 130 words a minute sound the same, and one word either way moves a short take by more: this close to the band is on track. */
+export const PACE_NEAR_WPM = 5;
+export const paceOnTrack = (wpm: number): boolean => wpm >= PACE_MIN_WPM - PACE_NEAR_WPM && wpm <= PACE_MAX_WPM + PACE_NEAR_WPM;
 const units = 'words per minute';
 
 export const PACE_PRACTICE = {
@@ -18,7 +21,6 @@ export const PACE_PRACTICE = {
 
 export function pacePracticeFor(wpm: number | null | undefined) {
     if (typeof wpm !== 'number' || !Number.isFinite(wpm) || wpm <= 0) return null;
-    if (wpm > PACE_MAX_WPM) return PACE_PRACTICE.fast;
-    if (wpm < PACE_MIN_WPM) return PACE_PRACTICE.slow;
-    return null;
+    if (paceOnTrack(wpm)) return null;
+    return wpm > PACE_MAX_WPM ? PACE_PRACTICE.fast : PACE_PRACTICE.slow;
 }

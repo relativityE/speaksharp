@@ -284,7 +284,12 @@ describe('merge-train pilot: read-only by construction', () => {
     expect(job).toMatch(/inputs.check == 'merge-train-plan' && github.ref == 'refs\/heads\/main'/);
     expect(job).not.toMatch(/:\s*write\b|secrets\./);
     expect(job).toMatch(/permissions:\n {6}contents: read\n {6}pull-requests: read\n {6}checks: read/);
-    expect(job.trim().endsWith(original)).toBe(true);
+    const pins = JSON.parse(read('.github/action-pins.json'));
+    const projected = original.replace(/^([ \t]*-?[ \t]*uses:[ \t]*)([^ \t#\n]+)$/gm, (line, prefix, tag) => {
+      if (!Object.hasOwn(pins, tag)) return line;
+      return `${prefix}${pins[tag]} # ${tag.split('@').at(-1)}`;
+    });
+    expect(job.trim().endsWith(projected)).toBe(true);
     expect(job).toMatch(/persist-credentials: false/);
   });
 });

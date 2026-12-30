@@ -11,6 +11,8 @@ import {
     FILLER_TRANSCRIPT_DISCLOSURE,
     selectReviewFillerSnapshot,
 } from '../sessionAnalysis';
+import { countFillerWords } from '@/utils/fillerWordUtils';
+import { fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import type { PracticeSession } from '@/types/session';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 
@@ -122,7 +124,9 @@ describe('sessionAnalysis metric truth', () => {
     it('never reports low or missing WPM as optimal', () => {
         expect(getWpmLabel(0)).toBe('Not Measured');
         expect(getWpmLabel(20)).toBe('Too Slow');
-        expect(getWpmLabel(129)).toBe('Too Slow');
+        expect(getWpmLabel(124)).toBe('Too Slow');
+        expect(getWpmLabel(128)).toBe('Near Target');
+        expect(getWpmLabel(156)).toBe('Too Fast');
         expect(getWpmLabel(140)).toBe('Optimal Range');
     });
 
@@ -497,6 +501,16 @@ describe('selectReviewFillerSnapshot (#1314 C3 — one validated snapshot)', () 
         expect(snap.available).toBe(true);
         expect(snap.total).toBe(0);
         expect(snap.counts).toEqual({});
+        expect(snap.countRan).toBe(false); // an empty map cannot show that a count ran
+    });
+    it.each([
+        ['live nested map', countFillerWords('We shipped the release on time.')],
+        ['saved flat map', { um: 0, uh: 0, ah: 0, you_know: 0 }],
+    ])('a count that ran and found none says so, although no zero survives as a chip (%s)', (_name, map) => {
+        const snap = selectReviewFillerSnapshot({ inAfter: true, finalizedFillerData: map as never, liveFillerData: null });
+        expect(snap).toMatchObject({ available: true, total: 0, countRan: true });
+        expect(snap.counts).toEqual({});
+        expect(fillerEvidenceKind({ available: snap.available, total: snap.total, words: 6, countRan: snap.countRan })).toBe('zero_detected');
     });
     it('null finalized snapshot is unavailable (no numeric claim) — no fallback to the live source', () => {
         const snap = selectReviewFillerSnapshot({

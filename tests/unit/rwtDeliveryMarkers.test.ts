@@ -93,6 +93,9 @@ describe('savedDeliverySignals: the seeded J9.a row and the #38 smoke cases', ()
         expect(savedFillerRate({ total: 4 }, 60)).toEqual({ state: 'unavailable', reason: 'total_only' });
         expect(savedFillerRate({ um: -1 }, 60)).toEqual({ state: 'unavailable', reason: 'malformed_filler_map' });
         expect(savedFillerRate({}, 60)).toEqual({ state: 'unavailable', reason: 'no_counted_filler' });
+        expect(savedFillerRate({ um: 0, like: 4 }, 60)).toEqual({ state: 'unavailable', reason: 'no_counted_filler' });
+        // A count that ran writes its own 0 for every counted word: a best-effort 0.0.
+        expect(savedFillerRate({ um: 0, uh: 0, ah: 0, you_know: 0, like: 4 }, 60)).toEqual({ state: 'measured', value: 0 });
         // #2300 refuses the whole map for any unapproved key, a `total` beside per-word keys included (fillerCounts.ts).
         expect(savedFillerRate({ um: 2, total: 2 }, 60)).toEqual({ state: 'unavailable', reason: 'malformed_filler_map' });
         expect(savedFillerRate({ um: 2, hmm: 1 }, 60)).toEqual({ state: 'unavailable', reason: 'malformed_filler_map' });
@@ -124,7 +127,7 @@ describe('CP-1: an unavailable signal\'s reason must be about that signal, not a
     const ID = 'take-1';
     const confirmed = { persisted: 'true', id: ID };
     const { savedNumbers, savedPace, fillerRate, rateLength } = FOCUS_STRIP_REASONS;
-    // J3.a/J3.b fixtures have no um/uh/ah/"you know": the saved filler rate is unavailable (no_counted_filler) every night.
+    // J3.a/J3.b fixtures have no um/uh/ah/"you know": a row without the counted zeros has no filler rate (no_counted_filler).
     const saved = savedDeliverySignals({ wpm: 132, duration: 60, filler_counts: { so: 1 }, pause_metrics: { silencePercentage: 0, transitionPauses: 0, extendedPauses: 0, longestPause: 0 } },
         { allZeroPauses: 'either', pace: 'rounded' });
     // FocusDeliveryStrip.tsx:69-77 (both builds): ONE `focus-delivery-signals-reason` for the whole strip, given to every unavailable marker.

@@ -1,0 +1,20 @@
+{
+  "actions/attest@v4": "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
+  "actions/cache/restore@v4": "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830",
+  "actions/cache/save@v4": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830",
+  "actions/cache@v4": "actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830",
+  "actions/checkout@v4": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+  "actions/checkout@v6": "actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803",
+  "actions/create-github-app-token@v2": "actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349",
+  "actions/download-artifact@v4": "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093",
+  "actions/download-artifact@v7": "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+  "actions/setup-node@v4": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020",
+  "actions/setup-node@v6": "actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38",
+  "actions/setup-python@v5": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+  "actions/upload-artifact@v4": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+  "actions/upload-artifact@v6": "actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f",
+  "denoland/setup-deno@v2": "denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed",
+  "pnpm/action-setup@v4": "pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1",
+  "pnpm/action-setup@v6": "pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115",
+  "supabase/setup-cli@v2": "supabase/setup-cli@afb1b15109756ea5cf9d8985a359d9095235ca2b"
+}

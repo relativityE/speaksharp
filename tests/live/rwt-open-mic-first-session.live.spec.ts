@@ -37,7 +37,8 @@ import { MainThreadTrace, TRACE_OP_TIMEOUT_MS, TRACE_START_WORST_CASE_MS, TRACE_
 import { DiagnosticRecord, ProcessSampler, diagnosticWindowFor, requireWindowBudget, runBoundedWindow } from './helpers/rwtDiagnosticWindow';
 import { readFillerBreakdown, readReviewFillerMarks, type BreakdownRead } from './helpers/rwtFillerBreakdown';
 // Nightly audit Dec 24 (M2, #23): the review's own numbers and the "What went well" label, against the saved row.
-import { readReviewNumbersInPage, type ReviewNumbersRead, reviewNumbersVerdict } from './helpers/rwtReviewNumbers';
+import { pdfFileNameIsPlain } from './helpers/rwtPdfTruth';
+import { type LiveReads, livePaceVerdict, liveReadInPage, readReviewNumbersInPage, type ReviewNumbersRead, reviewNumbersVerdict } from './helpers/rwtReviewNumbers';
 import { praiseInPage, praiseSourceVerdict } from './helpers/rwtPraiseSource';
 import { SCRIPT_RETENTION_ROW, pinnedScriptFor, reopenedTranscriptOf, scriptRetentionVerdict, type ReopenedTranscript } from './helpers/rwtScriptRetention';
 import {
@@ -742,6 +743,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 legend: { fillerCount: string | null; markCount: string | null; text: string | null } | null } | null = null;
             // Nightly audit Dec 24 (M2): the review's Pace (wpm), Fillers (at least) and length, once the page confirmed this save.
             let reviewNumbersA: ReviewNumbersRead | null = null;
+            let liveReads: LiveReads | null = null;             // the pace shown while speaking, part-way and at the end
             // #1258 Stop-stall diagnostic: one content-free browser-level trace across the take and Stop (summary → meta and
             // the diagnostic record). Recording it is idempotent and bounded, so every exit path below may ask for it.
             let mainThreadTrace: MainThreadTrace | null = null;
@@ -779,7 +781,13 @@ test.describe('RWT — Open Mic first session @live', () => {
                             }
                             diag.mark('row4_take_running');
                             // Stop inside the fixture's 15 s trailing silence: all speech, and never a second loop of it.
-                            await page.waitForTimeout(Math.round((fixture.entry.speechSeconds + 4) * 1000));
+                            const speakMs = Math.round((fixture.entry.speechSeconds + 4) * 1000);
+                            const midMs = Math.round(speakMs * 0.6);
+                            await page.waitForTimeout(midMs);
+                            const mid = await page.evaluate(liveReadInPage, undefined).catch(() => null);
+                            await page.waitForTimeout(speakMs - midMs);
+                            const end = await page.evaluate(liveReadInPage, undefined).catch(() => null);
+                            if (mid && end) liveReads = { midPace: mid.pace, endPace: end.pace, silentNotice: mid.silentNotice || end.silentNotice };
                             diag.mark('row4_speech_wait_done');
                             for (const text of await page.getByTestId('live-filler').allInnerTexts()) {
                                 const key = normaliseKey(text.replace(/[^a-z\s]/gi, ''));
@@ -1102,6 +1110,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 const headline = fillerHeadlineVerdict({
                     read: read?.state === 'read' ? { headline: read.headline, emptyShown: read.emptyShown, emptyEvidence: read.emptyEvidence } : null,
                     coachable,
+                    countRan: COACHABLE_KEYS.every((k) => k in counts),
                 });
                 // #2300's diagnostic, kept as evidence: the headline left out "you know", which is counted.
                 const omitsYouKnow = read?.state === 'read' && (counts.you_know ?? 0) > 0 && read.headline === coachable - (counts.you_know ?? 0);
@@ -1149,9 +1158,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                 {
                     const mk = prAMarkers as typeof prAMarkers;
                     const savedCounted = countedFillerTotal(row?.filler_counts ?? null, COACHABLE_KEYS);
-                    // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a counted 0 is no claim),
+                    // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a 0 only when the count ran),
                     // over the SAVED duration (calculateRatePerMinute, one decimal).
-                    const savedRate = savedCounted !== null && savedCounted > 0 ? savedRatePerMinute(savedCounted, row?.duration) : null;
+                    const savedRate = savedRatePerMinute(savedCounted, row?.duration);
                     // #2300 (resolveReviewPauses): transition + extended pauses from a complete snapshot, per minute of the saved duration.
                     const pauses = savedPauseCount(row?.pause_metrics ?? null);
                     const savedPauses = pauses.kind === 'all_zero' ? 'all_zero' as const
@@ -1167,9 +1176,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     const legend = runShapeLegendVerdict({ read: mk !== null, fillerCount: mk?.legend?.fillerCount ?? null, markCount: mk?.legend?.markCount ?? null,
                         text: mk?.legend?.text ?? null, savedCounted });
                     // M2 (R1): Pace = round(saved wpm), Fillers (at least) = the saved four-key count, length = formatTimer(saved duration).
-                    const numbersA = reviewNumbersVerdict({ read: reviewNumbersA, savedId: persistedId, saved: row });
+                    const reviewed = reviewNumbersVerdict({ read: reviewNumbersA, savedId: persistedId, saved: row });
+                    // The pace shown while speaking is judged against the same saved pace.
+                    const numbersA = reviewed.status === 'PASS' ? livePaceVerdict({ live: liveReads as LiveReads | null, savedWpm: row?.wpm }) : reviewed;
                     receipt.row('review pace, fillers and length = saved', numbersA.status, numbersA.status === 'PASS'
-                        ? 'the review shows the saved pace, counted fillers and length' : `a review number is not the saved value (${numbersA.reason})`,
+                        ? 'the review shows the saved pace, counted fillers and length, and the pace shown while speaking agreed' : `a review number is not the saved value (${numbersA.reason})`,
                         { leg: 'J1.a', reason: numbersA.reason });
                     receipt.row('run shape legend = saved fillers', legend.verdict,
                         legend.verdict === 'PASS' ? 'the run-shape legend counts each saved counted filler once, and marks each once'
@@ -1249,8 +1260,9 @@ test.describe('RWT — Open Mic first session @live', () => {
                         // The saved transcript, canonicalized (case, spacing, punctuation, split text runs), must be in the
                         // PDF. Compared in Node only; neither text reaches the receipt or any artifact.
                         const carries = transcriptCanonical !== '' && canonicalizeForLeakCheck(text).includes(transcriptCanonical);
-                        receipt.row('session PDF', carries ? 'PASS' : 'FAIL',
-                            carries ? 'the exported PDF contains the saved session transcript' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
+                        const plainName = pdfFileNameIsPlain(download.suggestedFilename());
+                        receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',
+                            carries && !plainName ? 'the PDF file name is not the plain numbered one' : carries ? 'the exported PDF contains the saved session transcript' : text.trim() ? 'the PDF does not contain the saved transcript' : 'the PDF did not open or has no text',
                             { pdfWords: countWords(text) });
                     } finally {
                         transient.remove(); // holds transcript text; removed on success and failure

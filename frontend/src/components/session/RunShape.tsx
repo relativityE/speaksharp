@@ -111,7 +111,7 @@ export const RunShape: React.FC<RunShapeProps> = ({
                 >
                     {counting ? 'Counting fillers…'
                         : fillerCount === null ? 'Filler detection unavailable'
-                        : fillerCount === 0 ? 'No detected fillers'
+                        : fillerCount === 0 ? 'Fillers: 0 detected (best effort)'
                             : visibleFillerBars.length === 0 ? 'Filler positions unavailable'
                                 : <><span aria-hidden="true" className="h-3 w-1 rounded-sm bg-signature" />
                                     Amber: detected filler (approx. position)</>}

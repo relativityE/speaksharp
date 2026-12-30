@@ -32,7 +32,7 @@ export const ProductsSection = ({
         {
             title: PRODUCT_NAMES.objective,
             // #1377 approved Focus Points detection language — locked by tests/release/public-product-copy-contract.
-            description: 'Optionally name the points you want to cover. See which points were detected — and what to retry.',
+            description: 'Name the points you want to cover. See which points were detected — and what to retry.',
             Icon: BarChart3,
             signature: false,
             testid: 'practice-card-objective',

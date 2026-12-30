@@ -50,8 +50,8 @@ const fillerMetricEligible = (s: PracticeSession): boolean => {
 /**
  * #1472 increment 3 + #38 (PO 2026-12-23): the filler RATE — the average numerator, its duration denominator and the
  * per-session chart point — counts a session only with OBSERVED evidence of the counted words (um, uh, ah, you know), the
- * same words the review counts. No counted filler, NULL or a malformed map is not a measured zero, so it contributes
- * nothing (never a flattering 0.0/min). `get_analytics_summary` still sums every tracked key, so its average is not used
+ * same words the review counts — or with a count that ran and found none, which is a real 0. A map without those counts, NULL or a
+ * malformed one contributes nothing. `get_analytics_summary` still sums every tracked key, so its average is not used
  * (`useAnalytics`). Deliberately NOT `fillerMetricEligible`: that gate also selects trend windows and top filler words.
  */
 const observedFillerRateTotal = (s: PracticeSession): number | null => measuredFillerTotal(countedFillerEvidence(s));

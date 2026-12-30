@@ -8,7 +8,11 @@ import logger from './logger';
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
 import { COUNTED_FILLER_KEYS, UH_AH_ESTIMATE_NOTE, namesUhOrAh, readPersistedFillerCounts } from '@/contracts/fillerCounts';
+import { ZERO_FILLERS_COPY } from '@/contracts/fillerEvidence';
 import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
+import { summarizeSavedMeaning, type SavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
+import { pointsMadeCopy } from '@/services/review/savedNextAction';
+import { savedFocusReview, noFocusActionReason } from '@/services/review/focusMeaningReview';
 
 // A more specific type for the internal, undocumented API
 interface jsPDFInternal {
@@ -53,16 +57,6 @@ export const getPdfFillerTableData = (session: Session): Array<[string, number]>
   });
 };
 
-const sanitizeFilenamePart = (value: string): string => {
-  const sanitized = value
-    .trim()
-    .replace(/@/g, '_')
-    .replace(/[^a-zA-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '');
-
-  return sanitized || 'user';
-};
-
 const getSessionDateKey = (session: Pick<Session, 'created_at'>): string => {
   try {
     return format(parseISO(session.created_at), 'yyyyMMdd');
@@ -73,10 +67,9 @@ const getSessionDateKey = (session: Pick<Session, 'created_at'>): string => {
 
 export const getSessionPdfFilename = (
   session: Session,
-  username: string = 'User',
+  _username: string = 'User',
   sessionsForDay: Session[] = []
 ): string => {
-  const identifier = username && username !== 'User' ? username : session.user_id;
   const dateStr = getSessionDateKey(session);
   const sameDaySessions = [...sessionsForDay, session]
     .filter((candidate, index, arr) => arr.findIndex(item => item.id === candidate.id) === index)
@@ -87,7 +80,7 @@ export const getSessionPdfFilename = (
     });
   const sessionNumber = Math.max(0, sameDaySessions.findIndex(candidate => candidate.id === session.id));
 
-  return `${sanitizeFilenamePart(identifier)}_session_${sessionNumber}_${dateStr}.pdf`;
+  return `SpeakSharp_session_${sessionNumber}_${dateStr}.pdf`;
 };
 
 /** WinAnsi-safe rendering of copy the UI writes with typographic characters. */
@@ -136,6 +129,8 @@ export const generateSessionPdf = async (
   sessionsForDay: Session[] = [],
   /** #1573: checked immediately before the file is handed to the browser. False → nothing saved. */
   stillCurrent?: () => boolean,
+  /** Already-read saved results for this exact Focus take, never a re-evaluation or AI call. */
+  focusCoverage?: SavedFocusPointsCoverage,
 ): Promise<boolean> => {
   try {
     toast.info("Generating PDF...", { id: 'pdf-gen' });
@@ -149,12 +144,7 @@ export const generateSessionPdf = async (
     // `clarity_score` is a legacy diagnostic shown only under the Custom focus, so the PDF does not mention it.
     // A saved snapshot that is missing, partial or all zero proves nothing about this take's pauses (pauseEvidence.ts).
     const pauses = hasValidPauseEvidence(session.pause_metrics) ? session.pause_metrics : undefined;
-    const fillerCell = derivedCell(metrics.fillerCount !== null, () => `${metrics.fillerCount}`);
-    const engineDetails = [
-      session.model_name,
-      session.engine_version,
-      session.device_type,
-    ].filter(Boolean).join(', ');
+    const fillerCell = derivedCell(metrics.fillerCount !== null, () => metrics.fillerCount === 0 ? ZERO_FILLERS_COPY : `${metrics.fillerCount}`);
 
     // --- Header ---
     doc.setFontSize(20);
@@ -179,12 +169,10 @@ export const generateSessionPdf = async (
 
     const analyticsData = [
       ['Metric', 'Value'],
-      ['Session ID', session.id],
       ['Total Words', wordsCell],
       ['Speaking Pace (WPM)', wpmCell],
       ['Total Filler Words', fillerCell],
       ['Transcription Mode', formatSessionRecordingMode(session)],
-      ['Engine Details', engineDetails || 'Not recorded'],
       ['Silence Percentage', formatOptionalNumber(pauses?.silencePercentage, value => `${value.toFixed(1)}%`)],
       ['Short Pauses (0.5-1.5s)', formatOptionalNumber(pauses?.transitionPauses, value => value.toString())],
       ['Long Pauses (>1.5s)', formatOptionalNumber(pauses?.extendedPauses, value => value.toString())],
@@ -195,6 +183,7 @@ export const generateSessionPdf = async (
       startY: 70,
       body: analyticsData,
       theme: 'striped',
+      margin: { bottom: 18 },
       headStyles: { fillColor: [41, 128, 185] },
     });
 
@@ -208,8 +197,43 @@ export const generateSessionPdf = async (
         ...(namesUhOrAh(tableData.map(([word]) => word)) ? { foot: [[{ content: UH_AH_ESTIMATE_NOTE.replace(/[\u201c\u201d]/g, '"'), colSpan: 2 }]], showFoot: 'lastPage' as const,
           footStyles: { fillColor: false as const, textColor: 90, fontStyle: 'normal' as const } } : {}),
         theme: 'striped',
+        margin: { bottom: 18 },
         headStyles: { fillColor: [22, 160, 133] },
       });
+    }
+
+    let contentY = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 12;
+    const startSection = (title: string, requiredHeight: number): number => {
+      if (contentY + requiredHeight > doc.internal.pageSize.height - 18) {
+        doc.addPage();
+        contentY = 22;
+      }
+      doc.setTextColor(0, 0, 0);
+      doc.setFontSize(16);
+      doc.text(title, 14, contentY);
+      return contentY + 10;
+    };
+
+    // The same saved verdict provenance and action rules as the reopened Focus Points review.
+    const isFocus = session.product === 'focus_points';
+    const focus = focusCoverage?.kind === 'coverage' ? focusCoverage : null;
+    const focusReview = isFocus && focus ? savedFocusReview(focus.points) : null;
+    if (isFocus) {
+      contentY = startSection('Focus Points results', 25);
+      doc.setFontSize(10);
+      if (focus) {
+        const { verifiedDetected, verifiedCovered } = summarizeSavedMeaning(focus.points);
+        const made = verifiedCovered ?? 0;
+        contentY = writePaginatedText(doc, verifiedDetected === null ? 'Meaning unverified' : pointsMadeCopy(made, verifiedDetected - made, focus.total, '/'), 14, contentY, 180) + 3;
+        for (const point of focus.points) {
+          const verified = point.meaningVerified === true && point.status !== 'unavailable';
+          const verdict = !verified ? 'Meaning unverified' : point.status === 'not_detected' ? 'Not detected' : point.partial ? 'Partly detected' : 'Detected';
+          contentY = writePaginatedText(doc, `${verdict}: ${point.label}`, 14, contentY, 180) + 2;
+        }
+        contentY = writePaginatedText(doc, 'Detection is best effort. Not detected is not proof that a point was not spoken.', 14, contentY, 180) + 8;
+      } else {
+        contentY = writePaginatedText(doc, focusCoverage?.kind === 'none' ? 'Focus Points results were not saved for this take.' : 'Focus Points results could not be verified for this report.', 14, contentY, 180) + 8;
+      }
     }
 
     // #1306 Step 3: the transcript page is included ONLY for a session the server states is `available`.
@@ -221,15 +245,13 @@ export const generateSessionPdf = async (
     // suppressed here exactly as it is on screen. Reconstructing would export content past its retention.
     const transcriptView = resolveTranscriptView(session as { transcript_state?: string | null; transcript?: string | null });
     if (transcriptView.kind === 'available') {
-      doc.addPage();
-      doc.setFontSize(16);
-      doc.text('Transcript', 14, 22);
+      contentY = startSection('Transcript', 20);
       doc.setFontSize(10);
       // PAGINATED. The v2 contract permits up to 50,000 characters; handing every split line to one
       // `doc.text` call writes them all onto a single page, where the overflow is silently lost and the
       // footer overprints the body. writePaginatedText breaks pages at the bottom margin so the tail of a
       // long transcript actually reaches the exported artifact.
-      writePaginatedText(doc, transcriptView.text, 14, 34, 180);
+      contentY = writePaginatedText(doc, transcriptView.text, 14, contentY, 180) + 8;
     }
 
     // NO free-form AI coaching page. The exported report contains metrics + the ONE structured next action
@@ -237,23 +259,31 @@ export const generateSessionPdf = async (
     // and a clear-delivery comparison the app no longer shows, is not exported.
     const naSignal = session.next_action_signal;
     const naValidated = naSignal ? validateNextActionSignal(naSignal) : null;
-    if (naValidated?.ok) {
-      const copy = renderNextActionCopy(naValidated.value);
-      doc.addPage();
-      doc.setFontSize(16);
-      doc.text('Your Next Action', 14, 22);
-      doc.setFontSize(12);
-      doc.text(copy.title, 14, 34);
+    if (isFocus) {
+      contentY = startSection('Your Next Action', 25);
       doc.setFontSize(10);
-      writePaginatedText(doc, copy.body, 14, 42, 180, 5);
+      const action = focusReview?.action;
+      if (action?.kind === 'focus_coverage') {
+        for (const point of action.missed) {
+          contentY = writePaginatedText(doc, `${point.label}: ${point.tip}`, 14, contentY, 180) + 3;
+        }
+        if (action.partly?.length) writePaginatedText(doc, `Finish the partly detected points: ${action.partly.join('; ')}.`, 14, contentY, 180);
+      } else {
+        writePaginatedText(doc, noFocusActionReason(focusReview, undefined) ?? 'No verified Focus Points action is available for this take.', 14, contentY, 180);
+      }
+    } else if (naValidated?.ok) {
+      const copy = renderNextActionCopy(naValidated.value);
+      contentY = startSection('Your Next Action', 28);
+      doc.setFontSize(12);
+      contentY = writePaginatedText(doc, copy.title, 14, contentY, 180) + 3;
+      doc.setFontSize(10);
+      writePaginatedText(doc, copy.body, 14, contentY, 180, 5);
     } else if (session.status === 'completed') {
       // #1306: a COMPLETED session MUST carry exactly one valid next action — its absence is a data-integrity
       // failure that the export records honestly, never hides.
-      doc.addPage();
-      doc.setFontSize(16);
-      doc.text('Your Next Action', 14, 22);
+      contentY = startSection('Your Next Action', 20);
       doc.setFontSize(10);
-      doc.text('Data integrity error: this completed session is missing its next action.', 14, 34);
+      writePaginatedText(doc, 'Data integrity error: this completed session is missing its next action.', 14, contentY, 180);
     }
 
     // --- Footer & Watermark ---
@@ -261,30 +291,18 @@ export const generateSessionPdf = async (
     for (let i = 1; i <= pageCount; i++) {
       doc.setPage(i);
 
-      // Every export, including trial and paid exports, must carry a visible page watermark.
-      doc.setFontSize(44);
-      doc.setTextColor(238, 238, 238);
-      for (let y = 48; y < doc.internal.pageSize.height; y += 70) {
-        doc.text(
-          PDF_WATERMARK_TEXT,
-          doc.internal.pageSize.width / 2,
-          y,
-          { align: 'center', angle: 35 }
-        );
-      }
-
+      // Visible branding on every page, in reserved footer space rather than over the evidence.
       doc.setFontSize(10);
-      
-      // Page Number
-      doc.setTextColor(150, 150, 150);
+      doc.setTextColor(105, 105, 105);
+      doc.text(PDF_WATERMARK_TEXT, doc.internal.pageSize.width / 2, doc.internal.pageSize.height - 10, { align: 'center' });
       doc.text(`Page ${i} of ${pageCount}`, 14, doc.internal.pageSize.height - 10);
-      
+
       // Reset color for other potential elements
       doc.setTextColor(0, 0, 0);
     }
 
     // #1573 Codex P1 (review 5460913397; 4223029906): the login that asked for this PDF must still be the current one —
-    // checked BEFORE any filename-bearing UI (the filename names the previous account). After
+    // checked BEFORE any filename-bearing UI. After
     // a sign-out or account switch nothing is shown or saved, and the caller reports nothing.
     if (stillCurrent && !stillCurrent()) {
       toast.dismiss?.('pdf-gen');

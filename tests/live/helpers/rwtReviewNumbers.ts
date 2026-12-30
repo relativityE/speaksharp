@@ -6,7 +6,8 @@
  *   ThisRunCard.tsx  `this-run-card-pace`     "Pace (wpm) 92"         Math.round(the saved wpm) once the save is confirmed
  *                                                                     (savedTakeMetrics.ts resolveReviewPace / savedTakeDisplayedWpm)
  *                    `this-run-card-fillers`  "Fillers (at least) 7"  the counted fillers (#38: um, uh, ah, you know) of the saved map,
- *                                                                     only when claimable (> 0, contracts/fillerEvidence.ts); absent else
+ *                                                                     when claimable (contracts/fillerEvidence.ts: > 0, or a 0
+ *                                                                     the count itself wrote for every counted word); absent else
  *   RunShape.tsx     `run-shape-duration`     "00:49"                 formatTimer(the saved duration) (utils/sessionFormat.ts: floor, MM:SS)
  * Before the page confirms the save (html `data-session-persisted` = 'true' and `data-session-persisted-id` = this take) the card may
  * still show page-timer values, so nothing is judged then (HOLD). The PO's #8 case (92 saved, 81 shown) FAILs here.
@@ -66,9 +67,11 @@ export function expectedReviewNumbers(row: { wpm?: unknown; duration?: unknown; 
     if (map !== null && typeof map === 'object' && !Array.isArray(map)
         && Object.entries(map as Record<string, unknown>).every(([k, v]) => APPROVED.has(k) && isCount(v))) {
         counted = COUNTED.reduce((n, k) => n + (((map as Record<string, number>)[k]) ?? 0), 0);
+        // A 0 is shown only when the count ran: every counted word carries its own 0.
+        if (counted === 0 && !COUNTED.every((k) => k in map)) counted = null;
     }
     const duration = typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration >= 0 ? formatTimerOf(row.duration) : null;
-    return { pace, fillers: counted !== null && counted > 0 ? String(counted) : null, duration };
+    return { pace, fillers: counted === null ? null : String(counted), duration };
 }
 
 export type ReviewNumbersVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string };
@@ -79,6 +82,28 @@ export type ReviewNumbersVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: s
  *  FAIL: a shown value differs from the saved one (pace not round(saved wpm), a count that is not the four-key saved count, a length
  *        that is not the saved duration), a value shown where the saved row has none, a saved value not shown (the length "—").
  */
+export interface LiveReads { midPace: number | null; endPace: number | null; silentNotice: boolean }
+/** In-page: the pace shown while recording and whether the page says it hears nothing. */
+export function liveReadInPage(doc: Pick<Document, 'querySelector'> = document): { pace: number | null; silentNotice: boolean } {
+    const text = doc.querySelector('[data-testid="this-run-pace"]')?.textContent ?? '';
+    const shown = /\d+/.exec(text)?.[0];
+    return { pace: shown ? Number(shown) : null, silentNotice: doc.querySelector('[data-testid="mic-silent-notice"]') !== null };
+}
+/**
+ * The pace shown while speaking agrees with the saved pace. Wide on purpose: part of a take can really be faster or slower. Dividing by the
+ * clock instead of the audio heard read a third low a few sentences in, and told normal speakers to speed up.
+ */
+export const LIVE_PACE_RANGE: readonly [number, number] = [0.7, 1.4];
+export function livePaceVerdict(o: { live: LiveReads | null; savedWpm: unknown }): ReviewNumbersVerdict {
+    if (!o.live) return { status: 'HOLD', reason: 'live_unread' };
+    if (o.live.silentNotice) return { status: 'FAIL', reason: 'silent_notice_while_speaking' };
+    if (typeof o.savedWpm !== 'number' || !(o.savedWpm > 0)) return { status: 'HOLD', reason: 'saved_pace_unread' };
+    if (o.live.endPace === null) return { status: 'FAIL', reason: 'live_pace_missing' };
+    const saved = o.savedWpm;
+    const off = [o.live.midPace, o.live.endPace].some((p) => p !== null && (p < saved * LIVE_PACE_RANGE[0] || p > saved * LIVE_PACE_RANGE[1]));
+    return off ? { status: 'FAIL', reason: 'live_pace_not_the_take' } : { status: 'PASS', reason: 'live_pace_agrees' };
+}
+
 export function reviewNumbersVerdict(o: { read: ReviewNumbersRead | null | undefined; savedId: string | null;
     saved: { wpm?: unknown; duration?: unknown; filler_counts?: unknown } | null | undefined }): ReviewNumbersVerdict {
     if (!o.savedId) return { status: 'HOLD', reason: 'no_saved_take' };

@@ -642,10 +642,10 @@ test('each CI job provisions Deno once before its own required tests or evidence
   assert.equal(workflow.jobs['docs-evidence'],undefined);
   assert.equal(workflow.jobs['full-evidence']['runs-on'],'ubuntu-26.04');
   const steps=workflow.jobs['full-evidence'].steps;
-  assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2'&&step.with?.['deno-version']==='v2.x').length,1);
-  assert.ok(steps.findIndex(step=>step.uses==='denoland/setup-deno@v2')<steps.findIndex(step=>step.name==='Generate qualified software quality evidence'));
+  assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed'&&step.with?.['deno-version']==='v2.x').length,1);
+  assert.ok(steps.findIndex(step=>step.uses==='denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed')<steps.findIndex(step=>step.name==='Generate qualified software quality evidence'));
   const conformance=steps.findIndex(step=>step.name==='Prove owned cold Deno conformance');
-  assert.ok(conformance>steps.findIndex(step=>step.uses==='denoland/setup-deno@v2'));
+  assert.ok(conformance>steps.findIndex(step=>step.uses==='denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed'));
   assert.equal(steps[conformance].env.TEST_EFFICACY_DENO_REAL_RUNTIME,'1');
   assert.equal(steps[conformance].run,'node --test tests/unit/nativeTestExecutionEvidence.test.js');
 });
@@ -669,8 +669,8 @@ test('service caller provisions Deno before any live setup and the paired qualit
   const require=createRequire(path.join(root,'package.json')),yaml=require('yaml');
   const workflow=yaml.parse(fs.readFileSync(path.join(root,'.github/workflows/specialized-release-proofs.yml'),'utf8'));
   const steps=workflow.jobs['service-level-evidence'].steps;
-  const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@v2');
-  assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@v2').length,1);
+  const deno=steps.findIndex(step=>step.uses==='denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed');
+  assert.equal(steps.filter(step=>step.uses==='denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed').length,1);
   assert.equal(steps[deno].with['deno-version'],'v2.x');
   assert.equal(deno,steps.findIndex(step=>step.name==='Setup Environment')+1);
   assert.ok(deno<steps.findIndex(step=>step.name==='Setup test users'));

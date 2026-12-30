@@ -2,6 +2,23 @@ import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
+/** Project archived action tags onto the current reviewed exact pins for source parity checks.
+ *  All other fields and unknown refs remain unchanged; active source must be compared to this exact projection. */
+export function projectReviewedActionPins(value, pins) {
+    for (const [tag, pin] of Object.entries(pins)) {
+        if (!/^[^@]+@v\d+$/.test(tag) || !/^[^@]+@[0-9a-f]{40}$/.test(pin) || tag.split('@')[0] !== pin.split('@')[0]) {
+            throw new Error('invalid reviewed action pin');
+        }
+    }
+    const visit = item => {
+        if (Array.isArray(item)) return item.map(visit);
+        if (!item || typeof item !== 'object') return item;
+        return Object.fromEntries(Object.entries(item).map(([key, child]) => [key,
+            key === 'uses' && typeof child === 'string' && Object.hasOwn(pins, child) ? pins[child] : visit(child)]));
+    };
+    return visit(value);
+}
+
 const benchmark = 'tests/STT_BENCHMARKS.json';
 const http = 'tests/http/share-feedback-postgrest.http.ts';
 const soak = 'tests/soak/README.md';
@@ -10,6 +27,7 @@ const normArchive = 'product_release/evidence/retained/workflow-contracts/genera
 const normAction = '.github/actions/generate-normalizer-goldens/action.yml';
 const normCarrier = '.github/workflows/stt-evidence.yml';
 const normPython = 'scripts/generate-normalizer-goldens.py';
+const pinMap = '.github/action-pins.json';
 const archives = 'product_release/evidence/retained/workflow-contracts/';
 const posthog = archives + 'posthog-gate-b.yml';
 const retainedScript = 'product_release/evidence/stt/retained-contracts/posthog-stt-ab-authenticated-user-targeting-proof.mjs';
@@ -33,7 +51,7 @@ const deps = Object.freeze({
     [http]: [matrix, httpConfig, bootstrap],
     [soak]: [stress, 'package.json', 'product_release/OPERATIONS_AND_SECURITY.md', 'product_release/QUALITY.md',
         'tests/soak/backend-api-stress-test.ts', 'tests/soak/verify-users.ts', 'playwright.soak.config.ts'],
-    [vectors]: [normArchive, normAction, normCarrier, normPython],
+    [vectors]: [normArchive, normAction, normCarrier, normPython, pinMap],
 });
 const helper = 'scripts/lib/workflowConsolidationSourceEvidence.mjs';
 export const WORKFLOW_CONSOLIDATION_INPUTS = Object.freeze(Object.keys(deps));
@@ -112,7 +130,7 @@ function check(root, file, source, read) {
             && protectedNames.every(name => carrier.jobs[name]?.if?.includes("inputs.suite != 'normalize'"))
             && action.runs?.using === 'composite'
             && action.runs.steps.some(step => step.with?.repository === 'openai/whisper')
-            && JSON.stringify(action.runs.steps.at(-1)) === JSON.stringify(old.jobs.generate.steps.at(-1))
+            && JSON.stringify(action.runs.steps.at(-1)) === JSON.stringify(projectReviewedActionPins(old.jobs.generate.steps.at(-1), JSON.parse(read(pinMap))))
             && read(normPython).includes(normAction)
             && !/secrets[.]/.test(read(normCarrier) + read(normAction)),
         'normalizer is not bound to the credentialless exact-path producer');

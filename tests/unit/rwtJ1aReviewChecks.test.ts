@@ -75,25 +75,33 @@ describe('#5 coachable filler headline from data-evidence, never empty → 0', (
     const read = (o: Partial<{ headline: number | null; emptyShown: boolean; emptyEvidence: string | null }>) =>
         ({ headline: null, emptyShown: false, emptyEvidence: null, ...o });
     it('saved counted total > 0: numeric headline equal → PASS; one more or one fewer → FAIL', () => {
-        expect(fillerHeadlineVerdict({ read: read({ headline: 7 }), coachable: 7 }).verdict).toBe('PASS');
-        expect(fillerHeadlineVerdict({ read: read({ headline: 8 }), coachable: 7 })).toMatchObject({ verdict: 'FAIL', reason: 'headline-differs' });
-        expect(fillerHeadlineVerdict({ read: read({ headline: 6 }), coachable: 7 })).toMatchObject({ verdict: 'FAIL', reason: 'headline-differs' });
+        expect(fillerHeadlineVerdict({ read: read({ headline: 7 }), coachable: 7, countRan: true }).verdict).toBe('PASS');
+        expect(fillerHeadlineVerdict({ read: read({ headline: 8 }), coachable: 7, countRan: true })).toMatchObject({ verdict: 'FAIL', reason: 'headline-differs' });
+        expect(fillerHeadlineVerdict({ read: read({ headline: 6 }), coachable: 7, countRan: true })).toMatchObject({ verdict: 'FAIL', reason: 'headline-differs' });
     });
     it('saved coachable > 0 but the review shows an empty state (any evidence) → FAIL: an unverified zero', () => {
         for (const ev of ['unobservable', 'no_speech', 'unavailable', null]) {
-            expect(fillerHeadlineVerdict({ read: read({ emptyShown: true, emptyEvidence: ev }), coachable: 7 }))
+            expect(fillerHeadlineVerdict({ read: read({ emptyShown: true, emptyEvidence: ev }), coachable: 7, countRan: true }))
                 .toMatchObject({ verdict: 'FAIL', reason: 'unverified-zero-shown' });
         }
-        expect(fillerHeadlineVerdict({ read: read({}), coachable: 7 })).toMatchObject({ verdict: 'FAIL', reason: 'headline-missing' });
+        expect(fillerHeadlineVerdict({ read: read({}), coachable: 7, countRan: true })).toMatchObject({ verdict: 'FAIL', reason: 'headline-missing' });
     });
-    it('saved coachable 0: the zero is withheld → PASS; a 0 headline or a verified-zero claim → FAIL', () => {
-        expect(fillerHeadlineVerdict({ read: read({ emptyShown: true, emptyEvidence: 'unobservable' }), coachable: 0 }).verdict).toBe('PASS');
-        expect(fillerHeadlineVerdict({ read: read({ headline: 0 }), coachable: 0 })).toMatchObject({ verdict: 'FAIL', reason: 'zero-claimed' });
-        expect(fillerHeadlineVerdict({ read: read({ emptyShown: true, emptyEvidence: 'verified_zero' }), coachable: 0 }).verdict).toBe('FAIL');
-        expect(fillerHeadlineVerdict({ read: read({}), coachable: 0 })).toMatchObject({ verdict: 'FAIL', reason: 'empty-state-missing' });
+    it('a count that ran and found none: the review must show 0 as best effort; anything else → FAIL', () => {
+        const v = (o: Parameters<typeof read>[0]) => fillerHeadlineVerdict({ read: read(o), coachable: 0, countRan: true });
+        expect(v({ headline: 0, emptyShown: true, emptyEvidence: 'zero_detected' })).toMatchObject({ verdict: 'PASS', reason: 'zero-detected-shown' });
+        expect(v({ emptyShown: true, emptyEvidence: 'unobservable' })).toMatchObject({ verdict: 'FAIL', reason: 'zero-not-shown' });
+        expect(v({ headline: 1, emptyShown: true, emptyEvidence: 'zero_detected' })).toMatchObject({ verdict: 'FAIL', reason: 'zero-not-shown' });
+        expect(v({ headline: 0 })).toMatchObject({ verdict: 'FAIL', reason: 'empty-state-missing' });
+    });
+    it('a saved map that shows no count ran: the zero is withheld → PASS; a 0 headline or a zero state → FAIL', () => {
+        const v = (o: Parameters<typeof read>[0]) => fillerHeadlineVerdict({ read: read(o), coachable: 0, countRan: false });
+        expect(v({ emptyShown: true, emptyEvidence: 'unobservable' })).toMatchObject({ verdict: 'PASS', reason: 'zero-withheld' });
+        expect(v({ headline: 0, emptyShown: true, emptyEvidence: 'unobservable' })).toMatchObject({ verdict: 'FAIL', reason: 'zero-claimed' });
+        expect(v({ emptyShown: true, emptyEvidence: 'zero_detected' })).toMatchObject({ verdict: 'FAIL', reason: 'zero-claimed' });
+        expect(v({})).toMatchObject({ verdict: 'FAIL', reason: 'empty-state-missing' });
     });
     it('no breakdown read → FAIL (as before)', () => {
-        expect(fillerHeadlineVerdict({ read: null, coachable: 7 }).verdict).toBe('FAIL');
+        expect(fillerHeadlineVerdict({ read: null, coachable: 7, countRan: true }).verdict).toBe('FAIL');
     });
 });
 
@@ -149,6 +157,11 @@ describe('#40 next-step rules (A, B, C)', () => {
 
 describe('wiring', () => {
     const spec = src('tests/live/rwt-open-mic-first-session.live.spec.ts');
+
+    it('the session PDF row also judges the browser\'s own name for the download', () => {
+        expect(spec).toContain('const plainName = pdfFileNameIsPlain(download.suggestedFilename());');
+        expect(spec).toContain("receipt.row('session PDF', carries && plainName ? 'PASS' : 'FAIL',");
+    });
     it('the new and strengthened rows are written from the saved row, and the new rows are required', () => {
         expect(REVIEW_WORD_COUNT_ROW).toBe('review word count matches saved');
         expect(spec).toContain("select('filler_counts,transcript,total_words,duration,pause_metrics,wpm')");

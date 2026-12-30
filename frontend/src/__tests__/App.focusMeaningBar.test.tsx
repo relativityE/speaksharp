@@ -94,7 +94,8 @@ describe('the meaning model download is on screen from its start to 100%', () =>
             expect(screen.getByTestId('focus-meaning-progress')).toHaveTextContent(`Downloading meaning-based detection… ${pct}%`);
         }
         expect(bars()[0].closest('[aria-hidden="true"]')).toBeNull();
-        expect(document.body.textContent).not.toMatch(/\d\s?(KB|MB|GB)/i);
+        // The page behind the form states the setup size; the form and its bar show progress only.
+        expect(screen.getByTestId('objective-setup-dialog').textContent).not.toMatch(/\d\s?(KB|MB|GB)/i);
         await progress(100);
         expect(screen.getByTestId('focus-meaning-progress')).toHaveTextContent('Downloaded 100%.');
         await finish();

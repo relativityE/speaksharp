@@ -52,7 +52,7 @@ describe('#1432 trusted model-downselection authority collector', () => {
     expect(workflow).toMatch(/id-token:\s*write/);
     expect(workflow).toMatch(/attestations:\s*write/);
     expect(workflow).toMatch(/artifact-metadata:\s*write/);
-    expect(workflow).toContain('uses: actions/attest@v4');
+    expect(workflow).toContain('uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6');
     expect(workflow).toContain('subject-path: artifacts/*.json');
 
     const validator = readFileSync('scripts/human-test/validate-model-downselection.mjs', 'utf8');

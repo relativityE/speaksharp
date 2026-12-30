@@ -81,11 +81,11 @@ jobs:
             test "$GITHUB_RUN_ATTEMPT" = '1'
             test "$PRIVATE_BENCHMARK_WRITES_ACK" = "PRIVATE-BENCHMARK-RUN-OWNED@$EXPECTED_RELEASE_SHA"
           fi
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
       - name: Bind exact deployed frontend release
@@ -116,7 +116,7 @@ jobs:
           fi
 
       - name: Checkout Code (pinned to the exact dispatch commit)
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
 
@@ -174,7 +174,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -363,7 +363,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -382,7 +382,7 @@ jobs:
 
       - name: Upload Custom Words Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-custom-words-artifacts
           path: |
@@ -401,7 +401,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -417,7 +417,7 @@ jobs:
 
       - name: Upload Stripe Webhook Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-stripe-webhook-readiness-artifacts
           path: |
@@ -435,7 +435,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -453,7 +453,7 @@ jobs:
 
       - name: Upload Stripe Checkout Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-stripe-checkout-readiness-artifacts
           path: |
@@ -472,7 +472,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -490,7 +490,7 @@ jobs:
 
       - name: Upload Stripe Billing Portal Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-stripe-billing-portal-readiness-artifacts
           path: |
@@ -509,7 +509,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -532,7 +532,7 @@ jobs:
 
       - name: Upload Stripe Paid Soft Launch Artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-stripe-paid-soft-launch-runtime-artifacts
           path: |
@@ -550,7 +550,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout Code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Setup Environment
         uses: ./.github/actions/setup-environment
@@ -575,7 +575,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
 
@@ -585,7 +585,7 @@ jobs:
           install-playwright: 'true'
 
       - name: Setup Deno for quality evidence
-        uses: denoland/setup-deno@v2
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
 
@@ -816,7 +816,7 @@ jobs:
 
       - name: Upload service-level evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: service-level-evidence
           path: |

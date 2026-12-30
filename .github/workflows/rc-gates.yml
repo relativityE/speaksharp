@@ -115,7 +115,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
@@ -136,11 +136,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'false'
-      - uses: denoland/setup-deno@v2
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           deno-version: v2.x
       - name: Run SAST Gate
@@ -167,7 +167,7 @@ jobs:
       recovery_sha: ${{ steps.recovery_report.outputs.sha }}
       recovery_publish_outcome: ${{ steps.recovery_report.outcome }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         timeout-minutes: 3
         with:
           fetch-depth: 0
@@ -683,7 +683,7 @@ jobs:
       - name: Upload RWT receipts (content-free)
         timeout-minutes: 3
         if: ${{ always() && startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rwt-receipts-attempt-${{ github.run_attempt }}
           path: |
@@ -697,7 +697,7 @@ jobs:
       - name: Upload coaching review (synthetic fixture, 1 day)
         timeout-minutes: 1
         if: ${{ always() && startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rwt-coaching-review-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/rwt-coaching-review/*.coaching-review.json
@@ -709,7 +709,7 @@ jobs:
         # One small JSON file; 2 minutes keeps the Gate 3 step envelope inside the 106-minute job with the 1-day coaching review upload.
         timeout-minutes: 2
         if: ${{ always() && github.event.inputs.diagnostic_dast_spec != '' && github.event.inputs.comparison_cell != 'none' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: model-comparison-authorization-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/model-comparison-authorization/model-comparison-authorization.json
@@ -740,7 +740,7 @@ jobs:
           exit 1
       - name: Upload canonical Production Gate 3 artifacts
         if: ${{ success() && github.event.inputs.diagnostic_dast_spec == '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-3-dast-production-${{ github.sha }}
           path: |
@@ -752,7 +752,7 @@ jobs:
           if-no-files-found: error
       - name: Upload failed canonical-target diagnostics as ineligible
         if: ${{ failure() && github.event.inputs.diagnostic_dast_spec == '' }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-3-dast-canonical-ineligible-${{ github.sha }}
           path: |
@@ -765,7 +765,7 @@ jobs:
       - name: Upload ineligible diagnostic Gate 3 artifacts
         timeout-minutes: 3
         if: ${{ always() && github.event.inputs.diagnostic_dast_spec != '' && !startsWith(github.event.inputs.diagnostic_dast_spec, 'tests/live/rwt-') }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: gate-3-dast-diagnostic-ineligible-${{ github.sha }}
           path: |
@@ -804,7 +804,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         timeout-minutes: 2
         with:
           persist-credentials: false
@@ -836,7 +836,7 @@ jobs:
     # normal path; if the step is cut off, the account is left for interrupted-run recovery.
     timeout-minutes: 105
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         timeout-minutes: 3
         with:
           fetch-depth: 0
@@ -935,7 +935,7 @@ jobs:
       - name: Upload J8 runner receipts (content-free)
         timeout-minutes: 3
         if: ${{ always() }}
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: rwt-j8-runner-attempt-${{ github.run_attempt }}
           path: |
@@ -952,7 +952,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Authorize one comparison cell (exact release, Production, repository owner)
@@ -974,7 +974,7 @@ jobs:
           node scripts/rc-evidence-target-preflight.mjs
           node scripts/human-test/mint-model-comparison-authorization.mjs
       - name: Upload model-comparison authorization (content-free)
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: model-comparison-authorization-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/model-comparison-authorization/model-comparison-authorization.json
@@ -987,7 +987,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'false'
@@ -1002,7 +1002,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'

@@ -182,3 +182,12 @@ test('the further rows publish their codes beside their ids; another row\'s or a
     assert.deepEqual(rows.find((r) => r.id === 'switching-downloads-no-model-again').codes, ['meaning-model-downloaded-again']);
     assert.equal(rows.find((r) => r.id === 'focus-coaching-length').codes, undefined, 'another row\'s vocabulary publishes nothing');
 });
+
+test('J1.d says why its last row failed on the public pages, and nothing outside that vocabulary', () => {
+    const row = { step: 'J1.d:return-signed-out', verdict: 'FAIL' };
+    const raw = (step, verdict, evidence) => [{ step, verdict, evidence }];
+    for (const reason of ['public_help_missing', 'public_help_no_sign_in', 'share_address_wrong']) {
+        assert.deepEqual(observedFailCodes(row, raw('J1.d:return-signed-out', 'FAIL', { reason }), 'returning-signout-j1d'), [reason]);
+    }
+    assert.ok(!observedFailCodes(row, raw('J1.d:return-signed-out', 'FAIL', { reason: 'someone@example.com' }), 'returning-signout-j1d').includes('someone@example.com'));
+});

@@ -3,6 +3,7 @@ import { progressFocusKey } from '@/lib/progressFocusPreference';
 import { DEFAULT_CUSTOM_PICKS, writeCustomPicks } from '@/lib/progressCustomPicks';
 import { clearLocalStorageExceptUnsettledStarts } from '@/services/recordingLease';
 import { setCurrentLogin } from '@/services/loginSessionLog';
+import { toast } from '@/lib/toast';
 import { AnalyticsDashboard } from '../AnalyticsDashboard';
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
@@ -29,9 +30,16 @@ vi.mock('../analytics/TrendChart', () => ({ TrendChart: ({ metric }: { metric: s
 const pdfDownloaded = vi.fn();
 // #1258 (RWT run 36955422629): a list PDF reads THIS session's detail row first. Default: no detail row (null).
 const sessionDetailRead = vi.fn((_id: string): Promise<unknown> => Promise.resolve(null));
+const olderHistoryRead = vi.fn((_owner: string, _options: unknown): Promise<unknown> => Promise.resolve([]));
 vi.mock('@/lib/storage', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/storage')>()),
     getSessionById: (id: string) => sessionDetailRead(id),
+    getSessionHistory: (owner: string, options: unknown) => olderHistoryRead(owner, options),
+}));
+const focusPdfRead = vi.hoisted(() => vi.fn(async (_id: string): Promise<unknown> => ({ kind: 'none' })));
+vi.mock('@/services/objective/savedFocusPointsCoverage', async (original) => ({
+    ...(await original<typeof import('@/services/objective/savedFocusPointsCoverage')>()),
+    loadSavedFocusPointsCoverage: (id: string) => focusPdfRead(id),
 }));
 const improvementRead = vi.hoisted(() => vi.fn(async (..._args: string[]): Promise<unknown> => ({ status: 'unavailable' })));
 vi.mock('@/services/progress/sessionImprovement', async (original) => {
@@ -818,13 +826,18 @@ describe('AnalyticsDashboard', () => {
 
     it('PO 2026-12-27: a finished count that found none says so as best effort; NC: a missing count claims neither', () => {
         const [base] = mockSessionHistory;
-        const view = renderComponent({ sessionHistory: [{ ...base, filler_counts: {} }] });
-        const missing = screen.getByTestId('session-row-missing-session-1');
-        expect(missing).toHaveTextContent('0 fillers detected, best effort');
+        const view = renderComponent({ sessionHistory: [{ ...base, filler_counts: { um: 0, uh: 0, ah: 0, you_know: 0 } }] });
+        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('0 fillers detected, best effort');
+        expect(screen.getByTestId('session-row-fillers-session-1')).toHaveAttribute('data-state', 'measured');
+        expect(Number(screen.getByTestId('session-row-fillers-session-1').getAttribute('data-value'))).toBe(0);
         view.unmount();
-        renderComponent({ sessionHistory: [{ ...base, filler_counts: null }] });
-        expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Filler count not verified for this take');
-        expect(screen.getByTestId('session-row-missing-session-1')).not.toHaveTextContent(/0 fillers|fillers weren’t measured/i);
+        for (const filler_counts of [null, {}]) {
+            const missing = renderComponent({ sessionHistory: [{ ...base, filler_counts }] });
+            expect(screen.getByTestId('session-row-missing-session-1')).toHaveTextContent('Filler count not verified for this take');
+            expect(screen.getByTestId('session-row-missing-session-1')).not.toHaveTextContent(/0 fillers|fillers weren’t measured/i);
+            expect(screen.getByTestId('session-row-fillers-session-1')).toHaveAttribute('data-state', 'unavailable');
+            missing.unmount();
+        }
     });
 
     it('does not double-count synthetic total filler rows in session detail metrics', () => {
@@ -1131,6 +1144,44 @@ describe('AnalyticsDashboard', () => {
         expect(screen.queryByTestId('session-engine-badge-native-session')).toBeNull();
     });
 
+    describe('older saved sessions', () => {
+        const history = Array.from({ length: 20 }, (_, index) => ({ ...mockSessionHistory[0], id: `older-${index}`, created_at: new Date(Date.UTC(2026, 11, 29 - index)).toISOString() }));
+        it('keeps the two most recent by default and exposes older loaded rows and their actual links', async () => {
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 20 } } });
+            const toggle = screen.getByTestId('show-older-sessions');
+            expect(toggle).toHaveAttribute('aria-expanded', 'false');
+            expect(screen.queryByTestId('older-session-history-list')).not.toBeInTheDocument();
+            expect(within(screen.getByTestId(TEST_IDS.SESSION_HISTORY_LIST)).getAllByText('Open')).toHaveLength(2);
+            fireEvent.click(toggle);
+            const olderList = screen.getByTestId('older-session-history-list');
+            expect(within(olderList).getAllByText('Open')).toHaveLength(18);
+            expect(within(olderList).getByTestId('open-session-detail-older-19')).toHaveAttribute('href', '/progress/older-19');
+            expect(olderHistoryRead).not.toHaveBeenCalled();
+            fireEvent.click(toggle);
+            expect(screen.queryByTestId('older-session-history-list')).not.toBeInTheDocument();
+        });
+        it('reads the next bounded owner page only when requested and exposes its linked rows', async () => {
+            olderHistoryRead.mockReset().mockResolvedValue([{ ...history[0], id: 'page-two' }]);
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 21 } } });
+            fireEvent.click(screen.getByTestId('show-older-sessions'));
+            fireEvent.click(screen.getByRole('button', { name: 'More older sessions' }));
+            expect(await screen.findByTestId('open-session-detail-page-two')).toHaveAttribute('href', '/progress/page-two');
+            expect(olderHistoryRead).toHaveBeenCalledWith('test-user', { limit: 20, offset: 20 });
+            expect(screen.queryByRole('button', { name: 'More older sessions' })).not.toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Newer sessions' }));
+            expect(screen.getByTestId('open-session-detail-older-19')).toBeInTheDocument();
+        });
+        it('does not display a foreign row or pretend a failed read is an empty history', async () => {
+            olderHistoryRead.mockReset().mockResolvedValue([{ ...history[0], id: 'foreign', user_id: 'other-owner' }]);
+            renderComponent({ sessionHistory: history, allTime: { status: 'complete', stats: { ...mockStats, totalSessions: 21 } } });
+            fireEvent.click(screen.getByTestId('show-older-sessions'));
+            fireEvent.click(screen.getByRole('button', { name: 'More older sessions' }));
+            expect(await screen.findByRole('alert')).toHaveTextContent('Unable to load older sessions');
+            expect(screen.queryByTestId('open-session-detail-foreign')).not.toBeInTheDocument();
+            expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+        });
+    });
+
     it('shows an explicit open-session link on each history item so testers can verify saved sessions', () => {
         renderComponent({ sessionHistory: mockSessionHistory });
 
@@ -1154,7 +1205,10 @@ describe('AnalyticsDashboard', () => {
     // renders persisted measurements and exactly one durable next action; nothing recomputes from text.
     describe('#1306 session-detail is metrics-only (no transcript surface)', () => {
         // #1573: a PDF is bound to the signed-in owner (AuthProvider applies it before any authenticated surface renders).
-        beforeEach(() => setCurrentLogin('test-user', 1_790_000_000_000));
+        beforeEach(() => {
+            setCurrentLogin('test-user', 1_790_000_000_000);
+            sessionDetailRead.mockReset().mockResolvedValue(detailSession({})[0]);
+        });
         afterEach(() => setCurrentLogin(null, null));
 
         const completedSignal = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
@@ -1216,7 +1270,7 @@ describe('AnalyticsDashboard', () => {
 
         // #1258 (RWT run 36955422629): the list row is the metrics-only LIST select and never carries `transcript`, so a
         // PDF downloaded from the list had no transcript page. A list download builds the PDF from THIS session's detail
-        // row; a failed detail read still produces the metrics PDF from the list row; the detail surface reads nothing.
+        // row; a failed detail read reports an error and produces no incomplete PDF; the detail surface reads nothing.
         for (const surface of ['history_list'] as const) {
             it(`#1258: a PDF from ${surface} is built from this session's detail row, which carries the transcript`, async () => {
                 const { generateSessionPdf } = await import('../../lib/pdfGenerator');
@@ -1230,22 +1284,53 @@ describe('AnalyticsDashboard', () => {
                 expect(vi.mocked(generateSessionPdf).mock.calls[0][0]).toBe(detail);
             });
 
-            it(`#1258: a failed detail read on ${surface} still downloads the metrics PDF from the list row`, async () => {
+            it.each(['reject', 'missing', 'wrong-session'] as const)(`#1258: a %s detail read on ${surface} reports an error and does not download`, async (outcome) => {
                 const { generateSessionPdf } = await import('../../lib/pdfGenerator');
                 vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
-                sessionDetailRead.mockReset().mockRejectedValue(new Error('Unable to load this session.'));
-                renderFor(surface);
-                press[surface]();
-                await vi.waitFor(() => expect(generateSessionPdf).toHaveBeenCalledTimes(1));
-                const built = vi.mocked(generateSessionPdf).mock.calls[0][0];
-                expect(built.id).toBe('sx');
-                expect(built).not.toHaveProperty('transcript');
+                pdfDownloaded.mockReset();
+                const errorToast = vi.spyOn(toast, 'error');
+                try {
+                    if (outcome === 'reject') sessionDetailRead.mockReset().mockRejectedValue(new Error('Unable to load this session.'));
+                    else sessionDetailRead.mockReset().mockResolvedValue(outcome === 'missing' ? null : detailSession({ id: 'other-session' })[0]);
+                    renderFor(surface);
+                    press[surface]();
+                    await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith('Unable to load this session report. Please try again.'));
+                    expect(generateSessionPdf).not.toHaveBeenCalled();
+                    expect(pdfDownloaded).not.toHaveBeenCalled();
+                } finally { errorToast.mockRestore(); }
             });
         }
 
+        it('reads the exact Focus take coverage for the export, including a deliberate not-saved result', async () => {
+            const { generateSessionPdf } = await import('../../lib/pdfGenerator');
+            vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
+            const detail = detailSession({ product: 'focus_points' })[0];
+            sessionDetailRead.mockReset().mockResolvedValue(detail);
+            const coverage = { kind: 'none' };
+            focusPdfRead.mockReset().mockResolvedValue(coverage);
+            renderFor('history_list');
+            press.history_list();
+            await vi.waitFor(() => expect(generateSessionPdf).toHaveBeenCalledTimes(1));
+            expect(focusPdfRead).toHaveBeenCalledWith('sx');
+            expect(vi.mocked(generateSessionPdf).mock.calls[0][5]).toBe(coverage);
+        });
+        it('refuses a Focus export if its saved coverage cannot be read', async () => {
+            const { generateSessionPdf } = await import('../../lib/pdfGenerator');
+            vi.mocked(generateSessionPdf).mockReset().mockResolvedValue(true);
+            sessionDetailRead.mockReset().mockResolvedValue(detailSession({ product: 'focus_points' })[0]);
+            focusPdfRead.mockReset().mockResolvedValue({ kind: 'error' });
+            const errorToast = vi.spyOn(toast, 'error');
+            try {
+                renderFor('history_list');
+                press.history_list();
+                await vi.waitFor(() => expect(errorToast).toHaveBeenCalledWith('Unable to load this session report. Please try again.'));
+                expect(generateSessionPdf).not.toHaveBeenCalled();
+            } finally { errorToast.mockRestore(); }
+        });
+
         // #1573 Codex P1 (review 5460913397): a list PDF is bound to the login that started it. Its detail read can finish
         // after a sign-out or account switch; then nothing is generated (no old-account transcript or metrics PDF) and
-        // nothing is reported — whether the read resolved or failed into the list-row fallback.
+        // nothing is reported — whether the read resolved or failed.
         describe('#1573: a list PDF never completes for a login other than the one that started it', () => {
             afterEach(() => setCurrentLogin(null, null));
             const startDeferred = async (outcome: 'resolve' | 'reject', after: () => void) => {
