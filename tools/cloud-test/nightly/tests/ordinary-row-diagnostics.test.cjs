@@ -14,7 +14,8 @@ const {legProof}=require('../leg-proof.cjs');
 const {APPROVED_PROJECT_HOST}=require('../approved-admin-origin.cjs');
 const {DISPATCHES}=require('../regression-sequence.cjs');
 const {coachingPlan}=require('../hosted-coaching-plan.cjs');
-const {ROW_ALLOWLIST,ORDINARY_ROW_ALLOWLIST,SHARED,rowDiagnostics}=require('../coaching-row-allowlist.cjs');
+const {ROW_ALLOWLIST,ORDINARY_ROW_ALLOWLIST,SETUP_STEPS,SHARED,rowDiagnostics}=require('../coaching-row-allowlist.cjs');
+const {collectHostedBrowserDispositions}=require('../collect-hosted-browser-dispositions.cjs');
 
 const REPO='relativityE/speaksharp',WORKFLOW='.github/workflows/nightly-node.yml';
 const sha='a'.repeat(40),servedSha='b'.repeat(40),domain='nightly.example.test';
@@ -266,6 +267,27 @@ test('the maps are well formed and cover every ordinary dispatch', ()=>{
     }
     assert.deepEqual(ORDINARY.flatMap(d=>Object.keys(d.suites)).sort(),[...ORDINARY_ROW_ALLOWLIST.keys()].sort(),'every ordinary suite is mapped, and nothing else');
     assert.deepEqual(ORDINARY.map(d=>d.id),['J1.c','J1.d','J4.a','J4.b','J5.a','J5.b','J5.c','J6','J7.a','J7.b','J7.c']);
+});
+
+test("a leg's setup rows travel from its own receipt to the collector, each only when it was recorded exactly once as PASS", async t=>{
+    const rowsFor=(edit={})=>Object.entries(SETUP_STEPS).flatMap(([id,step])=>(edit[id]??['PASS']).map(verdict=>({step,verdict})));
+    const published=async(id,edit)=>publishOrdinary(await executed(t,id,rowsFor(edit),{meta:metaOf(id)}),id);
+    const collected=(out,id)=>collectHostedBrowserDispositions({runId:'501',attempt:1,orchestrationSha:sha,servedSha,
+        artifacts:new Map([['nightly-disposition-'+id+'-501-1',Buffer.from(JSON.stringify(out))]])}).rows.find(r=>r.id===id).setup;
+    const all=Object.fromEntries(Object.keys(SETUP_STEPS).map(id=>[id,'PASS']));
+    for(const {id} of ORDINARY){
+        const out=await published(id);
+        assert.deepEqual(out.setup,all,id);
+        assert.deepEqual(collected(out,id),all,id);
+        assert.equal(Object.values(out.rows).some(rows=>Object.keys(all).some(k=>Object.hasOwn(rows,k))),false,id);
+    }
+    for(const id of Object.keys(all))for(const verdicts of [[],['HOLD'],['FAIL'],['PASS','PASS'],['PASS','HOLD']]){
+        const {[id]:_,...rest}=all;
+        assert.deepEqual((await published('J4.b',{[id]:verdicts})).setup,rest,`${id} ${verdicts}`);
+    }
+    const out=await published('J4.b');
+    for(const setup of [{...all,'run-owned-signup':'HOLD'},{...all,other:'PASS'},['PASS'],'PASS',null])assert.deepEqual(collected({...out,setup},'J4.b'),{},JSON.stringify(setup));
+    assert.equal(publishOrdinary({...out,executed:false},'J4.b').setup,undefined);
 });
 
 test('worst case stays bounded: at most 20 ids, the rest counted, and the disposition fits the next-leg read', ()=>{

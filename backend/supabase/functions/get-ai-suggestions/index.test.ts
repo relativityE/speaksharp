@@ -12,7 +12,10 @@ import {
   parseSuggestions,
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
+  askedAgainIfSilent,
   deadlineHooks,
+  PRE_CLOCK_PROFILE_READ_MS,
+  READ_AGAIN_AFTER_MS,
   AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -115,8 +118,8 @@ interface MockOptions {
      * `admissionLands` says whether a cut claim's write still reached the database before its reply was lost ('before'), only
      * after the handler answered ('after'), or never (the default). `quotaLands`: a cut quota call still spent its unit.
      */
-    profile?: number; getUser?: number | number[]; getUserRejects?: boolean; appInstance?: number[]; session?: number[];
-    focus?: { objective?: number; brief?: number; batch?: number; evidence?: number };
+    profile?: number | number[]; getUser?: number | number[]; getUserRejects?: boolean; appInstance?: number[]; session?: number[];
+    focus?: { objective?: number | number[]; brief?: number | number[]; batch?: number | number[]; evidence?: number | number[] };
     admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number; quotaLands?: boolean;
     cacheReceipt?: number; authorityRead?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
@@ -232,6 +235,17 @@ deadlineHooks.timeout = (ms) => {
   deadlines.push({ ms, controller, taken: false });
   return controller.signal;
 };
+deadlineHooks.now = () => retryClock.mono;
+/** A signal the handler combined with a bound, back to that bound: a read asked twice gives each try its own signal. */
+const boundOf = new WeakMap<AbortSignal, AbortSignal>();
+const combineSignals = AbortSignal.any.bind(AbortSignal);
+AbortSignal.any = (signals) => {
+  const list = [...signals];
+  const combined = combineSignals(list);
+  const bound = list.find((signal) => deadlines.some((d) => d.controller.signal === signal));
+  if (bound) boundOf.set(combined, bound);
+  return combined;
+};
 /** postgrest-js on a fetch its abort signal cancelled: an error RESULT (never a throw), with no data. */
 const ABORTED_FETCH = Object.freeze({ data: null, error: Object.freeze({ message: 'AbortError: signal is aborted without reason',
   details: '', hint: 'Request was aborted (timeout or manual cancellation)', code: '' }) });
@@ -243,15 +257,22 @@ const afterResponse: Array<() => unknown> = [];
 async function runAfterResponse(): Promise<void> {
   for (const work of afterResponse.splice(0)) await work();
 }
+const SILENT = Infinity;
+/** The time of the nth read of one table: a number is every read, a list is per read. */
+const nthRead = (ms: number | number[] | undefined, n: number) => Array.isArray(ms) ? ms[n] : ms;
 async function timedCall(ms: number | undefined, bounded: boolean, run: () => unknown, lands: boolean | 'later' = false,
   signal?: AbortSignal): Promise<unknown> {
   // The bound this call was given: the one whose signal it was handed (calls can share one), else the latest one the handler
   // made and no call has used yet (a signal combined with another one).
-  const bound = bounded ? deadlines.find((d) => d.controller.signal === signal) ?? deadlines.findLast((d) => !d.taken) : undefined;
+  const bound = bounded ? deadlines.find((d) => d.controller.signal === (signal && boundOf.get(signal) || signal)) ?? deadlines.findLast((d) => !d.taken) : undefined;
   if (bound) bound.taken = true;
   // A call handed a bound that has already fired fails at once, as a fetch with an aborted signal does.
   if (bound?.controller.signal.aborted) return ABORTED_FETCH;
   if (!ms) return run();
+  // SILENT: no answer and no clock movement until the bound it was handed fires, so a second read can be asked beside it.
+  if (ms === SILENT) {
+    return await new Promise((resolve) => signal!.addEventListener('abort', () => resolve(ABORTED_FETCH), { once: true }));
+  }
   if (bound && bound.ms < ms) {
     retryClock.mono += bound.ms;
     // A write can reach the database even though its reply never comes back — or reach it only after the handler answered.
@@ -370,6 +391,8 @@ function mockSupabase(options: MockOptions = {}) {
     admissionCalls: [] as Array<Record<string, unknown>>,
     admissionAnswers: [] as unknown[],
     sessionReads: 0,
+    profileReads: 0,
+    focusReads: { objective: 0, brief: 0, batch: 0, evidence: 0 },
     quotaUnitsSpent: 0,
   };
   const slow = options.slow ?? {};
@@ -548,19 +571,19 @@ function mockSupabase(options: MockOptions = {}) {
           maybeSingle: () => table === 'practice_privacy_choices'
             ? timedCall(slow.consent?.[state.consentReadCount++], bounded, focusResult, false, given)
             : table === 'objective_session'
-              ? timedCall(slow.focus?.objective, bounded, focusResult, false, given)
+              ? timedCall(nthRead(slow.focus?.objective, state.focusReads.objective++), bounded, focusResult, false, given)
               : table === 'objective_brief'
-                ? timedCall(slow.focus?.brief, bounded, focusResult, false, given)
+                ? timedCall(nthRead(slow.focus?.brief, state.focusReads.brief++), bounded, focusResult, false, given)
                 : Promise.resolve(focusResult()),
           then: (resolve: (value: unknown) => unknown, reject: (reason: unknown) => unknown) =>
             (table === 'objective_brief_point'
-              ? timedCall(slow.focus?.batch, bounded, focusResult, false, given)
+              ? timedCall(nthRead(slow.focus?.batch, state.focusReads.batch++), bounded, focusResult, false, given)
               : table === 'objective_evidence'
-                ? timedCall(slow.focus?.evidence, bounded, focusResult, false, given)
+                ? timedCall(nthRead(slow.focus?.evidence, state.focusReads.evidence++), bounded, focusResult, false, given)
                 : Promise.resolve(focusResult())).then(resolve, reject),
           single: () => {
             if (table === 'user_profiles') {
-              return timedCall(slow.profile, bounded, () => {
+              return timedCall(nthRead(slow.profile, state.profileReads++), bounded, () => {
                 if (options.profileError) return { data: null, error: options.profileError };
                 return profile === 'unauthenticated'
                   ? { data: null, error: { code: 'PGRST116' } }
@@ -4926,6 +4949,55 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a table read keeps postgrest-js\'s re
   });
 });
 
+Deno.test('a silent read asked again: real library, real time, one shared bound', async (t) => {
+  const run = async (fates: Array<number | 'silent'>, boundMs: number) => {
+    let asked = 0;
+    const stopped: number[] = [];
+    const fetchOne = (_url: string | URL | Request, init?: RequestInit) => {
+      // As a real fetch does with a signal that has already fired: nothing is sent, so nothing is counted.
+      if (init?.signal?.aborted) return Promise.reject(init.signal.reason);
+      const nth = ++asked;
+      const fate = fates[nth - 1];
+      let waiting = true;
+      return new Promise<Response>((resolve, reject) => {
+        const timer = fate === 'silent' ? undefined
+          : setTimeout(() => { waiting = false; resolve(new Response(JSON.stringify({ id: `answer-${fate}` }), { status: 200 })); }, fate);
+        init?.signal?.addEventListener('abort', () => { clearTimeout(timer); if (waiting) stopped.push(nth); reject(init.signal!.reason); }, { once: true });
+      });
+    };
+    const client = createClient('https://project.supabase.co', 'anon-key', {
+      global: { fetch: fetchOne }, auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    const bound = new AbortController();
+    const timer = setTimeout(() => bound.abort(new DOMException('Signal timed out.', 'TimeoutError')), boundMs);
+    const started = performance.now();
+    try {
+      const answer = await askedAgainIfSilent(bound.signal, (signal) => client.from('user_profiles').select('id').abortSignal(signal).single());
+      return { data: answer.data, failed: answer.error !== null, asked, stopped: [...stopped], tookMs: performance.now() - started, cut: bound.signal.aborted };
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+  await t.step('a prompt answer is asked for once', async () => {
+    const r = await run([20], 2_500);
+    assertEquals([r.data, r.asked], [{ id: 'answer-20' }, 1]);
+  });
+  await t.step('no answer: asked again after 1 s, and the second answer is used', async () => {
+    const r = await run(['silent', 20], 2_500);
+    assertEquals([r.data, r.asked, r.stopped, r.cut], [{ id: 'answer-20' }, 2, [1], false], 'the first request is stopped, not left running');
+    assertEquals(r.tookMs >= READ_AGAIN_AFTER_MS && r.tookMs < 2_000, true, `took ${Math.round(r.tookMs)} ms`);
+  });
+  await t.step('a slow first answer still counts when the second is silent', async () => {
+    const r = await run([1_300, 'silent'], 2_500);
+    assertEquals([r.data, r.asked, r.stopped, r.cut], [{ id: 'answer-1300' }, 2, [2], false], 'the second request is stopped');
+  });
+  await t.step('silent twice: cut at the one bound, never later', async () => {
+    const r = await run(['silent', 'silent'], 1_500);
+    assertEquals([r.failed, r.asked, r.cut], [true, 2, true]);
+    assertEquals(r.tookMs < 2_000, true, `took ${Math.round(r.tookMs)} ms`);
+  });
+});
+
 Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s budget starts is cut at its bound and fails safe; a cut admission is claimed again and settled', async (t) => {
   const READ = PRE_CLOCK_READ_BOUND_MS;
   const TABLE = PRE_CLOCK_TABLE_READ_BOUND_MS;
@@ -4979,6 +5051,55 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     const errored = await preClockRun({ appInstanceError: { code: 'XX000' } });
     assertEquals([errored.status, errored.body.code, errored.state.instanceChecks], [503, 'profile_unavailable', 1]);
     nothingSpent(errored);
+  });
+  await t.step('live, Dec 29 and Dec 31 (503 after 2.5 s, then 4.3 s): a table read that never answers is asked once more after 1 s, and the review is written', async () => {
+    const realPause = deadlineHooks.pause;
+    let pauses = 0;
+    // The pause ends only after every read that does answer has answered.
+    deadlineHooks.pause = (ms) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const over = new Promise<void>((resolve) => { timer = setTimeout(() => { pauses++; retryClock.mono += ms; resolve(); }, 20); });
+      return { over, cancel: () => clearTimeout(timer) };
+    };
+    try {
+      const plain = await preClockRun({ ...focusTake, slow: { consent: [] } }, focusBody);
+      assertEquals([plain.status, plain.elapsed, pauses], [200, 0, 0], 'nothing silent: every read is asked once');
+      const plainConsentReads = plain.state.consentReadCount;
+      assertEquals('slow_check' in (plain.body.diagnostics as Record<string, unknown>), false, 'nothing slow: nothing reported');
+      const cases: Array<[string, MockOptions['slow'], (s: Awaited<ReturnType<typeof preClockRun>>['state']) => number]> = [
+        ['the profile', { profile: [SILENT] }, (s) => s.profileReads],
+        ['the session', { session: [SILENT] }, (s) => s.sessionReads],
+        ['the first consent read', { consent: [SILENT] }, (s) => s.consentReadCount - plainConsentReads + 1],
+        ['the objective', { focus: { objective: [SILENT] } }, (s) => s.focusReads.objective],
+        ['the brief', { focus: { brief: [SILENT] } }, (s) => s.focusReads.brief],
+        ['the points', { focus: { batch: [SILENT] } }, (s) => s.focusReads.batch],
+        ['the evidence', { focus: { evidence: [SILENT] } }, (s) => s.focusReads.evidence],
+      ];
+      for (const [label, slow, reads] of cases) {
+        pauses = 0;
+        const r = await preClockRun({ ...focusTake, slow }, focusBody);
+        assertEquals([r.status, r.elapsed, pauses], [200, READ_AGAIN_AFTER_MS, 1], label);
+        assertEquals(reads(r.state), 2, `${label}: asked twice`);
+        const { slow_check, slow_check_ms } = r.body.diagnostics as Record<string, unknown>;
+        assertEquals([slow_check, slow_check_ms], [Object.keys(slow!)[0], READ_AGAIN_AFTER_MS], `${label}: the diagnostic names it`);
+        assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
+      }
+      // The second answer is an answer like any other: it can still refuse, and nothing is spent.
+      const signedOut = await preClockRun({ profile: 'unauthenticated', slow: { profile: [SILENT] } });
+      assertEquals([signedOut.status, signedOut.state.profileReads], [401, 2]);
+      nothingSpent(signedOut);
+      const withdrawn = await preClockRun({ slow: { consent: [SILENT] }, consentReads: [{ data: null }] });
+      assertEquals([withdrawn.status, withdrawn.body.code], [403, 'consent_required']);
+      nothingSpent(withdrawn);
+      // Silent twice is still the same 503, with nothing read after it or spent.
+      const twice = await preClockRun({ slow: { profile: [SILENT, STALL_MS] } });
+      assertEquals([twice.status, twice.body.code, twice.state.profileReads, twice.state.sessionColumns], [503, 'profile_unavailable', 2, []]);
+      nothingSpent(twice);
+      const cut = twice.body.diagnostics as Record<string, unknown>;
+      assertEquals([cut.slow_check, cut.slow_check_ms], ['profile', PRE_CLOCK_PROFILE_READ_MS + READ_AGAIN_AFTER_MS], 'a refusal names its check');
+    } finally {
+      deadlineHooks.pause = realPause;
+    }
   });
   await t.step('the session read, and the legacy column retry after it: 503 by 2.5 s, never "session not found", and a cut read is never taken for a missing column', async () => {
     const r = await preClockRun({ slow: { session: [STALL_MS] } });

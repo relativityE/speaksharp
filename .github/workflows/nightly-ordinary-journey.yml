@@ -58,7 +58,7 @@ on:
       additional_scope_sha256:
         required: false
         type: string
-      # The issuer's plan digest: a selected nightly's coaching journey may stop once its picked checks are recorded.
+      # The issuer's plan digest: a selected nightly's coaching journey, or a leg that is given it here, may stop once its picked checks are recorded.
       plan_digest:
         required: false
         type: string
@@ -94,6 +94,12 @@ jobs:
         with:
           name: nightly-authorized-browser-${{ github.run_id }}-1
           path: ${{ runner.temp }}/nightly-admission
+      # Only a leg whose journey can stop early is given the plan digest, and it refuses to run without the plan itself.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: ${{ inputs.plan_digest != '' }}
+        with:
+          name: nightly-plan-${{ github.run_id }}-1
+          path: ${{ runner.temp }}/nightly-plan-input/nightly-plan-${{ github.run_id }}-1
       - uses: ./.github/actions/setup-environment
         with:
           install-playwright: 'true'
@@ -116,6 +122,7 @@ jobs:
           NIGHTLY_OCCURRENCE_SHA256: ${{ inputs.reviewed_occurrence_sha256 }}
           NIGHTLY_TEST_COMPATIBILITY_SHA256: ${{ inputs.reviewed_test_compatibility_sha256 }}
           NIGHTLY_JOURNEY_DISPATCH: ${{ inputs.journey_dispatch }}
+          NIGHTLY_PLAN_DIGEST: ${{ inputs.plan_digest }}
           LIVE_TEST_EMAIL_DOMAIN: ${{ vars.LIVE_TEST_EMAIL_DOMAIN }}
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}

@@ -12,6 +12,8 @@ const S = require('../test-selection.cjs');
 const { createHash } = require('node:crypto');
 const { selectionCatalog } = require('../receipt-subtests.cjs');
 const { ISOLATED_ROWS, LEGS, ORDINARY_LEGS, UNAVAILABLE } = require('../planned-checks.cjs');
+const { SETUP_IDS } = require('../coaching-row-allowlist.cjs');
+const { WITNESS_FREE_ROWS, witnessesOf, witnessesProven } = require('../ordinary-take-witness.cjs');
 const { buildHostedNightlyReport } = require('../hosted-nightly-report.cjs');
 
 const SRC = '4'.repeat(40);
@@ -164,7 +166,7 @@ test('9. a picked check passes on its own PASS in every leg, and qualifies for n
         // A leg with no account check of its own has to pass as a whole, because nothing else shows its setup.
         const own = legs[leg].tests.some(isSetup) ? {} : { outcome: 'PASS' };
         const sel = judge(plan, [held(leg, { [check]: PASSED }, own), ...needed]);
-        if (own.outcome) assert.deepEqual(judge(plan, [held(leg, { [check]: PASSED })]).parents[leg], { status: 'NOT_SET', reason: 'shared-setup-not-proven', launched: true }, leg);
+        if (own.outcome) assert.deepEqual(judge(plan, [held(leg, { [check]: PASSED }, { witnesses: Object.fromEntries(witnessesOf(leg).map(w => [w, 'verified'])) })]).parents[leg], { status: 'NOT_SET', reason: 'shared-setup-not-proven', launched: true }, leg);
         assert.deepEqual([sel.verdict, sel.parents[leg].reason, sel.subtests[check].status, sel.qualification, sel.fullPass, sel.invalid],
             ['PASS', 'every-selected-check-passed', 'PASS', 'subset-only', false, []], check);
         assert.deepEqual(sel.rowFilters, [leg]);
@@ -248,6 +250,56 @@ test('12. a whole leg in a subset keeps the full nightly\'s strict leg verdict, 
     // The full nightly reads no per-check results for this leg, so nothing about its verdict moved.
     const full = rec({ ...RUN }).plan;
     assert.equal(judge(full, [held('J3.a', { [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).parents['J3.a'].status, 'PASS');
+});
+
+test("13a. an ordinary leg's three published setup rows stand in for a whole-leg pass, only all together, and never over a failure or unproven cleanup", () => {
+    const legs = ORDINARY_LEGS.filter(id => id !== 'J5.c' && !selectionCatalog().catalog.legs[id].tests.some(isSetup));
+    assert.deepEqual([...legs].sort(), ['J4.a', 'J4.b', 'J5.a', 'J5.b', 'J6', 'J7.a', 'J7.b', 'J7.c']);
+    for (const leg of legs) {
+        const check = selectionCatalog().catalog.legs[leg].tests.find(t => UNAVAILABLE[leg]?.[rowOf(t).split(':').pop()] === undefined), plan = planOf([check]);
+        const run = (setup, over = {}) => judge(plan, [held(leg, { [check]: PASSED }, { setup, witnesses: Object.fromEntries(witnessesOf(leg).map(w => [w, 'verified'])), ...over })]);
+        const proven = Object.fromEntries(SETUP_IDS.map(id => [id, 'PASS']));
+        assert.deepEqual([run(proven).verdict, run(proven).parents[leg].reason, run(proven).fullPass], ['PASS', 'every-selected-check-passed', false], leg);
+        for (const id of SETUP_IDS) {
+            const setup = Object.fromEntries(Object.entries(proven).filter(([k]) => k !== id));
+            assert.deepEqual([run(setup).verdict, run(setup).parents[leg].reason], ['NOT_SET', 'shared-setup-not-proven'], `${leg} ${id}`);
+        }
+        assert.equal(run(proven, { outcome: 'FAIL' }).verdict, 'FAIL', leg);
+        assert.equal(run(proven, { cleanupVerified: false }).verdict, 'INVALID', leg);
+        for (const bad of [{ ...proven, extra: 'PASS' }, { ...proven, extra: 'HOLD' }, { ...proven, 'privacy-choice': 'FAIL' }, ['PASS'], null])
+            assert.equal(run(bad).verdict, 'INVALID', `${leg}: a setup field that is not the closed one discards the receipt`);
+    }
+});
+
+test("13b. a held saved-take, blocked-phase or reconnect witness keeps each picked check that rests on it from passing, whatever the setup proves", () => {
+    const setup = Object.fromEntries(SETUP_IDS.map(id => [id, 'PASS']));
+    const legs = ORDINARY_LEGS.filter(id => witnessesOf(id).length);
+    assert.deepEqual(Object.fromEntries(legs.map(id => [id, witnessesOf(id)])), { 'J4.a': ['take'], 'J7.b': ['take', 'blocked'], 'J7.c': ['take', 'blocked', 'reconnect'] });
+    for (const leg of legs) {
+        const { tests } = selectionCatalog().catalog.legs[leg], verified = Object.fromEntries(witnessesOf(leg).map(w => [w, 'verified']));
+        for (const [w, rows] of Object.entries(WITNESS_FREE_ROWS[leg])) for (const row of rows) assert.ok(witnessesOf(leg).includes(w) && tests.some(t => rowOf(t) === row), `${leg} ${w} ${row}`);
+        assert.equal(witnessesProven(leg, 'a-row-added-later', {}), false, leg);
+        for (const check of tests) {
+            const run = (witnesses, over = {}) => judge(planOf([check]), [held(leg, { [check]: PASSED }, { setup, ...(witnesses === undefined ? {} : { witnesses }), ...over })]);
+            // Held only by its telemetry: nothing the check rests on, so it passes.
+            const free = run(verified, { telemetry: 'unverified' });
+            assert.deepEqual([free.verdict, free.subtests[check].status, free.fullPass], ['PASS', 'PASS', false], check);
+            for (const w of witnessesOf(leg)) for (const statuses of [{ ...verified, [w]: 'held' }, Object.fromEntries(Object.entries(verified).filter(([k]) => k !== w))]) {
+                const rests = !WITNESS_FREE_ROWS[leg][w].includes(rowOf(check)), r = run(statuses);
+                assert.deepEqual([r.verdict, r.subtests[check].reason], rests ? ['NOT_SET', 'witness-not-verified'] : ['PASS', 'evaluated-pass'], `${check} ${w}`);
+            }
+            if (witnessesOf(leg).some(w => !WITNESS_FREE_ROWS[leg][w].includes(rowOf(check)))) assert.equal(run(undefined).verdict, 'NOT_SET', check);
+            assert.equal(run({ ...verified, take: 'held' }, { rows: { [rowOf(check)]: 'FAIL' } }).verdict, 'FAIL', check);
+            for (const bad of [{ ...verified, other: 'verified' }, { ...verified, take: true }, null]) assert.equal(run(bad).verdict, 'INVALID', check);
+            // A leg PASS beside a held witness contradicts itself, whatever was picked; with each verified, or none stated, it stands.
+            for (const picked of [check, leg]) {
+                const passed = (witnesses) => judge(planOf([picked]), [held(leg, { [check]: PASSED }, { setup, outcome: 'PASS', ...(witnesses ? { witnesses } : {}) })]);
+                for (const w of witnessesOf(leg)) for (const statuses of [{ ...verified, [w]: 'held' }, { [w]: 'held' }]) assert.equal(passed(statuses).verdict, 'INVALID', `${picked} ${w}`);
+                for (const statuses of [verified, undefined]) assert.deepEqual(passed(statuses).invalid, [], picked);
+                if (picked === check) assert.deepEqual([passed(verified).verdict, passed(undefined).verdict], ['PASS', 'PASS'], picked);
+            }
+        }
+    }
 });
 
 test('13. the setup a picked check rests on must itself be proven, once: a missing, held or repeated account check keeps the run from passing', () => {

@@ -8,6 +8,7 @@
 import { createClient } from '@supabase/supabase-js';
 import type { ElementHandle, Page } from '@playwright/test';
 import { expect, test } from './helpers/rwtProductionTest';
+import { CheckpointReached, leaseGoneForCheckpoint, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { readdirSync } from 'node:fs';
 import { resolve as resolvePath } from 'node:path';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
@@ -458,6 +459,9 @@ test('leaving during a cold Start does not leave a recording or session behind @
         // Catalog `deliberate-recovery-saved`: one deliberate take from the control the settled return offers saves exactly one
         // completed session, bound by the page, with its transcript kept. From here on nothing is an expected fault.
         watch.setFaultPhase(false);
+        // A selected nightly may end here (J5.a), only with the abandoned Start proven cancelled (nothing saved, no lease held) and nothing resumed.
+        // That lease read came before the return, so it is asked once more here, with no wait: a lease taken since then keeps the whole journey.
+        if (cancelled.status === 'PASS' && noUnexpectedResume && await leaseGoneForCheckpoint(admin as never, uid, 0)) stopAtCheckpoint(receipt, 'the deliberate recovery take');
         const plan = recoveryTakePlan(returned.settled, last?.expectedControl ?? null);
         if (!plan.drive) {
             receipt.row('deliberate recovery take saved', plan.verdict.status, plan.verdict.detail,
@@ -500,6 +504,8 @@ test('leaving during a cold Start does not leave a recording or session behind @
                     priorSessions: priorIds.length, rows: rows.length, completed: rows.filter((r) => r.status === 'completed').length });
         }
     } catch (error) {
+        // A reached checkpoint is the journey's normal end; `finish` below still settles, cleans up and writes the receipt.
+        if (error instanceof CheckpointReached) return;
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
     } finally {

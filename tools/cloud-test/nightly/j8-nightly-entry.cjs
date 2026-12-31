@@ -39,7 +39,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AdmissionRefused, admitRun, beginRun, journeyCreateRecord, recordCreateAttempt, writeCleanupEvidence } = require('./cleanup-evidence.cjs');
-const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt, rowLettersOf } = require('./j8-receipt-mapping.cjs');
+const { J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_RECEIPT_MAP, J8_SUITE, mapJ8Receipt, rowLettersOf, takesNeverBegan } = require('./j8-receipt-mapping.cjs');
 const { j8ParentRecovery } = require('./j8-parent-recovery.cjs');
 const { FILE_NAME: TELEMETRY_DIAGNOSTIC_FILE, readBrowserDiagnostic, telemetryDiagnostic } = require('./j8-telemetry-diagnostic.cjs');
 
@@ -386,7 +386,7 @@ function j8CaseResult(receipt, readback, evaluated) {
     if (!evaluated || !Array.isArray(evaluated.errors) || !Array.isArray(evaluated.rows)) return holdAll('the receipt could not be settled');
     if (evaluated.errors.length > 0) return holdAll('the receipt or its readback failed validation');
     if (evaluated.suite !== receipt.suite || evaluated.release !== receipt.release) return holdAll('the settled rows are not this receipt\'s');
-    return mapJ8Receipt({ ...receipt, rows: evaluated.rows }, readback);
+    return mapJ8Receipt({ ...receipt, rows: evaluated.rows }, readback, { neverBegan: takesNeverBegan(receipt) });
 }
 
 /**

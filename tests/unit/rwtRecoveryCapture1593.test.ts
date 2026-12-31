@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
+import { CheckpointReached, leftTakeSettledForCheckpoint, stopAtCheckpoint } from '../live/helpers/rwtCheckpointStop';
 import path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
@@ -704,6 +705,31 @@ describe('#1593 case10 evidence assembly before the oracle', () => {
         expect(await waited).toBe(true);
         // A take whose creation was never bound has no lease to confirm.
         expect(await b.awaitRelease('A', 20, 5)).toBe(false);
+    });
+
+    it('J5.b stops early only once the server released the left take\'s own lease, however late; another lease, a no or silence keeps the whole journey', async () => {
+        const LIST = JSON.stringify(['leaving saved the left take']);
+        const rowsOf = (verdict: string) => ({ rows: [{ step: 'leaving saved the left take', verdict }], meta: {} as Record<string, string | number | boolean | null> });
+        const release = (lease: string, answer: unknown): BindingRequest => ({ url: () => `${ORIGIN}/rest/v1/rpc/release_recording_lease`, method: () => 'POST',
+            postDataJSON: () => ({ p_lease_id: lease }), response: async () => ({ ok: () => true, json: async () => answer }) });
+        const leave = async (later: { afterMs: number; request: BindingRequest } | null, o: { verdict?: string; noResume?: boolean; raw?: string; boundMs?: number } = {}) => {
+            const page = fakePage(); const b = new SessionCreateBinding(ORIGIN, () => U); b.attach(page); b.arm('A');
+            const n = rpc(L1); page.emit(n.request); await n.created(created('left', L1)); b.arm(null);
+            if (later) setTimeout(() => page.emit(later.request), later.afterMs);
+            const receipt = rowsOf(o.verdict ?? 'PASS'), raw = o.raw ?? LIST;
+            let asked = 0;
+            const settled = await leftTakeSettledForCheckpoint(receipt, o.noResume ?? true, () => { asked += 1; return b.awaitRelease('A', o.boundMs ?? 60, 5); }, raw);
+            let stopped = false;
+            try { if (settled) stopAtCheckpoint(receipt, 'the next take starts', raw); } catch (error) { stopped = error instanceof CheckpointReached; }
+            return { stopped, asked };
+        };
+        expect(await leave({ afterMs: 30, request: release(L1, { released: true }) }, { boundMs: 5_000 })).toEqual({ stopped: true, asked: 1 });
+        expect(await leave({ afterMs: 1, request: release(L2, { released: true }) })).toEqual({ stopped: false, asked: 1 });
+        expect(await leave({ afterMs: 1, request: release(L1, { released: false }) })).toEqual({ stopped: false, asked: 1 });
+        expect(await leave(null)).toEqual({ stopped: false, asked: 1 });
+        // Nothing is asked of the lease when the take is not proven saved, something resumed, or the nightly is a full one.
+        const yes = { afterMs: 1, request: release(L1, { released: true }) };
+        for (const o of [{ verdict: 'HOLD' }, { verdict: 'FAIL' }, { noResume: false }, { raw: '' }]) expect(await leave(yes, o)).toEqual({ stopped: false, asked: 0 });
     });
 
     it('J5.c, nightly 51863138126: rows read before the next take was created hold; a row still missing after the server\'s answer fails', () => {

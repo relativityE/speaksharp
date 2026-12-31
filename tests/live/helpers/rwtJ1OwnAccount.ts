@@ -45,6 +45,7 @@ import { preparePrivateModelIfPrompted, selectBenchmarkMode, startBenchmarkRecor
 import { noCloudVerdict } from './rwtAbandonTakeover';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './rwtWatchdog';
 import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget, type TakeSaveExpectation } from './rwtHarnessParity';
+import { endAtCheckpoint, leaseGoneForCheckpoint, stopAtCheckpoint } from './rwtCheckpointStop';
 import { J1C_LEG, J1C_ROW, type SessionRow, sessionRowsReader, shortStopRow, shortStopTakeOf } from './rwtShortStop';
 import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dVerdicts, readSavedTakeFacts } from './rwtJ1dJourney';
 import { runJ1dLeg } from './rwtJ1dLeg';
@@ -189,6 +190,9 @@ export const fixture = loadRwtFixture('open_mic_tts');
 
 /** One finalization per journey, run by the body's `finally` and by the suite's `afterEach` after a timeout (as every RWT journey). */
 export const finalizer = new JourneyFinalizer();
+
+/** The longest a selected stop waits for the owner's recording lease to be gone: the lease's own 15 s life and 10 s of margin. */
+const CHECKPOINT_LEASE_MS = 25_000;
 
 interface OwnJourney {
     receipt: RwtReceipt; tap: AnalyticsTap; generations: CoachingGenerationTap; parity: HarnessParityTap;
@@ -335,6 +339,11 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
             j.receipt.row(J1C_ROW, 'HOLD', `the J1.c short Stop was not reached on its own account (${first.reason})`, { leg: J1C_LEG, reason: first.reason });
             return;
         }
+        // A selected nightly may end here (J1.c), with the take saved and the server holding no lease for the owner. The probe pair stays unproven.
+        if (await leaseGoneForCheckpoint(admin as never, j.owner.uid, CHECKPOINT_LEASE_MS)) {
+            j.probe = j1cProbeOf(first.savedId, 'not-reached');
+            stopAtCheckpoint(j.receipt, 'the short Stop');
+        }
         try {
             const obs = await shortStopEvidence(page, `${J1C_OWN_SUITE}-short-stop`, sessionRowsReader(admin as never, j.owner.uid),
                 () => gate.confirm(), j.tap);
@@ -345,6 +354,8 @@ export async function runJ1cOwnAccount(page: Page, testInfo: TestInfo): Promise<
             j.receipt.row(J1C_ROW, 'HOLD', `the J1.c short Stop did not complete (${errorClass(error)})`, { leg: J1C_LEG });
             if (isConsentStop(error)) throw error;
         }
+    } catch (error) {
+        endAtCheckpoint(error);
     } finally {
         await finish();
     }
@@ -458,6 +469,8 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             saveTakePersisted: again?.saveTakePersisted ?? null, repeatStopped: again?.stopped === true, repeatTakeId: takeC, againReason: again?.reason ?? null });
         j.receipt.row(J1D_FIXTURE_ROW, fx.status, fx.detail, { leg: J1D_LEG, reason: fx.reason });
         if (fx.status !== 'PASS') { holdAll(fx.reason); return; }
+        // A selected nightly may end here (J1.d), with its takes saved and the server holding no lease for the owner, before anything of the leg itself.
+        if (await leaseGoneForCheckpoint(admin as never, j.owner.uid, CHECKPOINT_LEASE_MS)) stopAtCheckpoint(j.receipt, 'the return and sign-out leg');
         const origin = (() => { try { return new URL(SUPABASE_URL).origin; } catch { return ''; } })();
         try {
             if (!j.owner.signInOnShownForm || !origin) throw new Error('no sign-in closure or backend origin');
@@ -490,6 +503,8 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
         } catch (error) {
             if (!j.receipt.rows.some((r) => r.step.startsWith(`${J1D_LEG}:`))) holdAll(`leg-${errorClass(error).toLowerCase()}`);
         }
+    } catch (error) {
+        endAtCheckpoint(error);
     } finally {
         await finish();
     }

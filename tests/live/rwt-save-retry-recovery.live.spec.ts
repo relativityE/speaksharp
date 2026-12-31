@@ -28,6 +28,7 @@ import { CoachingGenerationTap } from './helpers/coachingGenerationTap';
 import { coachingRequestBudgetRow } from './helpers/rwtCoachingCollector';
 import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, finalizeOwnedCleanup, JourneyFinalizer, armWatchdog, watchProfileFor } from './helpers/rwtWatchdog';
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
+import { CheckpointReached, stopAtCheckpoint } from './helpers/rwtCheckpointStop';
 import { openProductsItem } from './helpers/productsMenu';
 import { progressCardInPage, progressCardVerdict } from './helpers/rwtOpenMicProgressCard';
 import {
@@ -493,6 +494,10 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             return;
         }
 
+        // A selected nightly may end here (J4.b): the take is saved, nothing records, and the second take has not begun. Only on a proven Retry
+        // Save: with the save unresolved the whole journey runs, as in a full nightly.
+        const retrySaved = saved.status === 'PASS' && exact.status === 'PASS';
+        if (retrySaved) stopAtCheckpoint(receipt, 'the Retry Save take reopens and the next take starts');
         // The next Start. First the ORIGINAL Retry Save take reopens, by its own saved id (Sam, Dec 15), while it is the newest
         // take: the app keeps only the newest take's transcript, so after the next take there is nothing left to compare.
         // It is judged on its own row below, once the next take's id is known.
@@ -516,6 +521,7 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
         const startCard = progressCardVerdict(await page.evaluate(progressCardInPage, undefined).catch(() => null),
             retryRow === null ? null : retryRow.status === 'completed');
         receipt.row('the Open Mic start shows no clarity score or unkept comparison', startCard.status, startCard.detail, { reason: startCard.reason });
+        if (retrySaved) stopAtCheckpoint(receipt, 'the next take records');
         await startBenchmarkRecording(page, `save-retry-${variant}-2`, undefined, { beforeClick: () => gate.confirm() });
         gate.recordPass();
         await expectBenchmarkRecordingStarted(page, `save-retry-${variant}-2`);
@@ -560,6 +566,8 @@ async function runVariant(page: Page, testInfo: TestInfo, variant: SaveRetryVari
             { reason: retryStats.reason, reads: retryReopened.stats.length, savedRowRead: retryRow !== null });
 
     } catch (error) {
+        // A reached checkpoint is the journey's normal end; `finish` below still settles, cleans up and writes the receipt.
+        if (error instanceof CheckpointReached) return;
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
     } finally {

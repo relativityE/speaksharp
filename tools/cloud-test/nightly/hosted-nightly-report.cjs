@@ -19,6 +19,9 @@ const {NO_READBACK_STAGE_LEGS,CONTRACT_REASON,meetsNoReadbackContract,noReadback
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 const {ISOLATED_ROWS,ROW_VERDICT_LEGS,plannedCheckLines,validOwnStackRows,validPlannedRows}=require('./planned-checks.cjs');
 const {selectionCatalog,uncoveredDesignRows,hasEvaluatedRowAdapter}=require('./receipt-subtests.cjs');
+const {ORDINARY_ROW_ALLOWLIST,SETUP_IDS,SETUP_STEPS}=require('./coaching-row-allowlist.cjs');
+const {DISPATCHES}=require('./regression-sequence.cjs');
+const {witnessesOf,witnessesProven}=require('./ordinary-take-witness.cjs');
 const {refusedBy,refusalReason,REFUSAL_REASONS}=require('./nightly-job-gates.cjs');
 /**
  * PO 12-25 09:29Z ("ALL NIGHTLY TESTS MUST RUN"; NOT RUN is banned) and review (fail closed, never PASS): every leg the plan
@@ -53,6 +56,7 @@ const NOT_SET='NOT_SET';
 const ROW_ID=/^[a-z0-9][a-z0-9-]{0,79}$/;
 const rowsValid=rows=>rows!==null&&typeof rows==='object'&&!Array.isArray(rows)&&Object.keys(rows).length<=64&&
     Object.entries(rows).every(([k,v])=>ROW_ID.test(k)&&(v==='PASS'||v==='FAIL'));
+const closed=(v,keys,values)=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&Object.entries(v).every(([k,x])=>keys.includes(k)&&values.includes(x));
 const REOPEN_FIELDS=Object.freeze(['listed','detailShown','reloadShown','reopenedMatchesSaved','reloadedMatchesSaved']);
 const reopenValid=row=>row.id==='J7.b'&&row.reopen!==null&&typeof row.reopen==='object'&&
     Object.keys(row.reopen).length===REOPEN_FIELDS.length&&REOPEN_FIELDS.every(k=>typeof row.reopen[k]==='boolean');
@@ -107,15 +111,22 @@ function invalidLegs({plan,plannedFor,received,jobResults,execution,jobOf}){
     const order=leg=>plan.legs.indexOf(leg);
     return out.sort((a,b)=>order(a.leg)-order(b.leg));
 }
+/** Whether the leg's own suite records the three setup rows, so that its job can publish them. */
+function publishesSetup(id){
+    const suite=DISPATCHES.flatMap(d=>Object.entries(d.suites)).find(([,legs])=>legs.length===1&&legs[0]===id)?.[0];
+    return Object.values(SETUP_STEPS).every(step=>ORDINARY_ROW_ALLOWLIST.get(suite)?.has(step)===true);
+}
 /**
- * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS. A
- * leg with no such check records nothing separate about its setup, so there the whole leg must have passed. J5.c's checks on their own
- * disposable stack prove their own.
+ * The setup a picked check rests on: its leg's own `owner-bound` checks (the account signed up, signed in and owned the take), each a PASS, and,
+ * where the leg's job publishes its three setup rows (SETUP_IDS: signup, fresh sign-in, privacy choice), each of those a PASS too: a leg's own PASS
+ * does not always need them (J6's rows do not). With neither, the leg must have passed as a whole. J5.c's checks on their own disposable stack prove their own.
  */
-function setupProven(id,picked,evaluated,leg){
+function setupProven(id,picked,evaluated,leg,published){
     if(id==='J5.c'&&picked.every(row=>Object.hasOwn(ISOLATED_ROWS,row)))return true;
     const setup=selectionCatalog().catalog.legs[id].tests.map(t=>t.split('::')[1]).filter(row=>/(^|:)owner-bound$/.test(row));
-    return setup.length?setup.every(row=>evaluated?.[row]==='PASS'):leg.status==='PASS';
+    if(!setup.every(row=>evaluated?.[row]==='PASS'))return false;
+    if(published===undefined||!publishesSetup(id))return setup.length>0||leg.status==='PASS';
+    return SETUP_IDS.every(row=>published[row]==='PASS');
 }
 function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ownStack}){
     const problem=planProblem(plan,pins);
@@ -150,6 +161,14 @@ function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ow
             if(leg==='J5.c'&&ownStack){
                 evaluated[leg]={...evaluated[leg],...Object.fromEntries(Object.entries(ownStack).map(([id,r])=>[id,r.result]))};
                 missing[leg]=id=>ownStack[id]?.reason;
+            }
+            // A leg held by its parent's own witness is not freed by its setup: a passing row that rests on a witness that is not verified has no
+            // result here. A strict PASS already has every witness, a leg asked for whole needs that PASS anyway, and an observed FAIL is kept.
+            if(subset&&!diagnostic&&plan.reportFilters.includes(leg)&&outcome!=='PASS'&&witnessesOf(leg).length){
+                const unwitnessed=Object.keys(evaluated[leg]).filter(row=>evaluated[leg][row]==='PASS'&&!witnessesProven(leg,row,p.witnesses));
+                evaluated[leg]=Object.fromEntries(Object.entries(evaluated[leg]).filter(([row])=>!unwitnessed.includes(row)));
+                const otherwise=missing[leg];
+                missing[leg]=row=>unwitnessed.includes(row)?'witness-not-verified':otherwise?.(row);
             }
             for(const t of [...plan.tests,...plan.incidental].filter(t=>t.split('::')[0]===leg)){
                 const v=evaluated[leg][t.slice(leg.length+2)];
@@ -215,7 +234,7 @@ function selectionVerdict({plan,pins,plannedFor,received,jobResults,execution,ow
         // observed FAIL (above) or unproven cleanup does.
         if(plan.reportFilters.includes(id)&&leg.launched===true&&leg.reason!=='cleanup-unproven'&&required.every(x=>x.status==='PASS')){
             // Each picked check keeps its own result, but the leg passes only if the setup it rests on was proven too.
-            const setup=setupProven(id,plan.tests.filter(t=>t.split('::')[0]===id).map(t=>t.split('::')[1]),evaluated[id],leg);
+            const setup=setupProven(id,plan.tests.filter(t=>t.split('::')[0]===id).map(t=>t.split('::')[1]),evaluated[id],leg,plannedFor(id)?.setup);
             return [id,setup?{status:'PASS',reason:'every-selected-check-passed',launched:true}:{status:NOT_SET,reason:'shared-setup-not-proven',launched:true}];
         }
         // A whole leg with no row adapter keeps the full nightly's strict verdict: some of its rows can never be proven by its journey.
@@ -285,7 +304,10 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
             !VERDICTS.has(row.outcome)||!SAFE_REASON.test(row.reason??'')||
             typeof row.executed!=='boolean'||typeof row.cleanupVerified!=='boolean'||
             (row.product!==undefined&&!VERDICTS.has(row.product))||(row.telemetry!==undefined&&!TELEMETRY.has(row.telemetry))||
-            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||
+            (row.reopen!==undefined&&!reopenValid(row))||(row.rows!==undefined&&!rowsValid(row.rows))||(row.setup!==undefined&&!closed(row.setup,SETUP_IDS,['PASS']))||
+            (row.witnesses!==undefined&&!closed(row.witnesses,witnessesOf(row.id),['verified','held']))||
+            // A leg's own PASS needs every one of its witnesses, so a PASS beside a held one contradicts itself. Statuses not given say nothing.
+            (row.outcome==='PASS'&&Object.values(row.witnesses??{}).includes('held'))||
             (row.plannedRows!==undefined&&!validPlannedRows(row.id,row.plannedRows))) continue;
         if(rowsById.has(row.id))rowsById.set(row.id,null); // Duplicate claims never add credit.
         else rowsById.set(row.id,row);
@@ -331,7 +353,8 @@ function buildHostedNightlyReport({binding,receipts,plan,jobResults,execution,ow
         return {outcome:proof.cleanupVerified||proof.outcome==='FAIL'?proof.outcome:'HOLD',
             cleanupVerified:proof.cleanupVerified,
             ...(proof.product!==undefined?{product:proof.product}:{}),...(proof.telemetry!==undefined?{telemetry:proof.telemetry}:{}),
-            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),
+            ...(proof.reopen!==undefined?{reopen:proof.reopen}:{}),...(proof.rows!==undefined?{rows:proof.rows}:{}),...(proof.setup!==undefined?{setup:proof.setup}:{}),
+            ...(proof.witnesses!==undefined?{witnesses:proof.witnesses}:{}),
             ...(proof.plannedRows!==undefined?{plannedRows:proof.plannedRows}:{})};
     };
     const journeys=JOURNEY_IDS.map(journey=>{

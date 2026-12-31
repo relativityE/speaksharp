@@ -54,6 +54,22 @@ const BLOCKED_PHASE_LEGS = Object.freeze(['J7.b', 'J7.c']);
 const BLOCKED_CLAIMS = Object.freeze({ 'J7.b': 'no_take_while_blocked', 'J7.c': 'held_lease_while_offline' });
 /** J7.c: after the network returns and before Retry, the parent's look proves the held lease cleared and still no take. */
 const RECONNECT_LEGS = Object.freeze(['J7.c']);
+/** The witnesses a leg's own verdict needs: the saved take, the blocked phase, and the lease cleared after reconnect. */
+const witnessesOf = (leg) => [...(Object.hasOwn(WITNESS_LABELS, leg) ? ['take'] : []), ...(BLOCKED_PHASE_LEGS.includes(leg) ? ['blocked'] : []),
+    ...(RECONNECT_LEGS.includes(leg) ? ['reconnect'] : [])];
+/**
+ * The product rows (coaching-row-allowlist.cjs ids) that a held witness says nothing about, because what they judge ended before it or is
+ * unrelated to it. Every other row of the leg, a new one included, rests on each of the leg's witnesses.
+ */
+const WITNESS_FREE_ROWS = Object.freeze({
+    'J4.a': { take: ['open-mic-start-states-counted-fillers', 'completion-request-altered-once', 'first-save-request-never-reached-server',
+        'recovery-banner-is-truthful', 'no-coaching-request-left-browser', 'cleanup-removed-privacy-choice'] },
+    'J7.b': { take: ['no-cloud-stt-request', 'model-download-failure-is-stated-truthfully'], blocked: ['no-cloud-stt-request'] },
+    'J7.c': { take: ['no-cloud-stt-request', 'model-download-failure-is-stated-truthfully'], blocked: ['no-cloud-stt-request'],
+        reconnect: ['no-cloud-stt-request', 'model-download-failure-is-stated-truthfully'] },
+});
+/** Whether `row` may count: each witness it rests on is `verified` in the leg's published statuses. Absent is not verified. */
+const witnessesProven = (leg, row, statuses) => witnessesOf(leg).every((w) => WITNESS_FREE_ROWS[leg]?.[w]?.includes(row) || statuses?.[w] === 'verified');
 const RECONNECT_FILE = 'reconnected';
 const RECONNECT_WITNESSED_FILE = 'reconnected-witnessed';
 const RECONNECT_REFUSED_FILE = 'reconnected-refused';
@@ -356,7 +372,7 @@ function takeWitnessQualifies(_witness) {
     return false;
 }
 
-module.exports = { BLOCKED_CLAIMS, BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, CEILING_MS, HANDOFF_POLL_MS, READY_FILE,
+module.exports = { WITNESS_FREE_ROWS, witnessesOf, witnessesProven, BLOCKED_CLAIMS, BLOCKED_FILE, BLOCKED_PHASE_LEGS, BLOCKED_REFUSED_FILE, BLOCKED_WITNESSED_FILE, CEILING_MS, HANDOFF_POLL_MS, READY_FILE,
     RECONNECT_FILE, RECONNECT_LEGS, RECONNECT_REFUSED_FILE, RECONNECT_WITNESSED_FILE, REQUEST_DEADLINE_MS,
     SETTLE_PAUSE_MS, WITNESSED_FILE, WITNESS_LABELS, WITNESS_REASONS, WITNESS_SCHEMA,
     reservedOwner, sealTakeWitness, startLeaseDigest, takeWitnessQualifies, watchTakeHandoff, witnessHeldLeaseWhileOffline, witnessLeaseClearedAfterReconnect,

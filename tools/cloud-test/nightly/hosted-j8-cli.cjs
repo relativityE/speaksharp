@@ -80,11 +80,11 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
         if(!exact)return no('coaching-protected-grant-mismatch');
         const fallback=bindFallbackGrant({...common,dispatch,fallbackGrant:env.NIGHTLY_COACHING_FALLBACK_GRANT||null});
         if(!fallback)return no('coaching-fallback-grant-mismatch');
-        // J1, J3.a and J3.b run only on the issuer's own plan, pinned to its digest output, and only when that plan launches this dispatch.
-        // A missing or unverified plan stops here, before anything is reserved or launched, so it can never widen a selected journey to a
-        // whole one. J8 has its own route: it has no early stop and reads no plan.
+        // Every coaching dispatch runs only on the issuer's own plan, pinned to its digest output, and only when that plan launches this
+        // dispatch. A missing or unverified plan stops here, before anything is reserved or launched, so it can never widen a selected
+        // journey to a whole one.
         let steps=null;
-        if(dispatch!=='J8'){
+        {
             const nightly=await (inject.readPlan??readPlan)(path.join(env.RUNNER_TEMP??'','nightly-plan-input'),env.GITHUB_RUN_ID,env.NIGHTLY_PLAN_DIGEST);
             const run=nightly?.run;
             if(!verifyPlan(nightly)||run.runId!==binding.runId||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha||
@@ -93,7 +93,7 @@ async function hostedJ8Cli({env=process.env,cwd=process.cwd(),preflight=false,in
             steps=checkpointSteps(nightly,dispatch);
         }
         const launchJ8=(inject.makeJ8Port??createJ8LaunchPort)({cwd,jobEnv:env,occurrence:occurrence.occurrence,verifyRecovery:async()=>true,
-            fallbackGrant:dispatch==='J8'?fallback.grant:null});
+            fallbackGrant:dispatch==='J8'?fallback.grant:null,...(dispatch==='J8'&&steps?{checkpointSteps:steps}:{})});
         const bytes=Buffer.from(JSON.stringify(exact.reservation));
         const readServedSha=async()=>{
             const r=await release.verifyServedRelease(servedSha);

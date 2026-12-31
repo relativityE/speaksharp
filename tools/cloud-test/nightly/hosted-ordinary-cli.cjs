@@ -9,13 +9,16 @@ const {inspectTestSource}=require('./same-run-ordinary-child.cjs');
 const {runHostedOrdinary}=require('./hosted-ordinary-entry.cjs');
 const {launchDiagnosis}=require('./launch-diagnosis.cjs');
 const {DISPATCHES}=require('./regression-sequence.cjs');
-const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
+const {ORDINARY_ROW_ALLOWLIST,REQUIRED_PRODUCT_STEPS,REQUIRED_PRODUCT_IDS,SETUP_STEPS,rowDiagnostics,hasDiagnostics}=require('./coaching-row-allowlist.cjs');
 const {boundedAdminTransport}=require('./admin-transport.cjs');
 const {approvedAdminOrigin}=require('./approved-admin-origin.cjs');
 const {BLOCKED_CLAIMS,BLOCKED_PHASE_LEGS,RECONNECT_LEGS,WITNESS_LABELS,WITNESS_REASONS,REQUEST_DEADLINE_MS}=require('./ordinary-take-witness.cjs');
 /** The reasons only a verified witness carries (ordinary-take-witness.cjs VERIFIED_REASONS); a refusal naming one is malformed. */
 const VERIFIED_CLAIMS=Object.freeze(['one_saved_take','no_take_while_blocked','held_lease_while_offline','lease_cleared_online']);
 const {ordinaryReadback}=require('./ordinary-readback.cjs');
+const {ORDINARY_STOP_ROWS,checkpointSteps}=require('./checkpoint-steps.cjs');
+const {verifyPlan}=require('./test-selection.cjs');
+const {readPlan}=require('./hosted-nightly-report-cli.cjs');
 const {TELEMETRY_REFUSALS,READBACK_CAUSES,readbackCodes}=require('./telemetry-refusals.cjs');
 
 const HEX=/^[a-f0-9]{64}$/;
@@ -69,6 +72,20 @@ async function takeWitnessPort(id,env,{createClient,now=Date.now,fetchImpl=globa
     } catch { return undefined; }
 }
 
+/**
+ * `{steps}` for a leg whose journey can stop early, from the issuer's own plan, pinned to its digest output and launching exactly this leg; null
+ * steps run the whole journey. No plan, or one that is not this run's, is null: the leg is then refused before anything is reserved, so an
+ * unreadable selection is never quietly widened. Every other leg reads no plan.
+ */
+async function selectedSteps({env,id,checkoutSha,servedSha},read=readPlan) {
+    if (!Object.hasOwn(ORDINARY_STOP_ROWS,id)) return {steps:null};
+    const plan=await read(path.join(env.RUNNER_TEMP??'','nightly-plan-input'),env.GITHUB_RUN_ID,env.NIGHTLY_PLAN_DIGEST);
+    const run=plan?.run;
+    if (!verifyPlan(plan)||run.runId!==env.GITHUB_RUN_ID||run.attempt!==1||run.sourceSha!==checkoutSha||run.servedSha!==servedSha||
+        plan.runs.filter(r=>r.dispatch===id).length!==1) return null;
+    return {steps:checkpointSteps(plan,id)};
+}
+
 async function runCli(env=process.env,cwd=process.cwd()) {
     const id=env.NIGHTLY_JOURNEY_DISPATCH;
     const checkoutSha=env.NIGHTLY_ORCHESTRATION_SHA;
@@ -83,6 +100,8 @@ async function runCli(env=process.env,cwd=process.cwd()) {
     if (!isDeepStrictEqual(artifact.pair,{schema:'nightly-browser-spec-pair/v1', ...pair, dispatchId:id, command})) {
         return refused('nightly-reviewed-browser-command-mismatch');
     }
+    const selected=await selectedSteps({env,id,checkoutSha,servedSha});
+    if (!selected) return refused('ordinary-nightly-plan-unverified');
     const release=await import('../../../scripts/production-release-policy.mjs');
     const ports={
         readGithub:release.readGithub,
@@ -116,7 +135,7 @@ async function runCli(env=process.env,cwd=process.cwd()) {
     };
     const takeWitness=await takeWitnessPort(id,env);
     if (takeWitness) ports.takeWitness=takeWitness;
-    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports}),id);
+    return publishOrdinary(await runHostedOrdinary({env,cwd,checkoutSha,servedSha,dispatchId:id,ports,...(selected.steps?{checkpointSteps:selected.steps}:{})}),id);
 }
 
 /**
@@ -177,6 +196,19 @@ function evaluatedRows(suites, dispatchId) {
     return Object.fromEntries(Object.entries(seen).map(([leg, rows]) => [leg, Object.fromEntries(Object.entries(rows)
         .map(([id, vs]) => [id, vs.includes('FAIL') ? 'FAIL' : vs.every(v => v === 'PASS') ? 'PASS' : null])
         .filter(([, v]) => v !== null))]).filter(([, rows]) => Object.keys(rows).length > 0));
+}
+/**
+ * The setup rows (SETUP_STEPS) the leg's one scored suite recorded exactly once, as PASS: `{[id]: 'PASS'}`. A missing, repeated, held or failed one
+ * is simply absent, so a reader that needs all of them never takes silence for proof.
+ */
+function setupRows(suites, dispatchId) {
+    const names = Object.keys((typeof dispatchId === 'string' ? DISPATCHES.find(d => d.id === dispatchId) : undefined)?.suites ?? {});
+    const scored = Array.isArray(suites) ? suites.filter(x => names.includes(x?.suite)) : [];
+    if (names.length !== 1 || scored.length !== 1 || !Array.isArray(scored[0].assertions)) return {};
+    return Object.fromEntries(Object.entries(SETUP_STEPS).filter(([, step]) => {
+        const verdicts = scored[0].assertions.filter(a => a?.assertion === step).map(a => a.verdict);
+        return verdicts.length === 1 && verdicts[0] === 'PASS';
+    }).map(([id]) => [id, 'PASS']));
 }
 /** Whether every reviewed product row of `leg` was evaluated PASS (a leg with no reviewed list never is). */
 function productRowsProven(rows, dispatchId) {
@@ -245,7 +277,7 @@ function publishOrdinary(result,dispatchId) {
         reason:result.reason??(cleanup !== 'verified'?'cleanup-or-receipt-unverified'
             :witnessBlocked?'saved-take-witness-not-verified'
             :readbackVerified?'scored-settled-receipts':'independent-telemetry-readback-not-proven'),legs,
-        ...(result.executed === true ? {product,telemetry,rows} : {}),
+        ...(result.executed === true ? {product,telemetry,rows,setup:setupRows(result.suites,dispatchId)} : {}),
         ...publishedRefusal(result,telemetry),
         // Sam 12-17 19:52: J7.b's five review-reopen booleans, re-reduced here to exactly those booleans. Evidence only.
         ...(publishedReopen(result,dispatchId)),
@@ -263,4 +295,4 @@ if (require.main===module) runCli().then(r=>{
     process.exitCode=78;
 });
 
-module.exports={runCli,publishOrdinary,takeWitnessPort,evaluatedRows};
+module.exports={runCli,publishOrdinary,selectedSteps,takeWitnessPort,evaluatedRows};

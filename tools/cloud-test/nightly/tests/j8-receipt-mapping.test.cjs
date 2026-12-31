@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { describe, it } = require('node:test');
 const { expect } = require('./expect-lite.cjs');
-const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_PER_LEG_READBACK_STEP, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt, rowLettersAgree, rowLettersOf } = require('../j8-receipt-mapping.cjs');
+const { J8_DEFERRED_STEPS, J8_NON_GATING_STEPS, J8_PER_LEG_READBACK_STEP, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_SUITE, J8_RECEIPT_MAP, mapJ8Receipt, J8_STOP_BEFORE_TAKES, takesNeverBegan, rowLettersAgree, rowLettersOf } = require('../j8-receipt-mapping.cjs');
 const { j8RunSummary } = require('../j8-nightly-entry.cjs');
 const { splitCaseResult } = require('../case-results.cjs');
 const { rowsForLeg } = require('../journey-plan.cjs');
@@ -559,5 +559,36 @@ describe('J8 receipt mapping', () => {
         }
         expect(as('P', 'HOLD', ['unmapped-step-held'])).toBe(true);
         for (const reasons of [[], ['receipt-step-held'], ['case-unsettled']]) expect(as('P', 'HOLD', reasons)).toBe(false);
+    });
+
+    it('a journey that stopped before its takes proves J8.a alone; J8.b and J8.c are NOT RUN, never passed or failed', () => {
+        const all = passingReceipt();
+        const rows = all.rows.filter((r) => !/^J8\.[bc]: /.test(r.step)).map((r) => (r.step === 'J8 leg readback bindings' ? { ...r, evidence: { 'J8.a': 'journey-a', 'J8.b': '', 'J8.c': '' } }
+            : r.step === 'Start presses within budget' ? { ...r, verdict: 'HOLD' } : r));
+        const r = { ...all, rows, meta: { ...all.meta, takesEntered: false, checkpointStoppedBefore: J8_STOP_BEFORE_TAKES },
+            readback: { ...all.readback, journeys: all.readback.journeys.slice(0, 1) } };
+        expect(takesNeverBegan(r)).toBe(true);
+        const letters = (out) => LEGS.map((leg) => [...new Set(rowLettersOf(leg, out.assertions))].join(''));
+        expect(letters(mapJ8Receipt(r, readbackFor(r), { neverBegan: true }))).toEqual(['P', 'N', 'N']);
+        // J8.a's own received feedback still decides J8.a's own row.
+        const held = mapJ8Receipt(r, readbackFor(r, { 'journey-a': 'HOLD' }), { neverBegan: true });
+        expect(rowOf(held, 'J8.a', 'AHT-08:received-feedback-proof').own).toBe('HOLD');
+        // A stopped run credits no J8.a check until its shared proof is whole: each of these rows exactly once, and exactly PASS.
+        expect(letters(held)).toEqual(['H', 'N', 'N']);
+        for (const step of ['feedback fence open', 'feedback fence close', 'feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']) {
+            const at = r.rows.find((x) => x.step === step) ?? { step, verdict: 'PASS', detail: '' }, others = r.rows.filter((x) => x.step !== step);
+            for (const changed of [[], [{ ...at, verdict: 'HOLD' }], [at, at]]) {
+                const out = { ...r, rows: [...others, ...changed] };
+                expect(letters(mapJ8Receipt(out, readbackFor(out), { neverBegan: true }))).toEqual(['H', 'N', 'N']);
+            }
+        }
+        // Without the journey's own word the same receipt says the legs are held, never that they did not start.
+        expect(letters(mapJ8Receipt(r, readbackFor(r)))[1].includes('N')).toBe(false);
+        for (const meta of [{ ...r.meta, takesEntered: true }, { ...r.meta, checkpointStoppedBefore: 'x' }, all.meta]) expect(takesNeverBegan({ ...r, meta })).toBe(false);
+        expect(takesNeverBegan({ ...r, rows: all.rows })).toBe(false);
+        const last = rows.find((x) => x.step === 'J8.a: no coaching before any take');
+        expect(takesNeverBegan({ ...r, rows: [] })).toBe(false);
+        expect(takesNeverBegan({ ...r, rows: rows.filter((x) => x !== last) })).toBe(false);
+        expect(takesNeverBegan({ ...r, rows: [...rows, last] })).toBe(false);
     });
 });

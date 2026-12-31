@@ -41,6 +41,28 @@
 const { rowsForLeg } = require('./journey-plan.cjs');
 
 const J8_SUITE = 'feedback-association-boundaries-j8';
+/** The one place J8 may stop early (a selected nightly that picked only J8.a's own checks): after J8.a's last step, before any take. */
+const J8_STOP_BEFORE_TAKES = 'J8.b — two saved takes';
+/**
+ * Whether the receipt says outright that J8's takes never began, so J8.b and J8.c were never entered. It needs the journey's own witness to
+ * be exactly false, that one stop, J8.a's last check recorded exactly once, no J8.b or J8.c step, and one bound journey, J8.a's alone. Anything
+ * missing, repeated, malformed, true or contradicted is no. The reviewed finalizer applies the same rule (rwtAcceptance.ts j8TakesNeverBegan).
+ */
+const onlyJ8aBound = (receipt) => {
+    const rows = receipt.rows.filter((r) => r?.step === 'J8 leg readback bindings'), of = rows.length === 1 ? rows[0].evidence : null;
+    const { journeys, missingBindings } = receipt.readback ?? {}, id = of?.['J8.a'];
+    return typeof id === 'string' && id !== '' && !id.includes(',') && of['J8.b'] === '' && of['J8.c'] === '' && Array.isArray(journeys) && journeys.length === 1
+        && journeys[0]?.journeyId === id && Array.isArray(journeys[0].stages) && journeys[0].stages.length === 1 && journeys[0].stages[0] === 'share_feedback'
+        && Array.isArray(missingBindings) && missingBindings.length === 0;
+};
+const takesNeverBegan = (receipt) => receipt?.meta?.takesEntered === false && receipt.meta.checkpointStoppedBefore === J8_STOP_BEFORE_TAKES
+    && Array.isArray(receipt.rows) && receipt.rows.filter((r) => r?.step === 'J8.a: no coaching before any take').length === 1
+    && !receipt.rows.some((r) => /^J8\.[bc]: /.test(String(r?.step))) && onlyJ8aBound(receipt);
+/**
+ * What a journey that stopped before its takes must prove once for the whole run before any J8.a check counts: its write fence opened and closed,
+ * every feedback write settled and inside its window, its one journey bound, nothing left behind and its events received. Each is one row that says exactly PASS.
+ */
+const STOPPED_RUN_PROOF = Object.freeze(['feedback fence open', 'feedback fence close', 'feedback writer drained', 'J8 write windows', 'J8 leg readback bindings', 'zero residue', 'journey telemetry received']);
 const LEGS = Object.freeze(['J8.a', 'J8.b', 'J8.c']);
 const RANK = Object.freeze({ PASS: 0, 'NOT RUN': 1, HOLD: 2, FAIL: 3 });
 const worse = (a, b) => (RANK[b] > RANK[a] ? b : a);
@@ -264,9 +286,10 @@ function mergeAgreesWithLegs(rows, received) {
 
 /**
  * The J8 invocation's case result from its receipt body. Throws on a receipt that is not J8's or is malformed (the runner then
- * records every J8 leg FAIL with the reason). Returns { caseId: 'J8', assertions: [{ id, leg, result, sources }], unmapped }.
+ * records every J8 leg FAIL with the reason). `neverBegan` is `takesNeverBegan` of the receipt as the spec wrote it: J8.b and J8.c are then
+ * NOT RUN, as a leg that never opened, and J8.a is held unless the run's shared proof is whole (STOPPED_RUN_PROOF). Returns { caseId: 'J8', assertions: [{ id, leg, result, sources }], unmapped }.
  */
-function mapJ8Receipt(receipt, readback) {
+function mapJ8Receipt(receipt, readback, { neverBegan = false } = {}) {
     if (!receipt || typeof receipt !== 'object' || receipt.suite !== J8_SUITE)
         throw new Error(`expected the ${J8_SUITE} receipt, got ${receipt?.suite ?? 'nothing'}`);
     if (!Array.isArray(receipt.rows) || receipt.rows.length === 0) throw new Error('the J8 receipt has no rows');
@@ -301,9 +324,12 @@ function mapJ8Receipt(receipt, readback) {
         const key = legOf(step) ?? 'journey';
         floor[key] = worse(floor[key], o === 'FAIL' ? 'FAIL' : 'HOLD');
     }
+    const unproven = neverBegan && !(received['J8.a'].outcome === 'PASS'
+        && STOPPED_RUN_PROOF.every((step) => written.get(step)?.length === 1 && written.get(step)[0] === 'PASS'));
+    if (unproven) floor['J8.a'] = worse(floor['J8.a'], 'HOLD');
     const assertions = [];
     for (const leg of LEGS) {
-        const prerequisites = steps.has(`${leg}: prerequisites`) ? steps.get(`${leg}: prerequisites`) : 'PASS';
+        const prerequisites = neverBegan && leg !== 'J8.a' ? 'NOT RUN' : steps.has(`${leg}: prerequisites`) ? steps.get(`${leg}: prerequisites`) : 'PASS';
         for (const [row, sources] of Object.entries(MAP[leg])) {
             let outcome = 'PASS';
             const used = [];
@@ -319,7 +345,7 @@ function mapJ8Receipt(receipt, readback) {
             // row. Only its own source can say FAIL; a leg whose setup failed or never opened did not run it.
             // A step written more than once is never extra proof here: which copy is this check's cannot be told, so it is held.
             const repeated = sources.some((s) => s.scope !== 'readback' && (written.get(stepName(leg, s))?.length ?? 0) > 1);
-            const own = outcome === 'FAIL' ? 'FAIL' : repeated && prerequisites === 'PASS' ? 'HOLD' : prerequisites === 'FAIL' ? 'HOLD' : prerequisites !== 'PASS' ? 'NOT RUN' : outcome;
+            const own = outcome === 'FAIL' ? 'FAIL' : (repeated || (unproven && leg === 'J8.a')) && prerequisites === 'PASS' ? 'HOLD' : prerequisites === 'FAIL' ? 'HOLD' : prerequisites !== 'PASS' ? 'NOT RUN' : outcome;
             for (const f of [floor.journey, floor[leg]]) if (f !== 'PASS') causes.add(f === 'FAIL' ? 'unmapped-step-failed' : 'unmapped-step-held');
             outcome = worse(worse(outcome, floor.journey), floor[leg]);
             if (prerequisites !== 'PASS') used.push(`${leg}: prerequisites`);
@@ -366,4 +392,4 @@ function rowLettersAgree(rows, legs, reasons) {
 }
 
 module.exports = { rowLettersAgree, rowLettersOf, J8_REASON_CODES, READBACK_HOLD_CAUSES, J8_DEFERRED_STEPS: DEFERRED_STEPS, J8_NON_GATING_STEPS: NON_GATING_STEPS,
-    J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_RECEIPT_MAP: MAP, mapJ8Receipt };
+    J8_PER_LEG_READBACK_STEP: PER_LEG_READBACK_STEP, J8_SUITE, J8_STOP_BEFORE_TAKES, J8_RECEIPT_MAP: MAP, mapJ8Receipt, takesNeverBegan };

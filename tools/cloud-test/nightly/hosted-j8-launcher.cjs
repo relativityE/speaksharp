@@ -36,7 +36,7 @@ function safeSummary(r,status){
 }
 
 /** Use the existing one-account J8 parent and its cleanup, never a second privileged browser path. */
-async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietly,clock=Date.now,fallbackGrant=null}={}) {
+async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietly,clock=Date.now,fallbackGrant=null,checkpointSteps=null}={}) {
     const fail=reason=>({executed:false,drained:false,reason});
     const manual=jobEnv.GITHUB_EVENT_NAME==='workflow_dispatch'&&
         isVerifiedManualRuntime(occurrence,reservation?.servedSha)&&occurrence.runId===reservation.runId&&
@@ -53,6 +53,7 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
         !path.isAbsolute(cwd??'')||!path.isAbsolute(jobEnv.RUNNER_TEMP??'')||!jobEnv.PATH||
         !jobEnv.SUPABASE_URL||!jobEnv.SUPABASE_SERVICE_ROLE_KEY||!jobEnv.LIVE_TEST_EMAIL_DOMAIN||
         !jobEnv.POSTHOG_PERSONAL_API_KEY||!jobEnv.POSTHOG_PROJECT_ID||
+        (checkpointSteps!==null&&(!Array.isArray(checkpointSteps)||checkpointSteps.length===0))||
         (fallbackGrant!==null&&!CLAUDE_GRANT_ID.test(fallbackGrant))) return fail('j8-protected-launch-inputs-unverified');
     let executed=false, evidenceDir, privateDir;
     try {
@@ -76,7 +77,9 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
             VITE_USE_LIVE_DB:'true',VITE_SKIP_MSW:'true',J8_STEP_STARTED_AT:String(clock()),
             RWT_PRIVATE_EVIDENCE_DIR:privateDir,
             // J8's reviewed Claude fallback grant, bound to its digest by the caller (bindFallbackGrant); never a Claude pin.
-            ...(fallbackGrant!==null?{RWT_CLAUDE_FALLBACK_GRANT:fallbackGrant}:{})};
+            ...(fallbackGrant!==null?{RWT_CLAUDE_FALLBACK_GRANT:fallbackGrant}:{}),
+            // A selected nightly: the steps after which the journey may stop early (checkpoint-steps.cjs). Absent, it runs whole.
+            ...(checkpointSteps!==null?{RWT_CHECKPOINT_STEPS:JSON.stringify(checkpointSteps)}:{})};
         const argv=[path.join(cwd,'scripts/rwt-j8-parent-runner.cjs'),'--evidence-dir',evidenceDir,
             '--run-dir',cwd,'--run-id',reservation.runId,'--run-attempt','1',
             '--release-sha',reservation.servedSha,'--execute','true'];
@@ -113,12 +116,12 @@ async function launchJ8({plan,reservation,occurrence,cwd,jobEnv={},run=runQuietl
     } catch{return {...fail('j8-parent-runtime-unreadable'),executed};}
 }
 /** Connect the credential-holding implementation only after the parent verifies interrupted-run recovery coverage. */
-function createJ8LaunchPort({cwd,jobEnv,occurrence,verifyRecovery,run,clock,fallbackGrant=null}={}){
+function createJ8LaunchPort({cwd,jobEnv,occurrence,verifyRecovery,run,clock,fallbackGrant=null,checkpointSteps=null}={}){
     return async ({plan,reservation}={})=>{
         if(typeof verifyRecovery!=='function'||
             await verifyRecovery({workflow:WORKFLOW,reservation})!==true)
             return {executed:false,drained:false,reason:'j8-interrupted-run-recovery-not-verified'};
-        return launchJ8({plan,reservation,occurrence,cwd,jobEnv,run,clock,fallbackGrant});
+        return launchJ8({plan,reservation,occurrence,cwd,jobEnv,run,clock,fallbackGrant,checkpointSteps});
     };
 }
 module.exports={launchJ8,createJ8LaunchPort};

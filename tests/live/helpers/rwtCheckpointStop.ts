@@ -39,6 +39,51 @@ export function stopAtCheckpoint(receipt: CheckpointReceipt, nextStep: string, r
     throw new CheckpointReached(nextStep);
 }
 
+type LeaseAnswer = { data: unknown; error: unknown };
+interface LeaseReader {
+    from(table: 'active_recording_lease'): { select(columns: 'lease_id'): { eq(column: 'user_id', value: string): { abortSignal(signal: AbortSignal): PromiseLike<LeaseAnswer> } } };
+}
+/** The longest one lease read may take. */
+export const LEASE_READ_MS = 5_000;
+
+/** One read of the owner's leases, ended at `limitMs`: true only for an empty answer that arrived by then. A late, failed or unreadable one is false. */
+async function noLeaseWithin(client: LeaseReader, ownerId: string, limitMs: number): Promise<boolean> {
+    const end = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cut = new Promise<null>((resolve) => { timer = setTimeout(() => { end.abort(); resolve(null); }, limitMs); });
+    try {
+        const answer = await Promise.race([client.from('active_recording_lease').select('lease_id').eq('user_id', ownerId).abortSignal(end.signal), cut]);
+        return answer !== null && !answer.error && Array.isArray(answer.data) && answer.data.length === 0;
+    } catch { return false; } finally { clearTimeout(timer); }
+}
+
+/**
+ * Whether the server itself answers, within `boundMs`, that the owner holds no recording lease: a stop is never taken on a lease still held. With
+ * `boundMs` 0 it asks exactly once, for at most `readMs`. False with no list named, without asking, so a full nightly reads and waits for nothing new.
+ */
+export async function leaseGoneForCheckpoint(client: LeaseReader | null, ownerId: string, boundMs: number, raw = process.env[CHECKPOINT_STEPS_ENV],
+    { stepMs = 500, readMs = LEASE_READ_MS } = {}): Promise<boolean> {
+    if (checkpointSteps(raw) === null || client === null || ownerId === '') return false;
+    if (boundMs <= 0) return noLeaseWithin(client, ownerId, readMs);
+    const deadline = Date.now() + boundMs;
+    for (let left = boundMs; left > 0; left = deadline - Date.now()) {
+        if (await noLeaseWithin(client, ownerId, Math.min(readMs, left))) return true;
+        await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(stepMs, deadline - Date.now()))));
+    }
+    return false;
+}
+
+/**
+ * J5.b's own proof for its stop: the take the person left is saved (its one row is a PASS), nothing resumed on return, and `released` answers that the
+ * server released that take's lease. `released` is asked last, and never in a full nightly.
+ */
+export async function leftTakeSettledForCheckpoint(receipt: { readonly rows: ReadonlyArray<{ readonly step: string; readonly verdict: string }> }, noResume: boolean,
+    released: () => Promise<boolean>, raw = process.env[CHECKPOINT_STEPS_ENV]): Promise<boolean> {
+    if (checkpointSteps(raw) === null || !noResume) return false;
+    const saved = receipt.rows.filter((r) => r.step === 'leaving saved the left take');
+    return saved.length === 1 && saved[0].verdict === 'PASS' && await released();
+}
+
 /** For the journey body's `catch`: a reached checkpoint is its normal end, and anything else is still thrown. */
 export function endAtCheckpoint(error: unknown): void {
     if (!(error instanceof CheckpointReached)) throw error;

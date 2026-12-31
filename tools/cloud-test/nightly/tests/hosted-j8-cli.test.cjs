@@ -75,7 +75,7 @@ test('preflight cannot reserve or launch and the same attempt returns individual
     const pre=await hostedJ8Cli({...f,preflight:true});
     assert.deepEqual([pre.admitted,pre.executed,f.calls.length],[true,false,0]);
     assert.equal(pre.coachingRoute,'gemini');
-    const actual=await hostedJ8Cli(f);
+    const actual=await hostedJ8Cli({...f,env:{...f.env,...planInput().env}});
     assert.deepEqual(f.calls,['reserve','launch']);
     assert.equal(actual.stop,false);
     assert.deepEqual(actual.executedLegs,['J8.a','J8.b']);
@@ -136,26 +136,54 @@ test('a coaching leg publishes the digest of the files it kept for a person to s
 });
 
 // Sam, 30 Dec: a missing plan must never widen a selected journey to a whole one.
-test('J1, J3.a and J3.b reserve and launch nothing without the issuer\'s verified plan for this run and this dispatch',async()=>{
+test('every coaching dispatch reserves and launches nothing without the issuer\'s verified plan for this run and this dispatch',async()=>{
     const attempt=async(dispatch,plan)=>{
         const f=fixture(),seen=[];
         const r=await hostedJ8Cli({env:{...f.env,...plan,NIGHTLY_COACHING_DISPATCH:dispatch,...(GRANTS[dispatch]?{NIGHTLY_COACHING_PROVIDER_GRANT:GRANTS[dispatch]}:{})},inject:{...f.inject,
-            makeBrowserPort:options=>{seen.push(options.checkpointSteps);return async()=>{f.calls.push('launch');return {executed:false};};}}});
+            ...Object.fromEntries(['makeBrowserPort','makeJ8Port'].map(name=>[name,options=>{
+                if((name==='makeJ8Port')===(dispatch==='J8'))seen.push(options.checkpointSteps);
+                return async()=>{f.calls.push('launch');return {executed:false};};}]))}});
         return {r,calls:f.calls,seen};
     };
     const check='J3.a::AHT-02:focus-new-set',selected=planInput({request:{mode:'custom',ids:[check]}}),full=planInput();
     const noFile={RUNNER_TEMP:planInput().env.RUNNER_TEMP+'-gone',NIGHTLY_PLAN_DIGEST:full.plan.digest};
     for(const [name,dispatch,plan] of [['no digest','J3.a',{RUNNER_TEMP:selected.env.RUNNER_TEMP}],['empty digest','J3.a',{...selected.env,NIGHTLY_PLAN_DIGEST:''}],
-        ['another plan','J3.a',{...selected.env,NIGHTLY_PLAN_DIGEST:full.plan.digest}],['no file','J1',noFile],['no digest, J1','J1',{}],['no digest, J3.b','J3.b',{}],
+        ['another plan','J3.a',{...selected.env,NIGHTLY_PLAN_DIGEST:full.plan.digest}],['no file','J1',noFile],['no digest, J1','J1',{}],['no digest, J3.b','J3.b',{}],['no digest, J8','J8',{}],['no file, J8','J8',noFile],['a plan without J8','J8',selected.env],
         ['another commit','J3.a',planInput({sourceSha:'d'.repeat(40)}).env],['another served build','J3.a',planInput({served:'d'.repeat(40)}).env],
         ['another run','J3.a',planInput({run:'130'}).env],['a plan that does not launch this dispatch','J1',selected.env]]){
         const {r,calls,seen}=await attempt(dispatch,plan);
         assert.deepEqual([r.reason,r.admitted,r.refusedBeforeLaunch,calls,seen],['coaching-nightly-plan-unverified',false,true,[],[]],name);
     }
-    for(const dispatch of ['J1','J3.a','J3.b']){
+    for(const dispatch of ['J1','J3.a','J3.b','J8']){
         const {calls,seen}=await attempt(dispatch,full.env);
         assert.deepEqual([calls,seen],[['reserve','launch'],[undefined]],dispatch+' runs whole on the full plan');
     }
     const {calls,seen}=await attempt('J3.a',selected.env);
     assert.deepEqual([calls,seen],[['reserve','launch'],[checkpointSteps(selected.plan,'J3.a')]]);
+    const j8=await attempt('J8',planInput({request:{mode:'custom',ids:['J8.a::AHT-08:fresh-acknowledgment']}}).env);
+    assert.deepEqual([j8.calls,j8.seen],[['reserve','launch'],[['J8.a: no coaching before any take']]]);
+});
+
+test('J8 stopped before its takes reports J8.b and J8.c as never entered, and only on the journey\'s own word',async()=>{
+    const {rowsForLeg}=require('../journey-plan.cjs');
+    const run=async(meta,extra=[],bound={'J8.a':'journey-a','J8.b':'','J8.c':''})=>{
+        const f=fixture();
+        f.inject.makeJ8Port=()=>async({reservation})=>{
+            const rows=[{step:'receipt content-free',verdict:'PASS'},{step:'J8.a: no coaching before any take',verdict:'PASS'},
+                {step:'J8 leg readback bindings',verdict:'PASS',evidence:bound},...extra];
+            const summary={exitCode:78,legs:{'J8.a':'PASS','J8.b':'HOLD','J8.c':'HOLD'},reasons:{'J8.a':[],'J8.b':['leg-not-opened'],'J8.c':['leg-not-opened']},
+                rows:{'J8.a':'P'.repeat(rowsForLeg('J8.a').length),'J8.b':'N'.repeat(rowsForLeg('J8.b').length),'J8.c':'N'.repeat(rowsForLeg('J8.c').length)},
+                cleanup:'complete',createJournal:'resolved',stepDeadline:'clear'};
+            return {executed:true,drained:true,reservation,files:new Map([[J8_SUITE+'.receipt.json',JSON.stringify({suite:J8_SUITE,release:servedSha,meta,rows,
+                readback:{journeys:[{journeyId:'journey-a',stages:['share_feedback']}],reportedJourneyIds:[],missingBindings:[]}})],
+                [J8_RUNNER_LOG,'J8_RUNNER_RESULT '+JSON.stringify(summary)]])};
+        };
+        return hostedJ8Cli({...f,env:{...f.env,...planInput({request:{mode:'custom',ids:['J8.a::AHT-08:fresh-acknowledgment']}}).env}});
+    };
+    const stopped={takesEntered:false,checkpointStoppedBefore:'J8.b — two saved takes'};
+    const ok=await run(stopped);
+    assert.deepEqual([ok.executedLegs,ok.neverEntered,ok.stop,ok.legs],[['J8.a'],['J8.b','J8.c'],false,{'J8.a':'PASS','J8.b':'HOLD','J8.c':'HOLD'}]);
+    for(const [meta,extra,bound] of [[{...stopped,takesEntered:true},[]],[{checkpointStoppedBefore:stopped.checkpointStoppedBefore},[]],[{...stopped,checkpointStoppedBefore:'elsewhere'},[]],
+        [stopped,[{step:'J8.b: two saved takes',verdict:'PASS'}]],[stopped,[],{'J8.a':'journey-a','J8.b':'journey-b','J8.c':''}]])
+        assert.equal((await run(meta,extra,bound)).neverEntered,undefined,JSON.stringify([meta,extra,bound]));
 });

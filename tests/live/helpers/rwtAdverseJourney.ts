@@ -41,6 +41,7 @@ import { type SavedRow, type ShownTranscript, savedRowForTake, savedTranscriptFo
 import { readReviewNumbersInPage, REVIEW_NUMBERS_ROW_J7, type ReviewNumbersRead, reviewNumbersVerdict } from './rwtReviewNumbers';
 import { COACHING_OFF_LINK_ROW_J7B, coachingOffLinkVerdict, type PrivacyCardRead, readPrivacyCard } from './rwtCoachingOffLink';
 import { type MicControlsRead, micControlsInPage } from './rwtPendingStartRecovery';
+import { CheckpointReached, leaseGoneForCheckpoint, stopAtCheckpoint } from './rwtCheckpointStop';
 import { APP_UNSETTLED_LEASE_RECORD_PREFIX, awaitParentTakeWitness, recoveryMayStart, requestLeaseId, startLeaseDigest } from './rwtParentWitness';
 import {
     type ModelBytesRead, type RecoveryAttempt, type RecoveryControl, type ReopenObservation, RECOVERY_CONTROLS, isRecoveryControl,
@@ -527,17 +528,17 @@ async function reopenRow(receipt: RwtReceipt, page: Page,
  * the recovery (`pressRecovery`) then presses only its variant's designed control (`RECOVERY_CONTROLS`), never in a loop, and
  * presses nothing when the page offers anything else. Each press, by its line:
  *  AHT-12 mic denied (J7.a; same-page recovery PO 2026-12-05) — at most 2, on the same page:
- *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:694);
- *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:750). No
+ *   1. the denied press, `mic-download` or `mic-start` (whichever is offered) (rwtAdverseJourney.ts:697);
+ *   2. after the allow, ONE press of the control the page offers, `mic-start` or `mic-download` (rwtAdverseJourney.ts:757). No
  *   third press, reload or new tab; a recovery that is not attempted (`micRecoveryPlan`) presses nothing. `mic-retry`
  *   none. The app asks for the microphone before it downloads, so a cold page offers `mic-download` for both presses. The catalog's
  *   minimumStarts 3 (denial → grant → Retry) is unchanged.
  *  AHT-13 download fails — exactly 3:
- *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:814);
- *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:353);
- *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:361).
- *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:844), then the same `mic-retry` and
- *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:353, :361).
+ *   1. `mic-download` with the model route aborted (rwtAdverseJourney.ts:821);
+ *   2. `mic-retry` once the cause is removed (rwtAdverseJourney.ts:354);
+ *   3. `mic-start` only after Retry's setup published `ready` (rwtAdverseJourney.ts:362).
+ *  AHT-14 offline between model files — exactly 3: `mic-download` (rwtAdverseJourney.ts:851), then the same `mic-retry` and
+ *   `mic-start` as AHT-13 (rwtAdverseJourney.ts:354, :362).
  * #1835 (Sam, Nov 20; #1916): every press above runs `gate.confirm()` inside the press, immediately before its click
  * (`pressCaptureControl`), which reads this run's own saved privacy choice back from the server and stops the journey with
  * nothing pressed unless it is exactly the variant's fixed choice (`adverseConsentMode`: J7.a Save No; J7.b/c Save Yes, Coaching No).
@@ -550,6 +551,8 @@ const START_PRESS_BUDGET: Record<AdverseVariant, StartPressBudget> = {
 };
 /** The page-close step's own bound: each page close is itself bounded at 15 s inside it. */
 const PARITY_CLOSE_STEP_MS = 60_000;
+/** The longest a selected stop waits for the owner's recording lease to be gone: the lease's own 15 s life and 10 s of margin. */
+const CHECKPOINT_LEASE_MS = 25_000;
 /** J7.b/c final parent witness step: above the helper's 40 s wait (rwtParentWitness.ts PARENT_WITNESS_POLL_MS). */
 const PARENT_WITNESS_STEP_MS = 45_000;
 
@@ -717,6 +720,10 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             });
             watch.setForbidRecording(false);
             watch.setFaultPhase(false);
+            // A selected nightly may end here (J7.a), before the microphone is allowed: only with the denial stated, no take saved, and the server
+            // holding no lease for the owner. `samePageRecovery` stays unset, so the leg itself can never pass from a stopped journey.
+            if (denied.status === 'PASS' && noTake.status === 'PASS' && await leaseGoneForCheckpoint(admin as never, owner.uid, CHECKPOINT_LEASE_MS))
+                stopAtCheckpoint(receipt, 'the microphone is allowed and a take saves');
             // Same-page recovery (PO 2026-12-05; Sam's review), only after both denial rows are written: allow the site's
             // microphone, then ONE press of the page's own offered Start on this same page (no reload, new tab or third press).
             // G1 (denial established) and G2 (allow reads granted) gate the press; the verdict keeps denial and recovery apart.
@@ -987,6 +994,8 @@ export async function runVariant(page: Page, browser: Browser, testInfo: TestInf
             await reopenRow(receipt, page, recovered);
         }
     } catch (error) {
+        // A reached checkpoint is the journey's normal end; `finish` below still settles, cleans up and writes the receipt.
+        if (error instanceof CheckpointReached) return;
         receipt.row('scenario execution', 'FAIL', error instanceof Error ? error.name : 'scenario_error');
         throw error;
     } finally {

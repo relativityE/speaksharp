@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
-const { CHECKPOINT_DISPATCHES, J1_STOPS_BEFORE_REPEAT, checkpointSteps, neverEntered } = require('../checkpoint-steps.cjs');
+const { CHECKPOINT_DISPATCHES, J8A_LAST_STEP, J1_STOPS_BEFORE_REPEAT, checkpointSteps, neverEntered } = require('../checkpoint-steps.cjs');
 const { selectionRecord } = require('../nightly-plan.cjs');
 const { REQUIRED } = require('../schedule-node-contract.cjs');
 const { RECEIPT_STEPS } = require('../planned-checks.cjs');
@@ -31,7 +31,8 @@ test('the whole journey runs for a full nightly, a whole leg, a leg another one 
     assert.equal(checkpointSteps(custom('J1.a'), 'J1'), null);
     assert.equal(checkpointSteps(custom(selectionCatalog().catalog.legs['J1.b'].tests[0]), 'J1'), null, 'J1.a is a true prerequisite of J1.b');
     assert.equal(checkpointSteps(picked, 'J3.a'), null, 'nothing was picked in J3.a');
-    for (const dispatch of ['J8', 'J4.a', undefined]) assert.equal(checkpointSteps(picked, dispatch), null, String(dispatch));
+    for (const dispatch of ['J8', 'J4.a', undefined]) // J8 has a stop, but nothing of J8.a was picked here
+        assert.equal(checkpointSteps(picked, dispatch), null, String(dispatch));
     for (const bad of [null, {}, { ...picked, tests: [] }, { ...picked, companions: undefined }]) assert.equal(checkpointSteps(bad, 'J1'), null);
 });
 
@@ -54,7 +55,7 @@ test('J1.b was never entered only when the journey itself says so, at a known st
         assert.deepEqual(neverEntered('J1', receipt({ checkpointStoppedBefore }, 'session PDF')), [], String(checkpointStoppedBefore));
     for (const own of ['next Start', 'saved product marker']) assert.deepEqual(neverEntered('J1', receipt({}, 'session PDF', own)), [], own);
     for (const bad of [null, undefined, {}, { meta: receipt({}).meta }, { meta: null, rows: [] }]) assert.deepEqual(neverEntered('J1', bad), []);
-    for (const dispatch of ['J3.a', 'J3.b', 'J8', undefined]) assert.deepEqual(neverEntered(dispatch, receipt({}, 'sign-in')), [], String(dispatch));
+    for (const dispatch of ['J3.a', 'J3.b', 'J4.a', undefined]) assert.deepEqual(neverEntered(dispatch, receipt({}, 'sign-in')), [], String(dispatch));
 });
 
 test('the journey sets its entry witness false at the start and true right after the stop before the repeat, and its earlier stops are the listed ones', () => {
@@ -80,4 +81,29 @@ test('both journeys ask for the stop between their steps, end at it through thei
         for (const c of calls) assert.ok(!midTake.some(m => c[2].startsWith(m)), c[2]);
         assert.match(text, /\} catch \(error\) \{\n *endAtCheckpoint\(error\);\n *\} finally \{\n *await finish\(\);/);
     }
+});
+
+test('J8 may stop only for J8.a\'s own checks; a journey-wide check, J8.b, J8.c or a whole leg runs all of it', () => {
+    const legs = selectionCatalog().catalog.legs;
+    const whole = ['no-cloud-stt', 'owned-pages-closed'];
+    for (const check of legs['J8.a'].tests) assert.deepEqual(checkpointSteps(custom(check), 'J8'), whole.includes(check.split(':').pop()) ? null : [J8A_LAST_STEP], check);
+    for (const id of ['J8.a', 'J8.b', legs['J8.b'].tests[0], legs['J8.c'].tests[0]]) assert.equal(checkpointSteps(custom(id), 'J8'), null, id);
+    assert.equal(checkpointSteps(custom('J8.a::AHT-08:fresh-acknowledgment', legs['J8.b'].tests[0]), 'J8'), null);
+});
+
+test('J8 was stopped before its takes only when the journey itself says so, at its one stop, with no J8.b or J8.c step', () => {
+    const receipt = (meta, ...steps) => ({ meta: { takesEntered: false, checkpointStoppedBefore: 'J8.b — two saved takes', ...meta },
+        rows: [{ step: 'J8 leg readback bindings', verdict: 'PASS', evidence: { 'J8.a': 'journey-a', 'J8.b': '', 'J8.c': '' } }, ...steps.map((step) => ({ step, verdict: 'PASS' }))],
+        readback: { journeys: [{ journeyId: 'journey-a', stages: ['share_feedback'] }], reportedJourneyIds: [], missingBindings: [] } });
+    assert.deepEqual(neverEntered('J8', receipt({}, 'run-owned signup', J8A_LAST_STEP)), ['J8.b', 'J8.c']);
+    for (const takesEntered of [true, undefined, null, 'false', 0]) assert.deepEqual(neverEntered('J8', receipt({ takesEntered }, J8A_LAST_STEP)), [], String(takesEntered));
+    for (const checkpointStoppedBefore of ['J8.b', '', 1, undefined]) assert.deepEqual(neverEntered('J8', receipt({ checkpointStoppedBefore }, J8A_LAST_STEP)), [], String(checkpointStoppedBefore));
+    for (const step of ['J8.b: two saved takes', 'J8.c: prerequisites']) assert.deepEqual(neverEntered('J8', receipt({}, J8A_LAST_STEP, step)), [], step);
+    for (const bad of [null, undefined, {}, { meta: receipt({}).meta }]) assert.deepEqual(neverEntered('J8', bad), []);
+    const text = fs.readFileSync(path.resolve(__dirname, '../../../../tests/live/rwt-feedback-association-boundaries.live.spec.ts'), 'utf8');
+    assert.equal(text.split('stopAtCheckpoint(receipt,').length, 2, 'one stop');
+    assert.deepEqual([...text.matchAll(/takesEntered = (\w+);/g)].map((m) => m[1]), ['false', 'true']);
+    // After J8.a's last row and its closed write window, straight before the takes are marked as begun and /practice opens.
+    assert.match(text, /a\.row\('no coaching before any take'[\s\S]{0,400}?\n *stopAtCheckpoint\(receipt, 'J8\.b — two saved takes'\);\n *receipt\.meta\.takesEntered = true;\n[^\n]*\n[^\n]*\n *await page\.goto\('\/practice'\);/);
+    assert.ok(text.indexOf("gate.close('J8.a');") < text.indexOf('stopAtCheckpoint(receipt,'));
 });
