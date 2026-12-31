@@ -100,11 +100,14 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  *   postgrest-js retries such a GET after a 503, a 520 or a network error, the first time 1 s later; a 1 s bound would always
  *   cut that retry, so a read that recovers today on its retry (a schema-cache reload, for one) would fail instead. Its bound
  *   keeps the first attempt, the 1 s wait and one retry, and still ends any stall.
- * - PRE_CLOCK_WRITE_MS for a write: the admission and its repeat, the quota, a replay's receipt, and the admission's settlement
+ * - PRE_CLOCK_CHARGE_MS for the daily charge. It belongs to the admitted operation: the database charges one id once and answers
+ *   every repeat with the same receipt, so it may be asked a second time beside a silent first call (nightly J3.a, Dec 31).
+ * - PRE_CLOCK_WRITE_MS for a write: the admission and its repeat, a replay's receipt, and the admission's settlement
  *   when the request ends before the budget starts (Auto bounds it by its share of the budget; after the budget starts the
  *   other modes settle exactly as before).
  * A cut read or check fails safe with today's refusal for that step, never as access, consent or coaching; a cut session read
- * is a 503, never "not found". A cut admission or quota is an UNKNOWN outcome, like a cut save: its write may have landed. The
+ * is a 503, never "not found". A cut admission or charge is an UNKNOWN outcome, like a cut save: its write may have landed (a
+ * charge that arrives after its operation was settled is refused by the database and costs nothing). The
  * admission is claimed again under the same operation id (one row per id, so a landed write is found, a lost one is written
  * now and a late one adds nothing) and settled refused, since nothing reached a provider. With nothing stalled, nothing else
  * differs, Off included: the same calls, in the same order, with the same answers.
@@ -119,6 +122,7 @@ export const PRE_CLOCK_RETRIED_READ_MS = 2_500;
 export const PRE_CLOCK_PROFILE_READ_MS = 4_000;
 export const PRE_CLOCK_USER_CHECK_MS = 4_000;
 export const PRE_CLOCK_WRITE_MS = 1_500;
+export const PRE_CLOCK_CHARGE_MS = 4_000;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
 
@@ -203,7 +207,7 @@ export const deadlineHooks: {
  * Live, Dec 29 and Dec 31: one table read before the 45 s budget never answered and used up its whole bound (2.5 s, then 4 s), so
  * a longer bound did not help. A read with no answer after READ_AGAIN_AFTER_MS is asked a second time beside the first, and the
  * first answer of either is final and stops the other at once. Both run under the caller's one bound, so no bound grows.
- * Reads only: never use it for a write.
+ * Reads, and the one write the database keys by its operation (consume_ai_suggestion_quota_once_v1): never use it for another write.
  */
 export const READ_AGAIN_AFTER_MS = 1_000;
 export async function askedAgainIfSilent<T>(bound: AbortSignal, read: (signal: AbortSignal) => PromiseLike<T>): Promise<T> {
@@ -1490,14 +1494,14 @@ export async function handler(
     const checksOverran = () => Math.max(0, deadlineHooks.now() - checksFrom - PRE_CLOCK_TOTAL_MS);
     // Asked before the admission and again before the daily unit is spent: a request the page has left, or whose checks leave no room
     // for one AI attempt after the writes still to come, ends here. An admission that already landed is settled in `finally`.
-    const endBeforeSending = (writesToCome: number): Response | null => {
+    const endBeforeSending = (writesToComeMs: number): Response | null => {
       if (req.signal.aborted) return finish({ error: 'AI coaching request was cancelled.', reason: 'request_cancelled' }, 499);
       const afterAnswer = !pinned && fallbackActive() ? AUTO_AFTER_ANSWER_MS : 0;
-      if (canAdmitAttempt(checksOverran() + writesToCome * PRE_CLOCK_WRITE_MS + afterAnswer)) return null;
+      if (canAdmitAttempt(checksOverran() + writesToComeMs + afterAnswer)) return null;
       stoppedOverBudget = true;
       return finish({ error: 'AI coaching could not be generated. Please try again.', reason: 'provider_timeout' }, 502);
     };
-    const endedBeforeAdmission = endBeforeSending(2);
+    const endedBeforeAdmission = endBeforeSending(PRE_CLOCK_WRITE_MS + PRE_CLOCK_CHARGE_MS);
     if (endedBeforeAdmission) return endedBeforeAdmission;
 
     const operationIdentity = { p_user_id: userId, p_session_id: sessionId, p_operation_id: crypto.randomUUID() };
@@ -1524,14 +1528,15 @@ export async function handler(
     }
     coachingAdmission = operationIdentity;
 
-    const endedBeforeQuota = endBeforeSending(1);
+    const endedBeforeQuota = endBeforeSending(PRE_CLOCK_CHARGE_MS);
     if (endedBeforeQuota) return endedBeforeQuota;
 
     diagnosticPhase = 'quota';
-    const quotaDeadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
-    const { data: quota, error: quotaError } = await supabaseClient.rpc('consume_ai_suggestion_quota', {
-      p_limit: AI_SUGGESTION_DAILY_LIMIT,
-    }).abortSignal(quotaDeadline);
+    const quotaDeadline = deadlineHooks.timeout(PRE_CLOCK_CHARGE_MS);
+    const { data: quota, error: quotaError } = await askedAgainIfSilent(quotaDeadline, (signal) =>
+      supabaseClient.rpc('consume_ai_suggestion_quota_once_v1', {
+        p_operation_id: operationIdentity.p_operation_id, p_session_id: sessionId, p_limit: AI_SUGGESTION_DAILY_LIMIT,
+      }).abortSignal(signal));
 
     if (quotaError) {
       // A cut quota call is an unknown outcome: today's unit may have been spent. Nothing is sent, so the admission is settled

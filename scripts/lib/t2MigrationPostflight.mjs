@@ -11,7 +11,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
   ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
   FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION,
-  FINISHED_ZERO_FILLER_MIGRATION } from './exactMigrationGate.mjs';
+  FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -716,6 +716,13 @@ const SERVICE_ONLY_RPC_GRANTS_SUCCESSOR = [SERVICE_ONLY_RPC_GRANTS_MIGRATION, {}
 const FINISHED_ZERO_FILLER_SUCCESSOR = [FINISHED_ZERO_FILLER_MIGRATION, {
   'function:public.record_progress_evaluation(uuid)': '910ef469a38ed1b6714c11556ef1eebe',
 }];
+// The one-operation coaching charge adds one column to the coaching operations and one function, and replaces nothing. Admitted only as the
+// ledger's last row, directly after the finished zero filler count. Both fingerprints come from the same PGlite replay, which first
+// reproduced the operations table's fingerprint before it.
+const COACHING_CHARGE_ONCE_SUCCESSOR = [COACHING_CHARGE_ONCE_MIGRATION, {
+  'function:public.consume_ai_suggestion_quota_once_v1(uuid, uuid, integer)': 'b5c959e996632f921cc0ab448300ad8e',
+  'table:public.account_coaching_operations': '790e44cf3590946ae989d638e7a6827e',
+}];
 const RETAINED_PRODUCTION_FINISHED_ZERO = Object.freeze({
   'function:public.record_progress_evaluation(uuid)': '804032a3923a99c212a7550eefc15511',
 });
@@ -758,8 +765,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const finishedZeroFiller = observedAfter.at(-1) === FINISHED_ZERO_FILLER_MIGRATION.version;
-  const beforeFinishedZero = finishedZeroFiller ? observedAfter.slice(0, -1) : observedAfter;
+  const coachingChargeOnce = observedAfter.at(-1) === COACHING_CHARGE_ONCE_MIGRATION.version;
+  const beforeChargeOnce = coachingChargeOnce ? observedAfter.slice(0, -1) : observedAfter;
+  const finishedZeroFiller = beforeChargeOnce.at(-1) === FINISHED_ZERO_FILLER_MIGRATION.version;
+  const beforeFinishedZero = finishedZeroFiller ? beforeChargeOnce.slice(0, -1) : beforeChargeOnce;
   const serviceOnlyGrants = beforeFinishedZero.at(-1) === SERVICE_ONLY_RPC_GRANTS_MIGRATION.version;
   const beforeGrants = serviceOnlyGrants ? beforeFinishedZero.slice(0, -1) : beforeFinishedZero;
   const paidDeletion = beforeGrants.at(-1) === PAID_ACCOUNT_DELETION_MIGRATION.version;
@@ -791,6 +800,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
     || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
+    || (coachingChargeOnce && !finishedZeroFiller)
     || (finishedZeroFiller && !serviceOnlyGrants)
     || (serviceOnlyGrants && !paidDeletion)
     || (paidDeletion && [NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].some(({ version }) => !observedSuccessors.includes(version)))
@@ -806,6 +816,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : []),
     ...(serviceOnlyGrants ? [SERVICE_ONLY_RPC_GRANTS_SUCCESSOR] : []),
     ...(finishedZeroFiller ? [FINISHED_ZERO_FILLER_SUCCESSOR] : []),
+    ...(coachingChargeOnce ? [COACHING_CHARGE_ONCE_SUCCESSOR] : []),
     ...(refundFollowups ? [STRIPE_REFUND_FOLLOWUPS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.

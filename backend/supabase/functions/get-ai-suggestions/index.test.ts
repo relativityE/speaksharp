@@ -16,7 +16,7 @@ import {
   readSignedInUser,
   deadlineHooks,
   PRE_CLOCK_PROFILE_READ_MS,
-  PRE_CLOCK_TOTAL_MS, PRE_CLOCK_USER_CHECK_MS,
+  PRE_CLOCK_CHARGE_MS, PRE_CLOCK_TOTAL_MS, PRE_CLOCK_USER_CHECK_MS,
   READ_AGAIN_AFTER_MS,
   AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
@@ -124,7 +124,7 @@ interface MockOptions {
      */
     profile?: number | number[]; getUser?: number | number[]; getUserRejects?: boolean; appInstance?: number[]; session?: number[];
     focus?: { objective?: number | number[]; brief?: number | number[]; batch?: number | number[]; evidence?: number | number[] };
-    admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number; quotaLands?: boolean;
+    admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number | number[]; quotaLands?: boolean | 'later';
     cacheReceipt?: number; authorityRead?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
   focus?: {
@@ -400,6 +400,7 @@ function mockSupabase(options: MockOptions = {}) {
     profileReads: 0,
     focusReads: { objective: 0, brief: 0, batch: 0, evidence: 0 },
     quotaUnitsSpent: 0,
+    chargedOperations: new Set<string>(),
   };
   const slow = options.slow ?? {};
   const consentReads = [...(options.consentReads ?? [])];
@@ -538,13 +539,15 @@ function mockSupabase(options: MockOptions = {}) {
         }, slow.persistLands === true);
       }
       state.rpcCount++;
-      if (name === 'consume_ai_suggestion_quota') {
+      if (name === 'consume_ai_suggestion_quota_once_v1') {
         state.quotaArgs = args ?? {};
-        state.quotaCount++;
-        return abortableCall(slow.quota, () => {
-          state.quotaUnitsSpent++;
+        return abortableCall(nthRead(slow.quota, state.quotaCount++), () => {
+          // As the database does: one admitted operation is charged once, and a settled one never.
+          const operation = String(args?.p_operation_id);
+          if (state.operations.get(operation) !== 'admitted') return { data: null, error: { code: '55000', message: 'coaching operation not admitted' } };
+          if (!state.chargedOperations.has(operation)) { state.chargedOperations.add(operation); state.quotaUnitsSpent++; }
           return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
-        }, slow.quotaLands === true);
+        }, slow.quotaLands ?? false);
       }
       return Promise.resolve({
         data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
@@ -992,6 +995,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const caller = mockSupabase({ admissionError: { code: '42501' }, updateError: { code: '42501' } });
     const service = mockSupabase();
+    // Two clients, one database: the caller's charge finds the operation the service client admitted.
+    caller.state.operations = service.state.operations;
     assertEquals((await handler(request(), caller.create, service.create)).status, 200);
     assertEquals(caller.state.admissionArgs, null);
     assertEquals(caller.state.authorityRpcCount, 0);
@@ -1000,6 +1005,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const refused = mockSupabase({ quota: { allowed: false } });
     const settlement = mockSupabase();
+    refused.state.operations = settlement.state.operations;
     assertEquals((await handler(request(), refused.create, settlement.create)).status, 429);
     assertEquals(refused.state.settlementArgs, null);
     assertEquals(settlement.state.settlementArgs?.p_outcome, 'refused');
@@ -3404,7 +3410,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
         counts.persisted.push(args?.p_suggestions);
         return Promise.resolve({ data: args?.p_suggestions, error: null });
       }
-      if (name === 'consume_ai_suggestion_quota') {
+      if (name === 'consume_ai_suggestion_quota_once_v1') {
         counts.quota += 1;
         return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
       }
@@ -5157,6 +5163,11 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
         assertEquals([slow_check, slow_check_ms], [name, READ_AGAIN_AFTER_MS], `${label}: the diagnostic names it`);
         assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
       }
+      // The daily charge is a write, asked twice only because the database charges one operation once.
+      const charged = await preClockRun({ slow: { quota: [SILENT] } });
+      assertEquals([charged.status, charged.body.suggestions?.what_worked, charged.elapsed, charged.sent], [200, suggestionA.what_worked, READ_AGAIN_AFTER_MS, 1]);
+      assertEquals([charged.state.quotaCount, charged.state.quotaUnitsSpent, charged.state.admissionCalls.length], [2, 1, 1], 'asked twice, one unit');
+      assertEquals(charged.state.quotaArgs, { p_operation_id: charged.state.admissionArgs?.p_operation_id, p_session_id: 'session-a', p_limit: AI_SUGGESTION_DAILY_LIMIT });
       const noUser = await preClockRun({ userId: null, slow: { getUser: [SILENT] } });
       assertEquals([noUser.status, noUser.state.userTokens], [401, ['test-token', 'test-token']], 'the second user answer can still refuse');
       nothingSpent(noUser);
@@ -5257,9 +5268,18 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     // closure); closing this case in the handler would need an expiry rule, which is a migration.
     assertEquals([...r.state.operations.values()], ['admitted']);
   });
-  await t.step('a quota call cut after it spent the unit: 503 by 1.5 s, nothing sent to a provider, the admission settled refused', async () => {
+  await t.step('live, Dec 31 (nightly J3.a, the charge cut at 1.5 s): an answer after 1.5 s and before 4 s still counts', async () => {
+    const r = await preClockRun({ slow: { quota: [3_900] } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3_900]);
+    assertEquals([r.state.quotaCount, r.state.quotaUnitsSpent, r.sent], [1, 1, 1]);
+  });
+  await t.step('a charge that reaches the database only after its request was given up spends nothing', async () => {
+    const r = await preClockRun({ slow: { quota: STALL_MS, quotaLands: 'later' } });
+    assertEquals([r.status, r.body.code, r.sent, r.state.quotaUnitsSpent, [...r.state.operations.values()]], [503, 'quota_unavailable', 0, 0, ['refused']]);
+  });
+  await t.step('a charge cut after it spent the unit: 503 by 4 s, nothing sent to a provider, the admission settled refused', async () => {
     const r = await preClockRun({ slow: { quota: STALL_MS, quotaLands: true } });
-    assertEquals([r.status, r.body.code, r.elapsed, r.sent], [503, 'quota_unavailable', WRITE, 0]);
+    assertEquals([r.status, r.body.code, r.elapsed, r.sent], [503, 'quota_unavailable', PRE_CLOCK_CHARGE_MS, 0]);
     assertEquals([r.state.quotaUnitsSpent, [...r.state.operations.values()], r.state.settlementArgs],
       [1, ['refused'], { ...r.state.admissionArgs, p_outcome: 'refused' }]);
   });

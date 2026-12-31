@@ -66,6 +66,7 @@ const LATER_FEEDBACK_REPLY_EMAIL = '20261227181000';
 const LATER_PAID_DELETION = '20261227190000';
 const LATER_SERVICE_ONLY_GRANTS = '20261229210000';
 const LATER_FINISHED_ZERO_FILLER = '20261231140000';
+const LATER_COACHING_CHARGE_ONCE = '20261231213500';
 const UNRELEASED_BEFORE_TARGET = ['20261119120000']; // #1827 repeat tip: merged, not yet in production
 const BOOT = readFileSync('tests/db/trial-read-access-current-chain.integration.test.ts', 'utf8').split('const BOOTSTRAP = `')[1].split('`;')[0];
 const TARGET_FILE = readdirSync(DIR).find(f => f.startsWith(`${TARGET}_`))!;
@@ -155,7 +156,7 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
   it('applies directly after the last migration production holds, with nothing between and the withheld migrations still absent', () => {
     assert.equal(ledgerBefore.at(-1), LAST_IN_PRODUCTION, 'the predecessor ledger ends where production does');
     const later = readdirSync(DIR).map(f => f.split('_')[0]).filter(v => /^\d{14}$/.test(v) && v > LAST_IN_PRODUCTION);
-    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER, LATER_APP_INSTANCE_RELOAD_HANDOFF, LATER_FEEDBACK_FENCE_OPEN_LOCK, LATER_RUN_OWNED_START_RECOVERY, LATER_RUN_OWNED_START_RECOVERY_REPIN, LATER_RUN_OWNED_START_RECOVERY_REPIN_TYPED, LATER_CANARY_REFRESH, LATER_J1E_RECOVERY, LATER_REFUSED_SAVE, LATER_NEVER_BILLED_DELETION, LATER_DELETION_ADMISSION, LATER_GOAL_SYNC, LATER_TRIAL_RETRY_SAVE, LATER_ONE_COACHING_GENERATION, LATER_COACHING_CHARGED_DAY, LATER_FOCUS_DECIDED_BY, LATER_TRANSCRIPT_POINTS, LATER_FEEDBACK_REPLY_EMAIL, LATER_PAID_DELETION, LATER_SERVICE_ONLY_GRANTS, LATER_FINISHED_ZERO_FILLER], 'only the reviewed successors may follow the predecessor');
+    assert.deepEqual(later, [...UNRELEASED_BEFORE_TARGET, TARGET, ...LATER_COACHING_READINESS, LATER_COMPLETION_QUALIFICATION, LATER_REVIEW_EVIDENCE, LATER_CLAUDE_PROVIDER, LATER_TERMINAL_EMAIL, LATER_APP_INSTANCE, LATER_COACHING_FALLBACK, LATER_TAKE_CROSSES_EXPIRY, LATER_AT_CAP_LEASE, LATER_AT_CAP_FIRST_COMPLETION, LATER_CLOSED_TAB_CHECKPOINT, LATER_CANARY_READINESS_OBSERVER, LATER_APP_INSTANCE_RELOAD_HANDOFF, LATER_FEEDBACK_FENCE_OPEN_LOCK, LATER_RUN_OWNED_START_RECOVERY, LATER_RUN_OWNED_START_RECOVERY_REPIN, LATER_RUN_OWNED_START_RECOVERY_REPIN_TYPED, LATER_CANARY_REFRESH, LATER_J1E_RECOVERY, LATER_REFUSED_SAVE, LATER_NEVER_BILLED_DELETION, LATER_DELETION_ADMISSION, LATER_GOAL_SYNC, LATER_TRIAL_RETRY_SAVE, LATER_ONE_COACHING_GENERATION, LATER_COACHING_CHARGED_DAY, LATER_FOCUS_DECIDED_BY, LATER_TRANSCRIPT_POINTS, LATER_FEEDBACK_REPLY_EMAIL, LATER_PAID_DELETION, LATER_SERVICE_ONLY_GRANTS, LATER_FINISHED_ZERO_FILLER, LATER_COACHING_CHARGE_ONCE], 'only the reviewed successors may follow the predecessor');
     assert.ok(!ledgerAfter.includes(LATER_GOAL_SYNC), 'the independent goal grant is not part of this historical apply');
     assert.ok(!ledgerAfter.includes(LATER_TRIAL_RETRY_SAVE), 'the later Retry Save migration is not part of this historical apply');
     assert.ok(!ledgerAfter.includes(LATER_ONE_COACHING_GENERATION), 'the later one-generation migration is not part of this historical apply');
@@ -165,6 +166,7 @@ describe('#1906 save-journal cleanup: exact bytes in installed order on the prod
     assert.ok(!ledgerAfter.includes(LATER_FEEDBACK_REPLY_EMAIL) && !ledgerAfter.includes(LATER_PAID_DELETION), 'nor are the feedback reply address and paid deletion');
     assert.ok(!ledgerAfter.includes(LATER_SERVICE_ONLY_GRANTS), 'the later service-only grants migration is not part of this historical apply');
     assert.ok(!ledgerAfter.includes(LATER_FINISHED_ZERO_FILLER), 'the later finished-zero evaluation is not part of this historical apply');
+    assert.ok(!ledgerAfter.includes(LATER_COACHING_CHARGE_ONCE), 'the later one-operation coaching charge is not part of this historical apply');
     assert.ok(!ledgerAfter.includes(LATER_REVIEW_EVIDENCE), 'the later review-evidence migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_CLAUDE_PROVIDER), 'the later Claude provider migration is not part of this apply');
     assert.ok(!ledgerAfter.includes(LATER_TERMINAL_EMAIL), 'the later closure retention migration is not part of this apply');

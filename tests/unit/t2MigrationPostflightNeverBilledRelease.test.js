@@ -19,7 +19,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
   COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
   FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION,
-  SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
+  SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -495,5 +495,38 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     await refused(after, 'FINISHED_ZERO_FILLER_CATALOG_MISMATCH');
     await pg.exec(`UPDATE public.transcript_retention_function_pins SET definition_md5=md5(pg_get_functiondef(to_regprocedure(signature))) WHERE signature=${signature}`);
     await pg.exec(after);
+
+    // The one-operation coaching charge is the last row, directly after that count: one new function, one new column.
+    const chargeOnce = COACHING_CHARGE_ONCE_MIGRATION;
+    const once = 'public.consume_ai_suggestion_quota_once_v1(uuid,uuid,integer)';
+    const [chargeBefore, chargeAfter] = ['preflight', 'postflight'].map(kind => readFileSync(`scripts/coaching-charge-once-db-${kind}.sql`, 'utf8'));
+    expect(() => contract([...ledger.filter(v => v !== finished.version), chargeOnce.version])).toThrow();
+    expect(() => contract([...ledger, chargeOnce.version, '20261231213501'])).toThrow();
+    await executeRetrySql('scripts/coaching-charge-once-db-preflight.sql');
+    await refused(chargeAfter, 'COACHING_CHARGE_ONCE_LEDGER_MISMATCH');
+    await executeRetrySql(join(DIR, chargeOnce.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [chargeOnce.version]);
+    ledger.push(chargeOnce.version);
+    await executeRetrySql('scripts/coaching-charge-once-db-postflight.sql');
+    await refused(chargeBefore, 'COACHING_CHARGE_ONCE_LEDGER_MISMATCH');
+    const [unkeyed, keyed] = [contract(ledger.slice(0, -1)).expected, contract(ledger).expected];
+    expect(Object.keys(keyed).filter(key => keyed[key] !== unkeyed[key]).sort()).toEqual([
+      'function:public.consume_ai_suggestion_quota_once_v1(uuid, uuid, integer)', 'table:public.account_coaching_operations']);
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    // Both checks refuse a changed body, an opened permission, a readable receipt and a changed column.
+    const [{ definition: onceBody }] = (await pg.query(`SELECT pg_get_functiondef('${once}'::regprocedure) AS definition`)).rows;
+    const operations = 'public.account_coaching_operations';
+    for (const [drift, restore] of [[onceBody.replace(/BEGIN/, 'BEGIN /* drift */'), onceBody],
+      [`GRANT EXECUTE ON FUNCTION ${once} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${once} FROM service_role`],
+      [`REVOKE EXECUTE ON FUNCTION ${once} FROM authenticated`, `GRANT EXECUTE ON FUNCTION ${once} TO authenticated`],
+      [`GRANT SELECT (quota_receipt) ON ${operations} TO authenticated`, `REVOKE SELECT (quota_receipt) ON ${operations} FROM authenticated`],
+      [`ALTER TABLE ${operations} ALTER COLUMN quota_receipt SET DEFAULT '{}'::jsonb`, `ALTER TABLE ${operations} ALTER COLUMN quota_receipt DROP DEFAULT`]]) {
+      await pg.exec(drift);
+      await refused(chargeAfter, 'COACHING_CHARGE_ONCE_CATALOG_MISMATCH');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(chargeAfter);
+    expect((await verify()).passed).toBe(true);
   }, 120_000);
 });
