@@ -13,7 +13,6 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
   askedAgainIfSilent,
-  COACHING_CHECKS,
   deadlineHooks,
   PRE_CLOCK_PROFILE_READ_MS,
   READ_AGAIN_AFTER_MS,
