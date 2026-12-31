@@ -92,7 +92,8 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  *   bound is asked once more, with the same bound (live, Dec 29 and Dec 30: one slow answer ended the whole request). They only
  *   read, an answer is always final, and no answer twice still refuses.
  * - PRE_CLOCK_RETRIED_READ_MS for a table read (the session, each Focus Points read, the first consent read).
- *   The initial profile read alone has its own bounded 4 s window after the observed live timeout.
+ *   The initial profile read alone has its own bounded 4 s window after the observed live timeout. Each of these reads is
+ *   asked a second time inside its bound when the first gives no answer (askedAgainIfSilent).
  *   postgrest-js retries such a GET after a 503, a 520 or a network error, the first time 1 s later; a 1 s bound would always
  *   cut that retry, so a read that recovers today on its retry (a schema-cache reload, for one) would fail instead. Its bound
  *   keeps the first attempt, the 1 s wait and one retry, and still ends any stall.
@@ -179,7 +180,29 @@ export const providerRetryHooks: { runtime: ProviderRetryRuntime } = { runtime: 
  * Sam on #2059 (second review): the timer that cuts Auto's database calls at their bound on the one 45 s clock. Real time in
  * production; tests replace it so a call can be cut on the injected clock, with no real timers.
  */
-export const deadlineHooks: { timeout: (ms: number) => AbortSignal } = { timeout: (ms) => AbortSignal.timeout(ms) };
+export const deadlineHooks: { timeout: (ms: number) => AbortSignal; pause: (ms: number) => { over: Promise<void>; cancel: () => void } } = {
+  timeout: (ms) => AbortSignal.timeout(ms),
+  pause: (ms) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return { over: new Promise((resolve) => { timer = setTimeout(resolve, ms); }), cancel: () => clearTimeout(timer) };
+  },
+};
+/**
+ * Live, Dec 29 and Dec 31: one table read before the 45 s budget never answered and used up its whole bound (2.5 s, then 4 s), so
+ * a longer bound did not help. A read with no answer after READ_AGAIN_AFTER_MS is asked a second time beside the first, and the
+ * first answer of either is final. Both run under the caller's one bound, so no bound grows. Reads only: never use it for a write.
+ */
+export const READ_AGAIN_AFTER_MS = 1_000;
+export async function askedAgainIfSilent<T>(read: () => PromiseLike<T>): Promise<T> {
+  const first = Promise.resolve(read());
+  const pause = deadlineHooks.pause(READ_AGAIN_AFTER_MS);
+  try {
+    const answered = await Promise.race([first.then(() => true), pause.over.then(() => false)]);
+    return answered ? await first : await Promise.race([first, Promise.resolve(read())]);
+  } finally {
+    pause.cancel();
+  }
+}
 /**
  * PO 2026-12-04 (pre-timer bounds): a call that takes no abort signal (auth-js `getUser`) is bounded by racing it against its
  * deadline. Null once the deadline fires; the late answer, or a late failure, is ignored.
@@ -494,21 +517,23 @@ const MAX_FOCUS_LABEL_CHARS = 200;
  * together, one shared bound. A cut read is an error, so the context is `error`: today's 503. Without it, exactly as before.
  */
 export async function loadFocusContext(client: SupabaseClient, sessionId: string, deadline?: () => AbortSignal): Promise<FocusContext> {
-  const { data: objective, error: objectiveError } = await boundQuery(client
+  const ask = <T>(read: () => PromiseLike<T>): PromiseLike<T> => deadline ? askedAgainIfSilent(read) : read();
+  const alone = deadline?.();
+  const { data: objective, error: objectiveError } = await ask(() => boundQuery(client
     .from('objective_session')
     .select('id, brief_id')
     .eq('source_session_id', sessionId)
     .order('created_at', { ascending: false })
-    .limit(1), deadline?.())
-    .maybeSingle();
+    .limit(1), alone)
+    .maybeSingle());
   if (objectiveError) return { kind: 'error' };
   if (!objective) return { kind: 'none' };
   const { id: objectiveId, brief_id: briefId } = objective as { id: string; brief_id: string };
   const together = deadline?.();
   const [brief, points, evidence] = await Promise.all([
-    boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), together).maybeSingle(),
-    boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), together),
-    boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), together),
+    ask(() => boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), together).maybeSingle()),
+    ask(() => boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), together)),
+    ask(() => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), together)),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
@@ -1044,11 +1069,11 @@ export async function handler(
     const preClockRead = () => deadlineHooks.timeout(PRE_CLOCK_READ_MS);
     const preClockTableRead = () => deadlineHooks.timeout(PRE_CLOCK_RETRIED_READ_MS);
     const profileDeadline = deadlineHooks.timeout(PRE_CLOCK_PROFILE_READ_MS);
-    const { error: profileError } = await supabaseClient
+    const { error: profileError } = await askedAgainIfSilent(() => supabaseClient
       .from('user_profiles')
       .select('id')
       .abortSignal(profileDeadline)
-      .single();
+      .single());
 
     if (profileError) {
       // PGRST116 = "No rows returned" which means no authenticated user (RLS blocked)
@@ -1190,13 +1215,13 @@ export async function handler(
     // transcript/metrics are deliberately ignored so one session cannot be relabelled as another.
     const readSession = async (columns: string) => {
       const deadline = preClockTableRead();
-      const answer = await supabaseClient
+      const answer = await askedAgainIfSilent(() => supabaseClient
         .from('sessions')
         .select(columns)
         .eq('id', sessionId)
         .eq('user_id', userId)
         .abortSignal(deadline)
-        .single();
+        .single());
       return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
     };
     let { data: sessionData, error: sessionError, cut: sessionCut } = await readSession(`${SESSION_EVIDENCE_COLUMNS}, product`);
@@ -1359,7 +1384,8 @@ export async function handler(
       }
       return null;
     };
-    const consent = await readCoachingConsent(supabaseClient, userId, preClockTableRead());
+    const consentBound = preClockTableRead();
+    const consent = await askedAgainIfSilent(() => readCoachingConsent(supabaseClient, userId, consentBound));
     if (consent.kind !== 'granted') return privacyRefusal(consent)!;
 
     diagnosticPhase = 'entitlement';
