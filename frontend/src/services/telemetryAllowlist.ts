@@ -42,6 +42,7 @@ import {
     PROVIDER_TOKEN_MAX, PROVIDER_WAIT_MS_MAX, RETRY_AFTER_S_MAX,
 } from './telemetry/providerCodes';
 import { FALLBACK_CLAUDE_OUTCOMES, FALLBACK_OVERRIDE_OUTCOMES, FALLBACK_PATHS } from './telemetry/coachingFallbackCodes';
+import { COACHING_CHECKS, SLOW_CHECK_MS_MAX } from './telemetry/coachingSlowCheck';
 import { RECORDING_FAILURE_CODES } from './recordingFailureCode';
 
 /** The checked-in Report Issue vocabularies — the same slugs the database stores. */
@@ -819,6 +820,9 @@ export const EVENT_SCHEMAS = Object.freeze({
         fallback_moved: { kind: 'bool' } as FieldRule,
         fallback_claude: enumOf(FALLBACK_CLAUDE_OUTCOMES),
         fallback_override: enumOf(FALLBACK_OVERRIDE_OUTCOMES),
+        // Which check before the AI budget was slow, and for how long (coachingSlowCheck.ts).
+        slow_check: enumOf(COACHING_CHECKS),
+        slow_check_ms: { kind: 'int', min: 0, max: SLOW_CHECK_MS_MAX } as FieldRule,
     },
 
     // ── live-coaching experiment ────────────────────────────────────────────

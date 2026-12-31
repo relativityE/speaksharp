@@ -180,8 +180,13 @@ export const providerRetryHooks: { runtime: ProviderRetryRuntime } = { runtime: 
  * Sam on #2059 (second review): the timer that cuts Auto's database calls at their bound on the one 45 s clock. Real time in
  * production; tests replace it so a call can be cut on the injected clock, with no real timers.
  */
-export const deadlineHooks: { timeout: (ms: number) => AbortSignal; pause: (ms: number) => { over: Promise<void>; cancel: () => void } } = {
+export const deadlineHooks: {
+  timeout: (ms: number) => AbortSignal;
+  pause: (ms: number) => { over: Promise<void>; cancel: () => void };
+  now: () => number;
+} = {
   timeout: (ms) => AbortSignal.timeout(ms),
+  now: () => performance.now(),
   pause: (ms) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     return { over: new Promise((resolve) => { timer = setTimeout(resolve, ms); }), cancel: () => clearTimeout(timer) };
@@ -190,19 +195,25 @@ export const deadlineHooks: { timeout: (ms: number) => AbortSignal; pause: (ms: 
 /**
  * Live, Dec 29 and Dec 31: one table read before the 45 s budget never answered and used up its whole bound (2.5 s, then 4 s), so
  * a longer bound did not help. A read with no answer after READ_AGAIN_AFTER_MS is asked a second time beside the first, and the
- * first answer of either is final. Both run under the caller's one bound, so no bound grows. Reads only: never use it for a write.
+ * first answer of either is final and stops the other at once. Both run under the caller's one bound, so no bound grows.
+ * Reads only: never use it for a write.
  */
 export const READ_AGAIN_AFTER_MS = 1_000;
-export async function askedAgainIfSilent<T>(read: () => PromiseLike<T>): Promise<T> {
-  const first = Promise.resolve(read());
+export async function askedAgainIfSilent<T>(bound: AbortSignal, read: (signal: AbortSignal) => PromiseLike<T>): Promise<T> {
+  const answered = new AbortController();
+  const ask = () => Promise.resolve(read(AbortSignal.any([bound, answered.signal])));
+  const first = ask();
   const pause = deadlineHooks.pause(READ_AGAIN_AFTER_MS);
   try {
-    const answered = await Promise.race([first.then(() => true), pause.over.then(() => false)]);
-    return answered ? await first : await Promise.race([first, Promise.resolve(read())]);
+    const prompt = await Promise.race([first.then(() => true), pause.over.then(() => false)]);
+    return await (prompt ? first : Promise.race([first, ask()]));
   } finally {
     pause.cancel();
+    answered.abort();
   }
 }
+/** The checks made before the 45 s budget, as named in the diagnostic (closed list; the client keeps the same one). */
+export const COACHING_CHECKS = ['profile', 'user', 'app_instance', 'session', 'focus', 'consent', 'entitlement'] as const;
 /**
  * PO 2026-12-04 (pre-timer bounds): a call that takes no abort signal (auth-js `getUser`) is bounded by racing it against its
  * deadline. Null once the deadline fires; the late answer, or a late failure, is ignored.
@@ -517,23 +528,24 @@ const MAX_FOCUS_LABEL_CHARS = 200;
  * together, one shared bound. A cut read is an error, so the context is `error`: today's 503. Without it, exactly as before.
  */
 export async function loadFocusContext(client: SupabaseClient, sessionId: string, deadline?: () => AbortSignal): Promise<FocusContext> {
-  const ask = <T>(read: () => PromiseLike<T>): PromiseLike<T> => deadline ? askedAgainIfSilent(read) : read();
+  const ask = <T>(bound: AbortSignal | undefined, read: (signal?: AbortSignal) => PromiseLike<T>): PromiseLike<T> =>
+    bound ? askedAgainIfSilent(bound, read) : read();
   const alone = deadline?.();
-  const { data: objective, error: objectiveError } = await ask(() => boundQuery(client
+  const { data: objective, error: objectiveError } = await ask(alone, (signal) => boundQuery(client
     .from('objective_session')
     .select('id, brief_id')
     .eq('source_session_id', sessionId)
     .order('created_at', { ascending: false })
-    .limit(1), alone)
+    .limit(1), signal)
     .maybeSingle());
   if (objectiveError) return { kind: 'error' };
   if (!objective) return { kind: 'none' };
   const { id: objectiveId, brief_id: briefId } = objective as { id: string; brief_id: string };
   const together = deadline?.();
   const [brief, points, evidence] = await Promise.all([
-    ask(() => boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), together).maybeSingle()),
-    ask(() => boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), together)),
-    ask(() => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), together)),
+    ask(together, (signal) => boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), signal).maybeSingle()),
+    ask(together, (signal) => boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), signal)),
+    ask(together, (signal) => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), signal)),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
@@ -958,6 +970,18 @@ export async function handler(
   // Coaching fallback (Auto with the kill switch on ONLY; null otherwise, so today's diagnostic is unchanged): the hops tried in
   // order, Claude's cap/eligibility outcome and what happened to the override. Closed vocabularies, content-free.
   let fallbackDiagnostic: { path: AutoStep[]; claude: string; override: string } | null = null;
+  // The slowest check before the budget, reported only once it has taken long enough to be asked again: which one it was and for
+  // how long, so a refused or slow request names its cause. Content-free.
+  const checkTimes: { slowest: { check: typeof COACHING_CHECKS[number]; ms: number } | null } = { slowest: null };
+  const timed = async <T>(check: typeof COACHING_CHECKS[number], call: () => PromiseLike<T>): Promise<T> => {
+    const from = deadlineHooks.now();
+    try {
+      return await call();
+    } finally {
+      const ms = Math.round(deadlineHooks.now() - from);
+      if (ms >= READ_AGAIN_AFTER_MS && ms > (checkTimes.slowest?.ms ?? 0)) checkTimes.slowest = { check, ms };
+    }
+  };
   let promptSha256: string | null = null;
   // PR 2 (PO 2026-11-29): the guard's decision and the digest of the model's own pair, for any provider. Content-free.
   let guardDecision: GuardDecision | null = null;
@@ -1032,6 +1056,7 @@ export async function handler(
       retry_after_malformed: retryAfterMalformed,
       retry_after_s: retryAfterS,
       stopped_over_budget: stoppedOverBudget,
+      ...(checkTimes.slowest ? { slow_check: checkTimes.slowest.check, slow_check_ms: Math.min(600_000, checkTimes.slowest.ms) } : {}),
       ...(fallbackDiagnostic ? {
         fallback_mode: 'auto',
         fallback_path: fallbackDiagnostic.path.join('>') || null,
@@ -1069,11 +1094,11 @@ export async function handler(
     const preClockRead = () => deadlineHooks.timeout(PRE_CLOCK_READ_MS);
     const preClockTableRead = () => deadlineHooks.timeout(PRE_CLOCK_RETRIED_READ_MS);
     const profileDeadline = deadlineHooks.timeout(PRE_CLOCK_PROFILE_READ_MS);
-    const { error: profileError } = await askedAgainIfSilent(() => supabaseClient
+    const { error: profileError } = await timed('profile', () => askedAgainIfSilent(profileDeadline, (signal) => supabaseClient
       .from('user_profiles')
       .select('id')
-      .abortSignal(profileDeadline)
-      .single());
+      .abortSignal(signal)
+      .single()));
 
     if (profileError) {
       // PGRST116 = "No rows returned" which means no authenticated user (RLS blocked)
@@ -1132,8 +1157,10 @@ export async function handler(
         const answer = await supabaseClient.rpc('check_usage_limit').abortSignal(deadline);
         return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
       };
-      const first = await read();
-      return first.cut ? await read() : first;
+      return await timed('entitlement', async () => {
+        const first = await read();
+        return first.cut ? await read() : first;
+      });
     };
 
     // A synthetic readiness probe has separate admission: it never enters the session/usage/write path.
@@ -1192,7 +1219,7 @@ export async function handler(
       const deadline = preClockRead();
       return withinBound(supabaseClient.auth.getUser(), deadline);
     };
-    const userAnswer = await readUser() ?? await readUser();
+    const userAnswer = await timed('user', async () => await readUser() ?? await readUser());
     if (!userAnswer) {
       console.error('The signed-in user check did not answer within its bound.');
       return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
@@ -1203,7 +1230,7 @@ export async function handler(
       return finish({ error: 'Authentication failed' }, 401);
     }
 
-    const instanceAdmission = await checkAppAdmission();
+    const instanceAdmission = await timed('app_instance', checkAppAdmission);
     if (instanceAdmission === 'unavailable') {
       return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
     }
@@ -1215,13 +1242,13 @@ export async function handler(
     // transcript/metrics are deliberately ignored so one session cannot be relabelled as another.
     const readSession = async (columns: string) => {
       const deadline = preClockTableRead();
-      const answer = await askedAgainIfSilent(() => supabaseClient
+      const answer = await timed('session', () => askedAgainIfSilent(deadline, (signal) => supabaseClient
         .from('sessions')
         .select(columns)
         .eq('id', sessionId)
         .eq('user_id', userId)
-        .abortSignal(deadline)
-        .single());
+        .abortSignal(signal)
+        .single()));
       return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
     };
     let { data: sessionData, error: sessionError, cut: sessionCut } = await readSession(`${SESSION_EVIDENCE_COLUMNS}, product`);
@@ -1281,7 +1308,7 @@ export async function handler(
     // evidence that it was a Focus take makes the assertion a mismatch (PM RETURN 5850253992), never Focus coaching
     // handed to an Open Mic caller.
     if (expectsFocusPoints || (!marker && requestedProduct === 'open_mic')) {
-      focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
+      focusContext = await timed('focus', () => loadFocusContext(supabaseClient, sessionId, preClockTableRead));
       const refused = refuseFocusRead(focusContext);
       if (refused) return refused;
       if (!marker && requestedProduct === 'open_mic' && focusContext.kind === 'focus') {
@@ -1299,7 +1326,7 @@ export async function handler(
     if (cachedSuggestions && cachedSuggestions.version === 'gemini_coaching_v1' && marker !== 'open_mic') {
       if (!focusContext) {
         diagnosticPhase = 'focus';
-        focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
+        focusContext = await timed('focus', () => loadFocusContext(supabaseClient, sessionId, preClockTableRead));
         const refused = refuseFocusRead(focusContext);
         if (refused) return refused;
       }
@@ -1365,7 +1392,7 @@ export async function handler(
     // cached for a Focus take and later replayed as its Focus coaching.
     if (!focusContext) {
       diagnosticPhase = 'focus';
-      focusContext = await loadFocusContext(supabaseClient, sessionId, preClockTableRead);
+      focusContext = await timed('focus', () => loadFocusContext(supabaseClient, sessionId, preClockTableRead));
       const refused = refuseFocusRead(focusContext);
       if (refused) return refused;
     }
@@ -1385,7 +1412,7 @@ export async function handler(
       return null;
     };
     const consentBound = preClockTableRead();
-    const consent = await askedAgainIfSilent(() => readCoachingConsent(supabaseClient, userId, consentBound));
+    const consent = await timed('consent', () => askedAgainIfSilent(consentBound, (signal) => readCoachingConsent(supabaseClient, userId, signal)));
     if (consent.kind !== 'granted') return privacyRefusal(consent)!;
 
     diagnosticPhase = 'entitlement';

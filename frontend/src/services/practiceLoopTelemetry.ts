@@ -4,6 +4,7 @@ import type { COACHING_LIFECYCLE_END_REASONS, COACHING_LIFECYCLE_STAGES, Governe
 import { currentAttemptId, currentBootId, currentJourneyId } from '@/services/telemetry/journeyIdentity';
 import type { ProviderCodeFields } from '@/services/telemetry/providerCodes';
 import type { CoachingFallbackFields } from '@/services/telemetry/coachingFallbackCodes';
+import type { CoachingSlowCheckFields } from '@/services/telemetry/coachingSlowCheck';
 
 export type PracticeLoopReviewFailureReason =
   | 'access_denied'
@@ -53,7 +54,7 @@ export const MAX_REPORTED_PROVIDER_ATTEMPTS = 3;
 export const reportedProviderAttempts = (value: unknown): number =>
   Number.isInteger(value) && Number(value) >= 0 && Number(value) <= MAX_REPORTED_PROVIDER_ATTEMPTS ? Number(value) : 0;
 
-export interface AiCoachingDiagnosticTelemetry extends Partial<ProviderCodeFields>, CoachingFallbackFields {
+export interface AiCoachingDiagnosticTelemetry extends Partial<ProviderCodeFields>, CoachingFallbackFields, CoachingSlowCheckFields {
   diagnostic_request_id?: string;
   diagnostic_attempt_id?: string;
   client_attempt: number;

@@ -1,5 +1,6 @@
 import { providerCodeFields } from '@/services/telemetry/providerCodes';
 import { coachingFallbackFields } from '@/services/telemetry/coachingFallbackCodes';
+import { coachingSlowCheckFields } from '@/services/telemetry/coachingSlowCheck';
 import { reportedProviderAttempts, type AiCoachingDiagnosticTelemetry } from '@/services/practiceLoopTelemetry';
 
 /**
@@ -58,6 +59,7 @@ export const diagnosticEvent = (
     ...providerCodeFields(server),
     // R9 #2173: the Auto fallback facts (path, Claude outcome, override), re-validated; absent outside Auto.
     ...coachingFallbackFields(server),
+    ...coachingSlowCheckFields(server),
   };
 };
 
