@@ -386,6 +386,30 @@ export function repeatEligibilityEvidence(e: RepeatEligibility | undefined): Rec
     if (!closed || !consistent) return { repeatEligibility: 'contradictory', repeatExclusions: null };
     return { repeatEligibility: e.eligible ? 'eligible' : 'ineligible', repeatExclusions: [...(codes as string[])].sort().join(',') };
 }
+/** The receipt's own note of why J3.a compared no numbers. It stands in place of the row, never beside it (rwtAcceptance.ts). */
+export const NUMERIC_NOT_COMPARABLE_META = 'numericNotComparable';
+export const NUMERIC_NOT_COMPARABLE = Object.freeze(['first-take-not-comparable', 'repeat-not-comparable', 'filler-methods-differ'] as const);
+type SavedPair = { first: RepeatEligibility; repeat: RepeatEligibility };
+const eligibilityOf = (e: RepeatEligibility) => repeatEligibilityEvidence(e).repeatEligibility;
+/**
+ * Why two saved takes have no numbers to compare, or null. Only what was read and proven counts: a take's own saved evaluation says it is not
+ * comparable, or the check (`result`) read two known, different filler methods and the page showed no values for them. Anything unread,
+ * contradictory, missing or unlinked is no reason here: it holds the check (numericHoldReason).
+ */
+export function numericNotComparable(o: SavedPair & { result?: NumericResult | null }): (typeof NUMERIC_NOT_COMPARABLE)[number] | null {
+    const [first, repeat] = [eligibilityOf(o.first), eligibilityOf(o.repeat)];
+    if (first === 'ineligible') return 'first-take-not-comparable';
+    if (repeat === 'ineligible') return 'repeat-not-comparable';
+    return first === 'eligible' && repeat === 'eligible' && o.result?.result === 'NOT RUN' && o.result.facts?.reason === 'filler-methods-differ' ? 'filler-methods-differ' : null;
+}
+/** What must be read before a comparable pair's numbers can be judged. The first thing missing holds the row, by name. */
+export function numericHoldReason(o: SavedPair & { bound: number | null }): string | null {
+    const known = (e: RepeatEligibility) => ['eligible', 'ineligible'].includes(eligibilityOf(e) ?? '');
+    if (!known(o.first)) return 'first-take-evaluation-unread';
+    if (!known(o.repeat)) return 'repeat-evaluation-unread';
+    if (o.bound === null) return 'repeat-link-unread';
+    return o.bound === 0 ? 'repeat-not-linked' : o.bound === 1 ? null : 'repeat-linked-more-than-once';
+}
 export function numericComparisonRow(receipt: RowSink, r: NumericResult | null, repeat?: RepeatEligibility, saveTakeMs?: number): void {
     const facts = r?.facts ?? {};
     const reason = typeof facts.reason === 'string' && /^[a-z0-9-]{1,80}$/.test(facts.reason) ? facts.reason : 'unknown';

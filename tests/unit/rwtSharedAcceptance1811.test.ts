@@ -14,7 +14,7 @@ const suites = [
 describe('#1811 shared acceptance additions', () => {
     for (const [suite, additions] of suites) {
         const inventory = requiredAutomatedRows(suite)!;
-        const rows: ReceiptRow[] = [...inventory.required, ...inventory.product].map(step => ({ step, verdict: step === 'journey telemetry received' ? 'HOLD' : 'PASS', detail: 'fixture' }));
+        const rows: ReceiptRow[] = [...inventory.required, ...inventory.product, ...(inventory.conditional ?? [])].map(step => ({ step, verdict: step === 'journey telemetry received' ? 'HOLD' : 'PASS', detail: 'fixture' }));
         if (suite.startsWith('focus-')) rows.push({ step: 'human: Focus coaching', verdict: 'HUMAN', detail: 'pending',
             evidence: { observationId: 'focus_coaching_covers_points', runbookRow: 'Focus coaching', passCriterion: 'covers points', recorded: 'pending' } });
         const receipt = { suite, release: 'a'.repeat(40), rows, readback: { journeys: [{ journeyId: 'j1', stages: ['share_feedback'] }], reportedJourneyIds: [] } };

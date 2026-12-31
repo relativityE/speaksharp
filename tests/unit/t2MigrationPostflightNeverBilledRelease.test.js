@@ -19,7 +19,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
   COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
   FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION,
-  SERVICE_ONLY_RPC_GRANTS_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
+  SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -463,5 +463,37 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
     expect(contract(ledger).expected).toEqual(contract(ledger.slice(0, -1)).expected);
     expect(contract(ledger).inventory).toEqual(contract(ledger.slice(0, -1)).inventory);
+
+    // A finished zero filler count is the last row, directly after those grants, and moves only the Progress evaluation.
+    const finished = FINISHED_ZERO_FILLER_MIGRATION;
+    const evaluation = 'function:public.record_progress_evaluation(uuid)';
+    const [before, after] = ['preflight', 'postflight'].map(kind => readFileSync(`scripts/finished-zero-filler-db-${kind}.sql`, 'utf8'));
+    const refused = async (sql, code) => { await expect(pg.exec(sql)).rejects.toThrow(code); await pg.exec('ROLLBACK'); };
+    expect(() => contract([...ledger.filter(v => v !== grants.version), finished.version])).toThrow();
+    expect(() => contract([...ledger, finished.version, '20261231140001'])).toThrow();
+    await executeRetrySql('scripts/finished-zero-filler-db-preflight.sql');
+    await refused(after, 'FINISHED_ZERO_FILLER_LEDGER_MISMATCH');
+    await executeRetrySql(join(DIR, finished.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [finished.version]);
+    ledger.push(finished.version);
+    await executeRetrySql('scripts/finished-zero-filler-db-postflight.sql');
+    await refused(before, 'FINISHED_ZERO_FILLER_LEDGER_MISMATCH');
+    const [was, now] = [contract(ledger.slice(0, -1)).expected, contract(ledger).expected];
+    expect(Object.keys(now).filter(key => now[key] !== was[key])).toEqual([evaluation]);
+    expect(Object.keys(now)).toEqual(Object.keys(was));
+    const c1Of = installedRows => contract(installedRows).c1.functions.map(fn => [fn.signature, JSON.stringify(fn.expected)]);
+    const c1Before = new Map(c1Of(ledger.slice(0, -1)));
+    expect(c1Of(ledger).filter(([name, body]) => c1Before.get(name) !== body).map(([name]) => name)).toEqual(['public.record_progress_evaluation(uuid)']);
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    // Its own check refuses the old function under the new ledger row, and a retention pin that does not match.
+    const signature = "'public.record_progress_evaluation(uuid)'";
+    const [{ definition }] = (await pg.query(`SELECT pg_get_functiondef(to_regprocedure(${signature})) AS definition`)).rows;
+    await pg.exec(definition.replace("= '2'::jsonb", "= '3'::jsonb"));
+    await refused(after, 'FINISHED_ZERO_FILLER_CATALOG_MISMATCH');
+    await pg.exec(definition);
+    await pg.exec(`UPDATE public.transcript_retention_function_pins SET definition_md5=md5('other') WHERE signature=${signature}`);
+    await refused(after, 'FINISHED_ZERO_FILLER_CATALOG_MISMATCH');
+    await pg.exec(`UPDATE public.transcript_retention_function_pins SET definition_md5=md5(pg_get_functiondef(to_regprocedure(signature))) WHERE signature=${signature}`);
+    await pg.exec(after);
   }, 120_000);
 });

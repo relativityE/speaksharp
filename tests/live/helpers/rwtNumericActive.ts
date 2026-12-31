@@ -125,13 +125,21 @@ export const COUNTED_REPEAT_LABEL = 'Fillers counted now (um, uh, ah, you know)'
 const SAVED_FILLER_KEYS: readonly string[] = Object.freeze(['um', 'uh', 'ah', 'like', 'you_know', 'so', 'actually', 'oh', 'i_mean', 'basically', 'literally', 'kind_of', 'sort_of']);
 const COUNTED_KEYS: readonly string[] = Object.freeze(['um', 'uh', 'ah', 'you_know']);
 
-/** One take's counted fillers as a percent of its words, from the saved map alone. Null when the map is malformed or names none. */
-export function countedPercent(fillerCounts: unknown, words: unknown): number | null {
+/** fillerMethod.ts `agreedAndSettled`: both filler steps finished over the text that was saved. The only mark that makes a zero a measurement. */
+const FINISHED_COUNT: ReturnType<typeof savedFillerMethod> = 'mark-2';
+/**
+ * One take's counted fillers as a percent of its words. Null when the map is malformed. A total of zero is a value only with `zero`: the
+ * saved evaluation is comparable and the count is saved as finished; and then all four counted words must carry their own zero.
+ */
+export function countedPercent(fillerCounts: unknown, words: unknown, zero?: { eligible: unknown; measurements: unknown }): number | null {
     if (!fillerCounts || typeof fillerCounts !== 'object' || Array.isArray(fillerCounts)) return null;
     const entries = Object.entries(fillerCounts as Row);
     if (entries.some(([key, n]) => !SAVED_FILLER_KEYS.includes(key) || !Number.isInteger(n) || (n as number) < 0)) return null;
     const total = entries.reduce((sum, [key, n]) => sum + (COUNTED_KEYS.includes(key) ? n as number : 0), 0);
-    return total > 0 && Number.isInteger(words) && (words as number) > 0 ? (total / (words as number)) * 100 : null;
+    if (!Number.isInteger(words) || (words as number) <= 0) return null;
+    if (total === 0 && !(zero?.eligible === true && savedFillerMethod(zero.measurements) === FINISHED_COUNT
+        && COUNTED_KEYS.every((key) => Object.prototype.hasOwnProperty.call(fillerCounts, key)))) return null;
+    return (total / (words as number)) * 100;
 }
 
 /** How a saved take counted its fillers, from its saved measurements alone: no mark = 'plain'; exactly 1 to 5 = that way of counting (fillerMethod.ts); else null, unknown. */
@@ -264,19 +272,21 @@ export async function readExpectedActive(args: NumericActiveArgs, options: { rea
             if (row?.id !== id || row.user_id !== c.account.id) return answer('FAIL', 'counted-filler-identity-mismatch');
             methods.push(savedFillerMethod(row.pause_metrics));
         }
-        if (methods[0] === null || methods[0] !== methods[1]) return { value: { status: 'unavailable' } };
+        if (methods[0] === null || methods[1] === null) return { value: { status: 'unavailable' } };
+        if (methods[0] !== methods[1]) return { value: { status: 'unavailable', reason: FILLER_METHODS_DIFFER, marked: !methods.includes('plain') } };
     }
     if (expected.result || !counted || expected.value.metric !== 'filler_rate' || expected.value.status !== 'available') return expected;
     // Both takes are re-measured from their own saved rows, never from the page; either side uncountable means the panel shows no values.
     const percents: Array<number | null> = [];
     for (const id of [sourceSessionId, repeatSessionId]) {
-        const take = await db.from('sessions').select('id,user_id,filler_counts').eq('id', id).maybeSingle();
+        const take = await db.from('sessions').select('id,user_id,filler_counts,pause_metrics').eq('id', id).maybeSingle();
         const evaluation = await db.from('session_progress_evaluations').select(harness.SELECT.evaluation).eq('session_id', id)
             .eq('formula_version', pure.PROGRESS_FORMULA_VERSION).maybeSingle();
         if (take?.error || !take || evaluation?.error || !evaluation) notRun('G03 counted filler evidence unavailable');
         const row = take.data as Row | null, words = evaluation.data as Row | null;
         if (row?.id !== id || row.user_id !== c.account.id || words?.session_id !== id || words.user_id !== c.account.id) return answer('FAIL', 'counted-filler-identity-mismatch');
-        percents.push(countedPercent(row.filler_counts, words.word_count));
+        // Only a release that compares same-method takes alone can show a zero beside another take's count, so only there is one accepted.
+        percents.push(countedPercent(row.filler_counts, words.word_count, sealed?.method === 'same-only' ? { eligible: words.eligible, measurements: row.pause_metrics } : undefined));
     }
     const [before, after] = percents;
     if (before === null || after === null) return { value: { status: 'unavailable' } };
@@ -294,6 +304,11 @@ function countedObservation(observation: unknown): unknown {
     return { ...o, text: text.startsWith(label) ? `${pure.TARGET_METRIC_LABELS.filler_rate}:${text.slice(label.length)}` : 'unexpected measurement label' };
 }
 
+/** The saved methods are both known and differ, so the page must show no values (#1818). */
+const FILLER_METHODS_DIFFER = 'filler-methods-differ';
+/** ProgressPanel.tsx RepeatValues, for a comparison with no values; a unit test keeps the two equal. */
+export const NO_VALUES_TEXT = 'The original and repeat values for this comparison are not available.';
+
 /** The active check end to end: the expected values, then the panel the journey opened (a mirror of the harness observation). */
 export async function observeActive(args: NumericActiveArgs, options: { readBlob?: ReadBlob } = {}): Promise<Answer> {
     const expected = await readExpectedActive(args, options);
@@ -302,5 +317,12 @@ export async function observeActive(args: NumericActiveArgs, options: { readBlob
     try { await page.waitForFunction((route) => location.pathname === route && !!document.querySelector('[data-testid="progress-panel"] [data-testid="progress-direction"]') && !document.querySelector('[data-testid="progress-panel"] [data-testid="progress-loading"]'), '/progress/' + sourceSessionId, { timeout: 45000 }); } catch { return answer('NOT RUN', 'numeric-panel-not-settled'); }
     let observation: unknown;
     try { observation = await page.evaluate((route) => { const panel = document.querySelector('[data-testid="progress-panel"]'), nodes = panel ? Array.from(panel.querySelectorAll('[data-testid="progress-attempt-values"]')) : [], node = nodes[0], style = node ? getComputedStyle(node) : null; return { readable: true, pathMatches: location.pathname === route, settled: !!panel?.querySelector('[data-testid="progress-direction"]') && !panel?.querySelector('[data-testid="progress-loading"]'), count: nodes.length, visible: !!node && style?.visibility !== 'hidden' && style?.display !== 'none' && node.getClientRects().length > 0, text: node?.textContent ?? null }; }, '/progress/' + sourceSessionId); } catch { return answer('NOT RUN', 'numeric-ui-observation-unavailable'); }
-    return harness.verify(expected, (expected as { value: Record<string, unknown> }).value.measurement === 'counted_fillers' ? countedObservation(observation) : observation);
+    const value = (expected as { value: Record<string, unknown> }).value;
+    const verdict = harness.verify(expected, value.measurement === 'counted_fillers' ? countedObservation(observation) : observation);
+    // The harness has found the right, settled page and no expected values. Values shown for two methods that differ are a failure. The difference is
+    // a reason only when both takes carry their own mark and the page says it has no values: a take with no mark proves nothing.
+    if (value.reason !== FILLER_METHODS_DIFFER || verdict.facts?.reason !== 'source-comparison-evidence-unavailable') return verdict;
+    const seen = observation as { count?: unknown; visible?: unknown; text?: unknown };
+    if (seen.count === 1 && seen.visible === true && String(seen.text).replace(/\s+/g, ' ').trim() === NO_VALUES_TEXT) return value.marked === true ? answer('NOT RUN', FILLER_METHODS_DIFFER) : verdict;
+    return /→/.test(String(seen.text)) ? answer('FAIL', 'values-shown-across-filler-methods') : verdict;
 }

@@ -14,7 +14,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
     COUNTED_REPEAT_LABEL, countedPercent, NUMERIC_CONSUMER_PATHS, NUMERIC_SOURCE_SETS, matchingNumericSet, observeActive, preflightActive, readExpectedActive,
-    readPersistedNumeric, type NumericActiveArgs, type ReadBlob,
+    NO_VALUES_TEXT, readPersistedNumeric, savedFillerMethod, type NumericActiveArgs, type ReadBlob,
 } from '../live/helpers/rwtNumericActive';
 
 const ADAPTERS = resolve(__dirname, '../../tools/cloud-test/progress-numeric');
@@ -307,6 +307,44 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
             }
             expect(countedPercent({ um: 1 }, 0)).toBeNull();
         });
+        describe('a finished zero is a value, and nothing else is', () => {
+            const ZERO = { um: 0, uh: 0, ah: 0, you_know: 0, so: 3 }, DONE = { silencePercentage: 4, fillerPass: 2 };
+            const takes = (a: unknown, b: unknown, marks: [unknown, unknown] = [DONE, DONE], evals: [Row, Row] = [{}, {}]): Data => {
+                const d = saved(a, b);
+                d.sessions.forEach((s, i) => Object.assign(s, { pause_metrics: marks[i] }));
+                d.session_progress_evaluations.forEach((e, i) => Object.assign(e, evals[i]));
+                return d;
+            };
+            const shown = (values: string) => `${COUNTED_REPEAT_LABEL}: ${values}${TAIL}`;
+            it('zero to some, some to zero and zero to zero PASS on the exact numbers, and FAIL on any other', async () => {
+                for (const [a, b, values, wrong] of [[ZERO, B, '0.0 → 2.0', '2.0 → 0.0'], [A, ZERO, '5.0 → 0.0', '5.0 → 1.0'], [ZERO, ZERO, '0.0 → 0.0', '0.0 → 1.5']] as const) {
+                    expect([values, (await run(takes(a, b), shown(values))).result]).toEqual([values, 'PASS']);
+                    expect([wrong, (await run(takes(a, b), shown(wrong))).result]).toEqual([wrong, 'FAIL']);
+                }
+            });
+            it('CASUALTY: a zero is NOT RUN when a key is missing or invalid, the count is not marked finished, the marks differ or the take is not comparable', async () => {
+                const missing = { um: 0, uh: 0, you_know: 0, so: 3 };
+                const cases: Array<[string, Data]> = [
+                    ['a key missing', takes(A, missing)], ['only another word', takes(A, { so: 3 })], ['empty', takes(A, {})], ['text', takes(A, { ...ZERO, um: '0' })],
+                    ['null', takes(A, { ...ZERO, um: null })], ['negative', takes(A, { ...ZERO, um: -1 })], ['unknown key', takes(A, { ...ZERO, hmm: 0 })],
+                    ...[null, {}, { fillerPass: 1 }, { fillerPass: 3 }, { fillerPass: 4 }, { fillerPass: 5 }, { fillerPass: '2' }, { fillerPass: 6 }]
+                        .map((mark): [string, Data] => [`both marked ${JSON.stringify(mark)}`, takes(A, ZERO, [mark, mark])]),
+                    ['first take not comparable', takes(ZERO, B, [DONE, DONE], [{ eligible: false }, {}])], ['repeat not comparable', takes(A, ZERO, [DONE, DONE], [{}, { eligible: false }])],
+                ];
+                for (const [name, d] of cases) for (const values of ['5.0 → 0.0', '0.0 → 2.0']) expect([name, (await run(d, shown(values))).result]).toEqual([name, 'NOT RUN']);
+            });
+            it('CASUALTY: a zero whose count finished on one side only is counted differently, so showing any values is a FAIL', async () => {
+                for (const d of [takes(ZERO, B, [{ fillerPass: 5 }, DONE]), takes(A, ZERO, [DONE, { fillerPass: 5 }]), takes(A, ZERO, [DONE, null])]) for (const values of ['5.0 → 0.0', '0.0 → 2.0'])
+                    expect((await run(d, shown(values))).result).toBe('FAIL');
+            });
+            it('a zero alone, with no saved evidence beside it, is never a value; a positive count needs none', () => {
+                expect(countedPercent(ZERO, 100)).toBeNull();
+                expect(countedPercent(ZERO, 100, { eligible: 'true', measurements: DONE })).toBeNull();
+                expect(countedPercent(ZERO, 0, { eligible: true, measurements: DONE })).toBeNull();
+                expect(countedPercent(ZERO, 100, { eligible: true, measurements: DONE })).toBe(0);
+                expect(countedPercent(A, 100)).toBe(5);
+            });
+        });
         it('#1818 CASUALTY: takes that counted fillers in different or unknown ways are never a PASS, whatever the page shows', async () => {
             const shown = `${COUNTED_REPEAT_LABEL}: 5.0 → 2.0${TAIL}`;
             const marked = (a: unknown, b: unknown, metric: Row = {}): Data => {
@@ -314,17 +352,21 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
                 Object.assign(d.sessions[0], { pause_metrics: a }); Object.assign(d.sessions[1], { pause_metrics: b });
                 return d;
             };
-            const NONE = 'The original and repeat values for this comparison are not available.';
+            const NONE = NO_VALUES_TEXT;
+            expect(readFileSync(resolve(__dirname, '../../frontend/src/components/progress/ProgressPanel.tsx'), 'utf8')).toContain(`            ${NONE}\n`);
             for (const [a, b] of [[null, null], [{}, { silencePercentage: 4 }], [{ fillerPass: 1 }, { silencePercentage: 4, fillerPass: 1 }], [{ fillerPass: 2 }, { fillerPass: 2 }], [{ fillerPass: 5 }, { fillerPass: 5 }]]) {
                 expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'PASS']);
             }
             for (const [a, b] of [[null, { fillerPass: 1 }], [{ fillerPass: 1 }, {}], [{ fillerPass: 1 }, { fillerPass: 2 }], [{ fillerPass: 2 }, { fillerPass: 3 }], [null, { fillerPass: 5 }], [{ fillerPass: 6 }, { fillerPass: 6 }], [{ fillerPass: '1' }, { fillerPass: '1' }], [{ fillerPass: null }, null], [[], []]]) {
-                expect([a, b, (await run(marked(a, b), shown)).result]).toEqual([a, b, 'NOT RUN']);
-                expect([a, b, (await run(marked(a, b), NONE)).result]).toEqual([a, b, 'NOT RUN']);
+                // Two known, different methods: the page must say it has no values, and showing some is a failure. No mark, or an unknown one, is never the reason.
+                const methods = [a, b].map(savedFillerMethod), known = !methods.includes(null);
+                const answers = [await run(marked(a, b), shown), await run(marked(a, b), NONE), await run(marked(a, b), 'planted')].map((r) => `${r.result} ${r.facts?.reason}`);
+                const generic = 'NOT RUN source-comparison-evidence-unavailable';
+                expect([a, b, answers]).toEqual([a, b, known ? ['FAIL values-shown-across-filler-methods', methods.includes('plain') ? generic : 'NOT RUN filler-methods-differ', generic] : [generic, generic, generic]]);
             }
             // The older clarity score counts fillers too; pace does not, so pace is still compared.
             const clarity = marked(null, { fillerPass: 1 }, { target_metric: 'clear_delivery' });
-            expect(await readExpectedActive(activeArgs(clarity, 'open_mic'), COUNTED)).toEqual({ value: { status: 'unavailable' } });
+            expect(await readExpectedActive(activeArgs(clarity, 'open_mic'), COUNTED)).toEqual({ value: { status: 'unavailable', reason: 'filler-methods-differ', marked: false } });
             const pace = marked(null, { fillerPass: 1 }, { target_metric: 'pace', target_units: 'wpm' });
             expect((await readExpectedActive(activeArgs(pace, 'open_mic'), COUNTED) as Answer).value?.status).toBe('available');
         });
@@ -341,8 +383,8 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         expect(src).not.toMatch(/observeActive|preflightActive/);
     });
 
-    it('the Open Mic journey takes this active route with its own product and the bound attempt, never the harness observe', () => {
-        for (const [file, product] of [['../live/rwt-open-mic-first-session.live.spec.ts', 'open_mic']]) {
+    it('both journeys that compare take this active route with their own product and the bound attempt, never the harness observe', () => {
+        for (const [file, product] of [['../live/rwt-open-mic-first-session.live.spec.ts', 'open_mic'], ['../live/helpers/rwtFocusPointsJourney.ts', 'focus_points']]) {
             const src = readFileSync(resolve(__dirname, file), 'utf8');
             const step = src.slice(src.indexOf("test.step('saved and displayed comparison numbers match'"));
             const body = step.slice(0, step.indexOf('numericComparisonRow('));

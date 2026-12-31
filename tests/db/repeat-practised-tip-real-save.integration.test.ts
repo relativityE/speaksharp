@@ -91,6 +91,7 @@ const AFTER_D2 = [
     '20261227190000_account_deletion_for_paying_customers.sql',
     // Service-only grants: takes EXECUTE on seven service functions from the API roles; no function body, save or retention change.
     '20261229210000_service_only_rpc_grants.sql',
+    '20261231140000_finished_zero_filler_count_is_evidence_1472.sql',
 ];
 
 /** Only what Supabase provides outside the migrations (verbatim from the trial current-chain suite). */

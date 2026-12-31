@@ -45,7 +45,7 @@ const SUITES: Record<string, { humans: string[]; readback: boolean }> = {
 /** The complete receipt the suite's own inventory requires: every required and product row once, PASS (or its fixed HOLD). */
 function canonical(suite: string): { suite: string; release: string; meta: Record<string, string>; rows: ReceiptRow[]; readback: unknown } {
     const inv = requiredAutomatedRows(suite)!;
-    const steps = [...new Set([...inv.required, ...inv.product])];
+    const steps = [...new Set([...inv.required, ...inv.product, ...(inv.conditional ?? [])])];
     return {
         // J7.a's receipt must also record its same-page recovery state (samePageRecoveryErrors); the canonical one exercised it.
         suite, release: SHA, meta: { fixtureKind: 'synthetic', runScope: 'full-gate', ...(suite === 'adverse-mic-model-mic-denied' ? { samePageRecovery: 'EXERCISED' } : {}) },

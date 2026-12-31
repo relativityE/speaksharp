@@ -208,6 +208,8 @@ export function repeatMetricWordingVerdict(expected: ExpectedLines, page: PanelO
  * Both Focus legs (J3.a, J3.b). A saved take that names no point gives its repeat no target and nothing to compare: no attempt is stored
  * and no comparison is shown. A saved take whose verified missed point became the target (`saved-target-correct`) is the other case:
  * then exactly one attempt is stored, and that same row binds this take and this repeat. It is never credit for a comparison.
+ * A comparable first take that names no point still links its repeat for the delivery number alone: `firstTake: 'eligible'` (its own saved
+ * evaluation), a linked press and the same one attempt on both takes.
  * J1.b keeps both comparison rows unchanged.
  */
 export const NO_COMPARISON_ROW = 'no repeat comparison is shown or stored without a target';
@@ -215,6 +217,8 @@ export interface NoComparisonInput {
     /** The reason the same-target row PASSed with: `no-target-correct` or `saved-target-correct`; anything else establishes neither. */
     sameTargetReason: string | null;
     linkage: Linkage;
+    /** What the first take's own saved evaluation says; absent or 'unknown' = not read, so a linked press is not explained. */
+    firstTake?: 'eligible' | 'ineligible' | 'unknown';
     /** Attempts bound to the repeat take, and attempts on the first take's recommendations; null = a read failed. */
     stored: { boundToRepeat: number; onSource: number; sameAttempt: boolean } | null;
     page: { state: PanelObservation['state']; attemptLines: number; readsStable: boolean } | null;
@@ -287,6 +291,16 @@ export function noComparisonPrerequisite(input: Omit<NoComparisonInput, 'page'>)
         return { verdict: 'PASS', detail: 'the repeat had the saved target and exactly one attempt binds it to that take, so nothing is compared without a target', reason: 'target-bound-once' };
     }
     if (input.sameTargetReason !== 'no-target-correct') return { verdict: 'HOLD', detail: 'the repeat was not verified as correctly having no target', reason: 'no_target_unverified' };
+    if (input.linkage.kind === 'linked' && input.firstTake === 'ineligible') {
+        return { verdict: 'FAIL', detail: 'the repeat was linked although the first take is saved as not comparable', reason: 'linked_without_comparable_take' };
+    }
+    if (input.linkage.kind === 'linked' && input.firstTake === 'eligible') {
+        if (!input.stored) return { verdict: 'HOLD', detail: 'the stored attempts could not be read', reason: 'server_read_failed' };
+        if (input.stored.boundToRepeat !== 1 || input.stored.onSource !== 1 || !input.stored.sameAttempt) {
+            return { verdict: 'FAIL', detail: 'the repeat of a comparable take is not bound by exactly one attempt on its own take', reason: 'delivery_attempt_not_bound_once' };
+        }
+        return { verdict: 'PASS', detail: 'the repeat had no point to practise; the first take is comparable, so exactly one attempt links their delivery numbers', reason: 'delivery-link-bound-once' };
+    }
     if (input.linkage.kind !== 'unlinked') return { verdict: 'HOLD', detail: 'the practice press was not proven unlinked', reason: 'press_not_unlinked' };
     if (!input.stored) return { verdict: 'HOLD', detail: 'the stored attempts could not be read', reason: 'server_read_failed' };
     if (input.stored.boundToRepeat > 0 || input.stored.onSource > 0) return { verdict: 'FAIL', detail: 'an attempt is stored although the repeat had no target', reason: 'attempt_stored' };
@@ -305,4 +319,29 @@ export function noComparisonVerdict(input: NoComparisonInput): { verdict: 'PASS'
     }
     if (page.attemptLines > 0) return out('FAIL', 'the Progress panel shows a repeat comparison although the repeat had no target', 'comparison_shown');
     return out('PASS', 'the repeat had no target, so no attempt is stored and no repeat comparison is shown', 'no-comparison-correct');
+}
+
+/** J3.a: its take after the product switch is held for a few seconds, so it can never be compared, whatever its fillers. */
+export const SHORT_TAKE_ROW = 'a take too short to compare stores no comparison';
+export function shortTakeVerdict(input: {
+    saved: boolean;
+    evaluation: { state: 'observed'; eligible: boolean; exclusionReasons: readonly unknown[] } | { state: 'absent' | 'unread' | 'contradictory' };
+    /** Targets stored for this take, and attempts bound to it; null = a read failed. */
+    stored: { targets: number; attempts: number } | null;
+    /** That take's own Progress panel (readSettledPanel); null = not opened. */
+    page: NoComparisonInput['page'];
+}): { verdict: 'PASS' | 'FAIL' | 'HOLD'; detail: string; evidence: Record<string, string | number | boolean | null> } {
+    const { evaluation, stored, page } = input;
+    const tooShort = evaluation.state === 'observed' && evaluation.exclusionReasons.includes('too_short');
+    const out = (verdict: 'PASS' | 'FAIL' | 'HOLD', detail: string, reason: string) => ({ verdict, detail, evidence: { reason, evaluation: evaluation.state, tooShort,
+        targets: stored?.targets ?? null, attempts: stored?.attempts ?? null, panelState: page?.state ?? 'not_read', attemptLines: page?.attemptLines ?? null } });
+    if (!input.saved) return out('HOLD', 'the short take was not saved', 'short_take_not_saved');
+    if (stored && (stored.targets > 0 || stored.attempts > 0)) return out('FAIL', 'a comparison is stored for a take too short to compare', 'short_take_comparison_stored');
+    if (page && (page.attemptLines > 0 || (page.readsStable && page.state === 'eligible'))) return out('FAIL', 'Progress shows a comparison for a take too short to compare', 'short_take_comparison_shown');
+    if (evaluation.state !== 'observed') return out('HOLD', 'the short take\'s saved evaluation was not read', 'short_take_evaluation_unread');
+    if (evaluation.eligible) return out('FAIL', 'a take of a few seconds is saved as comparable', 'short_take_eligible');
+    if (!tooShort) return out('HOLD', 'the take was not saved as too short, so it does not test this rule', 'short_take_not_too_short');
+    if (!stored) return out('HOLD', 'the stored comparison rows could not be read', 'server_read_failed');
+    if (!page || !page.readsStable || page.state !== 'ineligible') return out('HOLD', 'the short take\'s own Progress panel was not read as settled with no comparison', 'short_take_panel_not_settled');
+    return out('PASS', 'the short take is saved as too short to compare, with no target and no attempt, and its own Progress page shows no comparison', 'no-comparison-too-short');
 }

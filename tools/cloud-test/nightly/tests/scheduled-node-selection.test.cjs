@@ -241,10 +241,10 @@ test('11. a companion leg earns nothing and owes its own receipt and cleanup; an
 test('12. a whole leg in a subset keeps the full nightly\'s strict leg verdict, with the checks nothing can prove listed as such', () => {
     const plan = planOf(['J3.a']);
     const every = Object.fromEntries(plan.tests.filter(t => !t.endsWith(':same-target-numeric')).map(t => [t, PASSED]));
-    const rows = { ...every, 'J3.a::AHT-02:same-target-numeric': { result: 'NOT_PROVEN', reason: 'no-comparable-repeat-in-journey' } };
+    const rows = { ...every, 'J3.a::AHT-02:same-target-numeric': { result: 'NOT_PROVEN', reason: 'first-take-not-comparable' } };
     const passed = judge(plan, [held('J3.a', rows, { outcome: 'PASS' })]);
     assert.deepEqual([passed.verdict, passed.subtests['J3.a::AHT-02:same-target-numeric']],
-        ['PASS', { status: 'NOT_SET', reason: 'no-comparable-repeat-in-journey', launched: true }]);
+        ['PASS', { status: 'NOT_SET', reason: 'first-take-not-comparable', launched: true }]);
     assert.equal(judge(plan, [held('J3.a', rows)]).verdict, 'NOT_SET', 'a held leg asked for whole is not a pass, whatever its rows say');
     assert.equal(judge(plan, [held('J3.a', { ...rows, [plan.tests[0]]: FAILED }, { outcome: 'PASS' })]).verdict, 'FAIL');
     // The full nightly reads no per-check results for this leg, so nothing about its verdict moved.

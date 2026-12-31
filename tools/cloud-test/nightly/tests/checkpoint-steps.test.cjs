@@ -38,7 +38,6 @@ test('the whole journey runs for a full nightly, a whole leg, a leg another one 
 
 test('every journey step that a selection can wait for is one the leg rests on, for each check of the three dispatches', () => {
     for (const [leg, dispatch] of [['J1.a', 'J1'], ['J3.a', 'J3.a'], ['J3.b', 'J3.b']]) for (const check of selectionCatalog().catalog.legs[leg].tests) {
-        if (check.endsWith(':same-target-numeric')) continue; // refused by name before any plan exists
         const row = check.split(':').pop();
         assert.deepEqual(checkpointSteps(custom(check), dispatch), [...new Set([...RECEIPT_STEPS[leg][row], ...SETUP[leg]])].sort(), check);
     }

@@ -90,7 +90,8 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(journey).toContain('readBoundReviewPairOnPage(page, repeatSessionId, journeyDoc, { loadMs: 15_000, pairMs: 15_000 })');
         expect(journey).toContain('const routed = await routeInJourneyDocument(tab, `/progress/${repeatSessionId}`, journeyDoc);');
         expect(journey).toContain('repeatCardId = routed ? await loadedReviewSessionId(tab) : null;');
-        expect(journey).toContain('if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {');
+        expect(journey).toContain('if (!noComparisonPrerequisite(input)) panelRead = await readTakePanel(persistedId!);');
+        expect(journey).toContain('if (!(await routeInJourneyDocument(page, route, journeyDoc))) return null;');
         expect(journey.match(/const tab = page; \/\/ #2055: the journey's one page/g)?.length).toBe(1);
         expect(journey).not.toMatch(/(tab|page|panelPage)\.close\(/);
     });
@@ -119,7 +120,7 @@ describe('#2055: the journey never opens a second page or a new document (struct
         expect(next).toBeGreaterThan(guard);
         expect(journey.slice(guard, next)).toMatch(/receipt\.row\(JOURNEY_STOPPED_ROW, 'HOLD'[\s\S]*throw new RwtJourneyStopped\(/);
         // A panel read from another document is never settled, so the row holds.
-        expect(journey).toContain('panelRead = await readSettledPanel({ takeId: persistedId!, reading,');
+        expect(journey).toContain('return readSettledPanel({ takeId, reading,');
         expect(journey).toContain('stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });');
     });
 });

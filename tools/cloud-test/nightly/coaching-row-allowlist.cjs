@@ -268,6 +268,9 @@ const FOCUS_FULL_ONLY = Object.freeze([
     // PO, 26 Dec: a person's coaching-quality question. Named so that the report can list it as reviewed separately; it is no planned check.
     ['human: Focus coaching helps cover the chosen points', 'human-focus-coaching-covers-points'],
     ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
+    ['a take too short to compare stores no comparison', 'short-take-stores-no-comparison'],
+    // Written only when both of J3.a's takes are comparable and linked; otherwise the receipt says why not (rwtAcceptance.ts).
+    ['saved and displayed comparison numbers match', 'comparison-numbers-match'],
     ['feedback', 'feedback'],
     ['feedback retention', 'feedback-retention'],
     ['feedback outcome (sent)', 'feedback-outcome-sent'],
@@ -284,6 +287,7 @@ const FOCUS_FULL_ONLY = Object.freeze([
 ]);
 const FOCUS_PARTIAL_ONLY = Object.freeze([
     ['no repeat comparison is shown or stored without a target', 'no-comparison-without-a-target'],
+    ['saved and displayed comparison numbers match', 'comparison-numbers-match'],
     ['run-owned cleanup', 'run-owned-cleanup'],
     ['J3.b: repeat take saved and reopened against the fixture', 'repeat-take-saved-and-reopened'],
     ['Focus coaching helps cover the chosen points', 'focus-coaching-helps-cover-the-chosen-points'],

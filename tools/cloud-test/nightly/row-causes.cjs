@@ -100,7 +100,10 @@ const flagCodes = (flags) => flags.flatMap(([, name]) => [`${name}:yes`, `${name
 
 /** repeatMetricWording.ts noComparisonVerdict (its PASS reason is not a cause) and the journey's own failed observation. */
 const NO_COMPARISON_REASONS = Object.freeze(['no_target_unverified', 'press_not_unlinked', 'server_read_failed', 'attempt_stored', 'panel_not_settled', 'comparison_shown',
-    'press_not_linked', 'target_attempt_not_bound_once']);
+    'press_not_linked', 'target_attempt_not_bound_once', 'linked_without_comparable_take', 'delivery_attempt_not_bound_once']);
+/** repeatMetricWording.ts shortTakeVerdict: J3.a's take of a few seconds, which can never be compared. */
+const SHORT_TAKE_REASONS = Object.freeze(['short_take_not_saved', 'short_take_comparison_stored', 'short_take_comparison_shown', 'short_take_panel_not_settled', 'short_take_evaluation_unread', 'short_take_eligible', 'short_take_not_too_short', 'server_read_failed']);
+const EVALUATIONS = Object.freeze(['observed', 'absent', 'unread', 'contradictory']);
 const LINKAGES = Object.freeze(['linked', 'unlinked', 'unverified']);
 const PANELS = Object.freeze(['eligible', 'not_settled', 'error', 'insufficient', 'ineligible', 'not_read']);
 const NO_COMPARISON_COUNTS = Object.freeze(['boundToRepeat', 'onSource', 'attemptLines']);
@@ -130,11 +133,14 @@ const ROW_CAUSES = Object.freeze([
     { suites: new Set(['open-mic-first-session']), step: 'probe saves isolated', id: 'probe-saves-isolated',
         read: (e, detail) => [(typeof detail === 'string' && Object.hasOwn(ISOLATION_CAUSES, detail) && ISOLATION_CAUSES[detail]) || '', ...ISOLATION_COUNTS.flatMap((f) => count(e, f))],
         vocabulary: list(Object.values(ISOLATION_CAUSES), countCodes(ISOLATION_COUNTS)) },
-    { suites: new Set(['focus-points-partial']), step: 'no repeat comparison is shown or stored without a target', id: 'no-comparison-without-a-target',
+    { suites: new Set(['focus-points-session', 'focus-points-partial']), step: 'no repeat comparison is shown or stored without a target', id: 'no-comparison-without-a-target',
         read: (e, detail) => [typeof e.reason === 'string' ? e.reason : OBSERVATION_FAILED.test(String(detail ?? '')) ? 'observation-failed' : '',
             ...word(e, 'linkage', 'linkage', LINKAGES), ...word(e, 'panelState', 'panel', PANELS), ...NO_COMPARISON_COUNTS.flatMap((f) => (e[f] === null ? [] : count(e, f))),
             ...flag(e, 'sameAttempt', 'same-attempt')],
         vocabulary: list(NO_COMPARISON_REASONS, 'observation-failed', LINKAGES.map((v) => `linkage:${v}`), PANELS.map((v) => `panel:${v}`), countCodes(NO_COMPARISON_COUNTS), 'same-attempt:yes', 'same-attempt:no') },
+    { suites: new Set(['focus-points-session']), step: 'a take too short to compare stores no comparison', id: 'short-take-stores-no-comparison',
+        read: (e) => [typeof e.reason === 'string' ? e.reason : '', ...word(e, 'evaluation', 'evaluation', EVALUATIONS), ...word(e, 'panelState', 'panel', PANELS), ...['targets', 'attempts', 'attemptLines'].flatMap((f) => (e[f] === null ? [] : count(e, f)))],
+        vocabulary: list(SHORT_TAKE_REASONS, EVALUATIONS.map((v) => `evaluation:${v}`), PANELS.map((v) => `panel:${v}`), countCodes(['targets', 'attempts', 'attemptLines'])) },
     { suites: new Set(['focus-points-session', 'focus-points-partial']), step: 'Practice again keeps the saved target', id: 'practice-again-keeps-the-saved-target',
         read: (e) => [typeof e.reason === 'string' ? e.reason : '', ...word(e, 'shown', 'shown', SHOWN_TARGETS), ...SAME_TARGET_FLAGS.flatMap(([f, name]) => flag(e, f, name))],
         vocabulary: list(SAME_TARGET_REASONS, SHOWN_TARGETS.map((v) => `shown:${v}`), flagCodes(SAME_TARGET_FLAGS)) },
@@ -147,4 +153,4 @@ const ROW_CAUSES = Object.freeze([
         vocabulary: list(JUDGE_HOLDS, 'no-coaching-answer', JUDGED_PARTS.flatMap(([, name]) => PART_VERDICTS.map((v) => `${name}:${v}`)),
             ['well', 'next'].flatMap((p) => GROUNDING.map((g) => `${p}-grounding:${g}`)), countCodes(['unsupportedDetailWords', 'spokenWordsWell'])) },
 ]);
-module.exports = { FENCE_CAUSES, SAME_TARGET_REASONS, SHOWN_TARGETS, ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };
+module.exports = { FENCE_CAUSES, SAME_TARGET_REASONS, SHOWN_TARGETS, ISOLATION_CAUSES, ISOLATION_COUNTS, NO_COMPARISON_REASONS, SHORT_TAKE_REASONS, EVALUATIONS, LINKAGES, PANELS, JUDGE_HOLDS, GROUNDING, ROW_CAUSES };

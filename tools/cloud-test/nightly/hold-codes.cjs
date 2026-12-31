@@ -22,7 +22,9 @@ const CLAIM=set(['window-not-observed','no-session','not-saved-in-window','owner
 const NUMERIC=set(['not-observed','unknown','numeric-source-not-run','source-recommendation-unavailable','source-recommendation-evidence-unavailable',
     'linked-attempt-unavailable','latest-attempt-order-ambiguous','completed-comparable-repeat-unavailable','source-evaluation-unavailable',
     'source-evaluation-ineligible-or-incomplete','saved-session-unavailable','numeric-panel-not-settled','numeric-ui-observation-unavailable',
-    'source-comparison-evidence-unavailable']);
+    'source-comparison-evidence-unavailable','filler-methods-differ',
+    // rwtHarnessParity.ts numericHoldReason: what the check needs was not read, or the repeat is not linked exactly once.
+    'first-take-evaluation-unread','repeat-evaluation-unread','repeat-link-unread','repeat-not-linked','repeat-linked-more-than-once']);
 const ELIGIBILITY=set(['absent','unread','contradictory','ineligible']);
 const EXCLUSION=set(['not_completed','too_short','too_few_words','no_transcript','no_clarity_evidence','unverified_attribution','engine_not_comparable','unknown']);
 const SIGNAL=set(['saved-signal-unread','saved-signal-none','saved-signal-invalid','saved-signal-without-a-line','saved-signal-usable']);
