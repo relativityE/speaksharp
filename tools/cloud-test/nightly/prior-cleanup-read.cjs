@@ -6,6 +6,7 @@
  */
 const { UNREADABLE, priorCleanupAdmission } = require('./prior-cleanup-gate.cjs');
 const { recordNeverLaunched } = require('./never-launched-cleanup.cjs');
+const { recordExecutedRun } = require('./executed-run-cleanup.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const API = `/repos/${REPO}/git`;
@@ -67,7 +68,8 @@ async function readBlob(api, sha, max = MAX) {
 /**
  * The issuer's pre-claim step: read the state since the baseline, then decide. Returns the state head the decision was
  * made on, so the claim can be pinned to it. A claim whose run GitHub proves never started a leg first gets its missing
- * cleanup record (never-launched-cleanup.cjs), once; the whole state is then read and decided again by the same gate.
+ * cleanup record (never-launched-cleanup.cjs), once, and run 53012000944 gets the one its own writer could not save
+ * (executed-run-cleanup.cjs); the whole state is then read and decided again by the same gate.
  */
 async function admitAfterPriorCleanup({ api, env, inventoryTarget, wait } = {}) {
     const baselineCommit = env?.NIGHTLY_CLEANUP_BASELINE_COMMIT;
@@ -75,7 +77,8 @@ async function admitAfterPriorCleanup({ api, env, inventoryTarget, wait } = {}) 
     let prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
     if (!prior.read) return { admitted: false, reason: prior.reason };
     let decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });
-    if (decided.reason === 'nightly-prior-cleanup-record-missing' && await recordNeverLaunched({ key: decided.slot, files: prior.files, stateHead: prior.stateHead, api, wait })) {
+    const missing = { key: decided.slot, files: prior.files, stateHead: prior.stateHead, api, wait };
+    if (decided.reason === 'nightly-prior-cleanup-record-missing' && (await recordNeverLaunched(missing) || await recordExecutedRun(missing))) {
         prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
         if (!prior.read) return { admitted: false, reason: prior.reason };
         decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });

@@ -49,7 +49,7 @@
  * name every one of its jobs exactly once (checked at load). Adding a leg job is a workflow edit, a WRITER_JOBS row and a
  * place in LAYOUT.
  */
-const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
+const { WRITER_JOBS } = require('./cleanup-writer-jobs.cjs');
 const { SEPARABLE_LEGS } = require('./test-selection.cjs');
 
 const ISSUER = 'reviewed-browser-issuer';

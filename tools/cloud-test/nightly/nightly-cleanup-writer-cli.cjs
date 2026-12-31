@@ -12,34 +12,8 @@ const fs = require('node:fs/promises');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { parseOccurrencePath, claimKeyIn } = require('./occurrence-key.cjs');
-const { DISPATCHES } = require('./regression-sequence.cjs');
+const { WRITER_JOBS, writerEntries } = require('./cleanup-writer-jobs.cjs');
 const { buildCleanupRecord, writeCleanupRecord } = require('./nightly-cleanup-record.cjs');
-
-const legsOf = (id) => Object.values(DISPATCHES.find(d => d.id === id).suites).flat();
-const ordinary = (job, id) => ({ job, kind: 'ordinary', dispatchId: id, legs: legsOf(id),
-    artifact: (run) => `nightly-disposition-${id}-${run}-1`, file: 'nightly-disposition.json' });
-const coaching = (job, id, file) => ({ job, kind: 'coaching', dispatchId: id, legs: legsOf(id),
-    artifact: (run) => `nightly-coaching-${id}-${run}-1`, file });
-const sandbox = (job, kind, journey, legs, artifact, file) => ({ job, kind, journey, legs, artifact, file });
-
-/** Every child job of nightly-node.yml, in run order, with the legs it owns and where its own receipt lands. */
-const WRITER_JOBS = Object.freeze([
-    coaching('coaching-j1', 'J1', 'nightly-coaching-disposition.json'),
-    { job: 'trial-j1-e', kind: 'trial', legs: ['J1.e'], artifact: (run) => `nightly-trial-J1e-${run}-1`,
-        file: 'nightly-trial-browser-disposition.json' },
-    sandbox('sandbox-deletion', 'sandbox-deletion', undefined, ['J1.f', 'J7.d'], (run) => `account-deletion-local-stack-${run}`,
-        'account-deletion-combined.json'),
-    sandbox('sandbox-j2', 'sandbox-billing', 'conversion', ['J2'], (run) => `billing-local-stack-conversion-${run}`,
-        'billing-local-stack-combined.json'),
-    coaching('coaching-j3-a', 'J3.a', 'nightly-coaching-disposition.json'),
-    coaching('coaching-j3-b', 'J3.b', 'nightly-coaching-disposition.json'),
-    // G10 (Dec 25): J1.c and J1.d, each on its own run-owned account, in its own job beside J1.
-    ...['J1.c', 'J1.d', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c']
-        .map(id => ordinary(`ordinary-${id.toLowerCase().replace('.', '-')}`, id)),
-    coaching('coaching-j8', 'J8', 'nightly-j8-disposition.json'),
-    sandbox('sandbox-j9-a', 'sandbox-billing', 'paid_account_kept', ['J9.a'],
-        (run) => `billing-local-stack-paid_account_kept-${run}`, 'billing-local-stack-combined.json'),
-]);
 
 async function exactFile(root, artifact, file) {
     try {
@@ -57,19 +31,7 @@ async function exactFile(root, artifact, file) {
 /** Pure apart from reading the artifacts directory: one buildCleanupRecord job entry per WRITER_JOBS row. */
 async function writerJobs({ root, needs, claim }) {
     if (!path.isAbsolute(root ?? '') || !needs || typeof needs !== 'object' || Array.isArray(needs)) return null;
-    const jobs = [];
-    for (const row of WRITER_JOBS) {
-        const need = needs[row.job];
-        const binding = { runId: claim.runId, attempt: 1, orchestrationSha: claim.sourceSha, servedSha: claim.servedSha,
-            ...(row.dispatchId ? { dispatchId: row.dispatchId } : {}), ...(row.journey ? { journey: row.journey } : {}) };
-        // Sandbox receipts bind to the release and stack run, not the served build, as legProof requires.
-        if (row.kind.startsWith('sandbox-')) delete binding.servedSha;
-        jobs.push({ legs: row.legs, admitted: true, kind: row.kind, binding,
-            jobResult: typeof need?.result === 'string' ? need.result : undefined,
-            testStep: typeof need?.outputs?.test_step === 'string' ? need.outputs.test_step : undefined,
-            bytes: await exactFile(root, row.artifact(claim.runId), row.file) });
-    }
-    return jobs;
+    return writerEntries({ needs, claim, bytesOf: row => exactFile(root, row.artifact(claim.runId), row.file) });
 }
 
 /** The claim this run made: exactly one occurrence on the issuer's confirmed state commit names this run. */
