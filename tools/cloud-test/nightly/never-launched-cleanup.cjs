@@ -9,7 +9,7 @@
  * write builds only on the exact state commit that was read. Anything missing, unreadable, doubled, re-run, moved or executed
  * writes nothing, and prior-cleanup-gate.cjs (unchanged) keeps refusing.
  */
-const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
+const { WRITER_JOBS } = require('./cleanup-writer-jobs.cjs');
 const { buildCleanupRecord, writeCleanupRecord } = require('./nightly-cleanup-record.cjs');
 const { parseOccurrencePath } = require('./occurrence-key.cjs');
 
@@ -20,10 +20,10 @@ const RUN_JOBS = Object.freeze([ISSUER, 'preflight', 'weekly-billing-single-acco
     ...WRITER_JOBS.map(row => row.job), 'nightly-journey-report', 'nightly-cleanup-writer', 'nightly-duration-gate']);
 const sorted = (names) => [...names].sort().join('\n');
 
-/** GitHub shows that the claimed run started nothing. */
-async function neverLaunched({ key, claim, api }) {
+/** GitHub's own complete job list for the claimed run: its only attempt, finished and failed, listing exactly `names`; else null. */
+async function failedRunJobs({ key, claim, api, names }) {
     const occurrence = parseOccurrencePath(`occurrence/${key}.json`);
-    if (!occurrence || (occurrence.runId !== null && occurrence.runId !== claim.runId)) return false;
+    if (!occurrence || (occurrence.runId !== null && occurrence.runId !== claim.runId)) return null;
     const event = occurrence.runId === null ? 'schedule' : 'workflow_dispatch';
     const onlyAttemptFailed = async () => {
         const run = await api('GET', `/repos/${REPO}/actions/runs/${claim.runId}`);
@@ -31,17 +31,23 @@ async function neverLaunched({ key, claim, api }) {
             run.repository?.full_name === REPO && run.head_repository?.full_name === REPO && run.head_branch === 'main' &&
             run.head_sha === claim.sourceSha && run.status === 'completed' && run.conclusion === 'failure';
     };
-    if (!(await onlyAttemptFailed())) return false;
+    if (!(await onlyAttemptFailed())) return null;
     const listed = await api('GET', `/repos/${REPO}/actions/runs/${claim.runId}/attempts/1/jobs?per_page=100`);
     const jobs = listed?.jobs;
     if (!Array.isArray(jobs) || jobs.length > 100 || listed.total_count !== jobs.length ||
-        sorted(jobs.map(j => j?.name)) !== sorted(RUN_JOBS) ||
+        sorted(jobs.map(j => j?.name)) !== sorted(names) ||
         !jobs.every(j => Number.isSafeInteger(j.id) && j.id > 0) || new Set(jobs.map(j => j.id)).size !== jobs.length ||
         !jobs.every(j => String(j.run_id) === claim.runId && j.run_attempt === 1 && j.head_sha === claim.sourceSha &&
-            j.status === 'completed' && Array.isArray(j.steps))) return false;
-    const issuer = jobs.find(j => j.name === ISSUER);
-    const others = jobs.filter(j => j !== issuer);
-    return issuer?.conclusion === 'failure' && others.every(j => j.conclusion === 'skipped' && j.steps.length === 0) && onlyAttemptFailed();
+            j.status === 'completed' && Array.isArray(j.steps))) return null;
+    return (await onlyAttemptFailed()) ? jobs : null;
+}
+const startedNothing = (j) => j.conclusion === 'skipped' && j.steps.length === 0;
+
+/** GitHub shows that the claimed run started nothing. */
+async function neverLaunched({ key, claim, api }) {
+    const jobs = await failedRunJobs({ key, claim, api, names: RUN_JOBS });
+    const issuer = jobs?.find(j => j.name === ISSUER);
+    return issuer?.conclusion === 'failure' && jobs.filter(j => j !== issuer).every(startedNothing);
 }
 
 /** True only when the record was written and read back. `files` is the state just read by prior-cleanup-read.cjs. */
@@ -56,4 +62,4 @@ async function recordNeverLaunched({ key, files, stateHead, api, wait } = {}) {
     } catch { return false; }
 }
 
-module.exports = { RUN_JOBS, neverLaunched, recordNeverLaunched };
+module.exports = { RUN_JOBS, failedRunJobs, startedNothing, neverLaunched, recordNeverLaunched };

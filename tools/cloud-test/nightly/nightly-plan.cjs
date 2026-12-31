@@ -9,7 +9,7 @@ const { DISPATCHES } = require('./regression-sequence.cjs');
 const { CONFIG: SELECTION_CONFIG } = require('./nightly-selection-config.cjs');
 const { selectionCatalog } = require('./receipt-subtests.cjs');
 const { LEGS: CHECKED_LEGS, unavailableReason } = require('./planned-checks.cjs');
-const { WRITER_JOBS } = require('./nightly-cleanup-writer-cli.cjs');
+const { WRITER_JOBS } = require('./cleanup-writer-jobs.cjs');
 const { allowedInFailedLegs, failedLegsQuota, failedLegsTermsProblem, runCoaching } = require('./failed-legs-diagnostic.cjs');
 
 /**

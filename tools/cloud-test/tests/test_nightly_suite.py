@@ -94,6 +94,8 @@ NIGHTLY_TEST_FILES = (
     "nightly-schedule-fixture.test.cjs",
     "nightly-schedule-report-path.test.cjs",
     "never-launched-cleanup.test.cjs",
+    "executed-run-cleanup.test.cjs",
+    "nightly-entry-processes.test.cjs",
     "nightly-state-claim.test.cjs",
     "nightly-subset-plan-state.test.cjs",
     "nightly-two-verdicts.test.cjs",
