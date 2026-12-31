@@ -1,9 +1,9 @@
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-// full-evidence waits for its upstream jobs through `needs:` (so it holds no runner and has no deadline to miss while
-// they queue), then, before it downloads or consumes any upstream evidence, this check requires the SAME upstream
-// results that `needs:` + "Require Upstream Success" required before:
+// full-evidence starts after `build`, when every test job of its run is already queued ahead of it, and executes the
+// changed tests while they run. Before it downloads or consumes any upstream evidence, this check requires the SAME
+// upstream results that `needs:` + "Require Upstream Success" required before:
 //
 //   unit-coverage-merge, edge-tests, build, health-check and every e2e shard: success;
 //   historical CI listings may include j1d-smoke; current CI keeps it as a separate manual workflow;

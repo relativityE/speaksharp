@@ -1,4 +1,4 @@
-// full-evidence waits for its upstream jobs through needs, then verifies their results in-job (scripts/ci-await-upstream-jobs.mjs).
+// full-evidence starts after build, executes the changed tests, then waits in-job for its upstream results (scripts/ci-await-upstream-jobs.mjs).
 // These tests hold that wait to the policy the old `needs:` + "Require Upstream Success" enforced, on real job
 // listings from this repository and on every failure shape: failure, skipped, cancelled, missing, timeout,
 // ambiguous, wrong head/run/attempt, API errors, partial listings and reruns.
@@ -134,16 +134,17 @@ function policyDrift(policy) {
   return problems;
 }
 
-describe('full-evidence waits through needs and keeps its evidence in one job', () => {
+describe('full-evidence starts after build and keeps its evidence in one job', () => {
   const steps = fullEvidence.steps;
   const at = (name) => steps.findIndex((s) => s.name === name);
   const wait = at('Wait for required upstream results (fail closed)');
 
-  it('needs scope and every upstream job it verifies, and keeps the selected-lane condition, runner and actions:read permission', () => {
-    // Waiting through needs holds no runner while the tests run and has no in-job deadline to miss under runner saturation.
-    expect(fullEvidence.needs).toEqual(['scope', ...PREVIOUS_UPSTREAM]);
-    // Every job the in-job verification requires is already finished when it runs, so it settles on its first read.
-    expect(UPSTREAM_POLICY.jobs.map((e) => e.job).every((job) => fullEvidence.needs.includes(job))).toBe(true);
+  it('needs only scope and build, verifies every upstream job in-job, and keeps the selected-lane condition, runner and actions:read permission', () => {
+    // Not scope alone (#2082): by the time build is done, this run's test jobs are all queued ahead of full-evidence.
+    expect(fullEvidence.needs).toEqual(['scope', 'build']);
+    for (const job of ['quality', 'unit-shard', 'edge-tests', 'e2e']) expect(needsOf(job).every((name) => ['scope', 'deps-prep'].includes(name))).toBe(true);
+    // The in-job wait still requires every job the old needs list named.
+    expect(UPSTREAM_POLICY.jobs.map((e) => e.job)).toEqual(expect.arrayContaining(PREVIOUS_UPSTREAM));
     expect(fullEvidence.if).toBe("(always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(fullEvidence['runs-on']).toBe('ubuntu-26.04');
     expect(fullEvidence.permissions).toEqual({ actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read' });
@@ -173,14 +174,15 @@ describe('full-evidence waits through needs and keeps its evidence in one job', 
     }
   });
 
-  it('keeps the native contracts, the wait and every consumer after it in the same job, in the same order', () => {
+  it('keeps the changed tests, the wait and every consumer after it in the same job, in the same order', () => {
     const writer = at('Generate qualified software quality evidence');
     const begin = at('Begin fresh quality evidence attempt');
     const compare = at('Resolve exact efficacy comparison base');
-    const native = at('Run changed native contracts once');
+    const native = at('Run changed tests once');
     expect(begin > -1 && begin < compare && compare < native && native < wait && wait < writer).toBe(true);
     const integration = at('Require integration for Python execution evidence');
-    expect(native < integration && integration < wait).toBe(true);
+    expect(integration > -1 && integration < native).toBe(true);
+    expect(steps[wait - 1]).toBe(steps[native]);
     expect(steps[native].run).toMatch(/node scripts\/write-native-execution-handoff\.mjs/);
     expect(steps[native].run).toMatch(/NATIVE_EXECUTION_HANDOFF=.*GITHUB_ENV/);
     expect(steps[native].if).toBeUndefined();
@@ -480,6 +482,31 @@ describe('polling with a deadline', () => {
     expect(out.state).toBe('blocked');
     expect(out.reasons).toEqual(expect.arrayContaining(['deadline reached', 'health-check: in_progress']));
     expect(out.polls).toBe(7);
+  });
+
+  // full-evidence can start while other runs hold every runner. Queue order reserves nothing, so the wait must hold by
+  // itself at the production deadline: jobs that never get a runner, or are listed only late, are never passed.
+  it('no free runner for this run\'s tests: waits the full 45 minutes, then blocks naming them; late jobs still count', async () => {
+    const WAITING = /^(unit-shard-|unit-coverage-merge|health-check|e2e-shard-)/;
+    const queued = green.jobs.map((j) => (WAITING.test(j.name) ? { ...j, status: 'queued', conclusion: null, started_at: null, completed_at: null } : j));
+    const unlisted = green.jobs.filter((j) => !WAITING.test(j.name));
+    const minutes = (jobsAt) => {
+      const c = clock();
+      return run(async () => { const jobs = jobsAt(c.now() / 60_000); return page(jobs, jobs.length); }, { ...c, deadlineMs: undefined, intervalMs: undefined })
+        .then((out) => ({ ...out, waited: c.now() / 60_000 }));
+    };
+    const reasons = ['deadline reached', expect.stringMatching(/^unit-coverage-merge/), expect.stringMatching(/^health-check/), expect.stringMatching(/^e2e-shard-1/)];
+    for (const starved of [queued, unlisted]) {
+      const out = await minutes(() => starved);
+      expect(out).toMatchObject({ state: 'blocked', waited: 45 });
+      expect(out.reasons).toEqual(expect.arrayContaining(reasons));
+    }
+    const late = await minutes((minute) => (minute < 20 ? unlisted : minute < 40 ? queued : green.jobs));
+    expect(late.state).toBe('ready');
+    expect(late.waited).toBeGreaterThanOrEqual(40);
+    const cancelled = await minutes((minute) => (minute < 20 ? unlisted : set(green.jobs, 'health-check', { conclusion: 'cancelled' })));
+    expect(cancelled.state).toBe('blocked');
+    expect(cancelled.waited).toBeLessThan(21);
   });
 
   it('a failure stops the wait at once', async () => {

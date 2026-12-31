@@ -95,7 +95,7 @@ function condition(expression, flag, allowed = 'true', operation = 'all') {
     const script = String(expression).replace(/^\$\{\{\s*|\s*\}\}$/g, '')
         .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
     return runInNewContext(script, { inputs: { deploy_production: flag, operation }, needs,
-        github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' }, always: () => true }, { timeout: 100 });
+        github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' }, always: () => true, cancelled: () => false }, { timeout: 100 });
 }
 const workflow = (name) => load(readFileSync(`.github/workflows/${name}.yml`, 'utf8'));
 describe('production workflow admission before production environments and secrets', () => {

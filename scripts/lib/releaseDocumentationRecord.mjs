@@ -63,6 +63,8 @@ export async function generateReleaseRecord({ trigger, operation, phase }, depen
     const proof = await qualifyExactMain(trigger.expectedSha, dependencies.readGithub, (seen) => {
         if (seen.reason) reason = seen.reason;
         if (seen.ci) evidence.ci = { runId: seen.ci.runId, attempt: seen.ci.attempt };
+        // A post-merge reuse names the pull request run that executed the carried jobs; they are never written as success.
+        if (seen.carriedFrom) evidence.ci = { ...evidence.ci, carriedFrom: seen.carriedFrom };
         if (seen.requiredJobs) evidence.requiredJobs = seen.requiredJobs.map(({ name, conclusion }) => ({ name, conclusion }));
     });
     if (!proof.allowed || proof.state !== 'QUALIFIED' || proof.releaseSha !== trigger.expectedSha
@@ -102,8 +104,9 @@ export async function releaseRecordControls({ trigger, staleSha }, dependencies)
 const requiredJobsLine = (jobs) => {
     if (!jobs?.length || jobs.every(job => job.conclusion === 'unread')) return 'not read';
     const passed = jobs.filter(job => job.conclusion === 'success').length;
-    const other = jobs.filter(job => job.conclusion !== 'success').map(job => `${job.name}=${job.conclusion}`);
-    return `${passed}/${REQUIRED_RELEASE_JOBS.length} success` + (other.length ? ` (${other.join(', ')})` : '');
+    const carried = jobs.filter(job => job.conclusion === 'carried').length;
+    const other = jobs.filter(job => !['success', 'carried'].includes(job.conclusion)).map(job => `${job.name}=${job.conclusion}`);
+    return `${passed}/${REQUIRED_RELEASE_JOBS.length} success` + (carried ? `, ${carried} carried` : '') + (other.length ? ` (${other.join(', ')})` : '');
 };
 
 // Call only on a record produced by generateReleaseRecord; not a validator or release credential.
@@ -120,6 +123,8 @@ export function markdownReleaseRecord(record) {
         '- Phase: ' + (record.phase ?? 'not valid') + '; operation: ' + (record.operation ?? 'not valid'),
         '- Release SHA: ' + sha,
         '- Exact main CI: ' + ci,
+        ...(record.ci?.carriedFrom ? ['- Carried, not run on main: executed by pull request run '
+            + `${record.ci.carriedFrom.runId}, attempt ${record.ci.carriedFrom.attempt}, at \`${record.ci.carriedFrom.headSha}\`, tested as \`${record.ci.carriedFrom.testedSha}\` (identical content)`] : []),
         '- Required jobs: ' + requiredJobsLine(record.requiredJobs),
         ...(record.controls ? [`- Safety checks: stale SHA ${record.controls.staleSha}; `
             + `Edge live without an Edge receipt ${record.controls.edgeWithoutReceipt}`] : []),

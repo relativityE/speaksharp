@@ -53,6 +53,8 @@ async function prepareBrowserAuthority({occurrence,servedSha,approvedPolicy,appr
     let state;
     try{state=await claim({occurrence,servedSha,policyDigest:approvedDigest,pinnedRoot:scope.stateRoot});}
     catch{return refuse('nightly-parent-state-claim-unverified');}
+    // Name the claim's own refusal, so the run page says which step of the reservation failed.
+    if (state?.admitted===false&&/^nightly-(?:state|slot|approval)-[a-z-]{1,64}$/.test(state.reason??'')) return refuse(state.reason);
     if (state?.admitted!==true||!SHA.test(state.stateCommit??'')||!isDeepStrictEqual(state.claim,{
         schema:'speaksharp-nightly-claim/v1',slot:occurrence.slot,runId:occurrence.runId,attempt:1,
         sourceSha:occurrence.sha,servedSha,policyDigest:approvedDigest,

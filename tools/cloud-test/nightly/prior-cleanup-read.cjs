@@ -5,6 +5,7 @@
  * be complete, and a record that cannot be fetched or parsed is passed on as UNREADABLE, so the gate refuses.
  */
 const { UNREADABLE, priorCleanupAdmission } = require('./prior-cleanup-gate.cjs');
+const { recordNeverLaunched } = require('./never-launched-cleanup.cjs');
 
 const REPO = 'relativityE/speaksharp';
 const API = `/repos/${REPO}/git`;
@@ -65,14 +66,20 @@ async function readBlob(api, sha, max = MAX) {
 
 /**
  * The issuer's pre-claim step: read the state since the baseline, then decide. Returns the state head the decision was
- * made on, so the claim can be pinned to it.
+ * made on, so the claim can be pinned to it. A claim whose run GitHub proves never started a leg first gets its missing
+ * cleanup record (never-launched-cleanup.cjs), once; the whole state is then read and decided again by the same gate.
  */
-async function admitAfterPriorCleanup({ api, env, inventoryTarget } = {}) {
+async function admitAfterPriorCleanup({ api, env, inventoryTarget, wait } = {}) {
     const baselineCommit = env?.NIGHTLY_CLEANUP_BASELINE_COMMIT;
     const baselineDate = env?.NIGHTLY_CLEANUP_BASELINE_DATE;
-    const prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
+    let prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
     if (!prior.read) return { admitted: false, reason: prior.reason };
-    const decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });
+    let decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });
+    if (decided.reason === 'nightly-prior-cleanup-record-missing' && await recordNeverLaunched({ key: decided.slot, files: prior.files, stateHead: prior.stateHead, api, wait })) {
+        prior = await readPriorCleanupFiles({ api, baselineCommit, baselineDate });
+        if (!prior.read) return { admitted: false, reason: prior.reason };
+        decided = priorCleanupAdmission({ baselineDate, files: prior.files, inventoryTarget });
+    }
     if (!decided.admitted) return { admitted: false, reason: decided.reason };
     return { admitted: true, stateHead: prior.stateHead };
 }

@@ -141,7 +141,7 @@ it('the required report executes the actual reuse branch and refuses missing or 
     }
     expect(workflow.jobs['review-qualification'].needs).toEqual(['scope','full-evidence']);
     expect(workflow.jobs.report.needs).not.toContain('review-qualification');
-    expect(workflow.jobs['merge-qualification'].steps.at(-1).run).toContain('results["review-qualification"] !== "success"');
+    expect(workflow.jobs['merge-qualification'].steps.some(step=>step.run?.includes('results["review-qualification"] !== "success"'))).toBe(true);
 });
 
 describe('actual selected artifact ZIP reader',()=>{

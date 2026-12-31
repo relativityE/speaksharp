@@ -52,7 +52,7 @@ describe('deployment invalidates deletion authority before any worker change', (
         expect(await run()).toMatchObject({ status: 'HOLD', mutationOutcome: 'unknown' });
         expect(fetcher).toHaveBeenCalledTimes(2);
     });
-    it.each([['"7"', '9'], ['"7"', '8', '"9"'], ['"7"', '{}'], ['"9223372036854775807"']])('wrong acknowledgment/readback or overflow cannot authorize deployment: %j', async (...values) => {
+    it.each([['"7"', '9'], ['"7"', '8', '"9"'], ['"7"', '{}'], ['"9223372036854775807"']])('wrong acknowledgment/readback or overflow cannot authorize deployment: case %#', async (...values) => {
         const { run } = fixture(values);
         expect((await run()).status).toBe('HOLD');
     });
@@ -60,7 +60,7 @@ describe('deployment invalidates deletion authority before any worker change', (
         const { run } = fixture(['x'.repeat(257)]);
         expect(await run()).toMatchObject({ status: 'HOLD', mutationOutcome: 'not_attempted' });
     });
-    it('one invalidation precedes every backend mutation job and both jobs require its success', () => {
+    it('an invalidation precedes every backend mutation, once per run: in its own job, or inside the Edge-only release', () => {
         const workflow = parse(readFileSync('.github/workflows/deploy-supabase-migrations.yml', 'utf8'));
         const guardName = 'invalidate-account-closure-authority';
         const guard = workflow.jobs[guardName];
@@ -72,10 +72,12 @@ describe('deployment invalidates deletion authority before any worker change', (
         expect(guard.if).toContain("needs.validate-edge-configuration.outputs.allowed == 'true'");
         const invalidations = Object.values(workflow.jobs).flatMap((job) => job.steps ?? [])
             .filter((step) => step.run === 'node scripts/account-closure-invalidate.mjs');
-        expect(invalidations).toHaveLength(1);
-        expect(invalidations[0]['continue-on-error']).toBeUndefined();
-        expect(invalidations[0].env).toMatchObject({ SUPABASE_URL: '${{ vars.SUPABASE_URL }}',
-            SUPABASE_PROJECT_ID: '${{ vars.SUPABASE_PROJECT_ID }}', SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}' });
+        expect(invalidations.map((step) => step.if)).toEqual([undefined, `\${{ needs.${guardName}.result != 'success' }}`]);
+        for (const step of invalidations) {
+            expect(step['continue-on-error']).toBeUndefined();
+            expect(step.env).toMatchObject({ SUPABASE_URL: '${{ vars.SUPABASE_URL }}',
+                SUPABASE_PROJECT_ID: '${{ vars.SUPABASE_PROJECT_ID }}', SUPABASE_SERVICE_ROLE_KEY: '${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}' });
+        }
         for (const name of ['deploy-production-db', 'deploy-edge-functions']) {
             expect(workflow.jobs[name].needs).toContain(guardName);
             expect(workflow.jobs[name].if).toContain(`needs.${guardName}.result == 'success'`);

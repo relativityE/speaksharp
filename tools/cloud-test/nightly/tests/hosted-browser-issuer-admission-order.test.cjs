@@ -128,7 +128,7 @@ test('CONTROL: with scope present and no prior claim, the same fixture reaches t
     const s = scenario(t);
     const result = await run(s.env, s.cwd);
     assert.equal(result.admitted, false);
-    assert.equal(result.reason, 'nightly-parent-state-claim-unverified');
+    assert.equal(result.reason, 'nightly-state-claim-not-confirmed');
     // The claim began: it read the state ref again and compared the pinned state root, then the fake transport refused it.
     assert.equal(claimReads(s.calls).length, 1);
     assert.ok(s.calls.some(([, u]) => u.endsWith(`${FILES.scope}?ref=${PIN}`)));

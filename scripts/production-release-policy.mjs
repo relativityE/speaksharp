@@ -9,6 +9,16 @@ export const REQUIRED_RELEASE_JOBS = ['build', 'edge-tests', 'unit-coverage-merg
     ...[1, 2, 3, 4, 5, 6, 7, 8].map((shard) => `unit-shard-${shard}`),
     ...[1, 2, 3, 4].map((shard) => `e2e-shard-${shard}`)];
 
+// Main may carry these from the pull request run that tested the identical content (scripts/lib/ciMergedEvidence.mjs).
+// REQUIRED_RELEASE_JOBS is unchanged: each one still ran and passed, here or in that named run. The rest always run here.
+export const CARRIED_RELEASE_JOBS = REQUIRED_RELEASE_JOBS.filter((name) => ['edge-tests', 'unit-coverage-merge',
+    'health-check', 'full-evidence'].includes(name) || /^(?:unit|e2e)-shard-\d+$/.test(name));
+// How GitHub lists the jobs a carried main leaves out: each once, a skipped matrix once under its unfilled name.
+export const CARRIED_SKIPPED_JOBS = ['deps-prep', 'quality', 'edge-tests', 'unit-coverage-merge', 'health-check',
+    'lighthouse-advisory', 'full-evidence', 'unit-shard-${{ matrix.shard }}', 'e2e-shard-${{ matrix.shard }}'];
+const FRESH_ON_MAIN = ['scope', 'report', 'sca-osv', 'zero-reference scan', 'hosted ALLOWED_ORIGIN read-only check',
+    ...REQUIRED_RELEASE_JOBS.filter((name) => !CARRIED_RELEASE_JOBS.includes(name))];
+
 async function boundedBody(response) {
     const reader = response.body?.getReader();
     if (!reader) throw new Error('missing body');
@@ -96,16 +106,40 @@ export async function qualifyExactMain(expectedSha, readGithub, observe = () => 
             && jobs.find((job) => job.name === name).status === 'completed'
             && jobs.find((job) => job.name === name).conclusion === 'success';
         observe({ requiredJobs: requiredJobResults(jobs) });
+        let carriedFrom = null;
         if (!REQUIRED_RELEASE_JOBS.every(passed)) {
-            return hold('required_job_not_passed');
+            carriedFrom = await carriedEngineering({ run, jobs, passed, expectedSha, readGithub });
+            if (!carriedFrom) return hold('required_job_not_passed');
+            observe({ carriedFrom, requiredJobs: REQUIRED_RELEASE_JOBS.map((name) => ({ name,
+                conclusion: CARRIED_RELEASE_JOBS.includes(name) ? 'carried' : 'success' })) });
         }
         // Recheck after qualification reads; callers also recheck immediately before mutation.
         const latest = await readGithub(`${prefix}/git/ref/heads/main`);
         if (latest.object?.sha !== expectedSha) return hold('main_moved_during_read');
-        return { allowed: true, state: 'QUALIFIED', releaseSha: expectedSha, ciRunId: run.id, ciAttempt: run.run_attempt };
+        return { allowed: true, state: 'QUALIFIED', releaseSha: expectedSha, ciRunId: run.id, ciAttempt: run.run_attempt,
+            ...(carriedFrom ? { carriedFrom } : {}) };
     } catch {
         return hold('ci_unreadable');
     }
+}
+
+// Main's first push run may leave the carried jobs unrun, never failed, and only while GitHub's own records still show
+// the pull request run that executed all of them on this exact content. A later attempt must have run everything here.
+async function carriedEngineering({ run, jobs, passed, expectedSha, readGithub }) {
+    const skipped = (name) => jobs.filter((job) => job.name === name).length === 1
+        && jobs.some((job) => job.name === name && job.status === 'completed' && job.conclusion === 'skipped');
+    // Exactly these jobs, each once: a missing, doubled, renamed or extra one is not a carried run.
+    if (run.run_attempt !== 1 || !FRESH_ON_MAIN.every(passed) || !CARRIED_SKIPPED_JOBS.every(skipped)
+        || jobs.length !== FRESH_ON_MAIN.length + CARRIED_SKIPPED_JOBS.length) return null;
+    const { carriedWitness, isCarriedWitness, verifyMergedSource } = await import('./lib/ciMergedEvidence.mjs');
+    const verified = await verifyMergedSource({ sha: expectedSha, read: readGithub });
+    if (!verified.eligible) return null;
+    const { runId, attempt, head: headSha, checkoutHead: testedSha } = verified.source;
+    const carriedFrom = { runId, attempt, headSha, testedSha };
+    // The same source main itself accepted then, in all three jobs that decided it; never another one found now.
+    const witness = carriedWitness(carriedFrom, expectedSha);
+    return ['scope', 'report', 'merge-qualification'].every((name) => isCarriedWitness(jobs.find((job) => job.name === name), witness))
+        ? carriedFrom : null;
 }
 
 // One read of production's public page: exactly one `window.__APP_RELEASE__` marker carrying a full lowercase SHA.

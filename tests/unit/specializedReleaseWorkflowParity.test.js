@@ -285,6 +285,11 @@ describe('specialized release proofs consolidated without running on ordinary CI
                     delete step.if;
                 }
                 expect(optional).toHaveLength(id === 'private-recording-proof' ? 1 : 0);
+                // Added since: when main carried its tests from the pull request, say how to get metrics made on this SHA.
+                const added = /# Main may have carried its test evidence[\s\S]*?\nfi\n\n/;
+                const fetchStep = activeJob.steps.find((step) => step.name === 'Fetch software quality evidence from CI');
+                expect(added.test(fetchStep?.run)).toBe(id === 'service-level-evidence');
+                if (fetchStep) fetchStep.run = fetchStep.run.replace(added, '');
                 expect(activeJob).toEqual({ ...oldJob, 'runs-on': id === 'live-stripe-price-audit' ? oldRunner : 'ubuntu-24.04',
                     // R8: three takes on one new account, with time left to delete it.
                     ...(id === 'private-recording-proof' ? { 'timeout-minutes': 40 } : {}) });
