@@ -332,14 +332,12 @@ const EDGE_TERMINAL_REVIEW_REASONS = new Set([
 const quotaCheckFailedBeforeSending = (diagnostic: Record<string, unknown>): boolean =>
   diagnostic.reason === 'quota_unavailable' && diagnostic.provider_attempts === 0;
 /**
- * Live, Dec 31 (nightly J3.a): two reviews were refused because our own account or allowance check gave no answer in time, and the
- * page left both as failures. The Edge states that nothing was sent to a provider, so the page asks once more by itself: no
- * coaching can be paid for twice or lost. A cut allowance check may have counted, so the second request can use one more daily
- * unit; that is why it is one retry, and only on this exact refusal.
+ * Live, Dec 31 (nightly J3.a): a review was refused because our own account check gave no answer in time, and the page left it as a
+ * failure. The Edge answers this refusal before it writes anything: no admission, no daily unit, no provider. So the page asks once
+ * more by itself. A failed allowance check is NOT asked again: its write may have landed, and a new request would count twice.
  */
-const refusedBeforeSending = (status: number | null, diagnostic: Record<string, unknown> | null): boolean =>
-  status === 503 && diagnostic?.status === 503 && diagnostic.provider_attempts === 0
-  && (diagnostic.reason === 'profile_unavailable' || quotaCheckFailedBeforeSending(diagnostic));
+const accountCheckRefusedBeforeSending = (status: number | null, diagnostic: Record<string, unknown> | null): boolean =>
+  status === 503 && diagnostic?.status === 503 && diagnostic.reason === 'profile_unavailable' && diagnostic.provider_attempts === 0;
 const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
 const pendingInMemory = new Map<string, string | null>();
 const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
@@ -849,16 +847,18 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     /**
      * #1473 — ONE BOUNDED LIFECYCLE PER REQUEST (the automatic first request, or one manual press).
      *
-     * There are two automatic re-entries, both only on the Edge's own statement that no provider was asked: an explicit 425
-     * before any generation or quota admission (a bounded wait), and one retry of an account or allowance check that gave no
-     * answer (refusedBeforeSending). An answer with unknown delivery is not a new generation opportunity. Every visible outcome
-     * belongs to this exact session and request generation.
+     * There are two automatic re-entries, both before any generation or quota admission: an explicit 425 (a bounded wait), and
+     * one retry of an account check that gave no answer (accountCheckRefusedBeforeSending). That retry shares the first ask's
+     * deadline, so the two together never outlast one request. An answer with unknown delivery is not a new generation
+     * opportunity. Every visible outcome belongs to this exact session and request generation.
      */
     let pendingWaits = 0;
     let attempt = 1;
+    let deadline = 0;
     for (;;) {
       const diagnosticAttemptId = createCoachingDiagnosticId();
       const attemptStartedAt = performance.now();
+      if (attempt === 1) deadline = attemptStartedAt + COACHING_LIFECYCLE_TIMEOUT_MS;
       lifecycle.attemptId = diagnosticAttemptId;
       lifecycle.clientAttempt = attempt;
       lifecycle.waitingRetry = false;
@@ -900,7 +900,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: false });
           setRevokedFor(requestSessionId);
         }
-      }, COACHING_LIFECYCLE_TIMEOUT_MS);
+      }, deadline - attemptStartedAt);
       let serverDiagnostic: Record<string, unknown> | null = null;
       setView({ sessionId: requestSessionId, suggestions: null, isLoading: true, error: null, retrying: false });
       setFailureReasonFor(null);
@@ -1043,8 +1043,11 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         // Focus results or model readiness can be briefly pending before any quota or provider call.
         // Only the still-current card can continue its bounded wait. For a replaced card, remember
         // that this attempt never started generation so an explicit retry can be offered.
-        const retryRefusal = attempt === 1 && refusedBeforeSending(status, serverDiagnostic);
-        if (retryRefusal || (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS)) {
+        const retryRefusal = attempt === 1 && accountCheckRefusedBeforeSending(status, serverDiagnostic);
+        const waitAgain = knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS;
+        // A wait of the first ask starts its own deadline, as before. The retry, and anything after it, has only what is left.
+        const ownDeadline = waitAgain && attempt === 1;
+        if ((retryRefusal || waitAgain) && (ownDeadline || performance.now() + retryBackoffMs < deadline)) {
           if (!isCurrentRequest()) {
             settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal('unavailable'));
             endLifecycle(lifecycle, notCurrentReason());
@@ -1056,8 +1059,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
             outcome: 'retrying', reason: typeof serverDiagnostic?.reason === 'string' ? serverDiagnostic.reason : 'unavailable',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
-          if (retryRefusal) attempt = 2;
-          else pendingWaits += 1;
+          if (waitAgain) pendingWaits += 1;
           lifecycle.waitingRetry = true;
           setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: true });
           const proceed = await new Promise<boolean>((resolve) => {
@@ -1067,7 +1069,12 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
             }, retryBackoffMs);
           });
           if (!proceed) { endLifecycle(lifecycle, notCurrentReason()); return; }
-          continue;
+          // A sleeping tab can stretch the pause past the deadline: then nothing more is sent, and the refusal is shown.
+          if (ownDeadline || performance.now() < deadline) {
+            if (retryRefusal) attempt = 2;
+            continue;
+          }
+          lifecycle.waitingRetry = false;
         }
         logger.error({ err }, "Error fetching AI suggestions:");
         failure = getSafeAiSuggestionError(err, closedFailure.code, closedFailure.coachingMessage);

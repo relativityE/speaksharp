@@ -344,13 +344,10 @@ describe('AISuggestions Integration', () => {
             code: 'profile_unavailable', diagnostics: { phase: 'auth', provider_attempts: attempts } }));
         const sentAttempts = () => mockSupabaseClient.functions.invoke.mock.calls.map(([, options]) => options?.body?.client_attempt);
 
-        // Live, Dec 31 (nightly J3.a): two reviews were left failed because our own checks gave no answer in time.
-        it.each([
-            ['daily-limit', () => quotaFailure(0)],
-            ['account', () => accountCheckFailure(0)],
-        ])('a failed %s check that sent nothing is asked once more by itself, and the review renders with no failure reported', async (name, failure) => {
-            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure()).mockResolvedValue(okResponse);
-            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-check-once-${name}`} retryBackoffMs={10} />);
+        // Live, Dec 31 (nightly J3.a): a review was left failed because our own account check gave no answer in time.
+        it('a failed account check that sent nothing is asked once more by itself, and the review renders with no failure reported', async () => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(accountCheckFailure(0)).mockResolvedValue(okResponse);
+            render(<AISuggestions transcript="Hello world" canReview sessionId="s-check-once" retryBackoffMs={10} />);
             expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
             await sleep(60);
             expect(sentAttempts()).toEqual([1, 2]);
@@ -358,20 +355,23 @@ describe('AISuggestions Integration', () => {
             expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
         });
 
+        // The allowance write may have landed, so asking again by itself could use a second daily unit (Sam, Dec 31).
         it.each([
-            ['daily-limit', () => quotaFailure(0)],
-            ['account', () => accountCheckFailure(0)],
-        ])('a %s check that fails twice stops there: Try again is offered, and only a press sends more', async (name, failure) => {
-            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure()).mockResolvedValueOnce(failure()).mockResolvedValue(okResponse);
-            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-check-twice-${name}`} retryBackoffMs={10} />);
+            ['daily-limit check that fails is never asked again by itself', () => quotaFailure(0), [1]],
+            ['account check that fails twice stops there', () => accountCheckFailure(0), [1, 2]],
+        ])('a %s: Try again is offered, and only a press sends more', async (name, failure, sentByItself) => {
+            mockSupabaseClient.functions.invoke.mockResolvedValue(okResponse);
+            sentByItself.forEach(() => mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure()));
+            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-stops-${name.slice(0, 7)}`} retryBackoffMs={10} />);
             const again = await screen.findByRole('button', { name: /try again/i });
             expect(screen.queryByText(ambiguousCopy)).toBeNull();
             await sleep(60);
-            expect(sentAttempts(), 'one automatic retry, never two').toEqual([1, 2]);
+            await sleep(60);
+            expect(sentAttempts()).toEqual(sentByItself);
             expect(trackPracticeLoopReviewFailed).toHaveBeenCalledTimes(1);
             await userEvent.setup().click(again);
             expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
-            expect(sentAttempts()).toEqual([1, 2, 1]);
+            expect(sentAttempts()).toEqual([...sentByItself, 1]);
         });
 
         it.each([
