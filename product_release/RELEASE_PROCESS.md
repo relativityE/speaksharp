@@ -201,7 +201,8 @@ fork, or GitHub could not confirm it). No repository variable is involved; the f
 
 **Promotion and advancement.** App is the selected production release operator. For an
 explicitly authorized promotion, select one exact qualified, independently reviewed,
-main-green SHA and the bounded operation. `deploy_production=true` expresses that selection;
+main-green SHA and the bounded operation. A main run that carries its merged PR's evidence counts as green only
+when the release policy re-derives the exact source run (`QUALITY.md` section 7); otherwise it holds. `deploy_production=true` expresses that selection;
 it does not replace separate frontend/Edge/migration/secrets/provider/account permissions,
 existing confirmations, drain invalidation or mandatory operation readbacks.
 

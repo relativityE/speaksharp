@@ -239,7 +239,7 @@ describe('applicable independent DB/STT workflows are load-bearing', () => {
           const listPath = baseUrl + '/actions/workflows/' + record.file + '/runs?event=pull_request&head_sha=' + headSha + '&per_page=100';
           if (path === listPath) return response('workflow_runs', record.list);
           const attemptPath = baseUrl + '/actions/runs/' + record.run.id + '/attempts/' + record.run.run_attempt;
-          if (path === attemptPath) return record.run;
+          if (path === attemptPath) return record.attempt ?? record.run;
           if (path === attemptPath + '/jobs?per_page=100') return response('jobs', record.jobs);
         }
         throw new Error('unexpected endpoint');
@@ -329,6 +329,42 @@ describe('applicable independent DB/STT workflows are load-bearing', () => {
     if (issue === 'repository') record.run.head_repository = {...repo,id:42};
     if (issue === 'attempt') record.run.run_attempt = null;
     expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-run-misbound'});
+  });
+  it('accepts an attempt record whose own updated_at differs by a second from the unchanged listed run', async () => {
+    const f = fake();
+    for (const record of f.records) record.attempt = {...record.run, updated_at: '2026-12-26T22:09:05Z'};
+    expect(await runCheck(f)).toMatchObject({qualified:true});
+  });
+  it.each([['id',999],['run_attempt',2],['status','in_progress'],['conclusion','failure'],['head_sha',baseSha]])(
+    'still refuses an attempt record whose %s differs from the listed run', async (field, value) => {
+      const f = fake();
+      f.records[0].attempt = {...f.records[0].run, [field]: value};
+      expect(await runCheck(f)).toMatchObject({qualified:false,reason:'specialized-attempt-misbound'});
+    });
+  it.each([['updated_at','2026-12-26T22:09:06Z','specialized-run-moved'],['id',999,'specialized-attempt-misbound'],
+    ['run_attempt',2,'specialized-attempt-misbound'],['status','in_progress','specialized-attempt-misbound'],
+    ['conclusion','failure','specialized-attempt-misbound'],['head_sha',baseSha,'specialized-attempt-misbound']])(
+    'refuses when %s of the attempt record changes after its jobs were read', async (field, value, reason) => {
+      const f = fake();
+      const [record] = f.records;
+      let details = 0;
+      const read = async path => {
+        if (path.endsWith('/runs/' + record.run.id + '/attempts/1') && ++details === 2) return {...record.run, [field]: value};
+        return f.read(path);
+      };
+      expect(await runCheck({...f, read})).toMatchObject({qualified:false,reason});
+      expect(details).toBe(2);
+    });
+  it('still waits when the listed run itself moves between the two list readings', async () => {
+    const f = fake();
+    const [record] = f.records;
+    const moved = {...record.run, updated_at: '2026-12-26T22:09:05Z'};
+    let lists = 0;
+    const read = async path => {
+      if (path.includes('/workflows/' + record.file + '/runs?') && ++lists === 2) return response('workflow_runs', [moved]);
+      return f.read(path);
+    };
+    expect(await runCheck({...f, read})).toMatchObject({qualified:false,reason:'specialized-run-moved'});
   });
   it('refuses newest failed run even when older exact success exists', async () => {
     const f = fake();

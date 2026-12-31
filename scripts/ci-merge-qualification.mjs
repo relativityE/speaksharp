@@ -239,9 +239,14 @@ function boundRun(run, binding, file) {
       && pr.head.repo?.id === binding.repositoryId && pr.base.repo?.id === binding.repositoryId);
 }
 
+function sameAttempt(a, b) {
+  return a.id === b.id && a.run_attempt === b.run_attempt && a.status === b.status && a.conclusion === b.conclusion;
+}
+
+// Movement is judged between two readings of the same endpoint. GitHub's attempt record keeps its own updated_at, which
+// can differ by a second from the list's for an unchanged run, so the two endpoints' times are never compared.
 function sameRun(a, b) {
-  return a.id === b.id && a.run_attempt === b.run_attempt && a.status === b.status
-    && a.conclusion === b.conclusion && a.updated_at === b.updated_at;
+  return sameAttempt(a, b) && a.updated_at === b.updated_at;
 }
 
 /** Reject a successful workflow whose selected lane was actually skipped, omitted or taken from another attempt. */
@@ -272,9 +277,12 @@ async function auditWorkflow(read, repo, binding, file, expected) {
   const run = observed.run;
   const attemptPath = repo + '/actions/runs/' + run.id + '/attempts/' + run.run_attempt;
   const detail = await read(attemptPath);
-  if (!boundRun(detail, binding, file) || !sameRun(detail, run)) return fail('specialized-attempt-misbound');
+  if (!boundRun(detail, binding, file) || !sameAttempt(detail, run)) return fail('specialized-attempt-misbound');
   const jobList = await read(attemptPath + '/jobs?per_page=100');
   if (!expectedJobsGreen(jobList, detail, expected)) return fail('specialized-required-job-not-green');
+  const again = await read(attemptPath);
+  if (!boundRun(again, binding, file) || !sameAttempt(again, run)) return fail('specialized-attempt-misbound');
+  if (!sameRun(detail, again)) return wait('specialized-run-moved');
   const final = latestRun(await read(listPath), binding, file);
   if (final.decision) return final.decision;
   return sameRun(run, final.run) ? ok() : wait('specialized-run-moved');
