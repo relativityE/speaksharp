@@ -16,7 +16,7 @@ import {
   readSignedInUser,
   deadlineHooks,
   PRE_CLOCK_PROFILE_READ_MS,
-  PRE_CLOCK_TOTAL_MS,
+  PRE_CLOCK_TOTAL_MS, PRE_CLOCK_USER_CHECK_MS,
   READ_AGAIN_AFTER_MS,
   AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
@@ -5074,10 +5074,10 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 4_000, []]);
     nothingSpent(r);
   });
-  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 2 s', async () => {
+  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 4 s', async () => {
     for (const getUserRejects of [false, true]) {
       const r = await preClockRun({ slow: { getUser: STALL_MS, getUserRejects } });
-      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 2 * READ, []],
+      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', PRE_CLOCK_USER_CHECK_MS, []],
         `late answer is ${getUserRejects ? 'a failure' : 'the user'}`);
       nothingSpent(r);
     }
@@ -5093,6 +5093,11 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
       assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 1_300], label);
       assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
     }
+  });
+  await t.step('live, Dec 31 (nightly J3.a, the user check cut at 2 s): an answer after 2 s and before 4 s still counts', async () => {
+    const r = await preClockRun({ slow: { getUser: [3_900] } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3_900]);
+    assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], 'one admission, one quota unit, one AI call');
   });
   await t.step('the active-instance check: no answer is a 503 by 2 s; a refusal or a read error is final at the first answer', async () => {
     const stalled = await preClockRun({ slow: { appInstance: [STALL_MS] } });
@@ -5271,14 +5276,14 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
   await t.step('checks that take over 12 s in all shorten the AI budget by the excess: every AI hanging, the request still ends within the page\'s 60 s', async () => {
     const hang = { gemini: [{ hang: true as const }, { hang: true as const }], claude: [{ hang: true as const }] };
     const prompt = await fallbackRun(hang);
-    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const slow = { profile: 3_900, getUser: [3_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
     const r = await fallbackRun({ ...hang, slow });
-    const checks = 17_200;
+    const checks = 19_200;
     assertEquals([prompt.status, r.status], [502, 502]);
     assertEquals([prompt.elapsed <= PROVIDER_BUDGET_MS, r.elapsed > checks, r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS], [true, true, true], `took ${prompt.elapsed} and ${r.elapsed} ms`);
   });
   await t.step('the shortened AI budget still covers the save: slow checks, Gemini hanging, Claude answering, slow bookkeeping', async () => {
-    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const slow = { profile: 3_900, getUser: [3_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
     const r = await fallbackRun({ gemini: [{ hang: true }], claude: [{ status: 200 }], slow });
     assertEquals([r.status, r.d.fallback_path, r.mock.state.updated !== null], [200, 'selected_gemini>claude', true]);
     assertEquals(r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS, true, `took ${r.elapsed} ms`);
@@ -5305,7 +5310,7 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
   }
   await t.step('a refusal by one of the account checks names the check that refused, not the slowest one', async () => {
     const r = await preClockRun({ slow: { profile: 3_900, getUser: [STALL_MS] } });
-    assertEquals([r.status, r.body.code, r.d.slow_check, r.d.slow_check_ms], [503, 'profile_unavailable', 'user', 2 * READ]);
+    assertEquals([r.status, r.body.code, r.d.slow_check, r.d.slow_check_ms], [503, 'profile_unavailable', 'user', PRE_CLOCK_USER_CHECK_MS]);
     const slowOnly = await preClockRun({ slow: { profile: 3_900 } });
     assertEquals([slowOnly.status, slowOnly.d.slow_check, slowOnly.d.slow_check_ms], [200, 'profile', 3_900], 'control: a request that is served names its slowest check');
   });

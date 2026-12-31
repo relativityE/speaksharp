@@ -88,10 +88,12 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  * PO 2026-12-04 (pre-timer bounds): the 45 s budget starts only once a request is admitted, so the calls BEFORE it get their own
  * bound, in every mode:
  * - PRE_CLOCK_READ_MS for a replay's authority read, which no library retries.
- * - PRE_CLOCK_CHECK_MS for the signed-in user check, the active-instance check and the entitlement check, which decide whether
- *   anyone gets coaching at all. One with no answer after 1 s is asked once more beside the first (askedAgainIfSilent), so an
- *   answer that takes 1.3 s still counts. The total is the same 2 s as the two separate 1 s tries this replaces. They only
+ * - PRE_CLOCK_CHECK_MS for the active-instance check and the entitlement check, which with the signed-in user check decide
+ *   whether anyone gets coaching at all. One with no answer after 1 s is asked once more beside the first (askedAgainIfSilent),
+ *   so an answer that takes 1.3 s still counts. The total is the same 2 s as the two separate 1 s tries this replaces. They only
  *   read, an answer is always final, and no answer still refuses.
+ * - PRE_CLOCK_USER_CHECK_MS for the signed-in user check: the same rules, with the profile read's 4 s. The auth server gave no
+ *   answer within 2 s in a live run (Dec 31, nightly J3.a), asked twice, so the review was refused before anything was sent.
  * - PRE_CLOCK_RETRIED_READ_MS for a table read (the session, each Focus Points read, the first consent read).
  *   The initial profile read alone has its own bounded 4 s window after the observed live timeout. Each of these reads is
  *   asked a second time inside its bound when the first gives no answer (askedAgainIfSilent).
@@ -115,6 +117,7 @@ export const PRE_CLOCK_RETRIED_READ_MS = 2_500;
 // The live account-profile read has separately timed out. Give this read more recovery headroom only;
 // all other pre-admission reads keep their bounds, and a missing or expired answer still refuses access.
 export const PRE_CLOCK_PROFILE_READ_MS = 4_000;
+export const PRE_CLOCK_USER_CHECK_MS = 4_000;
 export const PRE_CLOCK_WRITE_MS = 1_500;
 /** Ops' "cap reached" estimate prices one typical call (the transcript ceiling plus the prompt frame), never a real prompt. */
 const CLAUDE_READBACK_PROMPT_BYTES = 12_000;
@@ -1226,7 +1229,7 @@ export async function handler(
 
     // auth-js takes no abort signal: the check is raced against its bound, and a cut one is a 503 (profile_unavailable), never
     // "not signed in".
-    const userDeadline = preClockCheck();
+    const userDeadline = deadlineHooks.timeout(PRE_CLOCK_USER_CHECK_MS);
     const userAnswer = await timed('user', () =>
       withinBound(askedAgainIfSilent(userDeadline, () => readSignedInUser(supabaseClient, authHeader)), userDeadline));
     if (!userAnswer) {

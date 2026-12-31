@@ -340,16 +340,50 @@ describe('AISuggestions Integration', () => {
         const quotaFailure = (attempts: unknown) => httpErrorWithBody(503, async () => ({
             code: 'quota_unavailable', diagnostics: { phase: 'quota', provider_attempts: attempts } }));
 
-        it('a failed daily-limit check that sent nothing offers Try again, and sends again only when pressed', async () => {
-            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(quotaFailure(0)).mockResolvedValue(okResponse);
-            render(<AISuggestions transcript="Hello world" canReview sessionId="s-quota-down" retryBackoffMs={10} />);
+        const accountCheckFailure = (attempts: unknown, status = 503) => httpErrorWithBody(status, async () => ({
+            code: 'profile_unavailable', diagnostics: { phase: 'auth', provider_attempts: attempts } }));
+        const sentAttempts = () => mockSupabaseClient.functions.invoke.mock.calls.map(([, options]) => options?.body?.client_attempt);
+
+        // Live, Dec 31 (nightly J3.a): two reviews were left failed because our own checks gave no answer in time.
+        it.each([
+            ['daily-limit', () => quotaFailure(0)],
+            ['account', () => accountCheckFailure(0)],
+        ])('a failed %s check that sent nothing is asked once more by itself, and the review renders with no failure reported', async (name, failure) => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure()).mockResolvedValue(okResponse);
+            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-check-once-${name}`} retryBackoffMs={10} />);
+            expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
+            await sleep(60);
+            expect(sentAttempts()).toEqual([1, 2]);
+            expect(trackPracticeLoopReviewFailed).not.toHaveBeenCalled();
+            expect(screen.queryByRole('button', { name: /try again/i })).toBeNull();
+        });
+
+        it.each([
+            ['daily-limit', () => quotaFailure(0)],
+            ['account', () => accountCheckFailure(0)],
+        ])('a %s check that fails twice stops there: Try again is offered, and only a press sends more', async (name, failure) => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(failure()).mockResolvedValueOnce(failure()).mockResolvedValue(okResponse);
+            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-check-twice-${name}`} retryBackoffMs={10} />);
             const again = await screen.findByRole('button', { name: /try again/i });
             expect(screen.queryByText(ambiguousCopy)).toBeNull();
             await sleep(60);
-            expect(mockSupabaseClient.functions.invoke, 'never resent on its own').toHaveBeenCalledTimes(1);
+            expect(sentAttempts(), 'one automatic retry, never two').toEqual([1, 2]);
+            expect(trackPracticeLoopReviewFailed).toHaveBeenCalledTimes(1);
             await userEvent.setup().click(again);
             expect(await screen.findByText('Clear opening.')).toBeInTheDocument();
-            expect(mockSupabaseClient.functions.invoke).toHaveBeenCalledTimes(2);
+            expect(sentAttempts()).toEqual([1, 2, 1]);
+        });
+
+        it.each([
+            ['after a provider attempt', 1, 503],
+            ['with no attempt count', undefined, 503],
+            ['with another status', 0, 502],
+        ])('CONTROL: a failed account check %s is never resent on its own', async (_case, attempts, status) => {
+            mockSupabaseClient.functions.invoke.mockResolvedValueOnce(accountCheckFailure(attempts, status)).mockResolvedValue(okResponse);
+            render(<AISuggestions transcript="Hello world" canReview sessionId={`s-check-${String(attempts)}-${status}`} retryBackoffMs={10} />);
+            await waitFor(() => expect(card()).toHaveAttribute('data-lifecycle', 'terminal'));
+            await sleep(60);
+            expect(sentAttempts()).toEqual([1]);
         });
 
         it.each([

@@ -331,6 +331,15 @@ const EDGE_TERMINAL_REVIEW_REASONS = new Set([
  */
 const quotaCheckFailedBeforeSending = (diagnostic: Record<string, unknown>): boolean =>
   diagnostic.reason === 'quota_unavailable' && diagnostic.provider_attempts === 0;
+/**
+ * Live, Dec 31 (nightly J3.a): two reviews were refused because our own account or allowance check gave no answer in time, and the
+ * page left both as failures. The Edge states that nothing was sent to a provider, so the page asks once more by itself: no
+ * coaching can be paid for twice or lost. A cut allowance check may have counted, so the second request can use one more daily
+ * unit; that is why it is one retry, and only on this exact refusal.
+ */
+const refusedBeforeSending = (status: number | null, diagnostic: Record<string, unknown> | null): boolean =>
+  status === 503 && diagnostic?.status === 503 && diagnostic.provider_attempts === 0
+  && (diagnostic.reason === 'profile_unavailable' || quotaCheckFailedBeforeSending(diagnostic));
 const AMBIGUOUS_REVIEW_MESSAGE = "Your session is saved. We couldn’t confirm whether the review finished. Check for it without starting another review.";
 const pendingInMemory = new Map<string, string | null>();
 const pendingKey = (ownerId: string, takeId: string): string => `coaching-pending:${ownerId}:${takeId}`;
@@ -840,13 +849,14 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     /**
      * #1473 — ONE BOUNDED LIFECYCLE PER REQUEST (the automatic first request, or one manual press).
      *
-     * The only automatic re-entry is an explicit 425 before any generation or quota admission. An answer
-     * with unknown delivery is not a new generation opportunity. Every visible outcome belongs to this
-     * exact session and request generation.
+     * There are two automatic re-entries, both only on the Edge's own statement that no provider was asked: an explicit 425
+     * before any generation or quota admission (a bounded wait), and one retry of an account or allowance check that gave no
+     * answer (refusedBeforeSending). An answer with unknown delivery is not a new generation opportunity. Every visible outcome
+     * belongs to this exact session and request generation.
      */
     let pendingWaits = 0;
+    let attempt = 1;
     for (;;) {
-      const attempt = 1;
       const diagnosticAttemptId = createCoachingDiagnosticId();
       const attemptStartedAt = performance.now();
       lifecycle.attemptId = diagnosticAttemptId;
@@ -1033,7 +1043,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         // Focus results or model readiness can be briefly pending before any quota or provider call.
         // Only the still-current card can continue its bounded wait. For a replaced card, remember
         // that this attempt never started generation so an explicit retry can be offered.
-        if (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS) {
+        const retryRefusal = attempt === 1 && refusedBeforeSending(status, serverDiagnostic);
+        if (retryRefusal || (knownPreProviderWait && pendingWaits < FOCUS_RESULTS_PENDING_WAITS)) {
           if (!isCurrentRequest()) {
             settleCoachingMarker(key, pendingAttempt, serializeCoachingRefusal('unavailable'));
             endLifecycle(lifecycle, notCurrentReason());
@@ -1042,10 +1053,11 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           settleCoachingMarker(key, pendingAttempt, null);
           trackAiCoachingDiagnostic(diagnosticEvent(serverDiagnostic, {
             requestId: diagnosticRequestId, attemptId: diagnosticAttemptId, clientAttempt: attempt,
-            outcome: 'retrying', reason: serverDiagnostic?.reason === 'coaching_model_pending' ? 'coaching_model_pending' : 'focus_results_pending',
+            outcome: 'retrying', reason: typeof serverDiagnostic?.reason === 'string' ? serverDiagnostic.reason : 'unavailable',
             totalMs: performance.now() - attemptStartedAt, product,
           }));
-          pendingWaits += 1;
+          if (retryRefusal) attempt = 2;
+          else pendingWaits += 1;
           lifecycle.waitingRetry = true;
           setView({ sessionId: requestSessionId, suggestions: null, isLoading: false, error: null, retrying: true });
           const proceed = await new Promise<boolean>((resolve) => {
