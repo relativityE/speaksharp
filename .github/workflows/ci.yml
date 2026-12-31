@@ -55,7 +55,8 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       full_required: ${{ steps.classify.outputs.full_required }}
-      base_only_proof: ${{ steps.base_only.outputs.proof }}
+      base_only_proof: ${{ steps.base_only.outputs.proof || steps.merged.outputs.proof }}
+      carried: ${{ steps.merged.outputs.carried }}
       docs_only: ${{ steps.classify.outputs.docs_only }}
       frontend_changed: ${{ steps.classify.outputs.frontend_changed }}
       edge_changed: ${{ steps.classify.outputs.edge_changed }}
@@ -67,6 +68,11 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
+
+      # The job record keeps this name after artifacts expire, so a later release can still read which commit this run
+      # tested (scripts/lib/ciMergedEvidence.mjs). The step fails if the checkout is any other commit.
+      - name: Tested commit ${{ github.sha }}
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 
       # #1258 release-docs currency on REAL history, PR mode (PO 2026-12-04, P8): staleness only WARNS here, however
       # far behind, and says the next frontend or Edge release will block; the block itself is in production-release.yml.
@@ -113,7 +119,7 @@ jobs:
           READ_TOKEN: ${{ github.token }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciReadyReuseRun.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
+          if ! git diff --quiet HEAD "$PR_BASE_SHA" -- .github/workflows/ci.yml scripts/lib/ciBaseOnlyEvidence.mjs scripts/lib/ciMergedEvidence.mjs scripts/lib/ciReadyReuseRun.mjs scripts/lib/ciCarryInputIdentity.mjs scripts/lib/releaseEvidenceEligibility.mjs scripts/production-release-policy.mjs scripts/collect-review-qualification.mjs scripts/review-qualification.mjs scripts/save-release-record.mjs scripts/lib/releaseRecordFile.mjs scripts/lib/releaseDocumentationRecord.mjs scripts/review-carry-forward.mjs scripts/ci-change-scope.mjs; then
             echo 'Keep full CI: reuse verifier differs from the protected base.'
             exit 0
           fi
@@ -163,8 +169,51 @@ jobs:
           }
           NODE
 
+      # Main's first push run of an ordinary squash merge, when the pull request's own run executed every required job on
+      # the identical content. Anything else, including "Re-run all jobs" (attempt 2 on), runs in full. The verifier is
+      # unchanged by the merge itself: a pull request that edits it, this workflow or a dependency file runs in full.
+      - name: Verify the merged pull request's own full evidence
+        id: merged
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.forced == false && github.run_attempt == 1
+        env:
+          READ_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          import { downloadPriorCiOrigin } from './scripts/lib/ciBaseOnlyEvidence.mjs';
+          import { carriedWitness, verifyMergedEngineering } from './scripts/lib/ciMergedEvidence.mjs';
+          const env = process.env;
+          const read = async path => {
+            const response = await fetch('https://api.github.com' + path, { redirect:'error', signal:AbortSignal.timeout(7000),
+              headers:{ authorization:`Bearer ${env.READ_TOKEN}`, accept:'application/vnd.github+json' } });
+            if (!response.ok) throw new Error('Cannot verify GitHub evidence');
+            return response.json();
+          };
+          const result = await verifyMergedEngineering({ root:process.cwd(), repository:env.GITHUB_REPOSITORY,
+            eventName:env.GITHUB_EVENT_NAME, event:JSON.parse(readFileSync(env.GITHUB_EVENT_PATH,'utf8')), checkoutHead:env.GITHUB_SHA,
+            runAttempt:Number(env.GITHUB_RUN_ATTEMPT), read,
+            readArtifact:({artifactId,digest})=>downloadPriorCiOrigin({artifactId,digest,token:env.READ_TOKEN}) });
+          const text = result.eligible
+            ? `Carried, not run again here: the unit, browser, Edge and evidence jobs of pull request run ${result.source.runId} (attempt ${result.source.attempt}, head ${result.source.head}), which tested this exact content.`
+            : `Full run on main: ${result.reason}.`;
+          console.log(text);
+          appendFileSync(env.GITHUB_STEP_SUMMARY, `## Post-merge evidence\n\n${text}\n`);
+          if (result.eligible) {
+            const proof = JSON.stringify({...result,runId:env.GITHUB_RUN_ID,runAttempt:env.GITHUB_RUN_ATTEMPT});
+            const {runId, attempt, head:headSha, checkoutHead:testedSha} = result.source;
+            writeFileSync(`${env.RUNNER_TEMP}/base-only-evidence.json`, proof + '\n', {flag:'wx'});
+            appendFileSync(env.GITHUB_OUTPUT, `proof=${proof}\ncarried=${carriedWitness({runId, attempt, headSha, testedSha}, env.GITHUB_SHA)}\n`);
+          }
+          NODE
+
+      # Kept by GitHub's job record after the receipt expires. A release accepts carried evidence only when this step, the
+      # same one in `report` and `merge-qualification`, and GitHub's records read again then all name one source.
+      - name: "Carried evidence: ${{ steps.merged.outputs.carried }}"
+        if: steps.merged.outputs.carried != ''
+        run: echo "Recorded in this job's step name."
+
       - name: Upload base refresh evidence (not a current execution receipt)
-        if: steps.base_only.outputs.proof != ''
+        if: steps.base_only.outputs.proof != '' || steps.merged.outputs.proof != ''
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: verified-base-only-evidence
@@ -507,7 +556,8 @@ jobs:
       contents: read
       actions: read
     needs: scope
-    if: (needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
+    # A verified post-merge reuse still builds this commit: the release marker carries its SHA.
+    if: (needs.scope.outputs.full_required == 'true') && (needs.scope.outputs.base_only_proof == '' || github.event_name == 'push')
     # Pinned with rc-gates (#1839): ubuntu-latest is rolling to 26.04, where pinned Playwright 1.57 has no Chromium build and
     # apt-prefetch gets no install-deps list (main CI 43413866919). Remove with the Playwright upgrade (#1840).
     runs-on: ubuntu-24.04
@@ -531,6 +581,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/ci-smart-build.mjs
+
+      # full-evidence repeats this check on a full run; a verified post-merge reuse has no full-evidence job.
+      - name: Verify the built release is this commit
+        run: node scripts/ci-verify-build-release.mjs frontend/dist
 
       # Uploaded by every traced build so the producer path is exercised on every PR. A consumer only ever trusts
       # a receipt from a successful main push or dispatch run (scripts/ci-build-origin.mjs).
@@ -757,11 +811,10 @@ jobs:
       contents: read
       pull-requests: read
     name: full-evidence
-    # Waits for its upstream jobs through needs, so it takes no runner while the tests run and has no deadline to miss
-    # when runners are scarce. Before any upstream evidence is downloaded, "Wait for required upstream results" still
-    # verifies those results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head); with needs met it
-    # finds them all finished on its first read.
-    needs: [scope, unit-coverage-merge, edge-tests, build, health-check, e2e, lighthouse-advisory]
+    # Starts once build is done, when every test job of this run is already queued ahead of it, and executes the changed
+    # tests while those jobs run. Before any upstream evidence is downloaded, "Wait for required upstream results"
+    # verifies the upstream results fail closed (scripts/ci-await-upstream-jobs.mjs; this run/attempt/head).
+    needs: [scope, build]
     if: (always() && !cancelled() && needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''
     # The cloud-test browser baseline is Chrome >=156 with no download/install.
     # ubuntu-24.04's rolling pool can still assign image 20261018.96.1 (Chrome 155),
@@ -837,16 +890,6 @@ jobs:
           appendFileSync(process.env.GITHUB_ENV, `TEST_EFFICACY_BASE=${base}\n`);
           NODE
 
-      - name: Run changed native contracts once
-        shell: bash
-        run: |
-          set -euo pipefail
-          node scripts/write-native-execution-handoff.mjs --out "$RUNNER_TEMP/native-execution-handoff.json"
-          echo "NATIVE_EXECUTION_HANDOFF=$RUNNER_TEMP/native-execution-handoff.json" >> "$GITHUB_ENV"
-
-      - name: Require integration for Python execution evidence
-        run: echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
-
       - name: Prove owned cold Deno conformance
         env:
           TEST_EFFICACY_DENO_REAL_RUNTIME: '1'
@@ -867,6 +910,17 @@ jobs:
             --receipt "$RUNNER_TEMP/software-quality-privacy-browser.json")"
           [[ -n "$browser" && "$browser" == "$CT_CHROME" ]]
           CT_CHROME="$browser" node --test tests/model-dropin/errorContextPrivacy.node.test.mjs
+
+      - name: Require integration for Python execution evidence
+        run: echo "CT_REQUIRE_INTEGRATION=1" >> "$GITHUB_ENV"
+
+      # Every changed test, once, on this runner. The quality writer validates these receipts again after the wait.
+      - name: Run changed tests once
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/write-native-execution-handoff.mjs --out "$RUNNER_TEMP/native-execution-handoff.json"
+          echo "NATIVE_EXECUTION_HANDOFF=$RUNNER_TEMP/native-execution-handoff.json" >> "$GITHUB_ENV"
 
       # Nothing above this step reads upstream results. Unit merge, edge tests, build, health check and every e2e shard
       # must be success, the disposable smoke too when scope requires it, and Lighthouse (advisory) must have finished.
@@ -1210,6 +1264,10 @@ jobs:
           if [[ -n "${BASE_ONLY_PROOF:-}" ]]; then
             node --input-type=module -e 'import { acceptEngineeringAudit } from "./scripts/lib/ciBaseOnlyEvidence.mjs";
               if (process.env.FULL_REQUIRED !== "true" || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF), process.env)) process.exit(1);'
+            if [[ "$GITHUB_EVENT_NAME" == push && "$BUILD_RESULT" != success ]]; then
+              echo "::error::a verified post-merge reuse still needs this commit's own build (build=$BUILD_RESULT)"
+              exit 1
+            fi
             echo "Required report: verified reuse of prior green CI for identical source tree; no tests claimed for this run."
             exit 0
           fi
@@ -1223,6 +1281,9 @@ jobs:
             echo "::error::core CI requires its full engineering lane; refusing partial evidence."
             exit 1
           fi
+      - name: "Carried evidence: ${{ needs.scope.outputs.carried }}"
+        if: needs.scope.outputs.carried != ''
+        run: echo "Recorded in this job's step name."
 
   # On a verified reuse the in-CI review still runs. The separate default-branch
   # review-only workflow intentionally requires fresh full-evidence; it cannot
@@ -1410,8 +1471,11 @@ jobs:
             if (process.env.BASE_ONLY_PROOF) {
               const {acceptEngineeringAudit} = await import("./scripts/lib/ciBaseOnlyEvidence.mjs");
               if (process.env.FULL_REQUIRED !== "true" || results?.scope !== "success" || results["review-qualification"] !== "success"
+                || (process.env.EVENT_NAME === "push" && ["build", "sca-osv", "domain-zero-reference"].some(job => results[job] !== "success"))
                 || !await acceptEngineeringAudit(JSON.parse(process.env.BASE_ONLY_PROOF),process.env)) process.exit(1);
-              console.log("MERGE-QUALIFIED: verified prior engineering reuse and current independent review qualification; not fresh engineering execution.");
+              console.log(process.env.EVENT_NAME === "push"
+                ? "POST-MERGE VERIFIED: engineering carried from the merged pull request run, not executed here; not merge qualification authority"
+                : "MERGE-QUALIFIED: verified prior engineering reuse and current independent review qualification; not fresh engineering execution.");
               process.exit(0);
             }
             const postMergePush = process.env.EVENT_NAME === "push";
@@ -1433,4 +1497,6 @@ jobs:
               process.exit(1);
             }
           '
-
+      - name: "Carried evidence: ${{ needs.scope.outputs.carried }}"
+        if: needs.scope.outputs.carried != ''
+        run: echo "Recorded in this job's step name."

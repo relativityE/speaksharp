@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspectBaseOnlyCiInputs } from './ciCarryInputIdentity.mjs';
 import { REQUIRED_RELEASE_JOBS } from '../production-release-policy.mjs';
+import { MERGED_KIND, acceptMergedAudit } from './ciMergedEvidence.mjs';
 import { READY_REUSE_REQUIRED, priorReadyRun, verifyReadyRunJobs } from './ciReadyReuseRun.mjs';
 
 const SHA = /^(?!0{40}$)[0-9a-f]{40}$/;
@@ -189,6 +190,7 @@ export function acceptBaseOnlyAudit(proof, env) {
 // A failed-only retry can inherit a successful scope execution under a new job ID.
 // Bind the unchanged execution window and its original immutable artifact.
 export async function acceptEngineeringAudit(proof, env, { read, readArtifact } = {}) {
+    if (proof?.kind === MERGED_KIND) return acceptMergedAudit(proof, env);
     if (acceptBaseOnlyAudit(proof, env)) return true;
     const from = Number(proof?.runAttempt), now = Number(env.GITHUB_RUN_ATTEMPT), id = Number(env.GITHUB_RUN_ID);
     const reopened = proof?.kind === 'verified-reopened-engineering-reuse';

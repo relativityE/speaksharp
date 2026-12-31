@@ -15,7 +15,7 @@ describe('parallel quality preserves required merge evidence', () => {
     expect(quality.needs).toBe('scope');
     // Every core CI run uses the full engineering quality gate.
     // Only the scope job's explicit verified reuse proof can suppress the duplicate run.
-    expect(workflow.jobs.scope.outputs.base_only_proof).toBe('${{ steps.base_only.outputs.proof }}');
+    expect(workflow.jobs.scope.outputs.base_only_proof).toBe('${{ steps.base_only.outputs.proof || steps.merged.outputs.proof }}');
     expect(quality.if).toBe("(needs.scope.outputs.full_required == 'true') && needs.scope.outputs.base_only_proof == ''");
     expect(quality.steps.filter((step) => step.run === 'pnpm quality')).toHaveLength(1);
     expect(coverage.steps.some((step) => step.run === 'pnpm quality')).toBe(false);
@@ -26,9 +26,9 @@ describe('parallel quality preserves required merge evidence', () => {
   it('keeps quality upstream of the existing required coverage gate and report', () => {
     expect(coverage.needs).toEqual(['scope', 'unit-shard', 'quality']);
     expect(guard.env.QUALITY_RESULT).toBe('${{ needs.quality.result }}');
-    // full-evidence needs the coverage merge and verifies the same upstream results in-job (ciFullEvidenceUpstreamWait.test.js).
+    // full-evidence waits in-job for the coverage merge and verifies the same upstream results in-job (ciFullEvidenceUpstreamWait.test.js).
     const required = (policy) => policy.jobs.filter((e) => e.must === 'success' && !e.onlyWhen).map((e) => e.job);
-    expect(workflow.jobs['full-evidence'].needs).toContain('unit-coverage-merge');
+    expect(UPSTREAM_POLICY.jobs.map((entry) => entry.job)).toContain('unit-coverage-merge');
     expect(required(UPSTREAM_POLICY)).toContain('unit-coverage-merge');
     // Dropped-job control: a wait list without the coverage merge is caught.
     expect(required({ jobs: UPSTREAM_POLICY.jobs.filter((e) => e.job !== 'unit-coverage-merge') })).not.toContain('unit-coverage-merge');

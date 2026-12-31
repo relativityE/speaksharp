@@ -236,23 +236,21 @@ try {
   process.env.TEST_EFFICACY_BASE=resolveComparisonBase(process.cwd());
   const provenance=executionContext(process.cwd());
   evidence.provenance=provenance;
-  evidence.testEfficacy = runTestEfficacy({provenance});
-  // Each invocation executes one batch of at most eight; batch 0 reports how many batches the selection needs.
-  const everyBatch=run=>{
-    const receipts=[run({provenance,batch:0})];
-    for(let batch=1;batch<receipts[0].batch.count;batch++) receipts.push(run({provenance,batch}));
-    return receipts;
-  };
-  evidence.testExecution = everyBatch(runVitestExecution);
-  // When the workflow handed over native evidence from its earlier job, re-check it here instead of executing it again.
+  const {everyBatch,readNativeHandoff,verifyNativeHandoff,verifyTestHandoff}=await import('./lib/nativeEvidenceHandoff.mjs');
+  // When the workflow handed over evidence from its earlier step, check it here instead of executing it again. A named
+  // but missing or mismatched handoff stops; it never falls back.
   const nativeHandoff=process.env.NATIVE_EXECUTION_HANDOFF;
   if(nativeHandoff!==undefined&&!path.isAbsolute(nativeHandoff))throw new Error('NATIVE_EXECUTION_HANDOFF must be an absolute path');
   if(nativeHandoff) {
-    const {readNativeHandoff,verifyNativeHandoff}=await import('./lib/nativeEvidenceHandoff.mjs');
-    evidence.nativeTestExecution=verifyNativeHandoff(readNativeHandoff(nativeHandoff),
-      {root:process.cwd(),expected:provenance,base:process.env.TEST_EFFICACY_BASE});
-  } else evidence.nativeTestExecution=everyBatch(runNativeExecution);
-  evidence.pythonTestExecution=everyBatch(runPythonExecution);
+    const handoff=readNativeHandoff(nativeHandoff),base=process.env.TEST_EFFICACY_BASE;
+    evidence.nativeTestExecution=verifyNativeHandoff(handoff,{root:process.cwd(),expected:provenance,base});
+    Object.assign(evidence,verifyTestHandoff(handoff,{expected:provenance,base}));
+  } else {
+    evidence.testEfficacy=runTestEfficacy({provenance});
+    evidence.testExecution=everyBatch(runVitestExecution,provenance);
+    evidence.nativeTestExecution=everyBatch(runNativeExecution,provenance);
+    evidence.pythonTestExecution=everyBatch(runPythonExecution,provenance);
+  }
   const changed=changedEvidencePaths(process.cwd(),process.env.TEST_EFFICACY_BASE);
   evidence.playwrightExecution=collectPlaywrightExecution({root:process.cwd(),expected:provenance,
     requiredFiles:changed.filter(file=>/^tests\/e2e\/.+\.spec\.[jt]s$/.test(file))});

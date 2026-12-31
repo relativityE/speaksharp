@@ -9,7 +9,7 @@ import {NATIVE_REPORTER,produceNativePhase,validateNativeReceipt,selectNativeCon
   from '../../scripts/lib/nativeTestExecutionEvidence.mjs';
 import {drainOwnedPhase} from '../../scripts/run-test-efficacy.mjs';
 import {testEnvironment} from '../../scripts/lib/testExecutionEvidence.mjs';
-import {NATIVE_HANDOFF_KIND,buildNativeHandoff,verifyNativeHandoff,readNativeHandoff}
+import {NATIVE_HANDOFF_KIND,TEST_HANDOFF_KINDS,buildNativeHandoff,everyBatch,verifyNativeHandoff,verifyTestHandoff,readNativeHandoff}
   from '../../scripts/lib/nativeEvidenceHandoff.mjs';
 const {test}=process.env.NODE_TEST_CONTEXT?await import('node:test'):await import('vitest');
 
@@ -113,8 +113,12 @@ test('a missing handoff file is no evidence, and an unreadable one is refused',(
 
 test('full-evidence consumes a named handoff instead of executing, and never falls back when it is named',()=>{
   const writer=fs.readFileSync(path.join(root,'scripts/write-software-quality-evidence.mjs'),'utf8');
-  const block=writer.slice(writer.indexOf('const nativeHandoff=process.env.NATIVE_EXECUTION_HANDOFF;'),writer.indexOf('evidence.pythonTestExecution='));
-  assert.match(block,/if\(nativeHandoff\) \{[\s\S]*verifyNativeHandoff\(readNativeHandoff\(nativeHandoff\),\s*\{root:process\.cwd\(\),expected:provenance,base:process\.env\.TEST_EFFICACY_BASE\}\);\s*\} else evidence\.nativeTestExecution=everyBatch\(runNativeExecution\);/);
+  const block=writer.slice(writer.indexOf('const nativeHandoff=process.env.NATIVE_EXECUTION_HANDOFF;'),writer.indexOf('evidence.playwrightExecution='));
+  const [named,standalone]=block.split('} else {');
+  assert.match(named,/verifyNativeHandoff\(handoff,\{root:process\.cwd\(\),expected:provenance,base\}\)/);
+  assert.match(named,/Object\.assign\(evidence,verifyTestHandoff\(handoff,\{expected:provenance,base\}\)\)/);
+  assert.doesNotMatch(named,/run(?:TestEfficacy|VitestExecution|NativeExecution|PythonExecution)|catch/);
+  for(const run of ['runTestEfficacy(','runVitestExecution,','runNativeExecution,','runPythonExecution,'])assert.ok(standalone.includes(run),run);
   assert.match(block,/!path\.isAbsolute\(nativeHandoff\)\)throw/);
 });
 
@@ -126,4 +130,29 @@ test('the early job applies the full-evidence check itself: a receipt the produc
     assert.throws(()=>{handoff=buildNativeHandoff({root:f.dir,provenance,base,run:tampered,files:[f.file],validate:f.validate});},/failed|binding/);
     assert.equal(handoff,undefined);
   } finally {f.clean();}
+});
+
+test('the other changed tests are handed over only complete and only for this run, attempt, tree and base',()=>{
+  const receipt=()=>({provenance:structuredClone(provenance)});
+  const make=()=>({provenance:structuredClone(provenance),base,tests:{testEfficacy:receipt(),testExecution:[receipt(),receipt()],pythonTestExecution:[receipt()]}});
+  const consume=(value,expected=provenance)=>verifyTestHandoff(value,{expected,base});
+  assert.deepEqual(Object.keys(consume(make())).sort(),[...TEST_HANDOFF_KINDS].sort());
+  for(const kind of TEST_HANDOFF_KINDS) {
+    const absent=make();delete absent.tests[kind];assert.throws(()=>consume(absent),/NOT RUN/,kind);
+    const empty=make();empty.tests[kind]=kind==='testEfficacy'?null:[];assert.throws(()=>consume(empty),/NOT RUN|provenance/,kind);
+    for(const [key,value] of [['runAttempt','3'],['runId','902'],['tree','0'.repeat(40)],['snapshotSha256','0'.repeat(64)],['invocation',randomUUID()]]) {
+      const stale=make(),held=stale.tests[kind];(Array.isArray(held)?held.at(-1):held).provenance[key]=value;
+      assert.throws(()=>consume(stale),/provenance/,`${kind} ${key}`);
+    }
+  }
+  const extra=make();extra.tests.other=[receipt()];assert.throws(()=>consume(extra),/NOT RUN/);
+  assert.throws(()=>consume({...make(),tests:undefined}),/NOT RUN/);
+  assert.throws(()=>consume({...make(),base:'1'.repeat(40)}),/comparison base/);
+  assert.throws(()=>consume(make(),{...provenance,runAttempt:'3'}),/provenance/);
+});
+
+test('every batch the selection reports is executed once, in order',()=>{
+  const seen=[];
+  const receipts=everyBatch(({batch,provenance:p})=>{assert.equal(p,provenance);seen.push(batch);return {batch:{count:3,index:batch}};},provenance);
+  assert.deepEqual(seen,[0,1,2]);assert.equal(receipts.length,3);
 });

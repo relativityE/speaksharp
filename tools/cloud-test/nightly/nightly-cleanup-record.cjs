@@ -15,6 +15,7 @@ const { legProof } = require('./leg-proof.cjs');
 const { REQUIRED } = require('./schedule-node-contract.cjs');
 const { claimKeyIn } = require('./occurrence-key.cjs');
 const { expectedLegsFor, SEPARABLE_LEGS } = require('./test-selection.cjs');
+const { stateRefConfirmed } = require('./state-ref-confirm.cjs');
 
 const SHA = /^[a-f0-9]{40}$/;
 const RUN = /^[1-9]\d{0,15}$/;
@@ -100,7 +101,7 @@ const STATE_REF = 'refs/heads/nightly-regression-state';
  * fast-forward commit, and a readback. Any doubt before the ref update refuses and leaves the occurrence unrecorded,
  * which the next night's gate reads as missing and refuses (fail closed). Any doubt after it is 'unconfirmed'.
  */
-async function writeCleanupRecord({ claim, record, api, plan } = {}) {
+async function writeCleanupRecord({ claim, record, api, plan, wait, expectedHead } = {}) {
     const no = (reason) => ({ written: false, reason });
     if (typeof api !== 'function' || record?.schema !== 'speaksharp-nightly-cleanup/v1' || record.slot !== claim?.slot ||
         record.runId !== claim.runId || record.sourceSha !== claim.sourceSha || record.servedSha !== claim.servedSha)
@@ -114,6 +115,7 @@ async function writeCleanupRecord({ claim, record, api, plan } = {}) {
         const old = before?.object?.sha;
         if (before?.ref !== STATE_REF || before.object?.type !== 'commit' || !SHA.test(old ?? ''))
             return no('nightly-state-ref-unverified');
+        if (expectedHead !== undefined && old !== expectedHead) return no('nightly-state-head-mismatch');
         const parent = await api('GET', `${GIT}/commits/${old}`);
         const oldTree = parent?.tree?.sha;
         if (parent?.sha !== old || !SHA.test(oldTree ?? '')) return no('nightly-state-head-mismatch');
@@ -151,8 +153,7 @@ async function writeCleanupRecord({ claim, record, api, plan } = {}) {
             commit.parents.length !== 1 || commit.parents[0]?.sha !== old) return no('nightly-state-commit-unverified');
         refUpdateSent = true;
         await api('PATCH', `${GIT}/refs/heads/nightly-regression-state`, { sha: commit.sha, force: false });
-        const back = await api('GET', `${GIT}/ref/heads/nightly-regression-state`);
-        if (back?.ref !== STATE_REF || back.object?.sha !== commit.sha) return unconfirmed;
+        if (!(await stateRefConfirmed({ api, previous: old, commit: commit.sha, wait }))) return unconfirmed;
         return { written: true, stateCommit: commit.sha };
     } catch {
         return refUpdateSent ? unconfirmed : no('nightly-cleanup-record-not-confirmed');

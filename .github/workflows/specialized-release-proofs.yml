@@ -636,6 +636,12 @@ jobs:
             exit 1
           fi
 
+          # Main may have carried its test evidence from the merged pull request; this proof needs metrics made on this SHA.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/artifacts?name=ci-metrics" --jq '[.artifacts[]|select(.expired==false)]|length')" = 0 ]; then
+            echo "::error::CI run ${CI_RUN_ID} has no current metrics for ${GITHUB_SHA}: its tests were carried from the pull request, or the metrics expired. Re-run all jobs of that run (GitHub allows it for 30 days), then start this proof again."
+            exit 1
+          fi
+
           echo "Downloading CI metrics artifact from run ${CI_RUN_ID}."
           CI_INPUT_DIR=$(mktemp -d "$RUNNER_TEMP/ci-quality-inputs.XXXXXX")
           gh run download "$CI_RUN_ID" --name ci-metrics --dir "$CI_INPUT_DIR"

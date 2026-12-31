@@ -1,7 +1,7 @@
 // Validates a saved release record: the exact JSON the release-record workflow uploaded, kept verbatim in Git under
 // product_release/release-records/. Strict allow-lists at every level keep anything unsanitized out, and the
 // cross-field rules mean a saved CANDIDATE or VERIFIED_LIVE can't hide a failed job or an unheld safety check.
-import { REQUIRED_RELEASE_JOBS } from '../production-release-policy.mjs';
+import { CARRIED_RELEASE_JOBS, REQUIRED_RELEASE_JOBS } from '../production-release-policy.mjs';
 import { HOLD_REASONS } from './releaseDocumentationRecord.mjs';
 
 export const RELEASE_RECORDS_DIR = 'product_release/release-records';
@@ -12,7 +12,7 @@ const STATES = new Set(['CANDIDATE', 'VERIFIED_LIVE', 'HOLD']);
 const PHASE_OF = { CANDIDATE: 'candidate', VERIFIED_LIVE: 'live' };
 const CHECKS = new Set(['HELD', 'NOT_HELD', 'UNVERIFIED']);
 const JOB_CONCLUSIONS = new Set(['success', 'failure', 'cancelled', 'skipped', 'timed_out', 'neutral',
-    'action_required', 'stale', 'startup_failure', 'not_completed', 'missing', 'duplicate', 'other', 'unread']);
+    'action_required', 'stale', 'startup_failure', 'not_completed', 'missing', 'duplicate', 'other', 'unread', 'carried']);
 const PRODUCTION = ['frontend', 'edge', 'schema', 'settings'];
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -58,11 +58,18 @@ function checkV2(record, errors) {
         }
     }
     if (!(SHA.test(record.releaseSha ?? '') || (hold && record.releaseSha === null))) errors.push('releaseSha must be a full SHA');
+    const carried = isObject(record.ci) && 'carriedFrom' in record.ci ? record.ci.carriedFrom ?? {} : null;
     if (record.ci === null) {
         if (!hold) errors.push('ci missing');
-    } else if (exactKeys(record.ci, ['workflow', 'event', 'branch', 'runId', 'attempt'], 'ci', errors)) {
+    } else if (exactKeys(record.ci, ['workflow', 'event', 'branch', 'runId', 'attempt', ...(carried ? ['carriedFrom'] : [])], 'ci', errors)) {
         if (record.ci.workflow !== 'ci.yml' || record.ci.event !== 'push' || record.ci.branch !== 'main'
             || !positive(record.ci.runId) || !positive(record.ci.attempt)) errors.push('ci: not an exact main push run and attempt');
+        // Only main's first attempt can carry, and only from another run.
+        if (carried && exactKeys(carried, ['runId', 'attempt', 'headSha', 'testedSha'], 'ci.carriedFrom', errors)
+            && (!positive(carried.runId) || carried.runId === record.ci.runId || !positive(carried.attempt)
+                || !SHA.test(carried.headSha ?? '') || !SHA.test(carried.testedSha ?? '') || record.ci.attempt !== 1)) {
+            errors.push('ci.carriedFrom: not an exact pull request run, attempt, head and tested commit');
+        }
     }
     // Every required job is always listed, in the policy's order. On HOLD a job the record never read is `unread`,
     // distinct from `missing` (the CI run lacked it) and from a failure.
@@ -77,8 +84,13 @@ function checkV2(record, errors) {
         if (JSON.stringify(record.requiredJobs.map(job => job?.name)) !== JSON.stringify(REQUIRED_RELEASE_JOBS)) {
             errors.push('requiredJobs must list every required job, in order');
         }
-        if (!hold && record.requiredJobs.some(job => job?.conclusion !== 'success')) {
-            errors.push(`${record.state} needs every required job to be success`);
+        // With a named source run, exactly the carried jobs say `carried`. Without one, none may.
+        const expected = (job) => (carried && CARRIED_RELEASE_JOBS.includes(job?.name) ? 'carried' : 'success');
+        if (!hold && record.requiredJobs.some(job => job?.conclusion !== expected(job))) {
+            errors.push(`${record.state} needs every required job to be success${carried ? ', or carried from the named run' : ''}`);
+        }
+        if (hold && !carried && record.requiredJobs.some(job => job?.conclusion === 'carried')) {
+            errors.push('carried jobs need ci.carriedFrom');
         }
     }
     if (exactKeys(record.recordRun, ['workflow', 'runId', 'attempt'], 'recordRun', errors)

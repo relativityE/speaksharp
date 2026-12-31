@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { runInNewContext } from 'node:vm';
 import yaml from 'js-yaml';
 
 // Regression contract for the post-#1290 defect: the hosted Edge-function readback (verify-edge-functions)
@@ -26,8 +27,8 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     for (const name of ['invalidate-account-closure-authority', 'deploy-edge-functions']) {
       expect(jobs[name].needs).toContain('verify-t2-database-prerequisites');
       expect(jobs[name].if).toContain("needs.verify-t2-database-prerequisites.result == 'success'");
-      expect(jobs[name].if).not.toContain("needs.verify-t2-database-prerequisites.result == 'skipped'");
     }
+    expect(jobs['invalidate-account-closure-authority'].if).not.toContain("needs.verify-t2-database-prerequisites.result == 'skipped'");
     const steps = jobs['deploy-edge-functions'].steps;
     const check = steps.findIndex(step => step.run?.includes('REQUIRE_COACHING_CHECKS=1 node scripts/t2-migration-postflight.mjs verify edge-release'));
     const mutation = steps.findIndex(step => step.name === 'Deploy Edge Functions');
@@ -35,6 +36,75 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     expect(check).toBeLessThan(mutation);
     expect(steps[check].run).not.toContain('verify release');
     expect(prerequisite.steps.find(step => step.run?.includes('t2-migration-postflight')).run).toContain('assert-db-connectivity-tls.sh');
+  });
+  // Runs GitHub's own job rules: a job is skipped when its condition is false, or, when the condition names no status function,
+  // when a job it needs did not succeed or the run was cancelled.
+  const release = (operation, edge = 'true', results = {}, { cancelled = false, rewrite = (text) => text } = {}) => {
+    const done = { 'validate-edge-configuration': 'success' };
+    for (const name of ['verify-t2-database-prerequisites', 'invalidate-account-closure-authority', 'deploy-production-db', 'deploy-edge-functions']) {
+      const needs = Object.fromEntries([jobs[name].needs].flat().map(id => [id, { result: done[id], outputs: { allowed: 'true', deploy_edge_functions: edge, account_closure_only: 'false' } }]));
+      const expression = rewrite(jobs[name].if).replace(/^\$\{\{|\}\}$/g, '').replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+      const met = runInNewContext(expression, { inputs: { deploy_production: true, operation }, needs, always: () => true, cancelled: () => cancelled });
+      const ready = /always\(\)|cancelled\(\)/.test(expression) || (!cancelled && Object.values(needs).every(need => need.result === 'success'));
+      done[name] = met && ready ? results[name] ?? 'success' : 'skipped';
+    }
+    return ['verify-t2-database-prerequisites', 'invalidate-account-closure-authority', 'deploy-production-db', 'deploy-edge-functions'].map(name => done[name]);
+  };
+  it('an Edge-only release pauses for one production-db approval; every other operation keeps its own', () => {
+    expect(release('edge-functions')).toEqual(['skipped', 'skipped', 'skipped', 'success']);
+    expect(release('migrations-and-edge-functions')).toEqual(['success', 'success', 'success', 'success']);
+    expect(release('all')).toEqual(['success', 'success', 'success', 'success']);
+    expect(release('migrations', 'false')).toEqual(['success', 'success', 'success', 'skipped']);
+    expect(jobs['deploy-edge-functions'].environment).toBe('production-db');
+  });
+  it('CASUALTY: outside an Edge-only release, a failed check or invalidation publishes nothing', () => {
+    expect(release('all', 'true', { 'verify-t2-database-prerequisites': 'failure' })).toEqual(['failure', 'skipped', 'skipped', 'skipped']);
+    expect(release('all', 'true', { 'invalidate-account-closure-authority': 'failure' })).toEqual(['success', 'failure', 'skipped', 'skipped']);
+    expect(release('all', 'true', { 'deploy-production-db': 'failure' })[3]).toBe('skipped');
+  });
+  it('CASUALTY: a cancelled run starts no publishing job; the old always() rule would have started it', () => {
+    for (const operation of ['edge-functions', 'migrations-and-edge-functions', 'all']) expect(release(operation, 'true', {}, { cancelled: true })).toEqual(['skipped', 'skipped', 'skipped', 'skipped']);
+    expect(release('edge-functions', 'true', {}, { cancelled: true, rewrite: (text) => text.replace('!cancelled()', 'always()') })[3]).toBe('success');
+  });
+  it('the one approved job checks main, then the database, then revokes deletion authority, then publishes, and any failure stops it', () => {
+    const steps = jobs['deploy-edge-functions'].steps;
+    const at = [step => step.run === 'node scripts/production-release-policy.mjs authorize', step => step.run?.includes('t2-migration-postflight.mjs verify edge-release'),
+      step => step.run === 'node scripts/account-closure-invalidate.mjs', step => step.id === 'deploy_edge'].map(match => steps.findIndex(match));
+    expect(at).not.toContain(-1);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    expect(at.map(i => steps[i]['continue-on-error'])).toEqual([undefined, undefined, undefined, undefined]);
+    expect(at.map(i => steps[i].if)).toEqual([undefined, undefined, "${{ needs.invalidate-account-closure-authority.result != 'success' }}", undefined]);
+  });
+  it('checks main again as the last step before the revocation and as the last step before publication, and a failed check stops both', () => {
+    const steps = jobs['deploy-edge-functions'].steps;
+    const policy = 'node scripts/production-release-policy.mjs authorize';
+    const revoke = steps.findIndex(step => step.id === 'invalidate_authority');
+    const publish = steps.findIndex(step => step.id === 'deploy_edge');
+    expect(steps[revoke].run).toBe('node scripts/account-closure-invalidate.mjs');
+    expect([steps[revoke - 1].run, steps[publish - 1].run]).toEqual([policy, policy]);
+    expect(steps[revoke - 1].if).toBe(steps[revoke].if);
+    expect(steps[publish - 1].if).toBeUndefined();
+    for (const step of [steps[revoke - 1], steps[publish - 1]]) {
+      expect(step['continue-on-error']).toBeUndefined();
+      expect(step.env).toEqual({ DEPLOY_PRODUCTION: '${{ inputs.deploy_production }}', EXPECTED_HEAD_SHA: '${{ inputs.expected_head_sha }}', GH_TOKEN: '${{ github.token }}' });
+    }
+  });
+  it.each([
+    ['skipped', 'skipped', 'Stopped before any change'], ['', '', 'Stopped before any change'],
+    ['failure', 'skipped', 'NOT confirmed'], ['cancelled', 'skipped', 'NOT confirmed'],
+    ['success', 'skipped', 'revoked. NO function was published. Account deletion stays off.'], ['success', '', 'revoked. NO function was published. Account deletion stays off.'],
+    ['success', 'failure', 'STOPPED partway'], ['success', 'cancelled', 'STOPPED partway'],
+    ['success', 'success', 'the publish step succeeded'],
+  ])('a stopped release says how far it got: revocation "%s", publication "%s"', (authority, publication, reached) => {
+    const { steps } = jobs['deploy-edge-functions'];
+    const report = steps.at(-1);
+    expect(report.name).toBe('Report how far this release got');
+    expect(report.if).toBe('${{ always() }}');
+    expect(report.env).toEqual({ AUTHORITY_OUTCOME: "${{ needs.invalidate-account-closure-authority.result == 'success' && 'success' || steps.invalidate_authority.outcome }}", DEPLOY_OUTCOME: '${{ steps.deploy_edge.outcome }}' });
+    const said = execFileSync('bash', ['-ec', report.run], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTHORITY_OUTCOME: authority, DEPLOY_OUTCOME: publication, GITHUB_STEP_SUMMARY: '/dev/null' } });
+    expect(said).toContain(reached);
+    expect(said.trim().endsWith('Nothing was retried or switched back on.')).toBe(true);
+    expect(report.run).not.toMatch(/node |supabase |curl |gh /);
   });
   it('rechecks current qualified main before both drain invalidation and Edge mutation', () => {
     for (const name of ['invalidate-account-closure-authority', 'deploy-edge-functions', 'deploy-production-db']) {
@@ -45,9 +115,10 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     expect(jobs['deploy-production-db'].if).toContain("inputs.operation != 'edge-functions'");
   });
 
-  it('deploy-edge-functions runs when the DB job is skipped (always() + skipped tolerance)', () => {
+  it('deploy-edge-functions runs when the DB job is skipped, but never in a cancelled run', () => {
     const cond = jobs['deploy-edge-functions'].if;
-    expect(cond).toContain('always()');
+    expect(cond).toContain('!cancelled() && ');
+    expect(cond).not.toContain('always()');
     expect(cond).toContain("needs.deploy-production-db.result == 'skipped'");
   });
 

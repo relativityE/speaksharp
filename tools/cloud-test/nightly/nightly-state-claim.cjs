@@ -2,6 +2,7 @@
 const {isAuthorizedManualOccurrence,manualApprovalDigest}=require('./manual-occurrence.cjs');
 const {occurrenceKey}=require('./occurrence-key.cjs');
 const {verifyPlan}=require('./test-selection.cjs');
+const {stateRefConfirmed}=require('./state-ref-confirm.cjs');
 
 const REPO='relativityE/speaksharp';
 const WORKFLOW='.github/workflows/nightly-node.yml';
@@ -18,7 +19,7 @@ const refused=reason=>({admitted:false,reason});
  * This module cannot create a branch, force a ref, retry a failed write, or choose an authority URL.
  * Only a dedicated audited parent job may supply api() with contents:write.
  */
-async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api, plan } = {}) {
+async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoot, api, plan, wait } = {}) {
     const slot=occurrence?.slot;
     const runId=occurrence?.runId;
     if (occurrence?.repo!==REPO||occurrence?.workflow!==WORKFLOW||(occurrence?.name!=='schedule'&&!isAuthorizedManualOccurrence(occurrence,servedSha))||
@@ -68,8 +69,7 @@ async function claimHostedNight({ occurrence, servedSha, policyDigest, pinnedRoo
             !Array.isArray(commit.parents)||commit.parents.length!==1||commit.parents[0]?.sha!==old)
             return refused('nightly-state-commit-unverified');
         await api('PATCH',`${API}/refs/heads/nightly-regression-state`,{sha:commit.sha,force:false});
-        const back=await api('GET',`${API}/ref/heads/nightly-regression-state`);
-        if (back?.ref!==REF||back.object?.sha!==commit.sha) return refused('nightly-state-claim-readback-unverified');
+        if (!(await stateRefConfirmed({api,previous:old,commit:commit.sha,wait}))) return refused('nightly-state-claim-readback-unverified');
         return {admitted:true,claim:Object.freeze(claim),stateCommit:commit.sha,planFile};
     } catch {
         // On a lost response or CAS race, never run after an unconfirmed reservation.
