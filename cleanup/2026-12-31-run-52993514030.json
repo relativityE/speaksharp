@@ -1,0 +1,1 @@
+{"schema":"speaksharp-nightly-cleanup/v1","slot":"2026-12-31T03:00:00Z","runId":"52993514030","attempt":1,"sourceSha":"2b1cffa06bdee07b4b59840be8126af91a047d29","servedSha":"7d91ff05cd0fcae3945f74a9548faf251436d254","legs":{"J3.a":{"mayHaveLaunched":false,"cleanup":"no-effects"},"J3.b":{"mayHaveLaunched":false,"cleanup":"no-effects"}}}
