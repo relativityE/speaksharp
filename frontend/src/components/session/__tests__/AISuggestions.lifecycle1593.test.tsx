@@ -365,6 +365,80 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         expect(stagesOf(oldId).filter((s) => s.startsWith('ended:'))).toEqual(['ended:superseded_session']);
     });
 
+    // Sam, Dec 31: the one automatic retry of a refused account check shares the first ask's deadline, and never outlives its take.
+    describe('the retry of a refused account check', () => {
+        const refused = () => ({ data: null, error: { name: 'FunctionsHttpError', context: Response.json(
+            { diagnostics: { status: 503, reason: 'profile_unavailable', provider_attempts: 0 } }, { status: 503 }) } });
+        const refuseAfter = async (ms: number, sessionId: string, retryBackoffMs: number) => {
+            vi.useFakeTimers({ shouldAdvanceTime: true });
+            const first = deferred<unknown>();
+            invoke.mockImplementationOnce(() => first.promise).mockImplementation(() => new Promise(() => { /* no answer */ }));
+            const view = render(<AISuggestions transcript="hello" canReview sessionId={sessionId} retryBackoffMs={retryBackoffMs} />);
+            await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
+            await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+            await act(async () => { first.resolve(refused()); await vi.advanceTimersByTimeAsync(0); });
+            return { view, card: screen.getByTestId('ai-suggestions-card'), id: requestIds()[0] };
+        };
+        const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+        it('ONE DEADLINE: refused at 20 s, the retry that never answers is reported at 60 s from the first ask, not 60 s later', async () => {
+            const { card, id } = await refuseAfter(20_000, 's-one-deadline', 500);
+            await pass(500);
+            expect(invoke).toHaveBeenCalledTimes(2);
+            await pass(37_000);
+            expect(card).toHaveAttribute('data-lifecycle', 'pending');
+            await pass(4_000);
+            expect(stagesOf(id).filter((s) => s.startsWith('ended:'))).toEqual(['ended:timeout']);
+            expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+            await pass(120_000);
+            expect(invoke).toHaveBeenCalledTimes(2);
+        });
+
+        it('NO LATE RETRY: refused with less time left than the pause, nothing more is sent and Try again is offered', async () => {
+            const { card } = await refuseAfter(55_000, 's-late-refusal', 10_000);
+            expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+            expect(screen.getByRole('button', { name: /try again/i })).toBeEnabled();
+            await pass(120_000);
+            expect(invoke).toHaveBeenCalledTimes(1);
+        });
+
+        it('NO LATE RETRY: a sleeping tab that stretches the pause past the deadline sends nothing more and offers Try again', async () => {
+            const { card } = await refuseAfter(1_000, 's-sleeping-tab', 500);
+            expect(card).toHaveAttribute('data-retry-scheduled', 'true');
+            const now = performance.now();
+            const clock = vi.spyOn(performance, 'now').mockReturnValue(now + 70_000);
+            await pass(600);
+            clock.mockRestore();
+            expect(invoke).toHaveBeenCalledTimes(1);
+            expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+            expect(screen.getByRole('button', { name: /try again/i })).toBeEnabled();
+        });
+
+        it('ONE DEADLINE: a retry told to wait for results keeps the first deadline, so the wait is not repeated past it', async () => {
+            const { card } = await refuseAfter(55_000, 's-retry-waits', 2_500);
+            invoke.mockImplementation(async () => safePending());
+            await pass(2_500);
+            expect(invoke).toHaveBeenCalledTimes(2);
+            await pass(20_000);
+            expect(invoke).toHaveBeenCalledTimes(2);
+            expect(card).toHaveAttribute('data-lifecycle', 'terminal');
+        });
+
+        it('NO STALE RETRY: another take during the pause means the old take is never asked again', async () => {
+            const { view } = await refuseAfter(1_000, 's-stale-old', 500);
+            view.rerender(<AISuggestions transcript="next" canReview sessionId="s-stale-new" retryBackoffMs={500} />);
+            await pass(5_000);
+            expect(invoke.mock.calls.map(([, options]) => (options as { body: { sessionId: string } }).body.sessionId)).toEqual(['s-stale-old', 's-stale-new']);
+        });
+
+        it('NO CANCELLED RETRY: leaving the page during the pause sends nothing more', async () => {
+            const { view } = await refuseAfter(1_000, 's-left-page', 500);
+            exitRoute(view);
+            await pass(5_000);
+            expect(invoke).toHaveBeenCalledTimes(1);
+        });
+    });
+
     it('a SESSION CHANGE to a session that makes no request still ends the in-flight lifecycle at once', async () => {
         invoke.mockImplementationOnce(() => new Promise(() => { /* still in flight */ }));
         const view = render(<AISuggestions transcript="hello" canReview sessionId="s-first" />);

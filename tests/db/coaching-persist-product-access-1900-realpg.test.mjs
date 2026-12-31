@@ -10,6 +10,8 @@
 // J1.e save race (same cluster): a take admitted in trial is saved after expiry by two concurrent requests, both held on the
 // take's lease row until they are released together. Exactly one session is stored: a double save from the take's own browser
 // leaves one row, and so does a save from the account's other browser, which one-instance enforcement ON refuses outright.
+// The daily coaching charge (same cluster, Dec 31): asked twice at once for one operation it spends one unit; a second ask survives the
+// first one's rollback; and a charge that waited while its operation was settled spends nothing.
 // Every race above runs with one-instance enforcement (20261203180000, #2055) OFF, then again ON. Each account's take is
 // written from its admitted browser (its auth session and app instance, as the release client does).
 import test from 'node:test';
@@ -215,6 +217,30 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
     return { take: outcome(first), second: outcome(then), rows, lease };
   }
 
+  const ONCE = 'public.consume_ai_suggestion_quota_once_v1(uuid,uuid,integer)';
+  const units = a => Number(sql(`SELECT coalesce(sum(request_count),0) FROM public.ai_suggestion_usage_daily WHERE user_id='${a.uid}'`));
+  const charge = (name, a) => {
+    const c = client(name, `${as(a.uid)}
+      SELECT 'receipt=' || public.consume_ai_suggestion_quota_once_v1('${a.operation}','${a.session}',9)::text;`);
+    c.child.stdin.end(); return c;
+  };
+  const receipt = c => (c.stdout.match(/receipt=(.*)/) ?? [])[1];
+  /** One session holds the operation with `held`; the callers all wait behind it, then it ends with `ending`. */
+  async function chargeRace(a, held, ending, callers) {
+    const tag = a.operation.slice(0, 8);
+    const holder = client(`chargehold_${tag}`, `BEGIN; ${held}`);
+    await waitFor(() => idle(`chargehold_${tag}`));
+    const names = Array.from({ length: callers }, (_, i) => `charge${i}_${tag}`);
+    const asked = names.map(name => charge(name, a));
+    await waitFor(() => names.every(waiting));
+    holder.child.stdin.end(`${ending};\n`);
+    const [h, ...answers] = await within(Promise.all([holder.done, ...asked.map(c => c.done)]), RACE.timeout - 5000, 'the native charge race did not finish');
+    assert.equal(h.code, 0, h.stderr);
+    assert.doesNotMatch(h.stderr + answers.map(r => r.stderr).join(''), /deadlock/i);
+    return { h, answers };
+  }
+  const lockOperation = a => `SELECT 1 FROM public.account_coaching_operations WHERE operation_id='${a.operation}' FOR UPDATE;`;
+
   try {
     execFileSync(bin.initdb, ['-D', data, '-U', env.PGUSER, '-A', 'trust', '--no-locale', '--encoding=UTF8'], { encoding: 'utf8' });
     execFileSync(bin.pg_ctl, ['-D', data, '-l', join(root, 'postgres.log'), '-w', 'start', '-o',
@@ -264,6 +290,48 @@ test('#1900: coaching persistence that waits on the profile lock across the tria
         } finally {
           sql(def);
         }
+      });
+
+      await t.test(`${label} the coaching charge asked twice at once for one operation: one unit, the same receipt`, RACE, async () => {
+        const a = admitted(), before = units(a);
+        const { answers } = await chargeRace(a, lockOperation(a), 'COMMIT', 2);
+        assert.deepEqual(answers.map(r => r.code), [0, 0], answers.map(r => r.stderr).join(''));
+        assert.equal(receipt(answers[0]), receipt(answers[1]));
+        assert.equal(JSON.parse(receipt(answers[0])).allowed, true);
+        assert.equal(units(a), before + 1);
+      });
+
+      await t.test(`${label} MUTANT: without the operation lock, two asks at once spend two units`, RACE, async () => {
+        const def = sql(`SELECT pg_get_functiondef('${ONCE}'::regprocedure)`);
+        assert.equal(def.split(' FOR UPDATE').length, 2);
+        sql(def.replace(' FOR UPDATE', ''));
+        try {
+          const a = admitted(), before = units(a);
+          await chargeRace(a, lockOperation(a), 'COMMIT', 2);
+          assert.equal(units(a), before + 2);
+        } finally {
+          sql(def);
+        }
+      });
+
+      await t.test(`${label} the first charge is rolled back while the second waits: the second spends the one unit`, RACE, async () => {
+        const a = admitted(), before = units(a);
+        const { h, answers: [second] } = await chargeRace(a, `${as(a.uid)}
+          SELECT 'receipt=' || public.consume_ai_suggestion_quota_once_v1('${a.operation}','${a.session}',9)::text;`, 'ROLLBACK', 1);
+        assert.equal(JSON.parse(receipt(h)).allowed, true, 'the first charge had been made before it was rolled back');
+        assert.equal(second.code, 0, second.stderr);
+        assert.equal(JSON.parse(receipt(second)).allowed, true);
+        assert.equal(units(a), before + 1);
+      });
+
+      await t.test(`${label} the operation is settled while its charge waits: the charge is refused and spends nothing`, RACE, async () => {
+        const a = admitted(), before = units(a);
+        const { answers: [late] } = await chargeRace(a, `${as(a.uid, 'service_role')}
+          SELECT public.finish_account_coaching_failure_v1('${a.uid}','${a.session}','${a.operation}','refused');`, 'COMMIT', 1);
+        assert.notEqual(late.code, 0, 'the late charge must fail');
+        assert.match(late.stderr, /coaching operation not admitted/);
+        assert.equal(stored(a).phase, 'refused');
+        assert.equal(units(a), before);
       });
 
       await t.test(`${label} J1.e race: two saves of the take at once after expiry, from its own browser: exactly one session`, RACE, async () => {

@@ -406,10 +406,28 @@ test('deleted-account save-journal cleanup: only the run that owns a deleted acc
               FROM public.${table} WHERE ${column}=${lit(value)}`);
             return { data: JSON.parse(rows), error: null };
           } }),
-          delete: () => ({ eq: async (column, value) => {
-            if (tableExists(table)) sql(`DELETE FROM public.${table} WHERE ${column}=${lit(value)}`); else outsideFixture.add(table);
-            steps.push(`pre_delete:${table}`); die(`pre_delete:${table}`); return { error: null };
-          } }),
+          delete: () => {
+            const eqs = []; let nullColumn = null;
+            // Awaited after one `.eq()`: the delete by one column. Ended with `.select(columns)`: one real
+            // DELETE ... WHERE every filter [AND column IS NULL] RETURNING, the rows it removed returned as PostgREST would.
+            const chain = {
+              eq: (column, value) => { assert.ok(/^[a-z_]+$/.test(column)); eqs.push([column, value]); return chain; },
+              is: (column, nothing) => { assert.equal(nothing, null); assert.ok(/^[a-z_]+$/.test(column)); nullColumn = column; return chain; },
+              then: (ok, no) => (async () => {
+                const [column, value] = eqs[0];
+                if (tableExists(table)) sql(`DELETE FROM public.${table} WHERE ${column}=${lit(value)}`); else outsideFixture.add(table);
+                steps.push(`pre_delete:${table}`); die(`pre_delete:${table}`); return { error: null };
+              })().then(ok, no),
+              select: async returning => {
+                assert.ok(/^[a-z_]+$/.test(returning));
+                const where = [...eqs.map(([c, v]) => `${c}=${lit(v)}`), ...(nullColumn ? [`${nullColumn} IS NULL`] : [])].join(' AND ');
+                const out = sql(`DELETE FROM public.${table} WHERE ${where} RETURNING ${returning}`);
+                steps.push(`unowned_delete:${table}`); die(`unowned_delete:${table}`);
+                return { data: out ? out.split('\n').map(v => ({ [returning]: v })) : [], error: null };
+              },
+            };
+            return chain;
+          },
         }),
         rpc: async (fn, args) => { steps.push(fn); const r = await serviceRpc.rpc(fn, args); die(fn); return r; },
       };
@@ -840,6 +858,187 @@ test('deleted-account save-journal cleanup: only the run that owns a deleted acc
       finishDirectly(foreign);
       assert.deepEqual(JSON.parse(sql(runsSql(0))), { claims: 0, live: 0, unbound: 0, runs: [] });
       receipts.push({ case: 'lost_follow_up_inventory', ownedFinished: 1, foreignTouched: 0, status: 'HOLD_INCOMPLETE_LISTING' });
+    });
+
+    // ── Single-target leg recovery (`recovery.refuseBeforeWrite`, set only by rwtNightlyLegRecovery) ───────────────────────────
+    // The early refusal is a read; the authority at the deletion is the real guard on auth.users. These cases prove, on the real
+    // schema and with two connections, that a writer and the deletion serialize in BOTH orders, that the entitlement delete
+    // bound to the row as read and to "no owner" is safe against the real signup trigger re-binding the row in BOTH orders (and
+    // against a row re-bound and orphaned again), and then drive the shared cleanup itself.
+    const ent = email => sql(`SELECT coalesce((SELECT coalesce(user_id::text,'NULL')||'|'||trial_started_at::text FROM trial_entitlements WHERE email=${lit(email)}),'ABSENT')`);
+    const openSaves = a => Number(sql(`SELECT count(*) FROM account_save_obligations WHERE user_id='${a.user}' AND phase<>'completed'`));
+    const heldLeases = a => Number(sql(`SELECT count(*) FROM active_recording_lease WHERE user_id='${a.user}'`));
+    const nextLease = a => `c912${String(++a.n).padStart(4, '0')}-0000-4000-8000-${a.user.slice(-12)}`;
+    const signupSql = (id, email) => `INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data) VALUES('${id}',${lit(email)},now(),'{"provider":"email"}'::jsonb);`;
+
+    await t.test('LEG RECOVERY, writer vs deletion (two connections): each waits for the other; the guard refuses a deletion that follows a writer', async () => {
+      // Writer first: the lease is admitted in an open transaction, so its obligation is not yet visible to anyone else.
+      const a = seed(); const before = ent(a.email);
+      assert.ok(before.startsWith(`${a.user}|`), 'the real signup trigger bound the entitlement to the account');
+      const w = client('lr_a_writer', `BEGIN; ${as(a, `SELECT acquire_recording_lease('${nextLease(a)}','synthetic',false)`)};`, true);
+      await waitFor(() => idle('lr_a_writer'));
+      assert.equal(openSaves(a), 0, 'an early read cannot see this writer yet');
+      const d = client('lr_a_delete', `DELETE FROM auth.users WHERE id='${a.user}';`);
+      await waitFor(() => blocked('lr_a_delete', 'lr_a_writer'));
+      w.child.stdin.end('COMMIT;\n'); await w.done; const refused = await d.done;
+      assert.match(refused.stderr, /account admitted save unsettled/);
+      assert.deepEqual([authExists(a), openSaves(a), heldLeases(a), ent(a.email)], [true, 1, 1, before], 'refused whole: account, save, lease and entitlement intact');
+
+      // Deletion first: the writer waits, then is refused; nothing is left open.
+      const b = seed();
+      const d2 = client('lr_b_delete', `BEGIN; DELETE FROM auth.users WHERE id='${b.user}';`, true);
+      await waitFor(() => idle('lr_b_delete'));
+      const w2 = client('lr_b_writer', as(b, `SELECT acquire_recording_lease('${nextLease(b)}','synthetic',false);`));
+      await waitFor(() => blocked('lr_b_writer', 'lr_b_delete'));
+      d2.child.stdin.end('COMMIT;\n'); await d2.done; const late = await w2.done;
+      assert.equal(JSON.parse(last(late.stdout)).acquired, false, 'the writer that lost is refused');
+      assert.deepEqual([authExists(b), openSaves(b), heldLeases(b)], [false, 0, 0]);
+
+      // A take row arriving in an open transaction under a committed lease: the deletion waits for it, then is refused.
+      const c = seed(); const lease = nextLease(c);
+      assert.equal(json(as(c, `SELECT acquire_recording_lease('${lease}','synthetic',false)`)).acquired, true);
+      const w3 = client('lr_c_writer', `BEGIN; ${as(c, `SELECT create_session_and_update_usage('{"title":"synthetic","duration":0,"lease_id":"${lease}"}'::jsonb,'private')`)};`, true);
+      await waitFor(() => idle('lr_c_writer'));
+      const d3 = client('lr_c_delete', `DELETE FROM auth.users WHERE id='${c.user}';`);
+      await waitFor(() => blocked('lr_c_delete', 'lr_c_writer'));
+      w3.child.stdin.end('COMMIT;\n'); await w3.done;
+      assert.match((await d3.done).stderr, /account admitted save unsettled/);
+      assert.equal(authExists(c), true);
+      receipts.push({ case: 'leg_recovery_writer_vs_delete', writerFirstRefused: true, deleteFirstWriterRefused: true, takeInFlightRefused: true });
+    });
+
+    await t.test('LEG RECOVERY, entitlement vs re-signup (two connections): the bound delete never removes a row the address\'s new account owns, or a later orphan', async () => {
+      const stamp = email => sql(`SELECT updated_at::text FROM trial_entitlements WHERE email=${lit(email)}`);
+      const unowned = (email, at) => `DELETE FROM trial_entitlements WHERE email=${lit(email)} AND updated_at=${lit(at)} AND user_id IS NULL RETURNING 'deleted';`;
+      // Re-signup first (real trigger, uncommitted): the cleanup waits, then removes nothing; the new owner keeps row and dates.
+      const a = seed(); const original = ent(a.email), readAt = stamp(a.email); deleteAuth(a);
+      assert.equal(ent(a.email), `NULL|${original.split('|')[1]}`, 'the Auth deletion leaves the same row with no owner');
+      assert.equal(stamp(a.email), readAt, 'and with the stamp it had: the deletion does not re-stamp it');
+      const newer = 'c9110000-0000-4000-8000-9000000000d1';
+      const s = client('lr_d1_signup', `BEGIN; ${signupSql(newer, a.email)}`, true);
+      await waitFor(() => idle('lr_d1_signup'));
+      const c = client('lr_d1_cleanup', unowned(a.email, readAt));
+      await waitFor(() => blocked('lr_d1_cleanup', 'lr_d1_signup'));
+      s.child.stdin.end('COMMIT;\n'); await s.done;
+      assert.equal((await c.done).stdout.trim(), '', 'nothing removed');
+      assert.equal(ent(a.email), `${newer}|${original.split('|')[1]}`, 'the new owner holds the re-bound row with its dates');
+      // NEGATIVE CONTROL: the same delete by address alone removes the live new owner's entitlement.
+      assert.equal(sql(`BEGIN; WITH gone AS (DELETE FROM trial_entitlements WHERE email=${lit(a.email)} RETURNING 1) SELECT count(*) FROM gone; ROLLBACK;`), '1', 'address-only delete would take the new owner\'s row');
+      assert.equal(ent(a.email), `${newer}|${original.split('|')[1]}`, 'rolled back: the control changed nothing');
+      // The new account is deleted too: the row has no owner again, but the re-bind stamped it, so it is not the row that was read.
+      assert.notEqual(stamp(a.email), readAt, 'the re-bind stamped the row');
+      sql(`DELETE FROM auth.users WHERE id='${newer}'`);
+      assert.equal(sql(unowned(a.email, readAt)), '', 'a later orphan is not removed');
+      // NEGATIVE CONTROL: without the stamp, "no owner" alone would remove that later orphan.
+      assert.equal(sql(`BEGIN; WITH gone AS (DELETE FROM trial_entitlements WHERE email=${lit(a.email)} AND user_id IS NULL RETURNING 1) SELECT count(*) FROM gone; ROLLBACK;`), '1');
+      assert.equal(ent(a.email), `NULL|${original.split('|')[1]}`);
+
+      // Cleanup first (uncommitted): the re-signup waits, then gets a fresh row of its own.
+      const b = seed(); const first = ent(b.email), readAt2 = stamp(b.email); deleteAuth(b);
+      const newer2 = 'c9110000-0000-4000-8000-9000000000d2';
+      const c2 = client('lr_d2_cleanup', `BEGIN; ${unowned(b.email, readAt2)}`, true);
+      await waitFor(() => idle('lr_d2_cleanup'));
+      const s2 = client('lr_d2_signup', signupSql(newer2, b.email));
+      await waitFor(() => blocked('lr_d2_signup', 'lr_d2_cleanup'));
+      c2.child.stdin.end('COMMIT;\n'); assert.equal(last((await c2.done).stdout), 'deleted'); assert.equal((await s2.done).code, 0);
+      assert.ok(ent(b.email).startsWith(`${newer2}|`) && first.startsWith(`${b.user}|`), 'the new account has its own row');
+      receipts.push({ case: 'leg_recovery_entitlement_vs_resignup', resignupFirstRemoved: 0, cleanupFirstRemoved: 1, addressOnlyControlRemoved: 1, laterOrphanRemoved: 0, noStampControlRemoved: 1 });
+    });
+
+    await t.test('LEG RECOVERY through the SHARED cleanup: refuses before any write, leaves the entitlement when the guard refuses, deletes only the row it read, unowned', async () => {
+      const sha = 'e'.repeat(40), EXTRA = ['GITHUB_SHA', 'GITHUB_REF'], kept = Object.fromEntries(EXTRA.map(k => [k, process.env[k]])), realFetch = globalThis.fetch;
+      let run = 44000000500;
+      /** One leg account of a finished run, old enough to recover, and the recovery call a separate later run makes for it. */
+      const leg = () => {
+        const binding = runBinding(String(++run)), suffix = String(++index).padStart(12, '0');
+        const a = { user: `c9110000-0000-4000-8000-${suffix}`, email: `rwt-journey-adverse-mic-denied-1794310000000-${binding.runId}@example.test`, n: 0, binding };
+        sql(`INSERT INTO auth.users(id,email,email_confirmed_at,raw_app_meta_data) VALUES('${a.user}',${lit(a.email)},now(),${lit(JSON.stringify({ provider: 'email', ct_run: binding }))}::jsonb);
+          UPDATE user_profiles SET subscription_status='pro' WHERE id='${a.user}';`);
+        return a;
+      };
+      /** The real-schema admin, with the account age the Auth API reports and hooks around the claim and the Auth deletion. */
+      const admin = (a, { onClaim, afterDelete } = {}) => {
+        const base = realAdmin();
+        return { ...base, steps: base.steps,
+          auth: { admin: { ...base.auth.admin,
+            getUserById: async uid => { const r = await base.auth.admin.getUserById(uid); if (r.data?.user) r.data.user.created_at = new Date(Date.now() - 200 * 60_000).toISOString(); return r; },
+            deleteUser: async uid => { const r = await base.auth.admin.deleteUser(uid); if (!r.error) afterDelete?.(); return r; } } },
+          rpc: async (fn, args) => { const r = await base.rpc(fn, args); if (fn === CLAIM_FN) onClaim?.(); return r; } };
+      };
+      const recover = (adminClient, a, optIn = true) => cleanupRunOwnedAccount({ admin: adminClient, capturedUid: a.user, createdEmail: a.email, runOwnedPrefix: 'rwt-journey-',
+        recovery: { originalBinding: a.binding, dispatchSha: sha, deleteAck: `RWT-INTERRUPTED-RUN-RECOVERY-DELETE@${sha}`, minAgeMs: 135 * 60_000, ...(optIn ? { refuseBeforeWrite: true } : {}) } });
+      const writes = steps => steps.filter(x => x !== COUNT_FN);
+      const con = globalThis['console'], log = con.log; con.log = () => {};
+      try {
+        actAs(runBinding('44000000599')); Object.assign(process.env, { GITHUB_SHA: sha, GITHUB_REF: 'refs/heads/main' });
+        globalThis.fetch = async url => { const id = /runs\/(\d+)/.exec(String(url))[1]; return { ok: true, json: async () => ({ id: Number(id), run_attempt: 1,
+          repository: { full_name: 'relativityE/speaksharp' }, path: '.github/workflows/rc-gates.yml', status: 'completed', conclusion: 'cancelled' }) }; };
+
+        // Idle, with a saved take: claimed, deleted, then exactly its own (now unowned) entitlement; never a pre-delete.
+        const idleAcct = leg(); savedTake(idleAcct); const one = admin(idleAcct);
+        assert.equal(await recover(one, idleAcct), idleAcct.user);
+        assert.deepEqual(writes(one.steps).slice(0, 4), [CLAIM_FN, 'deleteUser', 'unowned_delete:trial_entitlements', DELETE_FN]);
+        assert.deepEqual([authExists(idleAcct), ent(idleAcct.email), journalRows(idleAcct), claimRows(idleAcct)], [false, 'ABSENT', 0, 0]);
+
+        // A lease is held when recovery looks: HOLD with nothing written (no claim, no delete, entitlement untouched).
+        const busy = leg(); const busyEnt = ent(busy.email);
+        assert.equal(json(as(busy, `SELECT acquire_recording_lease('${nextLease(busy)}','synthetic',false)`)).acquired, true);
+        const two = admin(busy);
+        await assert.rejects(() => recover(two, busy), /cleanup_recovery_eligibility_unproven \(HOLD\)/);
+        assert.deepEqual([writes(two.steps), claimRows(busy), authExists(busy), ent(busy.email)], [[], 0, true, busyEnt]);
+
+        // The entitlement at the address is not this account's: HOLD with nothing written.
+        const foreign = leg(); sql(`UPDATE trial_entitlements SET user_id=NULL WHERE email=${lit(foreign.email)}`);
+        const three = admin(foreign);
+        await assert.rejects(() => recover(three, foreign), /cleanup_recovery_eligibility_unproven \(HOLD\)/);
+        assert.deepEqual([writes(three.steps), claimRows(foreign), authExists(foreign)], [[], 0, true]);
+
+        // A writer becomes active AFTER the idle read (here: right after the claim). The real guard refuses the deletion and
+        // the entitlement is still the account's own.
+        const raced = leg(); const racedEnt = ent(raced.email);
+        const four = admin(raced, { onClaim: () => assert.equal(json(as(raced, `SELECT acquire_recording_lease('${nextLease(raced)}','synthetic',false)`)).acquired, true) });
+        await assert.rejects(() => recover(four, raced), e => /^delete_user/.test(cleanupFailureStep(e)));
+        assert.deepEqual([writes(four.steps), authExists(raced), ent(raced.email)], [[CLAIM_FN], true, racedEnt], 'refused at the deletion: nothing of the account was removed');
+        // NEGATIVE CONTROL: the order every other caller keeps deletes the entitlement before that same refusal.
+        const legacy = leg();
+        const five = admin(legacy, { onClaim: () => assert.equal(json(as(legacy, `SELECT acquire_recording_lease('${nextLease(legacy)}','synthetic',false)`)).acquired, true) });
+        await assert.rejects(() => recover(five, legacy, false), e => /^delete_user/.test(cleanupFailureStep(e)));
+        assert.deepEqual([writes(five.steps), authExists(legacy), ent(legacy.email)], [[CLAIM_FN, 'pre_delete:trial_entitlements'], true, 'ABSENT'], 'the live account lost its entitlement');
+
+        // The address is signed up again right after the Auth deletion (real trigger): the cleanup removes nothing more and
+        // fails closed; the new account keeps the row.
+        const reused = leg(); const dates = ent(reused.email).split('|')[1]; const newer = 'c9110000-0000-4000-8000-9000000000d3';
+        const six = admin(reused, { afterDelete: () => sql(signupSql(newer, reused.email)) });
+        await assert.rejects(() => recover(six, reused), refusedAt('entitlement_rebound'));
+        assert.deepEqual(writes(six.steps), [CLAIM_FN, 'deleteUser', 'unowned_delete:trial_entitlements']);
+        assert.equal(ent(reused.email), `${newer}|${dates}`, 'the new owner\'s entitlement is intact');
+
+        // ...and that new account is deleted too before the cleanup reaches the entitlement: no owner again, but not the row
+        // that was read. Nothing is deleted; fail closed.
+        const twice = leg(); const twiceDates = ent(twice.email).split('|')[1]; const newer2 = 'c9110000-0000-4000-8000-9000000000d4';
+        const seven = admin(twice, { afterDelete: () => { sql(signupSql(newer2, twice.email)); sql(`DELETE FROM auth.users WHERE id='${newer2}'`); } });
+        await assert.rejects(() => recover(seven, twice), refusedAt('entitlement_rebound'));
+        assert.equal(ent(twice.email), `NULL|${twiceDates}`, 'the later orphan is left for a governed look');
+
+        // The row gets an owner again WITHOUT a new stamp. No product path does that today (both re-binds stamp), so this is
+        // written directly: the "no owner" condition alone must still refuse it.
+        const silent = leg(); const silentOwner = seed();
+        const eight = admin(silent, { afterDelete: () => sql(`UPDATE trial_entitlements SET user_id='${silentOwner.user}' WHERE email=${lit(silent.email)}`) });
+        await assert.rejects(() => recover(eight, silent), refusedAt('entitlement_rebound'));
+        assert.ok(ent(silent.email).startsWith(`${silentOwner.user}|`), 'an owned row is never removed, stamp or not');
+
+        // RESTART: a recovery that finds the account already gone never read its entitlement, so it deletes none and the
+        // residue readback fails closed.
+        const again = admin(twice);
+        await assert.rejects(() => recover(again, twice), refusedAt('residue_found:trial_entitlements'));
+        assert.ok(!again.steps.includes('unowned_delete:trial_entitlements') && !again.steps.includes('pre_delete:trial_entitlements'));
+        assert.equal(ent(twice.email), `NULL|${twiceDates}`);
+        receipts.push({ case: 'leg_recovery_shared_cleanup', idleDeleted: 1, heldLeaseWrites: 0, foreignEntitlementWrites: 0, racedEntitlementKept: true,
+          legacyOrderEntitlementLost: true, reboundRemoved: 0, laterOrphanRemoved: 0, unstampedOwnerRemoved: 0, restartRemoved: 0 });
+      } finally {
+        con.log = log; globalThis.fetch = realFetch; restoreEnv();
+        for (const k of EXTRA) { if (kept[k] === undefined) delete process.env[k]; else process.env[k] = kept[k]; }
+      }
     });
   } finally {
     for (const c of clients) if (!c.child.stdin.destroyed) c.child.stdin.end();

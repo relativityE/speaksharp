@@ -85,7 +85,7 @@
       "p_model": "gemini-3.6-flash",
       "p_quota_scope": "user_utc_day",
       "p_quota_utc_date": "2026-12-27",
-      "p_quota_limit": 20,
+      "p_quota_limit": 10,
       "p_quota_request_number": 1
     },
     "selection": []
@@ -176,7 +176,7 @@
       "p_model": "gemini-3.6-flash",
       "p_quota_scope": "user_utc_day",
       "p_quota_utc_date": "2026-12-27",
-      "p_quota_limit": 20,
+      "p_quota_limit": 10,
       "p_quota_request_number": 1
     },
     "selection": []
@@ -279,7 +279,7 @@
       "p_model": "gemini-3.6-flash",
       "p_quota_scope": "user_utc_day",
       "p_quota_utc_date": "2026-12-27",
-      "p_quota_limit": 20,
+      "p_quota_limit": 10,
       "p_quota_request_number": 1
     },
     "selection": []
@@ -686,7 +686,7 @@
       "p_model": "gemini-4-hydrogen",
       "p_quota_scope": "user_utc_day",
       "p_quota_utc_date": "2026-12-27",
-      "p_quota_limit": 20,
+      "p_quota_limit": 10,
       "p_quota_request_number": 1
     },
     "selection": [

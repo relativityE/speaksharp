@@ -16,7 +16,7 @@ import {
   readSignedInUser,
   deadlineHooks,
   PRE_CLOCK_PROFILE_READ_MS,
-  PRE_CLOCK_TOTAL_MS,
+  PRE_CLOCK_CHARGE_MS, PRE_CLOCK_TOTAL_MS, PRE_CLOCK_USER_CHECK_MS,
   READ_AGAIN_AFTER_MS,
   AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
@@ -89,6 +89,7 @@ interface MockOptions {
   /** #1538: errors for successive `sessions` reads BEFORE the normal answer (models the pre-migration column retry). */
   sessionSelectErrors?: unknown[];
   quota?: Record<string, unknown>;
+  quotaIsNull?: boolean;
   quotaError?: unknown;
   admission?: Record<string, unknown>;
   admissionError?: unknown;
@@ -124,7 +125,7 @@ interface MockOptions {
      */
     profile?: number | number[]; getUser?: number | number[]; getUserRejects?: boolean; appInstance?: number[]; session?: number[];
     focus?: { objective?: number | number[]; brief?: number | number[]; batch?: number | number[]; evidence?: number | number[] };
-    admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number; quotaLands?: boolean;
+    admission?: number[]; admissionLands?: Array<'before' | 'after' | 'never'>; quota?: number | number[]; quotaLands?: boolean | 'later';
     cacheReceipt?: number; authorityRead?: number };
   /** #1258: the session's saved Focus Points results (objective tables). Absent = an Open Mic take. */
   focus?: {
@@ -400,6 +401,7 @@ function mockSupabase(options: MockOptions = {}) {
     profileReads: 0,
     focusReads: { objective: 0, brief: 0, batch: 0, evidence: 0 },
     quotaUnitsSpent: 0,
+    chargedOperations: new Set<string>(),
   };
   const slow = options.slow ?? {};
   const consentReads = [...(options.consentReads ?? [])];
@@ -538,16 +540,18 @@ function mockSupabase(options: MockOptions = {}) {
         }, slow.persistLands === true);
       }
       state.rpcCount++;
-      if (name === 'consume_ai_suggestion_quota') {
+      if (name === 'consume_ai_suggestion_quota_once_v1') {
         state.quotaArgs = args ?? {};
-        state.quotaCount++;
-        return abortableCall(slow.quota, () => {
-          state.quotaUnitsSpent++;
-          return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
-        }, slow.quotaLands === true);
+        return abortableCall(nthRead(slow.quota, state.quotaCount++), () => {
+          // As the database does: one admitted operation is charged once, and a settled one never.
+          const operation = String(args?.p_operation_id);
+          if (state.operations.get(operation) !== 'admitted') return { data: null, error: { code: '55000', message: 'coaching operation not admitted' } };
+          if (!state.chargedOperations.has(operation)) { state.chargedOperations.add(operation); state.quotaUnitsSpent++; }
+          return { data: options.quotaIsNull ? null : options.quota ?? { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - 1, limit: AI_SUGGESTION_DAILY_LIMIT, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
+        }, slow.quotaLands ?? false);
       }
       return Promise.resolve({
-        data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
+        data: options.quota ?? { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - 1, limit: AI_SUGGESTION_DAILY_LIMIT, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
         error: options.quotaError ?? null,
       });
     },
@@ -992,6 +996,8 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const caller = mockSupabase({ admissionError: { code: '42501' }, updateError: { code: '42501' } });
     const service = mockSupabase();
+    // Two clients, one database: the caller's charge finds the operation the service client admitted.
+    caller.state.operations = service.state.operations;
     assertEquals((await handler(request(), caller.create, service.create)).status, 200);
     assertEquals(caller.state.admissionArgs, null);
     assertEquals(caller.state.authorityRpcCount, 0);
@@ -1000,6 +1006,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     resetProvider();
     const refused = mockSupabase({ quota: { allowed: false } });
     const settlement = mockSupabase();
+    refused.state.operations = settlement.state.operations;
     assertEquals((await handler(request(), refused.create, settlement.create)).status, 429);
     assertEquals(refused.state.settlementArgs, null);
     assertEquals(settlement.state.settlementArgs?.p_outcome, 'refused');
@@ -1355,7 +1362,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals((await handler(request(), mockSupabase().create)).status, 502);
 
     resetProvider();
-    const exhausted = mockSupabase({ quota: { allowed: false, remaining: 0, limit: 20 } });
+    const exhausted = mockSupabase({ quota: { allowed: false, remaining: 0, limit: AI_SUGGESTION_DAILY_LIMIT } });
     assertEquals((await handler(request(), exhausted.create)).status, 429);
 
     resetProvider();
@@ -1409,7 +1416,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       p_model: SERVED_MODEL,
       p_quota_scope: 'user_utc_day',
       p_quota_utc_date: expectedUtcDate,
-      p_quota_limit: 20,
+      p_quota_limit: AI_SUGGESTION_DAILY_LIMIT,
       p_quota_request_number: 1,
     });
   });
@@ -1417,21 +1424,42 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   await t.step('CR-3: the save names the day the database charged, not the day the answer came back', async () => {
     resetProvider();
     // Charged on another UTC day than the handler's clock now shows: exactly a request that crossed 00:00 UTC.
-    const crossed = mockSupabase({ quota: { allowed: true, remaining: 0, limit: 20, used: 20, usage_date: '2026-12-24' } });
+    const crossed = mockSupabase({ quota: { allowed: true, remaining: 0, limit: AI_SUGGESTION_DAILY_LIMIT, used: AI_SUGGESTION_DAILY_LIMIT, usage_date: '2026-12-24' } });
     assertEquals((await handler(request(), crossed.create)).status, 200);
     assertEquals(crossed.state.authorityArgs?.p_quota_utc_date, '2026-12-24');
-    assertEquals(crossed.state.authorityArgs?.p_quota_request_number, 20);
+    assertEquals(crossed.state.authorityArgs?.p_quota_request_number, AI_SUGGESTION_DAILY_LIMIT);
     assertEquals(crossed.state.quotaCount, 1);
   });
 
-  await t.step('CR-3: a charge that does not name a real day is refused before any model is paid', async () => {
-    for (const usage_date of [undefined, null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', 20261224]) {
+  await t.step('a charge whose receipt is not fully valid is refused before any model is paid, and the admission is settled refused', async () => {
+    const limit = AI_SUGGESTION_DAILY_LIMIT;
+    const valid = { allowed: true, remaining: limit - 1, limit, used: 1, usage_date: '2026-12-24' };
+    const invalid: unknown[] = [null, [], 'allowed', true, {},
+      // CR-3: the day must be a real UTC day.
+      ...[undefined, null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', '12/24/2026', 20261224].map((usage_date) => ({ ...valid, usage_date })),
+      ...[undefined, null, 'true', 1].map((allowed) => ({ ...valid, allowed })),
+      ...[undefined, null, String(limit), limit + 1, limit - 1].map((other) => ({ ...valid, limit: other })),
+      ...[undefined, null, '1', 0, -1, 1.5, 2, Number.NaN].map((used) => ({ ...valid, used })),
+      { ...valid, used: limit + 1, remaining: -1 }, { ...valid, used: limit + 1, remaining: 0 }, { ...valid, used: 1.5, remaining: limit - 1.5 },
+      ...[undefined, null, String(limit - 1), limit, 0].map((remaining) => ({ ...valid, remaining }))];
+    for (const quota of invalid) {
       resetProvider();
-      const malformed = mockSupabase({ quota: { allowed: true, remaining: 19, limit: 20, used: 1, usage_date } as never });
+      // `null` data needs its own answer: the mock's default stands in for an unset one.
+      const malformed = mockSupabase({ quota: quota as never, quotaIsNull: quota === null });
       const res = await handler(request(), malformed.create);
-      assertEquals([res.status, (await res.json()).code], [503, 'authority_unverified'], String(usage_date));
-      assertEquals(fetchCount, 0, String(usage_date));
-      assertEquals(malformed.state.authorityRpcCount, 0, String(usage_date));
+      const label = JSON.stringify(quota);
+      assertEquals([res.status, (await res.json()).code], [503, 'authority_unverified'], label);
+      assertEquals([fetchCount, malformed.state.authorityRpcCount, malformed.state.settlementArgs?.p_outcome], [0, 0, 'refused'], label);
+    }
+    resetProvider();
+    const control = mockSupabase({ quota: valid });
+    assertEquals([(await handler(request(), control.create)).status, fetchCount], [200, 1]);
+  });
+  await t.step('an explicit refusal stays final, whatever else its receipt says', async () => {
+    for (const quota of [{ allowed: false }, { allowed: false, remaining: 5, limit: 3, used: 0, usage_date: 'today' }]) {
+      resetProvider();
+      const mock = mockSupabase({ quota });
+      assertEquals([(await handler(request(), mock.create)).status, fetchCount, mock.state.quotaCount], [429, 0, 1]);
     }
   });
 
@@ -3404,9 +3432,9 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
         counts.persisted.push(args?.p_suggestions);
         return Promise.resolve({ data: args?.p_suggestions, error: null });
       }
-      if (name === 'consume_ai_suggestion_quota') {
+      if (name === 'consume_ai_suggestion_quota_once_v1') {
         counts.quota += 1;
-        return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
+        return Promise.resolve({ data: { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - counts.quota, limit: AI_SUGGESTION_DAILY_LIMIT, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
       }
       return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
     };
@@ -5074,10 +5102,10 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 4_000, []]);
     nothingSpent(r);
   });
-  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 2 s', async () => {
+  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 4 s', async () => {
     for (const getUserRejects of [false, true]) {
       const r = await preClockRun({ slow: { getUser: STALL_MS, getUserRejects } });
-      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 2 * READ, []],
+      assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', PRE_CLOCK_USER_CHECK_MS, []],
         `late answer is ${getUserRejects ? 'a failure' : 'the user'}`);
       nothingSpent(r);
     }
@@ -5093,6 +5121,11 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
       assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 1_300], label);
       assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
     }
+  });
+  await t.step('live, Dec 31 (nightly J3.a, the user check cut at 2 s): an answer after 2 s and before 4 s still counts', async () => {
+    const r = await preClockRun({ slow: { getUser: [3_900] } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3_900]);
+    assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], 'one admission, one quota unit, one AI call');
   });
   await t.step('the active-instance check: no answer is a 503 by 2 s; a refusal or a read error is final at the first answer', async () => {
     const stalled = await preClockRun({ slow: { appInstance: [STALL_MS] } });
@@ -5152,6 +5185,11 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
         assertEquals([slow_check, slow_check_ms], [name, READ_AGAIN_AFTER_MS], `${label}: the diagnostic names it`);
         assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
       }
+      // The daily charge is a write, asked twice only because the database charges one operation once.
+      const charged = await preClockRun({ slow: { quota: [SILENT] } });
+      assertEquals([charged.status, charged.body.suggestions?.what_worked, charged.elapsed, charged.sent], [200, suggestionA.what_worked, READ_AGAIN_AFTER_MS, 1]);
+      assertEquals([charged.state.quotaCount, charged.state.quotaUnitsSpent, charged.state.admissionCalls.length], [2, 1, 1], 'asked twice, one unit');
+      assertEquals(charged.state.quotaArgs, { p_operation_id: charged.state.admissionArgs?.p_operation_id, p_session_id: 'session-a', p_limit: AI_SUGGESTION_DAILY_LIMIT });
       const noUser = await preClockRun({ userId: null, slow: { getUser: [SILENT] } });
       assertEquals([noUser.status, noUser.state.userTokens], [401, ['test-token', 'test-token']], 'the second user answer can still refuse');
       nothingSpent(noUser);
@@ -5252,9 +5290,18 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     // closure); closing this case in the handler would need an expiry rule, which is a migration.
     assertEquals([...r.state.operations.values()], ['admitted']);
   });
-  await t.step('a quota call cut after it spent the unit: 503 by 1.5 s, nothing sent to a provider, the admission settled refused', async () => {
+  await t.step('live, Dec 31 (nightly J3.a, the charge cut at 1.5 s): an answer after 1.5 s and before 4 s still counts', async () => {
+    const r = await preClockRun({ slow: { quota: [3_900] } });
+    assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 3_900]);
+    assertEquals([r.state.quotaCount, r.state.quotaUnitsSpent, r.sent], [1, 1, 1]);
+  });
+  await t.step('a charge that reaches the database only after its request was given up spends nothing', async () => {
+    const r = await preClockRun({ slow: { quota: STALL_MS, quotaLands: 'later' } });
+    assertEquals([r.status, r.body.code, r.sent, r.state.quotaUnitsSpent, [...r.state.operations.values()]], [503, 'quota_unavailable', 0, 0, ['refused']]);
+  });
+  await t.step('a charge cut after it spent the unit: 503 by 4 s, nothing sent to a provider, the admission settled refused', async () => {
     const r = await preClockRun({ slow: { quota: STALL_MS, quotaLands: true } });
-    assertEquals([r.status, r.body.code, r.elapsed, r.sent], [503, 'quota_unavailable', WRITE, 0]);
+    assertEquals([r.status, r.body.code, r.elapsed, r.sent], [503, 'quota_unavailable', PRE_CLOCK_CHARGE_MS, 0]);
     assertEquals([r.state.quotaUnitsSpent, [...r.state.operations.values()], r.state.settlementArgs],
       [1, ['refused'], { ...r.state.admissionArgs, p_outcome: 'refused' }]);
   });
@@ -5271,14 +5318,14 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
   await t.step('checks that take over 12 s in all shorten the AI budget by the excess: every AI hanging, the request still ends within the page\'s 60 s', async () => {
     const hang = { gemini: [{ hang: true as const }, { hang: true as const }], claude: [{ hang: true as const }] };
     const prompt = await fallbackRun(hang);
-    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const slow = { profile: 3_900, getUser: [3_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
     const r = await fallbackRun({ ...hang, slow });
-    const checks = 17_200;
+    const checks = 19_200;
     assertEquals([prompt.status, r.status], [502, 502]);
     assertEquals([prompt.elapsed <= PROVIDER_BUDGET_MS, r.elapsed > checks, r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS], [true, true, true], `took ${prompt.elapsed} and ${r.elapsed} ms`);
   });
   await t.step('the shortened AI budget still covers the save: slow checks, Gemini hanging, Claude answering, slow bookkeeping', async () => {
-    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const slow = { profile: 3_900, getUser: [3_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
     const r = await fallbackRun({ gemini: [{ hang: true }], claude: [{ status: 200 }], slow });
     assertEquals([r.status, r.d.fallback_path, r.mock.state.updated !== null], [200, 'selected_gemini>claude', true]);
     assertEquals(r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS, true, `took ${r.elapsed} ms`);
@@ -5305,7 +5352,7 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
   }
   await t.step('a refusal by one of the account checks names the check that refused, not the slowest one', async () => {
     const r = await preClockRun({ slow: { profile: 3_900, getUser: [STALL_MS] } });
-    assertEquals([r.status, r.body.code, r.d.slow_check, r.d.slow_check_ms], [503, 'profile_unavailable', 'user', 2 * READ]);
+    assertEquals([r.status, r.body.code, r.d.slow_check, r.d.slow_check_ms], [503, 'profile_unavailable', 'user', PRE_CLOCK_USER_CHECK_MS]);
     const slowOnly = await preClockRun({ slow: { profile: 3_900 } });
     assertEquals([slowOnly.status, slowOnly.d.slow_check, slowOnly.d.slow_check_ms], [200, 'profile', 3_900], 'control: a request that is served names its slowest check');
   });

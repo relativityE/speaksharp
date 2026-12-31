@@ -66,6 +66,7 @@ const SIGNED_IN_DEFINERS = [
   'close_app_instance(uuid)',
   'complete_session_v2(uuid,text,integer,text,jsonb,integer,double precision,double precision,jsonb,jsonb,text)',
   'consume_ai_suggestion_quota(integer)',
+  'consume_ai_suggestion_quota_once_v1(uuid,uuid,integer)',
   'consume_formatter_quota(integer)',
   'create_session_and_update_usage(jsonb,text,uuid,text,text,text)',
   'current_account_has_product_access()',

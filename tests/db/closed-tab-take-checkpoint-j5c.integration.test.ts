@@ -1586,6 +1586,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'begin_account_closure_pending(p_user_id uuid, p_token_hash text, p_confirm_irreversible boolean, p_scope_digest text)',
                 'begin_account_portal_v1(p_user_id uuid, p_request jsonb)',
                 'confirm_account_completion_activation_v1(p_activation_id uuid, p_challenge text, p_scope_digest text)',
+                // The daily coaching charge, once per admitted operation (20261231213500): it charges the allowance only, never a recording or save.
+                'consume_ai_suggestion_quota_once_v1(p_operation_id uuid, p_session_id uuid, p_limit integer)',
                 'deactivate_account_completion_activation_v1(p_release_ref text, p_activation_id uuid)',
                 'deactivate_account_completion_v1(p_release_ref text)',
                 'finish_account_portal_v1(p_user_id uuid, p_operation_id uuid)',

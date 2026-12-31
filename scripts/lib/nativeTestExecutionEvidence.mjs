@@ -33,7 +33,9 @@ export const SQL_CONTRACTS=Object.freeze([
       'scripts/feedback-reply-email-db-postflight.sql',
       'scripts/stripe-refund-followups-db-preflight.sql','scripts/stripe-refund-followups-db-postflight.sql',
       'scripts/finished-zero-filler-db-preflight.sql','backend/supabase/migrations/20261231140000_finished_zero_filler_count_is_evidence_1472.sql',
-      'scripts/finished-zero-filler-db-postflight.sql'])}),
+      'scripts/finished-zero-filler-db-postflight.sql',
+      'scripts/coaching-charge-once-db-preflight.sql','backend/supabase/migrations/20261231213500_coaching_charge_once_per_operation.sql',
+      'scripts/coaching-charge-once-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',
@@ -1032,7 +1034,20 @@ const coachingAccountReadProfiles=coachingSilentReadProfiles.map(item=>({...item
     'backend/supabase/functions/get-ai-suggestions/index.ts':'031167b4d8056471986cd10e5bbd8b73770e83b3701ed4f67c52d22bc9e2ec08',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'935677d893cb7f77331fbbab443b7393bc7055a60ce07439cbdbb531548c1742',
 }}));
-const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles,...coachingSpokenMaterialProfiles,...coachingTimeoutRecoveryProfiles,...coachingS05DependencyProfiles,...coachingPaceRangeProfiles,...coachingReserveRetryProfiles,...coachingAccountCheckRetryProfiles,...coachingSilentReadProfiles,...coachingAccountReadProfiles];
+// 2026-12-31 (nightly J3.a) the signed-in user check has the profile read's 4 s. Only the handler and its test change here, and
+// appInstance.test.ts, which no coaching profile pins. Retain every historical profile.
+const coachingUserCheckBoundProfiles=coachingAccountReadProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'e4f19435dfa3759a5bea5051bfdd75003d14b19dda987724b1ec63a03df60c37',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'4237ad82c0d87a9b5bf161479e8532372ac5a446fa89b65a3dbd81bae5ff221b',
+}}));
+// The daily charge, once per admitted operation: asked a second time beside a silent first call, and paid for only on a fully valid receipt.
+// The recorded wire now uses the service's own limit (10); its mock said 20, which that receipt check refuses. Nothing sent to a provider differs.
+const coachingChargeOnceProfiles=coachingUserCheckBoundProfiles.map(item=>({...item,files:{...item.files,
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'55e0e7612ecfb6e73058ed2202cf7c0623aa094ed5b91cee015dc5f1f6662069',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'dcd281a0c0477ab4a42443c3a14cd2a01a681a81213b6bd67e8013de362fe107',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'00f10aa9a5e5059067025a9420426c4586cdbb320bd4556463096b85ef4871b9',
+}}));
+const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles,...coachingSpokenMaterialProfiles,...coachingTimeoutRecoveryProfiles,...coachingS05DependencyProfiles,...coachingPaceRangeProfiles,...coachingReserveRetryProfiles,...coachingAccountCheckRetryProfiles,...coachingSilentReadProfiles,...coachingAccountReadProfiles,...coachingUserCheckBoundProfiles,...coachingChargeOnceProfiles];
 /**
  * The trusted qualification registry for the coaching selection line: the pair these exact selection-file bytes were
  * approved for at qualification, or null. Release-evidence checkers bind their expected model to this (turn-key).
