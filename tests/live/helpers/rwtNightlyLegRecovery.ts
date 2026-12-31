@@ -348,7 +348,7 @@ export async function recoverNightlyLeg(params: {
         await (params.cleanup ?? cleanupRunOwnedAccount)({ admin: params.admin as never, capturedUid: id, createdEmail: email, runOwnedPrefix: legAccountPrefix(target),
             recovery: { originalBinding: binding, dispatchSha: params.sha, deleteAck: params.ack, minAgeMs,
                 ...(stoppedTake ? { claimCountsUnchanged: () => claimCountsUnchanged(params.admin, before.inventory) } : {}),
-                ...(syntheticDiscard ? { syntheticDiscard: { accountDigest: params.accountDigest as string } } : {}) } });
+                ...(syntheticDiscard ? { syntheticDiscard: { accountDigest: params.accountDigest as string } } : { refuseBeforeWrite: true as const }) } });
     } catch (error) {
         return report(error instanceof Error && error.message === 'cleanup_recovery_eligibility_unproven (HOLD)' ? 'HOLD_RECOVERY_ELIGIBILITY' : 'FAILED');
     }

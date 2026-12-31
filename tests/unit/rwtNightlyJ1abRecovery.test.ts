@@ -140,12 +140,14 @@ describe('the route closes the one take only for this target, only when closable
         const { admin, cleanup } = fakeAdmin([J1]);
         expect((await recover({ admin, cleanup: cleanup as never, writerSettlement: async () => 'settled' })).status).toBe('CLEARED');
         expect(cleanup.mock.calls[0][0].recovery.syntheticDiscard).toBeUndefined();
+        expect(cleanup.mock.calls[0][0].recovery.refuseBeforeWrite).toBe(true);
     });
     it('the default reader is the stopped-take reader for this target', async () => {
         const { admin, cleanup } = fakeAdmin([J1]);
         (admin as unknown as { from: unknown }).from = tables({ takes: J1_SHAPE });
         expect((await recover({ admin, cleanup: cleanup as never, writerSettlement: undefined })).status).toBe('CLEARED');
         expect(cleanup.mock.calls[0][0].recovery.syntheticDiscard).toEqual({ accountDigest: PIN });
+        expect(cleanup.mock.calls[0][0].recovery.refuseBeforeWrite).toBeUndefined();
     });
     it('closable on any other target holds, and nothing is deleted', async () => {
         const other = record.NIGHTLY_LEG_RECOVERY_TARGET;
