@@ -298,6 +298,14 @@ interface QuotaResult {
 const isUtcDay = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
   && !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 
+/**
+ * A daily charge that lets a review be paid for: the decision, this service's own limit, whole counts that add up, and a real UTC day. The
+ * database applies the same rule (consume_ai_suggestion_quota_once_v1); a receipt that breaks it anywhere pays no provider.
+ */
+const isAffirmativeQuotaReceipt = (value: QuotaResult | null): value is Required<Omit<QuotaResult, 'error'>> => value?.allowed === true
+  && value.limit === AI_SUGGESTION_DAILY_LIMIT && Number.isInteger(value.used) && value.used! >= 1 && value.used! <= AI_SUGGESTION_DAILY_LIMIT
+  && value.remaining === AI_SUGGESTION_DAILY_LIMIT - value.used! && isUtcDay(value.usage_date);
+
 interface SessionEvidence {
   transcript: string | null;
   transcript_state: string | null;
@@ -1556,11 +1564,11 @@ export async function handler(
     }
     // CR-3: the save must name the day that was charged, even when the answer comes after 00:00 UTC. Only the database knows it
     // (migration 20261225100000); this clock can differ. Without its receipt, refuse before paying a model.
-    const chargedDay = quotaResult?.usage_date;
-    if (!isUtcDay(chargedDay)) {
-      console.error('AI suggestion quota receipt did not name its day.');
+    if (!isAffirmativeQuotaReceipt(quotaResult)) {
+      console.error('AI suggestion quota receipt was not valid.');
       return finish({ error: 'AI coaching authority could not be verified. Please try again.', code: 'authority_unverified' }, 503);
     }
+    const chargedDay = quotaResult.usage_date;
 
     const metricsText = buildDeliverySignals(session, focusContext) + buildFocusCoachingText(focusContext);
 

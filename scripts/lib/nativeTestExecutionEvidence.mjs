@@ -1040,10 +1040,12 @@ const coachingUserCheckBoundProfiles=coachingAccountReadProfiles.map(item=>({...
     'backend/supabase/functions/get-ai-suggestions/index.ts':'e4f19435dfa3759a5bea5051bfdd75003d14b19dda987724b1ec63a03df60c37',
     'backend/supabase/functions/get-ai-suggestions/index.test.ts':'4237ad82c0d87a9b5bf161479e8532372ac5a446fa89b65a3dbd81bae5ff221b',
 }}));
-// The daily charge, once per admitted operation: asked a second time beside a silent first call.
+// The daily charge, once per admitted operation: asked a second time beside a silent first call, and paid for only on a fully valid receipt.
+// The recorded wire now uses the service's own limit (10); its mock said 20, which that receipt check refuses. Nothing sent to a provider differs.
 const coachingChargeOnceProfiles=coachingUserCheckBoundProfiles.map(item=>({...item,files:{...item.files,
-    'backend/supabase/functions/get-ai-suggestions/index.ts':'cc0439dd6e6f5e9457c5736ddc8cb449e6672c8500823f1152bcbfaec60ad7e8',
-    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'02c40fcd7be29338ef2d3ac3a1a200a7d11e1bb40dfcad79b8526134347f354e',
+    'backend/supabase/functions/get-ai-suggestions/index.ts':'55e0e7612ecfb6e73058ed2202cf7c0623aa094ed5b91cee015dc5f1f6662069',
+    'backend/supabase/functions/get-ai-suggestions/index.test.ts':'dcd281a0c0477ab4a42443c3a14cd2a01a681a81213b6bd67e8013de362fe107',
+    'backend/supabase/functions/get-ai-suggestions/__golden__/coaching-wire.json':'00f10aa9a5e5059067025a9420426c4586cdbb320bd4556463096b85ef4871b9',
 }}));
 const ALL_COACHING_PROFILES=()=>[...coachingProfiles,...coachingEfficacyProfiles,...coachingBackoffProfiles,...coachingNeverBlocksProfiles,...coachingTimeoutFallbackProfiles,...coachingFocusOmissionGuardProfiles,...coachingOneRequestProofProfiles,...coachingRecheckProfiles,...coachingAdapterProfiles,...coachingEvidenceProfiles,...coachingClaudeProfiles,...coachingTurnkeyProfiles,...coachingFallbackProfiles,...coachingPretimerProfiles,...coachingAnswerPartsProfiles,...coachingPretimerAnswerPartsProfiles,...coachingAppInstanceProfiles,...coachingWorkflowArchiveProfiles,...coachingRetiredSttScriptsProfiles,...coachingArchiveAndRetiredSttProfiles,...coachingR8PrivacyBoundaryProfiles,...coachingSameTakeFallbackProfiles,...coachingPrivacyAndFallbackProfiles,...coachingFillerEvidenceProfiles,...coachingViteSecurityProfiles,...coachingClaudeSecondProfiles,...coachingSelectedGeminiCapProfiles,...coachingThreeSignalProfiles,...coachingSelectionRecoveryProfiles,...coachingCountedFillerProfiles,...coachingRepeatedAccessReadProfiles,...coachingChargedDayProfiles,...coachingTranscriptDetailProfiles,...coachingAccessRefusalProfiles,...coachingConsentRereadProfiles,...coachingUnusedPackagesProfiles,...coachingTranscriptPointsProfiles,...coachingStripe2026Profiles,...coachingRootHardeningProfiles,...coachingSpokenMaterialProfiles,...coachingTimeoutRecoveryProfiles,...coachingS05DependencyProfiles,...coachingPaceRangeProfiles,...coachingReserveRetryProfiles,...coachingAccountCheckRetryProfiles,...coachingSilentReadProfiles,...coachingAccountReadProfiles,...coachingUserCheckBoundProfiles,...coachingChargeOnceProfiles];
 /**

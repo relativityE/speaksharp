@@ -149,7 +149,7 @@ const PAID_ACCOUNT_DELETION=Object.freeze({name:'20261227190000_account_deletion
 // The service-only grants are digest-pinned inventory only; the fresh-stack replay test proves them separately.
 const SERVICE_ONLY_GRANTS=Object.freeze({name:'20261229210000_service_only_rpc_grants.sql',version:'20261229210000',sha256:'92354449dbf302324438a789f46e1918f7b140ef59c4b59d71d4c30316100f5c'});
 const FINISHED_ZERO_FILLER=Object.freeze({name:'20261231140000_finished_zero_filler_count_is_evidence_1472.sql',version:'20261231140000',sha256:'6f99d68eab4db567b35ce1bb21ba1cbd4a08b0c651eb963f6554248b33305f7f'});
-const COACHING_CHARGE_ONCE=Object.freeze({name:'20261231213500_coaching_charge_once_per_operation.sql',version:'20261231213500',sha256:'8294b8602b3d8959e27d91224ab191e392b8c294e75cb0d6dae3de2de45233b5'});
+const COACHING_CHARGE_ONCE=Object.freeze({name:'20261231213500_coaching_charge_once_per_operation.sql',version:'20261231213500',sha256:'56e82ef407f1623e6e69a7e7399ec03fca4ea63bc1955010ef8480d4cebec977'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
   && row.name!==FOCUS_DECIDED_BY.name && row.name!==TRANSCRIPT_POINTS.name
   && row.name!==FEEDBACK_REPLY_EMAIL.name && row.name!==PAID_ACCOUNT_DELETION.name

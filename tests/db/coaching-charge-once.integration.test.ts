@@ -90,7 +90,7 @@ describe('one coaching operation costs one daily unit', () => {
         const uid = await account();
         const operation = await admitted(uid);
         const receipt = await once(uid, operation);
-        await expect(once(uid, operation, 4)).rejects.toThrow('coaching charge replay differs');
+        await expect(once(uid, operation, 4)).rejects.toThrow('coaching charge unconfirmed');
         expect(await once(uid, operation)).toEqual(receipt);
         expect(await spent(uid)).toBe(1);
     });
@@ -107,6 +107,42 @@ describe('one coaching operation costs one daily unit', () => {
         expect(await once(uid, operation)).toMatchObject({ allowed: true, used: 1, usage_date: ledger[0].d });
         expect(ledger).toHaveLength(1);
         expect(await spent(uid)).toBe(1);
+    });
+
+    // Every way a receipt can be wrong, as edits of a right one ("allowed": true, 1 of 3 used).
+    const MALFORMED: Array<[string, Record<string, unknown> | null]> = [
+        ['no decision', { allowed: null }], ['a decision that is text', { allowed: 'true' }], ['another limit', { limit: 4 }], ['a limit that is text', { limit: '3' }],
+        ['no count', { used: null }], ['a count that is text', { used: '1' }], ['a fraction', { used: 1.5 }], ['a negative count', { used: -1 }],
+        ['allowed with nothing used', { used: 0, remaining: 3 }], ['allowed past the limit', { used: 4, remaining: 0 }],
+        ['counts that do not add up', { remaining: 1 }], ['no remaining', { remaining: null }], ['refused under the limit', { allowed: false, remaining: 0 }],
+        ['refused with some remaining', { allowed: false, used: 3, remaining: 1 }], ['no day', { usage_date: null }], ['a time, not a day', { usage_date: '2026-12-31T00:00:00Z' }],
+        ['a day that does not exist', { usage_date: '2026-02-30' }], ['another date format', { usage_date: '12/31/2026' }], ['a day that is a number', { usage_date: 20261231 }],
+        ['not a receipt at all', null],
+    ];
+
+    it.each(MALFORMED)('a stored receipt with %s is refused, and nothing more is charged', async (_name, change) => {
+        const uid = await account();
+        const operation = await admitted(uid);
+        await once(uid, operation);
+        await db.query('UPDATE public.account_coaching_operations SET quota_receipt=CASE WHEN $2::jsonb IS NULL THEN \'[]\'::jsonb ELSE quota_receipt||$2::jsonb END WHERE operation_id=$1',
+            [operation.id, change && JSON.stringify(change)]);
+        await expect(once(uid, operation)).rejects.toThrow(/coaching charge unconfirmed|date\/time field value out of range/);
+        expect(await spent(uid)).toBe(1);
+    });
+
+    it.each(MALFORMED)('a new receipt with %s is refused, and its charge is taken back', async (_name, change) => {
+        const uid = await account();
+        const operation = await admitted(uid);
+        const original = (await db.query<{ d: string }>("SELECT pg_get_functiondef('public.consume_ai_suggestion_quota(integer)'::regprocedure) AS d")).rows[0].d;
+        const receipt = change && { allowed: true, used: 1, remaining: 2, limit: 3, usage_date: '2026-12-31', ...change };
+        const broken = original.replace('RETURN public.consume_ai_suggestion_quota__unguarded(p_limit);',
+            `PERFORM public.consume_ai_suggestion_quota__unguarded(p_limit); RETURN '${JSON.stringify(receipt ?? [])}'::jsonb;`);
+        expect(broken).not.toBe(original);
+        await db.exec(broken);
+        try { await expect(once(uid, operation)).rejects.toThrow(/coaching charge unconfirmed|date\/time field value out of range/); }
+        finally { await db.exec(original); }
+        expect(await spent(uid)).toBe(0);
+        expect(await once(uid, operation), 'the operation can still be charged').toMatchObject({ allowed: true, used: 1 });
     });
 
     it('charge and receipt land together or not at all', async () => {

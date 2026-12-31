@@ -32,19 +32,28 @@ BEGIN
   IF NOT FOUND OR op.phase<>'admitted' THEN
     RAISE EXCEPTION 'coaching operation not admitted' USING ERRCODE='55000';
   END IF;
-  IF op.quota_receipt IS NOT NULL THEN
-    IF op.quota_receipt->'limit' IS DISTINCT FROM to_jsonb(p_limit) THEN
-      RAISE EXCEPTION 'coaching charge replay differs' USING ERRCODE='22023';
-    END IF;
-    RETURN op.quota_receipt;
+  receipt:=op.quota_receipt;
+  IF receipt IS NULL THEN
+    -- The existing charge, with its own product-access check, limit and UTC day.
+    receipt:=public.consume_ai_suggestion_quota(p_limit);
   END IF;
-  -- The existing charge, with its own product-access check, limit and UTC day.
-  receipt:=public.consume_ai_suggestion_quota(p_limit);
-  IF jsonb_typeof(receipt->'allowed') IS DISTINCT FROM 'boolean' OR receipt->'limit' IS DISTINCT FROM to_jsonb(p_limit)
-    OR receipt->>'usage_date' IS NULL THEN
+  -- One rule for a stored receipt and a new one: this limit, whole counts that agree with the decision, and a real UTC day. Anything else
+  -- raises, which also takes back a charge made just above.
+  IF (jsonb_typeof(receipt->'allowed')='boolean' AND receipt->'limit'=to_jsonb(p_limit)
+      AND jsonb_typeof(receipt->'used')='number' AND receipt->>'used' ~ '^(0|[1-9][0-9]{0,8})$'
+      AND jsonb_typeof(receipt->'remaining')='number' AND receipt->>'remaining' ~ '^(0|[1-9][0-9]{0,8})$'
+      AND jsonb_typeof(receipt->'usage_date')='string' AND receipt->>'usage_date' ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') IS NOT TRUE THEN
     RAISE EXCEPTION 'coaching charge unconfirmed' USING ERRCODE='55000';
   END IF;
-  UPDATE public.account_coaching_operations SET quota_receipt=receipt WHERE operation_id=op.operation_id;
+  IF (to_char((receipt->>'usage_date')::date,'YYYY-MM-DD')=receipt->>'usage_date'
+      AND CASE WHEN (receipt->>'allowed')::boolean
+        THEN (receipt->>'used')::integer BETWEEN 1 AND p_limit AND (receipt->>'remaining')::integer=p_limit-(receipt->>'used')::integer
+        ELSE (receipt->>'used')::integer>=p_limit AND (receipt->>'remaining')::integer=0 END) IS NOT TRUE THEN
+    RAISE EXCEPTION 'coaching charge unconfirmed' USING ERRCODE='55000';
+  END IF;
+  IF op.quota_receipt IS NULL THEN
+    UPDATE public.account_coaching_operations SET quota_receipt=receipt WHERE operation_id=op.operation_id;
+  END IF;
   RETURN receipt;
 END;
 $$;

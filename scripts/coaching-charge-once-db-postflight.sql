@@ -13,7 +13,7 @@ BEGIN
   THEN RAISE EXCEPTION 'COACHING_CHARGE_ONCE_LEDGER_MISMATCH'; END IF;
   IF charge IS NULL OR operations IS NULL OR once IS NULL
     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_proc WHERE oid=once AND prosecdef AND proconfig=ARRAY['search_path=""']
-      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='b0a075eaf6a86bb94bf070427f021d9e1555199534273ff67c571c89b4a908b0')
+      AND encode(sha256(convert_to(prosrc,'UTF8')),'hex')='6f3cd160aa6ed349dc9f3910bb0a407d03cc05b2029334b51168e0218d82f58d')
     OR has_function_privilege('anon',once,'EXECUTE') OR has_function_privilege('service_role',once,'EXECUTE')
     OR NOT has_function_privilege('authenticated',once,'EXECUTE')
     OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute WHERE attrelid=operations AND attname='quota_receipt'

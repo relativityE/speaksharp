@@ -720,7 +720,7 @@ const FINISHED_ZERO_FILLER_SUCCESSOR = [FINISHED_ZERO_FILLER_MIGRATION, {
 // ledger's last row, directly after the finished zero filler count. Both fingerprints come from the same PGlite replay, which first
 // reproduced the operations table's fingerprint before it.
 const COACHING_CHARGE_ONCE_SUCCESSOR = [COACHING_CHARGE_ONCE_MIGRATION, {
-  'function:public.consume_ai_suggestion_quota_once_v1(uuid, uuid, integer)': 'b5c959e996632f921cc0ab448300ad8e',
+  'function:public.consume_ai_suggestion_quota_once_v1(uuid, uuid, integer)': 'd1e9531e08afae83dccb72bfaf3af7cd',
   'table:public.account_coaching_operations': '790e44cf3590946ae989d638e7a6827e',
 }];
 const RETAINED_PRODUCTION_FINISHED_ZERO = Object.freeze({

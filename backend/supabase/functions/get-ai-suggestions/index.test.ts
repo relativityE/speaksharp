@@ -89,6 +89,7 @@ interface MockOptions {
   /** #1538: errors for successive `sessions` reads BEFORE the normal answer (models the pre-migration column retry). */
   sessionSelectErrors?: unknown[];
   quota?: Record<string, unknown>;
+  quotaIsNull?: boolean;
   quotaError?: unknown;
   admission?: Record<string, unknown>;
   admissionError?: unknown;
@@ -546,11 +547,11 @@ function mockSupabase(options: MockOptions = {}) {
           const operation = String(args?.p_operation_id);
           if (state.operations.get(operation) !== 'admitted') return { data: null, error: { code: '55000', message: 'coaching operation not admitted' } };
           if (!state.chargedOperations.has(operation)) { state.chargedOperations.add(operation); state.quotaUnitsSpent++; }
-          return { data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
+          return { data: options.quotaIsNull ? null : options.quota ?? { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - 1, limit: AI_SUGGESTION_DAILY_LIMIT, used: 1, usage_date: new Date().toISOString().slice(0, 10) }, error: options.quotaError ?? null };
         }, slow.quotaLands ?? false);
       }
       return Promise.resolve({
-        data: options.quota ?? { allowed: true, remaining: 19, limit: 20, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
+        data: options.quota ?? { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - 1, limit: AI_SUGGESTION_DAILY_LIMIT, used: 1, usage_date: new Date().toISOString().slice(0, 10) },
         error: options.quotaError ?? null,
       });
     },
@@ -1361,7 +1362,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     assertEquals((await handler(request(), mockSupabase().create)).status, 502);
 
     resetProvider();
-    const exhausted = mockSupabase({ quota: { allowed: false, remaining: 0, limit: 20 } });
+    const exhausted = mockSupabase({ quota: { allowed: false, remaining: 0, limit: AI_SUGGESTION_DAILY_LIMIT } });
     assertEquals((await handler(request(), exhausted.create)).status, 429);
 
     resetProvider();
@@ -1415,7 +1416,7 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       p_model: SERVED_MODEL,
       p_quota_scope: 'user_utc_day',
       p_quota_utc_date: expectedUtcDate,
-      p_quota_limit: 20,
+      p_quota_limit: AI_SUGGESTION_DAILY_LIMIT,
       p_quota_request_number: 1,
     });
   });
@@ -1423,21 +1424,42 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
   await t.step('CR-3: the save names the day the database charged, not the day the answer came back', async () => {
     resetProvider();
     // Charged on another UTC day than the handler's clock now shows: exactly a request that crossed 00:00 UTC.
-    const crossed = mockSupabase({ quota: { allowed: true, remaining: 0, limit: 20, used: 20, usage_date: '2026-12-24' } });
+    const crossed = mockSupabase({ quota: { allowed: true, remaining: 0, limit: AI_SUGGESTION_DAILY_LIMIT, used: AI_SUGGESTION_DAILY_LIMIT, usage_date: '2026-12-24' } });
     assertEquals((await handler(request(), crossed.create)).status, 200);
     assertEquals(crossed.state.authorityArgs?.p_quota_utc_date, '2026-12-24');
-    assertEquals(crossed.state.authorityArgs?.p_quota_request_number, 20);
+    assertEquals(crossed.state.authorityArgs?.p_quota_request_number, AI_SUGGESTION_DAILY_LIMIT);
     assertEquals(crossed.state.quotaCount, 1);
   });
 
-  await t.step('CR-3: a charge that does not name a real day is refused before any model is paid', async () => {
-    for (const usage_date of [undefined, null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', 20261224]) {
+  await t.step('a charge whose receipt is not fully valid is refused before any model is paid, and the admission is settled refused', async () => {
+    const limit = AI_SUGGESTION_DAILY_LIMIT;
+    const valid = { allowed: true, remaining: limit - 1, limit, used: 1, usage_date: '2026-12-24' };
+    const invalid: unknown[] = [null, [], 'allowed', true, {},
+      // CR-3: the day must be a real UTC day.
+      ...[undefined, null, '', 'today', '2026-02-30', '2026-12-24T23:59:59Z', '12/24/2026', 20261224].map((usage_date) => ({ ...valid, usage_date })),
+      ...[undefined, null, 'true', 1].map((allowed) => ({ ...valid, allowed })),
+      ...[undefined, null, String(limit), limit + 1, limit - 1].map((other) => ({ ...valid, limit: other })),
+      ...[undefined, null, '1', 0, -1, 1.5, 2, Number.NaN].map((used) => ({ ...valid, used })),
+      { ...valid, used: limit + 1, remaining: -1 }, { ...valid, used: limit + 1, remaining: 0 }, { ...valid, used: 1.5, remaining: limit - 1.5 },
+      ...[undefined, null, String(limit - 1), limit, 0].map((remaining) => ({ ...valid, remaining }))];
+    for (const quota of invalid) {
       resetProvider();
-      const malformed = mockSupabase({ quota: { allowed: true, remaining: 19, limit: 20, used: 1, usage_date } as never });
+      // `null` data needs its own answer: the mock's default stands in for an unset one.
+      const malformed = mockSupabase({ quota: quota as never, quotaIsNull: quota === null });
       const res = await handler(request(), malformed.create);
-      assertEquals([res.status, (await res.json()).code], [503, 'authority_unverified'], String(usage_date));
-      assertEquals(fetchCount, 0, String(usage_date));
-      assertEquals(malformed.state.authorityRpcCount, 0, String(usage_date));
+      const label = JSON.stringify(quota);
+      assertEquals([res.status, (await res.json()).code], [503, 'authority_unverified'], label);
+      assertEquals([fetchCount, malformed.state.authorityRpcCount, malformed.state.settlementArgs?.p_outcome], [0, 0, 'refused'], label);
+    }
+    resetProvider();
+    const control = mockSupabase({ quota: valid });
+    assertEquals([(await handler(request(), control.create)).status, fetchCount], [200, 1]);
+  });
+  await t.step('an explicit refusal stays final, whatever else its receipt says', async () => {
+    for (const quota of [{ allowed: false }, { allowed: false, remaining: 5, limit: 3, used: 0, usage_date: 'today' }]) {
+      resetProvider();
+      const mock = mockSupabase({ quota });
+      assertEquals([(await handler(request(), mock.create)).status, fetchCount, mock.state.quotaCount], [429, 0, 1]);
     }
   });
 
@@ -3412,7 +3434,7 @@ Deno.test('LLM evaluator parity: the handler sends exactly the evaluator prompt 
       }
       if (name === 'consume_ai_suggestion_quota_once_v1') {
         counts.quota += 1;
-        return Promise.resolve({ data: { allowed: true, remaining: 20 - counts.quota, limit: 20, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
+        return Promise.resolve({ data: { allowed: true, remaining: AI_SUGGESTION_DAILY_LIMIT - counts.quota, limit: AI_SUGGESTION_DAILY_LIMIT, used: counts.quota, usage_date: new Date().toISOString().slice(0, 10) }, error: null });
       }
       return Promise.resolve({ data: null, error: { code: 'not_in_this_check' } });
     };

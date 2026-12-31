@@ -330,7 +330,7 @@ export const FINISHED_ZERO_FILLER_MIGRATION = Object.freeze({
 // is unchanged, so the older coaching service keeps working. It is the newest update, so it requires the whole reviewed baseline before it.
 export const COACHING_CHARGE_ONCE_MIGRATION = Object.freeze({
     version: '20261231213500', file: '20261231213500_coaching_charge_once_per_operation.sql',
-    sha256: '8294b8602b3d8959e27d91224ab191e392b8c294e75cb0d6dae3de2de45233b5',
+    sha256: '56e82ef407f1623e6e69a7e7399ec03fca4ea63bc1955010ef8480d4cebec977',
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
