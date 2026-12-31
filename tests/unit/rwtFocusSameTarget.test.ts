@@ -9,7 +9,7 @@ import {
     CUE_DISCLOSURE, CUE_LABEL, expectedSavedAction, FOCUS_SAME_TARGET_ROW, focusSetHash, instructionHash, SAVED_ACTION_CRITERION, OPEN_ATTEMPT_KEY, PENDING_TARGET_TEXT, focusSameTargetVerdict, readCueInPage,
     LOCAL_MEANING_LABEL, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage, type CueRead, type FocusSameTargetInput, type FocusSet, type SessionRow, type TargetRead,
 } from '../live/helpers/rwtFocusSameTarget';
-import { NO_COMPARISON_ROW, REPEAT_METRIC_ROW, noComparisonVerdict, panelFromReadings, readSettledPanel, type PanelReading } from '../live/helpers/repeatMetricWording';
+import { NO_COMPARISON_ROW, REPEAT_METRIC_ROW, SHORT_TAKE_ROW, noComparisonVerdict, panelFromReadings, readSettledPanel, shortTakeVerdict, type PanelReading } from '../live/helpers/repeatMetricWording';
 import { focusNextAction, savedNextActionCopy } from '../../frontend/src/services/review/savedNextAction';
 import { REPEAT_TARGET_CRITERION } from '../../frontend/src/services/progress/openAttempt';
 import { requiredAutomatedRows } from '../live/helpers/rwtAcceptance';
@@ -310,6 +310,47 @@ describe('J3.a and J3.b: no comparison is shown or stored when the repeat correc
         expect(judged({ ...target, sameTargetReason: null })).toEqual(['HOLD', 'no_target_unverified']);
         expect(judged({ ...target, sameTargetReason: 'no-target-correct' })).toEqual(['HOLD', 'press_not_unlinked']);
     });
+    it('a comparable first take with no point links the delivery numbers only: exactly one attempt on both takes', () => {
+        const delivery = { linkage: { kind: 'linked' as const, linkedAttempt: 'ok' as const }, firstTake: 'eligible' as const, stored: { boundToRepeat: 1, onSource: 1, sameAttempt: true }, page: null };
+        expect(judged(delivery)).toEqual(['PASS', 'delivery-link-bound-once']);
+        for (const stored of [{ boundToRepeat: 0, onSource: 1, sameAttempt: false }, { boundToRepeat: 1, onSource: 0, sameAttempt: false }, { boundToRepeat: 1, onSource: 2, sameAttempt: false },
+            { boundToRepeat: 1, onSource: 1, sameAttempt: false }]) expect(judged({ ...delivery, stored })).toEqual(['FAIL', 'delivery_attempt_not_bound_once']);
+        expect(judged({ ...delivery, stored: null })).toEqual(['HOLD', 'server_read_failed']);
+        // A link needs a comparable take, and an evaluation that was not read explains nothing.
+        expect(judged({ ...delivery, firstTake: 'ineligible' })).toEqual(['FAIL', 'linked_without_comparable_take']);
+        for (const firstTake of ['unknown', undefined] as const) expect(judged({ ...delivery, firstTake })).toEqual(['HOLD', 'press_not_unlinked']);
+        expect(judged({ ...delivery, sameTargetReason: null })).toEqual(['HOLD', 'no_target_unverified']);
+    });
+    it('the short take is always the no-comparison case: saved as too short, with nothing stored', () => {
+        const short: Parameters<typeof shortTakeVerdict>[0] = { saved: true, evaluation: { state: 'observed', eligible: false, exclusionReasons: ['too_short', 'too_few_words'] }, stored: { targets: 0, attempts: 0 },
+            page: { state: 'ineligible', attemptLines: 0, readsStable: true } };
+        const of = (over: Partial<typeof short>) => { const r = shortTakeVerdict({ ...short, ...over }); return [r.verdict, r.evidence.reason]; };
+        expect(of({})).toEqual(['PASS', 'no-comparison-too-short']);
+        expect(of({ stored: { targets: 1, attempts: 0 } })).toEqual(['FAIL', 'short_take_comparison_stored']);
+        expect(of({ stored: { targets: 0, attempts: 1 } })).toEqual(['FAIL', 'short_take_comparison_stored']);
+        expect(of({ evaluation: { state: 'observed', eligible: true, exclusionReasons: [] } })).toEqual(['FAIL', 'short_take_eligible']);
+        expect(of({ evaluation: { state: 'observed', eligible: false, exclusionReasons: ['no_clarity_evidence'] } })).toEqual(['HOLD', 'short_take_not_too_short']);
+        for (const state of ['absent', 'unread', 'contradictory'] as const) expect(of({ evaluation: { state } })).toEqual(['HOLD', 'short_take_evaluation_unread']);
+        expect(of({ stored: null })).toEqual(['HOLD', 'server_read_failed']);
+        expect(of({ saved: false })).toEqual(['HOLD', 'short_take_not_saved']);
+        // Its own Progress page: a shown comparison fails, and only a settled "unavailable" passes.
+        for (const page of [{ state: 'eligible', attemptLines: 0, readsStable: true }, { state: 'ineligible', attemptLines: 1, readsStable: true }, { state: 'not_settled', attemptLines: 1, readsStable: false }] as const) {
+            expect([page, of({ page })]).toEqual([page, ['FAIL', 'short_take_comparison_shown']]);
+        }
+        for (const page of [null, { state: 'ineligible', attemptLines: 0, readsStable: false }, { state: 'eligible', attemptLines: 0, readsStable: false }, { state: 'insufficient', attemptLines: 0, readsStable: true },
+            { state: 'error', attemptLines: 0, readsStable: true }, { state: 'not_settled', attemptLines: 0, readsStable: false }] as const) {
+            expect([page, of({ page })]).toEqual([page, ['HOLD', 'short_take_panel_not_settled']]);
+        }
+    });
+    it('the short take is read last, in the journey\'s one page, from its own Progress page', () => {
+        const step = journey.slice(journey.indexOf("await test.step('a take too short to compare shows no comparison'"));
+        expect(journey.indexOf("await test.step('Products → Open Mic from the finished Focus Points review'")).toBeLessThan(journey.indexOf(step));
+        expect(step).toContain('shown = await readTakePanel(switchFocusId);');
+        expect(step.slice(0, step.indexOf('SHORT_TAKE_ROW'))).not.toMatch(/goto\(|startBenchmarkRecording|practiceAgain/i);
+        expect(journey.match(/receipt\.row\(SHORT_TAKE_ROW/g)).toHaveLength(1);
+        expect(requiredAutomatedRows('focus-points-session')!.product).toContain(SHORT_TAKE_ROW);
+        expect(requiredAutomatedRows('focus-points-partial')!.product).not.toContain(SHORT_TAKE_ROW);
+    });
     it('holds whenever any part was not proven', () => {
         for (const sameTargetReason of [null, 'no-target-unsettled', 'no-saved-action']) expect(judged({ sameTargetReason })).toEqual(['HOLD', 'no_target_unverified']);
         expect(judged({ linkage: { kind: 'linked', linkedAttempt: 'ok' } })).toEqual(['HOLD', 'press_not_unlinked']);
@@ -332,10 +373,11 @@ describe('J3.a and J3.b: no comparison is shown or stored when the repeat correc
         // A line that appears only in the second reading is still a shown comparison.
         expect(of(calm, { ...calm, attemptLines: 1 })).toEqual(['FAIL', 'comparison_shown']);
     });
-    it('both Focus legs require this row and neither requires a comparison; J1 keeps its comparison row', () => {
+    it('both Focus legs require this row; J3.b also requires matching comparison numbers, J3.a those or the reason there are none; J1 keeps its comparison row', () => {
         for (const suite of ['focus-points-session', 'focus-points-partial'] as const) {
             const rows = requiredAutomatedRows(suite)!.product;
-            expect([rows.includes(NO_COMPARISON_ROW), rows.includes(REPEAT_METRIC_ROW)]).toEqual([true, false]);
+            expect([rows.includes(NO_COMPARISON_ROW), rows.includes(REPEAT_METRIC_ROW), rows.includes('saved and displayed comparison numbers match')])
+                .toEqual([true, false, suite === 'focus-points-partial']);
         }
     });
 });

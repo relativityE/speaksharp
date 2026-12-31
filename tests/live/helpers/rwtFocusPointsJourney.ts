@@ -35,7 +35,7 @@ import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveT
 import { captureConsentGate, consentModeFrom, consentReadbackVerdict, settlePracticeConsent, type CaptureConsentGate, type ChoiceClient, type SavedSessionRead, type SettledConsent } from './rwtPracticeConsent';
 import { FOCUS_COACHING_OFF_ROW, FOCUS_OFF_NO_COACHING_ROW, FOCUS_OFF_REPEAT_ROW, offNoCoachingVerdict, offRepeatVerdict, analyticsOffThroughActions, coachingOffVerdict, offAnalyticsRows, offBackReloadVerdict, readCoachingOffAfterStop, readOffRestoredView, reviewModeOf } from './rwtCoachingOff';
 import { recordRunOwnedCleanup } from './rwtAcceptance';
-import { HarnessParityTap, probeSaveIsolationRow, type StartPressBudget } from './rwtHarnessParity';
+import { HarnessParityTap, NUMERIC_NOT_COMPARABLE_META, numericComparisonRow, numericHoldReason, numericNotComparable, probeSaveIsolationRow, readRepeatEligibility, type NumericResult, type RepeatEligibility, type StartPressBudget } from './rwtHarnessParity';
 import { focusCapturedTakes, focusDesignedSaves } from './rwtFocusSaveIsolation';
 import { CoachingGenerationTap } from './coachingGenerationTap';
 import { feedbackDiagnosticChainRow } from './coachingFeedbackAdapter';
@@ -119,9 +119,10 @@ import {
     FOCUS_SAME_TARGET_ROW, focusSameTargetVerdict, LOCAL_MEANING_LABEL, readCueInPage, readDeviceCheckInPage, readReviewStepInPage, readTargetInPage,
     type CueRead, type FocusSet, type SessionRow, type TargetRead,
 } from './rwtFocusSameTarget';
-import { NO_COMPARISON_ROW, noComparisonPrerequisite, noComparisonVerdict, pressLinkage, readSettledPanel, type PanelReading } from './repeatMetricWording';
+import { NO_COMPARISON_ROW, PROGRESS_FORMULA, SHORT_TAKE_ROW, noComparisonPrerequisite, noComparisonVerdict, pressLinkage, readSettledPanel, shortTakeVerdict, type PanelReading } from './repeatMetricWording';
 import { PARAPHRASED_POINT, armMeaningHold, briefPointsFor, focusDecidedPointReceipt, meaningReadyVerdict, paraphraseVerdict, quoteContradictions, type ParaphraseObservation, readMeaningHold, readTakeEngine, settleMeaningSetup } from './rwtFocusMeaning';
 import { interruptedCoachingRequestOrigin } from './rwtInterruptedCoachingOrigin';
+import { observeActive } from './rwtNumericActive';
 // #14 (#2302 sends it): one ordered focus_points_decided event per take, bound to the take's attempt.
 import { FOCUS_DECIDED_CONTRACT, FOCUS_DECIDED_ROW, focusDecidedDetail, focusDecidedEventVerdict, focusDecidedEvidence, savedVerdictsByPosition, type FocusDecidedInput } from './rwtFocusDecidedEvent';
 import { savedFocusCoachingVerdicts } from './rwtShownNext';
@@ -273,6 +274,8 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
     receipt.meta.target = run.label;
     receipt.meta.webgpu = WEBGPU;
     receipt.meta.points = points.length;
+    // J3.a's own witness that a selected run ended before its number check (rwtAcceptance.ts j3aNumericErrors).
+    if (!repeatFixture) receipt.meta.numericEntered = false;
     receipt.row('base_q4 primary', 'HOLD', 'the one-run switch cannot select v4 base_q4 yet; this run is not base_q4 evidence');
     const tap = new AnalyticsTap();
     let modelReuse: Awaited<ReturnType<typeof trackModelReuse>> | null = null;
@@ -1671,6 +1674,30 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
         // ── AHT-02/03 same-target-repeat, its Progress part ──
         // A saved take that names no point has no target to compare: no comparison is stored or shown. One whose verified missed point was
         // practised has exactly one attempt, bound to that take and this repeat (Sam, nightly 51863138126). The panel is read in THIS page (#2055: a second tab is refused), after every take saved.
+        const readTakePanel = async (takeId: string): Promise<Parameters<typeof noComparisonVerdict>[0]['page']> => {
+            const route = `/progress/${takeId}`;
+            // The panel on the page this read starts from, unless that is already this take's: it must be gone before any reading.
+            const [oldPanel] = new URL(page.url()).pathname === route ? [] : await page.getByTestId('progress-panel').elementHandles();
+            if (!(await routeInJourneyDocument(page, route, journeyDoc))) return null;
+            const panel = page.getByTestId('progress-panel');
+            const settledAs = {
+                eligible: panel.getByTestId('progress-direction'),
+                insufficient: panel.getByText('More evidence is needed before a reliable comparison is available.'),
+                ineligible: panel.getByText('Comparison is unavailable for this session.'),
+            } as const;
+            const alert = panel.getByRole('alert');
+            const visible = async (l: typeof alert): Promise<boolean> => await l.filter({ visible: true }).count() > 0;
+            const reading = async (): Promise<PanelReading> => ({
+                loading: await panel.getByTestId('progress-loading').count() > 0, alert: await visible(alert),
+                eligible: await visible(settledAs.eligible), insufficient: await visible(settledAs.insufficient), ineligible: await visible(settledAs.ineligible),
+                attemptLines: await panel.locator('[data-testid^="progress-attempt-"]').count(),
+            });
+            // Only this take's own panel counts: J3.b comes here from the repeat's page, which has a settled panel too.
+            return readSettledPanel({ takeId, reading,
+                shownTakeId: () => page.getByTestId('saved-review').first().getAttribute('data-session-id', { timeout: 1_000 }).catch(() => null),
+                ownPanel: async () => !oldPanel || await oldPanel.evaluate((el) => !el.isConnected).catch(() => false),
+                stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });
+        };
         stopAtCheckpoint(receipt, 'no repeat comparison is shown or stored without a target');
         await test.step('no repeat comparison is shown or stored without a target', async () => {
             try {
@@ -1687,31 +1714,12 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     if (!boundErr && !recsErr && !sourceErr && bound && recs && onSource) stored = { boundToRepeat: bound.length, onSource: onSource.length,
                         sameAttempt: bound.length === 1 && onSource.length === 1 && bound[0].id === onSource[0].id };
                 }
-                const input = { sameTargetReason, linkage, stored };
+                const first = persistedId && owner.uid && admin
+                    ? await readRepeatEligibility(admin as never, { sessionId: persistedId, userId: owner.uid, formulaVersion: PROGRESS_FORMULA }) : null;
+                const firstTake = first?.state !== 'observed' ? 'unknown' as const : first.eligible ? 'eligible' as const : 'ineligible' as const;
+                const input = { sameTargetReason, linkage, stored, firstTake };
                 let panelRead: Parameters<typeof noComparisonVerdict>[0]['page'] = null;
-                const route = `/progress/${persistedId}`;
-                // The panel on the page this step starts from, unless that is already the first take's: it must be gone before any reading.
-                const [oldPanel] = new URL(page.url()).pathname === route ? [] : await page.getByTestId('progress-panel').elementHandles();
-                if (!noComparisonPrerequisite(input) && await routeInJourneyDocument(page, route, journeyDoc)) {
-                    const panel = page.getByTestId('progress-panel');
-                    const settledAs = {
-                        eligible: panel.getByTestId('progress-direction'),
-                        insufficient: panel.getByText('More evidence is needed before a reliable comparison is available.'),
-                        ineligible: panel.getByText('Comparison is unavailable for this session.'),
-                    } as const;
-                    const alert = panel.getByRole('alert');
-                    const visible = async (l: typeof alert): Promise<boolean> => await l.filter({ visible: true }).count() > 0;
-                    const reading = async (): Promise<PanelReading> => ({
-                        loading: await panel.getByTestId('progress-loading').count() > 0, alert: await visible(alert),
-                        eligible: await visible(settledAs.eligible), insufficient: await visible(settledAs.insufficient), ineligible: await visible(settledAs.ineligible),
-                        attemptLines: await panel.locator('[data-testid^="progress-attempt-"]').count(),
-                    });
-                    // Only the first take's own panel counts: J3.b comes here from the repeat's page, which has a settled panel too.
-                    panelRead = await readSettledPanel({ takeId: persistedId!, reading,
-                        shownTakeId: () => page.getByTestId('saved-review').first().getAttribute('data-session-id', { timeout: 1_000 }).catch(() => null),
-                        ownPanel: async () => !oldPanel || await oldPanel.evaluate((el) => !el.isConnected).catch(() => false),
-                        stillHere: () => stillInJourneyDocumentOn(page, journeyDoc, route), wait: (ms) => page.waitForTimeout(ms) });
-                }
+                if (!noComparisonPrerequisite(input)) panelRead = await readTakePanel(persistedId!);
                 const verdict = noComparisonVerdict({ ...input, page: panelRead });
                 receipt.row(NO_COMPARISON_ROW, verdict.verdict, verdict.detail, verdict.evidence);
             } catch (error) {
@@ -1719,6 +1727,54 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 const name = error instanceof Error && /^[A-Za-z]{1,40}Error$/.test(error.name) ? error.name : 'Error';
                 receipt.row(NO_COMPARISON_ROW, 'HOLD', `the no-comparison observation failed (${name})`);
             }
+        });
+        // ── AHT-02/03 same-target-numeric ──
+        // J3.b's first take leaves a point out and J3.a's makes every point; either way, when both takes are comparable and linked, Progress
+        // shows that take's delivery number, before → after. Same G03 check as J1.b. J3.a's takes depend on what the recognizer finished: when they
+        // are proven not comparable, the receipt says why, no row is written, and the check is not proven. Anything unread or unlinked holds the row.
+        stopAtCheckpoint(receipt, 'saved and displayed comparison numbers match');
+        await test.step('saved and displayed comparison numbers match', async () => {
+            if (!repeatFixture) receipt.meta.numericEntered = true;
+            let result: NumericResult | null = null;
+            let repeatEligibility: RepeatEligibility = { state: 'unread' };
+            let firstEligibility: RepeatEligibility = { state: 'unread' };
+            let boundAttempts: readonly { id: string }[] | null = null;
+            try {
+                if (persistedId && repeatSessionId && owner.uid && admin) {
+                    const notRun = () => Object.assign(new Error('journey document changed'), { code: 'NOT_RUN' });
+                    firstEligibility = await readRepeatEligibility(admin as never, { sessionId: persistedId, userId: owner.uid, formulaVersion: PROGRESS_FORMULA });
+                    repeatEligibility = await readRepeatEligibility(admin as never, { sessionId: repeatSessionId, userId: owner.uid, formulaVersion: PROGRESS_FORMULA });
+                    // The attempt bound to THIS repeat: exactly one, owner-scoped; none or two leaves it unbound (HOLD).
+                    const bound = await admin.from('progress_recommendation_attempts').select('id')
+                        .eq('practice_session_id', repeatSessionId).eq('user_id', owner.uid).limit(2);
+                    boundAttempts = !bound.error && bound.data ? bound.data as { id: string }[] : null;
+                    const pair = { first: firstEligibility, repeat: repeatEligibility };
+                    const held = numericHoldReason({ ...pair, bound: boundAttempts?.length ?? null });
+                    if (!repeatFixture && numericNotComparable(pair)) result = null;
+                    else if (held) result = { result: 'NOT RUN', facts: { reason: held } };
+                    else {
+                        const [{ id: boundAttemptId }] = boundAttempts!;
+                        const panelRoute = `/progress/${persistedId}`;
+                        if (!(await routeInJourneyDocument(page, panelRoute, journeyDoc))) throw notRun();
+                        // The panel can first show what it loaded before the repeat was saved, so wait (bounded) for its values line. The check decides.
+                        await page.getByTestId('progress-panel').getByTestId('progress-attempt-values').first().waitFor({ state: 'visible', timeout: 45_000 }).catch(() => undefined);
+                        const served = await page.evaluate(() => (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null).catch(() => null);
+                        result = await observeActive({
+                            page, db: admin, sourceSessionId: persistedId, repeatSessionId,
+                            expectedAttemptId: boundAttemptId, product: 'focus_points',
+                            caseConfig: { sourceSha: expectedReleaseSha(), servedSha: served, account: { id: owner.uid } },
+                        });
+                        // A read from a changed document is never judged.
+                        if (!(await stillInJourneyDocumentOn(page, journeyDoc, panelRoute))) throw notRun();
+                    }
+                }
+            } catch (e) {
+                result = (e as { code?: string })?.code === 'NOT_RUN' ? { result: 'NOT RUN', facts: { reason: 'numeric-source-not-run' } } : null;
+            }
+            // J3.b's repeat must compare, so it always records the row. J3.a leaves it out only for a pair proven not comparable.
+            const why = repeatFixture ? null : numericNotComparable({ first: firstEligibility, repeat: repeatEligibility, result });
+            if (why) receipt.meta[NUMERIC_NOT_COMPARABLE_META] = why;
+            else numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);
         });
         // #2055 negative control: the witness reads (A, B, the repeat card, the Progress panel) stayed in the admitted document,
         // so the next product step starts from it with its document-owned evidence (the persisted-id marker) intact.
@@ -2113,6 +2169,25 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 await generations.settle(); // leaving the review aborts a coaching request still on its way
                 const back = focusToOpenMicVerdict(await openMicAfterFocus(page, () => openProductsItem(page, 'open-mic')));
                 receipt.row(FOCUS_TO_OPEN_MIC_ROW, back.status, back.detail, { reason: back.reason });
+            });
+            // The no-comparison control that never depends on the recording's fillers: a take of a few seconds is always too short to compare.
+            // Last, because it opens that take's own Progress page and the steps above start from finished reviews. No recording, no request to the coach.
+            stopAtCheckpoint(receipt, 'a take too short to compare shows no comparison');
+            await test.step('a take too short to compare shows no comparison', async () => {
+                let evaluation: RepeatEligibility = { state: 'unread' };
+                let stored: { targets: number; attempts: number } | null = null;
+                let shown: Parameters<typeof shortTakeVerdict>[0]['page'] = null;
+                try {
+                    if (switchFocusId && owner.uid && admin) {
+                        evaluation = await readRepeatEligibility(admin as never, { sessionId: switchFocusId, userId: owner.uid, formulaVersion: PROGRESS_FORMULA });
+                        const targets = await admin.from('progress_recommendations').select('id').eq('user_id', owner.uid).eq('source_session_id', switchFocusId).limit(2);
+                        const attempts = await admin.from('progress_recommendation_attempts').select('id').eq('user_id', owner.uid).eq('practice_session_id', switchFocusId).limit(2);
+                        if (!targets.error && !attempts.error && targets.data && attempts.data) stored = { targets: targets.data.length, attempts: attempts.data.length };
+                        shown = await readTakePanel(switchFocusId);
+                    }
+                } catch { /* every unread part stays unread and holds */ }
+                const short = shortTakeVerdict({ saved: switchFocusId !== null, evaluation, stored, page: shown });
+                receipt.row(SHORT_TAKE_ROW, short.verdict, short.detail, short.evidence);
             });
         }
     } catch (error) {

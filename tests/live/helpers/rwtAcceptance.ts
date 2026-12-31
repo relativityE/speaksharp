@@ -243,6 +243,32 @@ export function samePageRecoveryErrors(receipt: { suite: string; meta?: Record<s
         : [`the ${receipt.suite} receipt passes ${passed.map((r) => `"${r.step}"`).join(', ')} although same-page recovery was ${String(recorded)}`];
 }
 
+/** Why J3.a's two saved takes had no numbers to compare (rwtHarnessParity.ts NUMERIC_NOT_COMPARABLE; a unit test keeps the two lists equal). */
+export const J3A_NUMERIC_NOT_COMPARABLE: readonly string[] = Object.freeze(['first-take-not-comparable', 'repeat-not-comparable', 'filler-methods-differ']);
+const J3A_NUMERIC_STEP = 'saved and displayed comparison numbers match';
+/** Where a selected J3.a journey may stop before its number check, in order. The last one is the check itself; a unit test keeps them the journey's own. */
+export const J3A_STOPS_BEFORE_NUMERIC: readonly string[] = Object.freeze(["Practice again — Analytics action, then the completed review's Retry this set",
+    'no repeat comparison is shown or stored without a target', J3A_NUMERIC_STEP]);
+/** Rows J3.a writes only in steps after its number check. */
+const J3A_ROWS_AFTER_NUMERIC: readonly string[] = Object.freeze(['take after switching products is clean', 'Focus New Set', 'Focus Edit', 'a take too short to compare stores no comparison']);
+/**
+ * J3.a compares its saved numbers, or says which proven reason left nothing to compare. Its receipt carries exactly one of the two, so a check that
+ * never ran can neither be missed nor stand beside a result. The reason proves nothing: the planned check stays NOT_PROVEN with it (planned-checks.cjs).
+ * Neither is owed only by a selected run that ended before the check, and only when everything on the receipt agrees: the journey's own witness is
+ * exactly false, it stopped at one of the places before the check, its first take's save is recorded once, and no later row exists.
+ */
+export function j3aNumericErrors(receipt: { suite: string; meta?: Record<string, unknown>; rows?: readonly ReceiptRow[] }): string[] {
+    if (receipt.suite !== 'focus-points-session') return [];
+    const why = receipt.meta?.numericNotComparable;
+    const count = (step: string) => (receipt.rows ?? []).filter((r) => r.step === step && !isHumanObservation(r)).length;
+    const rows = count(J3A_NUMERIC_STEP);
+    const stoppedBefore = receipt.meta?.numericEntered === false && J3A_STOPS_BEFORE_NUMERIC.includes(receipt.meta.checkpointStoppedBefore as string)
+        && count('saved exactly once') === 1 && J3A_ROWS_AFTER_NUMERIC.every((step) => count(step) === 0);
+    if (why === undefined) return rows === 1 || (rows === 0 && stoppedBefore) ? [] : [`receipt carries "${J3A_NUMERIC_STEP}" ${rows} times and no reason it did not run (exactly one is required)`];
+    if (!J3A_NUMERIC_NOT_COMPARABLE.includes(why as string)) return [`receipt gives an unknown reason that "${J3A_NUMERIC_STEP}" did not run`];
+    return rows === 0 && !stoppedBefore ? [] : [`receipt gives a reason that "${J3A_NUMERIC_STEP}" did not run beside a result or a stop before it`];
+}
+
 /** Every EXTERNAL row in an INPUT receipt must sit inside its suite's closed scope (see `EXTERNAL_SCOPES`). */
 function externalScopeErrors(suite: string, rows: readonly ReceiptRow[]): string[] {
     const externalRows = rows.filter((r) => r.verdict === 'EXTERNAL');
@@ -608,7 +634,9 @@ const FOCUS_PRODUCT_ROWS = Object.freeze([
     'download bar shows only what has arrived, to 100%',
 ]);
 /** J3.b (#1904) only: the one repeat take on the same set, saved on its own, against the fixture and reopened. */
-const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points',
+const FOCUS_PARTIAL_ONLY_PRODUCT_ROWS = Object.freeze(['no repeat comparison is shown or stored without a target',
+    // J3.b's repeat is linked to its first take, so the numbers Progress shows must equal the saved ones.
+    'saved and displayed comparison numbers match', 'J3.b: repeat take saved and reopened against the fixture', 'Focus coaching helps cover the chosen points',
     // R5 (nightly audit Dec 23, PM-accepted): only J3.b has a true miss; J3.a's always-passing copy is retired (and absent below).
     'not-detected explained']);
 /** R5: rows J3.a must never carry (its fixture covers every point, so a not-detected row there could only pass vacuously). */
@@ -616,6 +644,8 @@ const FOCUS_FULL_ABSENT_ROWS = Object.freeze(['not-detected explained']);
 const FOCUS_FULL_ONLY_PRODUCT_ROWS = Object.freeze([
     // J3.a speaks every point, so its repeat has no target: this row proves nothing was compared (repeatMetricWording.ts).
     'no repeat comparison is shown or stored without a target',
+    // Its few-second take after the product switch can never be compared, whatever the recording's fillers.
+    'a take too short to compare stores no comparison',
     'feedback', 'feedback retention', 'feedback outcome (sent)', 'Focus New Set', 'Focus Edit', 'take after switching products is clean', 'switching products downloads no model again',
     'feedback diagnostic chain',
     // #12: J3.a types one point in other words than the recording uses.
@@ -844,12 +874,14 @@ const RETURNING_USER_PRODUCT_ROWS = Object.freeze([
     'history preserved', 'no mic on return entry',
 ]);
 
-export function requiredAutomatedRows(suite: string): { required: readonly string[]; product: readonly string[]; absent: readonly string[] } | null {
+/** `conditional`: a row the suite writes only when it applies, and otherwise names the reason in the receipt (j3aNumericErrors). */
+export function requiredAutomatedRows(suite: string): { required: readonly string[]; product: readonly string[]; absent: readonly string[]; conditional?: readonly string[] } | null {
     switch (suite) {
         case 'open-mic-first-session':
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: OPEN_MIC_PRODUCT_ROWS, absent: [] };
         case 'focus-points-session':
-            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_FULL_ONLY_PRODUCT_ROWS], absent: FOCUS_FULL_ABSENT_ROWS };
+            return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_FULL_ONLY_PRODUCT_ROWS], absent: FOCUS_FULL_ABSENT_ROWS,
+                conditional: [J3A_NUMERIC_STEP] };
         case 'focus-points-partial':
             // #1532 Codex P1 r4126745141: the partial run deletes its account in-body, before write(), and records it.
             return { required: [...ALWAYS_AUTOMATED_ROWS, ...JOURNEY_READBACK_ROWS, RUN_OWNED_CLEANUP_ROW], product: [...FOCUS_PRODUCT_ROWS, ...FOCUS_PARTIAL_ONLY_PRODUCT_ROWS], absent: [] };
@@ -1006,6 +1038,7 @@ export function validateReceipt(raw: unknown): { receipt: ReceiptForFinalization
     }
     errors.push(...externalScopeErrors(receipt.suite, receipt.rows));
     errors.push(...samePageRecoveryErrors(receipt));
+    errors.push(...j3aNumericErrors(receipt));
     return { receipt, errors };
 }
 

@@ -29,7 +29,7 @@ const GUARDED = ['J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', '
 const mapOf = (suite: string) => ROW_ALLOWLIST.get(suite) ?? ORDINARY_ROW_ALLOWLIST.get(suite);
 const reviewed = (suite: string): string[] | null => {
     const rows = requiredAutomatedRows(suite);
-    return rows ? [...new Set([...rows.required, ...rows.product])] : null;
+    return rows ? [...new Set([...rows.required, ...rows.product, ...(rows.conditional ?? [])])] : null;
 };
 /** The questions for a person a suite records: each `humanObservation(…)` its journey writes under an id the finalizer requires. */
 const JOURNEY = readFileSync(path.join(ROOT, 'tests/live/helpers/rwtJourney.ts'), 'utf8');
@@ -48,7 +48,7 @@ const literalRows = (source: string): string[] =>
 /** The shared writers every J3–J7 journey runs: each literal row they record is a harness row or excluded for a reason. */
 const HARNESS_WRITERS = ['tests/live/helpers/rwtWatchdog.ts', 'tests/live/helpers/rwtHarnessParity.ts'];
 const HARNESS_EXCLUDED: Readonly<Record<string, string>> = {
-    'saved and displayed comparison numbers match': 'J1.b alone records it, under its own map: a Focus Points repeat has no target, so it stores and shows no comparison',
+    'saved and displayed comparison numbers match': 'only J1.b, J3.a and J3.b record it, each under its own map: no other journey makes a comparable linked repeat',
 };
 const unmappedHarness = (sources: readonly string[]) =>
     [...new Set(sources.flatMap(literalRows))].filter((s) => !ANY_HARNESS.includes(s) && !Object.hasOwn(HARNESS_EXCLUDED, s));

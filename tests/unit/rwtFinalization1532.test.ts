@@ -45,7 +45,7 @@ const rows: ReceiptRow[] = [
 // #1532 r4127338275: the complete receipt carries every product-outcome row too (from the code-owned inventory).
 const completeWith = (suite: string, base: ReceiptRow[]): ReceiptRow[] => [
     ...base,
-    ...requiredAutomatedRows(suite)!.product.filter((step) => !base.some((r) => r.step === step))
+    ...[...requiredAutomatedRows(suite)!.product, ...(requiredAutomatedRows(suite)!.conditional ?? [])].filter((step) => !base.some((r) => r.step === step))
         .map((step) => (step === 'base_q4 primary' ? hold(step) : pass(step))),
 ];
 rows.push(...completeWith(SUITE, rows).slice(rows.length));
@@ -369,6 +369,7 @@ describe('product-row inventory: a receipt missing any product outcome can never
             ...(s.readback ? [pass('journey telemetry (canary class)'), hold('journey telemetry received')] : []),
             ...s.extra.map(pass),
             ...requiredAutomatedRows(s.suite)!.product.map((step) => (step === 'base_q4 primary' ? hold(step) : pass(step))),
+            ...(requiredAutomatedRows(s.suite)!.conditional ?? []).map(pass),
         ];
         return { ...receipt, suite: s.suite, rows: [...automated, ...s.humans.map(humanRow)] };
     };
@@ -380,6 +381,14 @@ describe('product-row inventory: a receipt missing any product outcome can never
     for (const s of SUITES) {
         it(`${s.suite}: the canonical complete receipt finalizes PASS`, () => {
             expect(finalize(s, canonical(s))).toMatchObject({ status: 'final', finalAcceptance: 'PASS', errors: [] });
+        });
+        if (s.suite === 'focus-points-session') it('J3.a finalizes with the reason its two takes had no numbers to compare, and with neither or both it does not', () => {
+            const base = canonical(s), [step] = requiredAutomatedRows(s.suite)!.conditional!;
+            const without = { ...base, rows: base.rows.filter((row) => row.step !== step) }, meta = { ...base.meta, numericNotComparable: 'first-take-not-comparable' };
+            expect(finalize(s, { ...without, meta } as never)).toMatchObject({ status: 'final', finalAcceptance: 'PASS', errors: [] });
+            for (const r of [without, { ...base, meta }, { ...base, rows: [...base.rows, base.rows.find((row) => row.step === step)!] }, { ...without, meta: { ...meta, numericNotComparable: 'planted' } }]) expect(finalize(s, r as never)).toMatchObject({ status: 'binding_error', finalAcceptance: 'INCOMPLETE' });
+            const failed = { ...base, rows: base.rows.map((row) => (row.step === step ? { ...row, verdict: 'FAIL' as const } : row)) };
+            expect(finalize(s, failed)).toMatchObject({ finalAcceptance: 'FAIL' });
         });
         it(`${s.suite}: removing EACH required product row → binding error, never PASS`, () => {
             const base = canonical(s);
@@ -538,7 +547,7 @@ describe('human-review evidence: the kept copies finalize like the originals, an
         };
         const humans = dispatch === 'J1' ? ['open_mic_coaching_relevant', 'open_mic_uh_detected'] : ['focus_coaching_covers_points'];
         const required = requiredAutomatedRows(suite)!;
-        const all: ReceiptRow[] = [...new Set([...required.required, ...required.product, 'coaching request budget'])]
+        const all: ReceiptRow[] = [...new Set([...required.required, ...required.product, ...(required.conditional ?? []), 'coaching request budget'])]
             .map((step) => special[step] ?? (['signup-stage telemetry received', 'journey telemetry received'].includes(step) ? hold(step) : pass(step)));
         all.push(...humans.map(human));
         const original = { suite, release: SHA, meta, rows: all, readback: { journeys: [{ journeyId: JID, stages: STAGES }], reportedJourneyIds: [], missingBindings: [] } };

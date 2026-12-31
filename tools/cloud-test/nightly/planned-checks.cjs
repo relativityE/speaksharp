@@ -22,10 +22,13 @@ const PASS = 'PASS', FAIL = 'FAIL', NOT_PROVEN = 'NOT_PROVEN';
 const RESULTS = Object.freeze([PASS, FAIL, NOT_PROVEN]);
 const LETTER = Object.freeze({ P: PASS, F: FAIL, N: NOT_PROVEN });
 const letterOf = (r) => Object.keys(LETTER).find((k) => LETTER[k] === r);
+const NOT_COMPARABLE_REASONS = Object.freeze(['first-take-not-comparable', 'repeat-not-comparable', 'filler-methods-differ']);
 /** Every reason a row can publish, all written here. */
 const REASONS = Object.freeze(['check-failed', 'check-held', 'row-not-recorded', 'row-recorded-more-than-once', 'row-results-conflict', 'provider-unavailable', 'human-check-open', 'reason-not-published', 'results-not-published', 'leg-not-executed',
+    // Why J3.a had no numbers to compare, from its receipt (rwtHarnessParity.ts NUMERIC_NOT_COMPARABLE).
+    ...NOT_COMPARABLE_REASONS,
     // A row this leg's journey never exercises (UNAVAILABLE below).
-    'no-comparable-repeat-in-journey', 'leg-never-records', 'release-proof-only',
+    'leg-never-records', 'release-proof-only',
     'isolated-check-not-run', 'isolated-check-held', 'isolated-check-cleanup-unproven',
     // Why a leg has no executed receipt (hosted-nightly-report-cli.cjs notExecuted).
     'coaching-refused-before-launch', 'not-reached-setup-dependency', 'no-own-evaluated-row', 'job-skipped']);
@@ -74,8 +77,8 @@ const FOCUS = Object.freeze({
     'focus-back-reload': ['Focus Back from Progress and reload keep the saved session'],
     'review-reopen': ['analytics session detail', 'reopen after reload'],
     'same-target-repeat': ['Practice again keeps the saved target', 'Focus coaching differs between takes'],
-    // Nothing here proves it: see UNAVAILABLE.
-    'same-target-numeric': [],
+    // J3.b always compares. J3.a does when both its takes are comparable and linked; otherwise its receipt says why not, and the row stays open.
+    'same-target-numeric': ['saved and displayed comparison numbers match'],
     'probe-save-isolation': ['probe saves isolated'],
 });
 /** Catalog assertion -> the exact receipt steps it rests on, per leg. A catalog row and the invariant of the same name share one entry. */
@@ -114,7 +117,9 @@ const RECEIPT_STEPS = Object.freeze({
         'focus-new-set': ['Focus New Set'],
         'focus-edit-cancel-save': ['Focus Edit', 'Focus Edit cancel keeps the set'],
     }),
-    'J3.b': Object.freeze({ ...FOCUS, 'focus-not-detected-explained': ['not-detected explained'] }),
+    'J3.b': Object.freeze({
+        ...FOCUS, 'focus-not-detected-explained': ['not-detected explained'],
+    }),
 });
 
 /**
@@ -163,12 +168,8 @@ const LEGS = Object.freeze(SELECTION_PLAN.ALL_LEGS.map(({ id }) => id).filter((i
 const assertionOf = (row) => row.slice(row.indexOf(':') + 1);
 /**
  * Planned rows that nothing in the leg's journey can prove, each with its named reason. Always NOT_PROVEN, whatever the run recorded.
- * same-target-numeric compares a repeat's saved numbers with the ones on screen. A Focus repeat has no measured target, so J3 only shows that
- * no comparison appears without one. That is the opposite case, and it never stands for matching numbers.
  */
 const UNAVAILABLE = Object.freeze({
-    'J3.a': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
-    'J3.b': Object.freeze({ 'same-target-numeric': 'no-comparable-repeat-in-journey' }),
     // The deletion legs never record, so nothing is there to observe; and a TEST stack cannot show that the deployed webhook is ready.
     'J1.f': Object.freeze({ 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }),
     'J7.d': Object.freeze({ 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }),
@@ -199,6 +200,7 @@ for (const leg of FACT_LEGS) {
 // ---- One row ---------------------------------------------------------------------------------------------------------------------
 const notProven = (reason, from) => ({ result: NOT_PROVEN, reason, ...(from ? { from } : {}) });
 const failed = (from) => ({ result: FAIL, reason: 'check-failed', ...(from ? { from } : {}) });
+const NUMERIC_STEP = 'saved and displayed comparison numbers match';
 /** The worst of a row's checks. A FAIL is never hidden behind an earlier check that was only held. */
 const worstOf = (parts) => parts.find((p) => p.result === FAIL) ?? parts.find((p) => p.result !== PASS) ?? { result: PASS };
 const suiteOfLeg = (leg) => DISPATCHES.flatMap((d) => Object.entries(d.suites ?? {})).find(([suite, legs]) => ROW_ALLOWLIST.has(suite) && legs.includes(leg))?.[0];
@@ -211,10 +213,11 @@ const fromIds = (leg, row) => (sourcesOf(leg, row) ?? []).map((step) => ROW_ALLO
  * (rwtAcceptance.ts bindReceipt) and the journey writes each harness row in RECEIPT_STEPS once, so a repeat is never extra evidence. A step
  * that a journey must record more than once needs its own reviewed count here before a row may rest on it.
  */
-function stepOutcome(suite, assertions, step) {
+function stepOutcome(suite, assertions, step, notComparable) {
     const from = ROW_ALLOWLIST.get(suite).get(step).id;
     const verdicts = assertions.filter((a) => a?.assertion === step).map((a) => a.verdict);
-    if (!verdicts.length) return notProven('row-not-recorded', from);
+    // A reason is read only when nothing was recorded: it explains a missing number check and can never soften a FAIL or stand as a PASS.
+    if (!verdicts.length) return notProven(step === NUMERIC_STEP && NOT_COMPARABLE_REASONS.includes(notComparable) ? notComparable : 'row-not-recorded', from);
     if (verdicts.includes('FAIL')) return failed(from);
     if (verdicts.includes('EXTERNAL')) return notProven('provider-unavailable', from);
     if (verdicts.includes('HUMAN')) return notProven('human-check-open', from);
@@ -234,7 +237,7 @@ function dispatchChecks({ dispatchId, suites } = {}) {
         }
         const suite = suiteOfLeg(leg), scored = (Array.isArray(suites) ? suites : []).filter((s) => s?.suite === suite);
         const assertions = scored.length === 1 && Array.isArray(scored[0].assertions) ? scored[0].assertions : [];
-        return [leg, rowsForLeg(leg).map((row) => unavailableReason(leg, row) ? notProven(unavailableReason(leg, row)) : worstOf(sourcesOf(leg, row).map((step) => stepOutcome(suite, assertions, step))))];
+        return [leg, rowsForLeg(leg).map((row) => unavailableReason(leg, row) ? notProven(unavailableReason(leg, row)) : worstOf(sourcesOf(leg, row).map((step) => stepOutcome(suite, assertions, step, scored[0]?.numericNotComparable))))];
     }));
 }
 
@@ -395,5 +398,5 @@ function plannedCheckLines(report) {
         `${tally[PASS]} of ${tally.planned} passed on their own checks, ${tally[FAIL]} failed, ${tally[NOT_PROVEN]} not proven. A leg never passes on these alone.`, ...lines, ...questions];
 }
 
-module.exports = { FACT_LEGS, FACT_ROWS, ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, SCORED_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, factChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
+module.exports = { NOT_COMPARABLE_REASONS, FACT_LEGS, FACT_ROWS, ISOLATED_ROWS, LEGS, MAPPED_LEGS, NOT_PROVEN, ORDINARY_LEGS, REASONS, RECEIPT_STEPS, ROW_VERDICT_LEGS, SCORED_LEGS, UNAVAILABLE, bareChecks, creditedRows, dispatchChecks, factChecks, fromIds, humanOpen, ordinaryChecks, ownStackRows, plannedCheckLines, plannedCheckReport,
     plannedRowsOf, publishedChecks, readChecks, sourcesOf, unavailableReason, validOwnStackRows, validPlannedRows };

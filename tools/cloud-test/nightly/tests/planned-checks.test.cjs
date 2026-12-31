@@ -28,7 +28,7 @@ test('the module lists all 23 legs and all 305 of their planned rows: 101 of J1.
     assert.deepEqual(P.LEGS, ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J1.f', 'J2', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J7.d', 'J8.a', 'J8.b', 'J8.c', 'J9.a']);
     assert.deepEqual(P.LEGS.map((l) => rowsForLeg(l).length), [17, 15, 8, 28, 7, 5, 8, 36, 33, 14, 16, 8, 11, 15, 14, 7, 7, 6, 5, 13, 19, 5, 8]);
     assert.ok(P.MAPPED_LEGS.every((leg) => rowsForLeg(leg).every((row) => P.sourcesOf(leg, row).length > 0 || P.unavailableReason(leg, row))));
-    assert.deepEqual(P.UNAVAILABLE, { 'J3.a': { 'same-target-numeric': 'no-comparable-repeat-in-journey' }, 'J3.b': { 'same-target-numeric': 'no-comparable-repeat-in-journey' },
+    assert.deepEqual(P.UNAVAILABLE, {
         'J1.f': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }, 'J7.d': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' },
         'J2': { 'deployed-webhook-ready': 'release-proof-only' } });
     assert.deepEqual(Object.keys(P.ISOLATED_ROWS), [...J5C_ISOLATED_ROWS]);
@@ -60,21 +60,28 @@ test('J3: every check has its own result, one step moves only its own rows, and 
         const run = (over = {}) => P.dispatchChecks({ dispatchId, suites: [{ suite,
             assertions: steps.flatMap((assertion) => (over[assertion] ?? ['PASS']).map((verdict) => ({ assertion, verdict }))) }] });
         assert.deepEqual(Object.keys(run()), [dispatchId]);
-        // Every step passes, and the one row this journey cannot prove still never does: not in the job, not in the report, not from a forged file.
-        const numeric = rowsForLeg(dispatchId).findIndex((r) => r.endsWith(':same-target-numeric')), gone = { result: 'NOT_PROVEN', reason: 'no-comparable-repeat-in-journey' };
-        assert.ok(numeric >= 0 && steps.includes('no repeat comparison is shown or stored without a target') === false);
-        assert.ok(run()[dispatchId].every((r, i) => (i === numeric ? r.reason === gone.reason && r.result === gone.result : r.result === 'PASS')));
-        const published = P.publishedChecks(run());
-        assert.deepEqual(P.readChecks(dispatchId, published)[dispatchId][numeric], gone);
-        const forged = { [dispatchId]: { rows: 'P'.repeat(rowsForLeg(dispatchId).length) } };
-        assert.ok(P.readChecks(dispatchId, forged)[dispatchId].every((r) => r.result === 'NOT_PROVEN' && r.reason === 'results-not-published'));
+        const row = rowsForLeg(dispatchId).findIndex((r) => r.endsWith(':same-target-numeric')), NUMERIC = 'saved and displayed comparison numbers match';
+        assert.ok(row >= 0 && steps.includes('no repeat comparison is shown or stored without a target') === false);
+        assert.deepEqual(P.sourcesOf(dispatchId, rowsForLeg(dispatchId)[row]), [NUMERIC]);
+        assert.ok(run()[dispatchId].every((r) => r.result === 'PASS'));
+        assert.equal(P.readChecks(dispatchId, P.publishedChecks(run()))[dispatchId][row].result, 'PASS');
         for (const [verdicts, result, reason] of [[['FAIL'], 'FAIL', 'check-failed'], [['HOLD'], 'NOT_PROVEN', 'check-held'], [[], 'NOT_PROVEN', 'row-not-recorded'], [['PASS', 'PASS'], 'NOT_PROVEN', 'row-recorded-more-than-once']]) {
             for (const step of steps) run({ [step]: verdicts })[dispatchId].forEach((r, i) => {
-                if (i === numeric) return assert.deepEqual(r, gone);
                 const rests = P.sourcesOf(dispatchId, rowsForLeg(dispatchId)[i]).includes(step);
                 assert.deepEqual([r.result, r.reason], rests ? [result, reason] : ['PASS', undefined], `${dispatchId} ${step} ${reason}`);
             });
         }
+        // The receipt's reason for having no numbers opens that one row by name, in the job and in the report. It never replaces a recorded result.
+        const noted = (numericNotComparable, over) => P.dispatchChecks({ dispatchId, suites: [{ suite, numericNotComparable,
+            assertions: steps.flatMap((assertion) => (over && assertion === NUMERIC ? over : assertion === NUMERIC ? [] : ['PASS']).map((verdict) => ({ assertion, verdict }))) }] });
+        for (const why of P.NOT_COMPARABLE_REASONS) {
+            const checks = noted(why), open = { result: 'NOT_PROVEN', reason: why, from: 'comparison-numbers-match' };
+            checks[dispatchId].forEach((r, i) => assert.deepEqual(r, i === row ? open : { result: 'PASS' }));
+            assert.deepEqual(P.readChecks(dispatchId, P.publishedChecks(checks))[dispatchId][row], open);
+            assert.equal(noted(why, ['FAIL'])[dispatchId][row].result, 'FAIL');
+            assert.equal(noted(why, ['HOLD'])[dispatchId][row].reason, 'check-held');
+        }
+        for (const planted of ['planted', '', null, 1, {}]) assert.equal(noted(planted)[dispatchId][row].reason, 'row-not-recorded', String(planted));
         assert.equal(P.ROW_VERDICT_LEGS.includes(dispatchId), false);
     }
 });

@@ -10,8 +10,10 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { OPEN_MIC_COMPARABLE_SAVE_TAKE_MS, SAVE_TAKE_PERSIST_MS, saveTakeDuration } from '../live/helpers/rwtJourney';
 import {
-    PROGRESS_EXCLUSION_REASONS, numericComparisonRow, readRepeatEligibility, repeatEligibilityEvidence, type EvalReader, type RepeatEligibility,
+    NUMERIC_NOT_COMPARABLE, PROGRESS_EXCLUSION_REASONS, numericComparisonRow, numericHoldReason, numericNotComparable, readRepeatEligibility, repeatEligibilityEvidence, type EvalReader, type NumericResult, type RepeatEligibility,
 } from '../live/helpers/rwtHarnessParity';
+import { SHORT_TAKE_ROW } from '../live/helpers/repeatMetricWording';
+import { J3A_NUMERIC_NOT_COMPARABLE, J3A_STOPS_BEFORE_NUMERIC, j3aNumericErrors } from '../live/helpers/rwtAcceptance';
 import { takesDifferVerdict } from '../live/helpers/rwtCoachingConsistency';
 import { PROGRESS_ELIGIBILITY } from '../../frontend/src/services/progress/buildProgressEvaluation';
 
@@ -51,8 +53,8 @@ describe('save-take duration is behavioural: default, fallback and time budget',
         expect(arm).toBeGreaterThanOrEqual(0);
         expect(beforeCue.indexOf('await playAfterCue();')).toBeGreaterThan(arm);
         expect(beforeCue).not.toMatch(/settle\(|waitForResponse|get-ai-suggestions/);
-        // PO 2026-12-23 (item 7): a Focus repeat has no saved target, so only Open Mic reads a numeric comparison.
-        expect(callers[0]).not.toContain('numericComparisonRow(');
+        // Both Focus legs read the numbers: J3.b always, J3.a when both its takes are comparable and linked.
+        expect(callers[0]).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs)');
         expect(callers[0]).toContain("await test.step('no repeat comparison is shown or stored without a target'");
         expect(callers[1]).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs)');
         expect(callers[0]).toContain("const sourceTakeMs = fixtureKey === 'focus_points_partial_tts' ? 60_000 : Math.round(watchSeconds * 1000);");
@@ -156,12 +158,13 @@ describe('eligibility evidence: closed codes only, consistency enforced', () => 
     });
 });
 
+const rowsOf = (r: Parameters<typeof numericComparisonRow>[1], e?: RepeatEligibility, ms?: number) => {
+    const rows: { verdict: string; evidence?: Record<string, unknown> }[] = [];
+    numericComparisonRow({ row: (_s: string, verdict: string, _d: string, evidence?: Record<string, unknown>) => { rows.push({ verdict, evidence }); } } as never, r, e, ms);
+    return rows;
+};
+
 describe('the numeric row: the adapter alone sets the verdict; diagnostics cannot be overwritten', () => {
-    const rowsOf = (r: Parameters<typeof numericComparisonRow>[1], e?: RepeatEligibility, ms?: number) => {
-        const rows: { verdict: string; evidence?: Record<string, unknown> }[] = [];
-        numericComparisonRow({ row: (_s: string, verdict: string, _d: string, evidence?: Record<string, unknown>) => { rows.push({ verdict, evidence }); } } as never, r, e, ms);
-        return rows;
-    };
     it('the run shape (non-comparable repeat) stays HOLD and carries the observed eligibility and take duration', () => {
         expect(rowsOf({ result: 'NOT RUN', facts: { reason: 'completed-comparable-repeat-unavailable' } },
             { state: 'observed', eligible: false, exclusionReasons: ['too_short', 'too_few_words'] }, 7_000)[0])
@@ -178,5 +181,58 @@ describe('the numeric row: the adapter alone sets the verdict; diagnostics canno
         const [row] = rowsOf({ result: 'NOT RUN', facts: { reason: 'x', repeatEligibility: true, saveTakeSeconds: true, exactPersistedValues: false } }, { state: 'absent' }, 42_000);
         expect(row.evidence).toMatchObject({ repeatEligibility: 'absent', saveTakeSeconds: 42, exactPersistedValues: false });
         expect(Object.keys(rowsOf({ result: 'NOT RUN', facts: { reason: 'x' } })[0].evidence ?? {})).toEqual(['reason']);
+    });
+});
+
+describe('J3.a: only a pair proven not comparable may leave the number check out', () => {
+    const yes: RepeatEligibility = { state: 'observed', eligible: true, exclusionReasons: [] };
+    const no: RepeatEligibility = { state: 'observed', eligible: false, exclusionReasons: ['no_clarity_evidence'] };
+    const unread: RepeatEligibility[] = [{ state: 'absent' }, { state: 'unread' }, { state: 'contradictory' }, { state: 'observed', eligible: true, exclusionReasons: ['too_short'] },
+        { state: 'observed', eligible: false, exclusionReasons: [] }, { state: 'observed', eligible: false, exclusionReasons: ['planted'] }];
+    const differ = { result: 'NOT RUN' as const, facts: { reason: 'filler-methods-differ' } };
+    it('a take saved as not comparable, or two known filler methods that differ, are the only reasons', () => {
+        const cases: Array<[Parameters<typeof numericNotComparable>[0], string]> = [[{ first: no, repeat: yes }, 'first-take-not-comparable'],
+            [{ first: yes, repeat: no }, 'repeat-not-comparable'], [{ first: yes, repeat: yes, result: differ }, 'filler-methods-differ']];
+        for (const [o, reason] of cases) expect([o, numericNotComparable(o)]).toEqual([o, reason]);
+        expect(cases.map(([, r]) => r)).toEqual([...NUMERIC_NOT_COMPARABLE]);
+    });
+    it('CASUALTY: an unread or contradictory evaluation, a missing or doubled link and every other answer of the check are never a reason', () => {
+        for (const e of unread) for (const o of [{ first: e, repeat: yes }, { first: yes, repeat: e }, { first: e, repeat: e, result: differ }]) expect([o, numericNotComparable(o)]).toEqual([o, null]);
+        for (const result of [null, { result: 'PASS' }, { result: 'FAIL', facts: { reason: 'filler-methods-differ' } }, ...['source-comparison-evidence-unavailable', 'repeat-not-linked', 'repeat-link-unread',
+            'linked-attempt-unavailable', 'numeric-panel-not-settled'].map((reason) => ({ result: 'NOT RUN', facts: { reason } }))] as NumericResult[]) {
+            expect([result, numericNotComparable({ first: yes, repeat: yes, result })]).toEqual([result, null]);
+        }
+    });
+    it('each of those holds the row by name', () => {
+        const hold = (over: Partial<Parameters<typeof numericHoldReason>[0]>) => numericHoldReason({ first: yes, repeat: yes, bound: 1, ...over });
+        expect(hold({})).toBeNull();
+        for (const e of unread) expect([e, hold({ first: e }), hold({ repeat: e })]).toEqual([e, 'first-take-evaluation-unread', 'repeat-evaluation-unread']);
+        expect([null, 0, 2].map((bound) => hold({ bound }))).toEqual(['repeat-link-unread', 'repeat-not-linked', 'repeat-linked-more-than-once']);
+        for (const reason of ['first-take-evaluation-unread', 'repeat-evaluation-unread', 'repeat-link-unread', 'repeat-not-linked', 'repeat-linked-more-than-once'])
+            expect(rowsOf({ result: 'NOT RUN', facts: { reason } }, yes)[0]).toMatchObject({ verdict: 'HOLD', evidence: { reason } });
+    });
+    const NUMERIC = 'saved and displayed comparison numbers match';
+    const row = (step: string) => ({ step, verdict: 'PASS' as const, detail: '' });
+    const errors = (meta: Record<string, unknown>, steps: string[], suite = 'focus-points-session') => j3aNumericErrors({ suite, meta, rows: steps.map(row) }).length;
+    it('a receipt that reached the check carries exactly one of the row and a listed reason', () => {
+        expect([...J3A_NUMERIC_NOT_COMPARABLE]).toEqual([...NUMERIC_NOT_COMPARABLE]);
+        const entered = { numericEntered: true }, reason = { ...entered, numericNotComparable: 'repeat-not-comparable' };
+        expect([errors(entered, [NUMERIC]), errors(reason, [])]).toEqual([0, 0]);
+        expect([errors(entered, []), errors(entered, [NUMERIC, NUMERIC]), errors(reason, [NUMERIC])]).toEqual([1, 1, 1]);
+        for (const bad of ['planted', null, '', 'repeat-not-linked', 'repeat-link-unread', 'first-take-evaluation-unread', 'saved-comparison-unavailable']) expect([bad, errors({ ...entered, numericNotComparable: bad }, [])]).toEqual([bad, 1]);
+        expect(errors({}, [], 'focus-points-partial')).toBe(0); // J3.b's row is a required product row
+    });
+    it('neither is owed only by a selected run whose receipt proves it ended before the check', () => {
+        const journey = readFileSync(path.join(ROOT, 'tests/live/helpers/rwtFocusPointsJourney.ts'), 'utf8');
+        const stops = [...journey.matchAll(/stopAtCheckpoint\(receipt, '((?:[^'\\]|\\.)*)'\);/g)].map((m) => m[1].replace(/\\'/g, "'")).filter((s) => !s.startsWith('J3.b'));
+        expect(stops.slice(0, J3A_STOPS_BEFORE_NUMERIC.length)).toEqual([...J3A_STOPS_BEFORE_NUMERIC]);
+        expect(journey.match(/receipt\.meta\.numericEntered = (\w+);/g)).toEqual(['receipt.meta.numericEntered = false;', 'receipt.meta.numericEntered = true;']);
+        expect(journey.indexOf('numericEntered = false')).toBeLessThan(journey.indexOf('stopAtCheckpoint(receipt,'));
+        const saved = 'saved exactly once', stopped = { numericEntered: false, checkpointStoppedBefore: J3A_STOPS_BEFORE_NUMERIC[2] };
+        for (const checkpointStoppedBefore of J3A_STOPS_BEFORE_NUMERIC) expect(errors({ ...stopped, checkpointStoppedBefore }, [saved])).toBe(0);
+        // The witness missing, untrue, unknown or contradicted: the row or the reason is owed again.
+        for (const meta of [{}, { numericEntered: false }, { ...stopped, numericEntered: true }, { ...stopped, numericEntered: 'false' }, { checkpointStoppedBefore: stopped.checkpointStoppedBefore },
+            { ...stopped, checkpointStoppedBefore: stops[3] }, { ...stopped, checkpointStoppedBefore: 'planted' }, { ...stopped, numericNotComparable: 'repeat-not-comparable' }]) expect([meta, errors(meta, [saved])]).toEqual([meta, 1]);
+        for (const steps of [[], [saved, saved], [saved, 'take after switching products is clean'], [saved, 'Focus New Set'], [saved, 'Focus Edit'], [saved, SHORT_TAKE_ROW]]) expect([steps, errors(stopped, steps)]).toEqual([steps, 1]);
     });
 });

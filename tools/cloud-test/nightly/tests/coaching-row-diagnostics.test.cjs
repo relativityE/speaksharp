@@ -547,9 +547,9 @@ test('PO 12-20: a held J1 check publishes only its fixed reason codes, and never
             ['two-saved-pairs-needed', 'repeat:no_successful_generation_observed']],
         [focus, PLANTED[0], { firstWitness: `hold:${PLANTED[1]}` }, ['reason-unlisted']],
     ]) assert.deepEqual((await published([{ step, verdict: 'HOLD', detail, evidence }], dispatch, name)).codes, [codes], `${dispatch} ${step}`);
-    // Only Open Mic compares a repeat's numbers, so Focus Points never names that row.
-    for (const [dispatch, name] of [['J3.a', 'focus-points-session'], ['J3.b', 'focus-points-partial']])
-        assert.deepEqual((await published([{ step: numeric, verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: 'not-observed' } }], dispatch, name)).codes, [], `${dispatch} ${numeric}`);
+    // Both compare their linked repeat's numbers and name why they were not proven.
+    for (const [dispatch, name, codes] of [['J3.a', 'focus-points-session', [['not-observed']]], ['J3.b', 'focus-points-partial', [['not-observed']]]])
+        assert.deepEqual((await published([{ step: numeric, verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: 'not-observed' } }], dispatch, name)).codes, codes, `${dispatch} ${numeric}`);
     // The telemetry check is settled by the readback, so its reasons come from that verdict file and never from the receipt.
     const { observedHoldCodes } = require('../hold-codes.cjs');
     const telemetry = { step: 'journey telemetry received', verdict: 'HOLD', detail: PLANTED[0], evidence: { reason: PLANTED[1] } };

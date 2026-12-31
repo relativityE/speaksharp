@@ -23,6 +23,7 @@ const { outcomeOf } = require('./case-results.cjs');
 const { J8_REASON_CODES, J8_SUITE, mapJ8Receipt, rowLettersAgree } = require('./j8-receipt-mapping.cjs');
 const { buildPlan, dispatchArgv, quotaEstimate } = require('./regression-sequence.cjs');
 const { NO_READBACK_STAGE_SUITES, ownRowsProven } = require('./no-readback-stage.cjs');
+const { NOT_COMPARABLE_REASONS } = require('./planned-checks.cjs');
 const { OPTIONAL_HUMAN_ROW, REVIEW_SUITES } = require('./human-review-evidence.cjs');
 const { J8_RUNNER_LOG, UNFINALIZED_NOTE, UNFINALIZED_SUITES, readArtifactDir } = require('./artifact-files.cjs');
 
@@ -484,7 +485,8 @@ function scoreSuite(d, suite, files, expectedSha) {
             legs.set(leg, outcome === 'FAIL' ? { outcome: 'FAIL', reason: `${reason}; then ${cleanupStop}` } : { outcome: 'HOLD', reason: `stopped: ${cleanupStop}` });
         }
     }
-    return { suite, outcome, reason, legs, firstError, checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows, readback }),
+    const notComparable = suite === 'focus-points-session' ? receipt.meta?.numericNotComparable : undefined;
+    return { suite, outcome, reason, legs, firstError, ...(NOT_COMPARABLE_REASONS.includes(notComparable) ? { numericNotComparable: notComparable } : {}), checks: { pass: folded.pass, total: folded.total }, notes, assertions: observedAssertions(scoredRows, receipt.nonGating, { suite, raw: receipt.rows, readback }),
         cleanup: `${owner}: ${cleanup?.verdict ?? 'missing'}${fence && fence.verdict !== 'PASS' ? `, fence ${fence.verdict}` : ''}`, stop: cleanupStop };
 }
 

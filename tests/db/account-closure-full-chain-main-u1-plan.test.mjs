@@ -148,10 +148,11 @@ const FEEDBACK_REPLY_EMAIL=Object.freeze({name:'20261227181000_feedback_reply_em
 const PAID_ACCOUNT_DELETION=Object.freeze({name:'20261227190000_account_deletion_for_paying_customers.sql',version:'20261227190000',sha256:'b60febd88c5d0444f9022db1e81e6d9ab32c5e3f935e4729bcfe92f29292fc6a'});
 // The service-only grants are digest-pinned inventory only; the fresh-stack replay test proves them separately.
 const SERVICE_ONLY_GRANTS=Object.freeze({name:'20261229210000_service_only_rpc_grants.sql',version:'20261229210000',sha256:'92354449dbf302324438a789f46e1918f7b140ef59c4b59d71d4c30316100f5c'});
+const FINISHED_ZERO_FILLER=Object.freeze({name:'20261231140000_finished_zero_filler_count_is_evidence_1472.sql',version:'20261231140000',sha256:'6f99d68eab4db567b35ce1bb21ba1cbd4a08b0c651eb963f6554248b33305f7f'});
 const repositoryPhysical=currentRepositoryPhysical.filter(row=>row.name!==GOAL_SYNC.name && row.name!==TRIAL_RETRY_SAVE.name && row.name!==ONE_COACHING_GENERATION.name && row.name!==COACHING_CHARGED_DAY.name
   && row.name!==FOCUS_DECIDED_BY.name && row.name!==TRANSCRIPT_POINTS.name
   && row.name!==FEEDBACK_REPLY_EMAIL.name && row.name!==PAID_ACCOUNT_DELETION.name
-  && row.name!==SERVICE_ONLY_GRANTS.name);
+  && row.name!==SERVICE_ONLY_GRANTS.name && row.name!==FINISHED_ZERO_FILLER.name);
 const START_ABANDONMENT=Object.freeze({name:'20261112133000_recording_start_abandonment_1643.sql',
   version:'20261112133000',sha256:'37bbfd561ef825cae92fa6787adc87f786a97a6c219fc1941572a6dd714e158e'});
 // #1829's refund follow-up table: outside the account-closure chain, pinned here independently of the planner.
@@ -1076,7 +1077,7 @@ test('weekly-only goal grant is pinned inventory, not historical closure replay 
 });
 
 // Retry Save, one coaching generation per take, the charged coaching day and the deciding check of each Focus point have their own tests; none is authority for a historical replay.
-for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION,COACHING_CHARGED_DAY,FOCUS_DECIDED_BY,TRANSCRIPT_POINTS,FEEDBACK_REPLY_EMAIL,PAID_ACCOUNT_DELETION,SERVICE_ONLY_GRANTS])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
+for(const LATER of [TRIAL_RETRY_SAVE,ONE_COACHING_GENERATION,COACHING_CHARGED_DAY,FOCUS_DECIDED_BY,TRANSCRIPT_POINTS,FEEDBACK_REPLY_EMAIL,PAID_ACCOUNT_DELETION,SERVICE_ONLY_GRANTS,FINISHED_ZERO_FILLER])test(`${LATER.name} is pinned inventory and cannot enter any historical replay`,()=>{
   assert.deepEqual(currentRepositoryPhysical.find(row=>row.name===LATER.name),LATER);
   const early=new Map([['main-120',main],['main-u1-121',receiving],['main-analytics-u1-122',analyticsReceiving],
     ['main-t2-account-126',fullReceiving],['main-t2-fence-127',fenceReceiving],['main-t2-retention-128',retentionReceiving]]);

@@ -145,8 +145,20 @@ describe('Focus journey wiring', () => {
         expect(journey).toMatch(/switchFocusTakeId = switchFocusId;/);
         expect(journey).toMatch(/editedTakeId = takeBId && takeBId !== predecessor && takeBId !== persistedId \? takeBId : null;/);
     });
-    it('neither Focus leg runs a comparison: a saved Focus take has no target to compare', () => {
-        expect(journey).not.toMatch(/observeActive|numericComparisonRow|REPEAT_METRIC_ROW/);
-        expect(journey).toContain("await test.step('no repeat comparison is shown or stored without a target'");
+    it('J3.b always compares and J3.a only a comparable, linked pair: the saved numbers against the panel of the first take, in the journey\'s one page, with the attempt bound to this repeat', () => {
+        const none = at("await test.step('no repeat comparison is shown or stored without a target'");
+        const step = journey.slice(at('// ── AHT-02/03 same-target-numeric ──'), at('// #2055 negative control: the witness reads'));
+        expect(journey.indexOf(step)).toBeGreaterThan(none);
+        // Skipped only for a pair proven not comparable, in J3.a; anything unread or unlinked holds the row before the page is opened.
+        expect(step).toMatch(/const held = numericHoldReason\(\{ \.\.\.pair, bound: boundAttempts\?\.length \?\? null \}\);\n\s*if \(!repeatFixture && numericNotComparable\(pair\)\) result = null;\n\s*else if \(held\) result = \{ result: 'NOT RUN', facts: \{ reason: held \} \};\n\s*else \{/);
+        // J3.b never takes the way out: a pair that does not compare holds its row.
+        expect(step).toMatch(/const why = repeatFixture \? null : numericNotComparable\(\{[^\n]*, result \}\);\n\s*if \(why\) receipt\.meta\[NUMERIC_NOT_COMPARABLE_META\] = why;\n\s*else numericComparisonRow\(/);
+        expect(step).toContain("expectedAttemptId: boundAttemptId, product: 'focus_points',");
+        expect(step).toContain('page, db: admin, sourceSessionId: persistedId, repeatSessionId,');
+        expect(step).toContain('numericComparisonRow(receipt, result, repeatEligibility, saveTakeMs);');
+        expect(step.match(/throw notRun\(\)/g)).toHaveLength(2);
+        expect(step).not.toMatch(/\.close\(|goto\(/);
+        expect(journey.match(/numericComparisonRow\(/g)).toHaveLength(1);
+        expect(journey).not.toContain('REPEAT_METRIC_ROW');
     });
 });

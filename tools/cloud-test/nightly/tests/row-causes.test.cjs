@@ -89,7 +89,9 @@ test('a value outside its row\'s own list is never copied: numbers under reason,
 
 test('only the row\'s own suite, step and single matching receipt row can publish a cause', () => {
     const good = { reason: 'panel_not_settled' };
-    for (const suite of [J1, 'focus-points-session', 'short-stop-own-account-j1c', 'one-instance-strict', 'toString']) assert.equal(seen(suite, NONE, 'HOLD', good), null, suite);
+    // Both Focus suites record this row, so both name its cause; no other suite does.
+    assert.deepEqual(seen('focus-points-session', NONE, 'HOLD', good), ['panel_not_settled']);
+    for (const suite of [J1, 'short-stop-own-account-j1c', 'one-instance-strict', 'toString']) assert.equal(seen(suite, NONE, 'HOLD', good), null, suite);
     for (const suite of [J3B, 'focus-points-session', 'short-stop-own-account-j1c']) assert.equal(seen(suite, SAVES, 'FAIL', { takes: 1 }), null, suite);
     const row = { step: NONE, verdict: 'HOLD', evidence: good };
     assert.equal(observedFailCodes({ step: NONE, verdict: 'HOLD' }, [row, { ...row }], J3B), null, 'written twice');
@@ -102,7 +104,8 @@ test('only the row\'s own suite, step and single matching receipt row can publis
 test('publication re-checks the row, its suite, its dispatch and every code; an id is never taken from upstream', () => {
     const ok = ['panel_not_settled', 'attemptLines:0'];
     assert.deepEqual(publishedFailCodes('no-comparison-without-a-target', ok, J3B), ok);
-    for (const [codes, suite] of [[ok, undefined], [ok, 'focus-points-session'], [ok, J1], [['5551234567'], J3B], [['panel_not_settled', 'umbrella'], J3B], [['attemptLines:10'], J3B],
+    assert.deepEqual(publishedFailCodes('no-comparison-without-a-target', ok, 'focus-points-session'), ok);
+    for (const [codes, suite] of [[ok, undefined], [ok, 'short-stop-own-account-j1c'], [ok, J1], [['5551234567'], J3B], [['panel_not_settled', 'umbrella'], J3B], [['attemptLines:10'], J3B],
         [['attemptLines:5551234567'], J3B], [[], J3B], ['panel_not_settled', J3B], [Array(13).fill('panel_not_settled'), J3B], [[['panel_not_settled']], J3B]])
         assert.equal(publishedFailCodes('no-comparison-without-a-target', codes, suite), null, JSON.stringify([codes, suite]));
     // The same id in another suite has its own unreviewed row: nothing is published for it.
@@ -134,9 +137,13 @@ test('every list is exactly what its producer writes, so a new or renamed cause 
     for (const f of C.ISOLATION_COUNTS) assert.match(fn, new RegExp(`\\b${f}\\b`), f);
 
     const wording = src('tests/live/helpers/repeatMetricWording.ts');
-    const none = wording.slice(wording.indexOf('export function noComparisonPrerequisite'));
+    const shortAt = wording.indexOf('export const SHORT_TAKE_ROW');
+    const none = wording.slice(wording.indexOf('export function noComparisonPrerequisite'), shortAt), short = wording.slice(shortAt);
     const reasons = [...none.matchAll(/reason: '([a-z_]+)'/g), ...none.matchAll(/out\('(?:HOLD|FAIL)', '[^']*', '([a-z_]+)'\)/g)].map((m) => m[1]);
     assert.deepEqual([...C.NO_COMPARISON_REASONS].sort(), [...new Set(reasons)].sort());
+    assert.deepEqual([...C.SHORT_TAKE_REASONS].sort(), [...short.matchAll(/out\('(?:HOLD|FAIL)', '(?:[^'\\]|\\.)*', '([a-z_]+)'\)/g)].map((m) => m[1]).sort());
+    assert.deepEqual(seen('focus-points-session', 'a take too short to compare stores no comparison', 'FAIL', { reason: 'short_take_comparison_shown', evaluation: 'observed', tooShort: true, targets: 0, attempts: 0, panelState: 'eligible', attemptLines: 1 }),
+        ['short_take_comparison_shown', 'evaluation:observed', 'panel:eligible', 'targets:0', 'attempts:0', 'attemptLines:1']);
     assert.deepEqual([...C.LINKAGES].sort(), [...new Set([.../export type Linkage =([\s\S]*?);\n/.exec(wording)[1].matchAll(/kind: '([a-z]+)'/g)].map((m) => m[1]))].sort());
     const states = [.../function panelReadingState\([^)]*\): ([^{]*)\{/.exec(wording)[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]);
     assert.deepEqual([...C.PANELS].sort(), [...states, 'not_read'].sort());

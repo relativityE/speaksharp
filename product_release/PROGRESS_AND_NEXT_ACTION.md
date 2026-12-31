@@ -120,6 +120,22 @@ denominator of a relative change (§5). Lineage: #1472 was closed as a transfer,
 a fix, into the register retained on #1548. #1548 later merged, but its approved release was frontend-only and did not
 ship database persistence. The remaining persistence work is not assigned. This note records dated behaviour of the historical server evaluator, not the current client assessment. The follow-up candidate reads an explicit valid count for every counted filler key over real spoken words as a best-effort zero; missing or partial maps never manufacture a zero. This does not alter the historical server evaluator or assert deployment.
 
+**Finished zero filler count (migration `20261231140000`; applies only once that migration is applied, and says nothing about whether it is).**
+The server counts a filler total of 0 as evidence only when the saved take carries all four counted keys (`um`, `uh`, `ah`, `you_know`), each a valid
+number, and the saved count mark is 2 (`pause_metrics.fillerPass`): both filler steps finished over the whole take, and the words counted are the words
+saved. The four zeros alone are not enough, because they are written for whatever text is saved. The mark says how the count was made; it is not proof that
+the speaker said no filler. Evaluations already stored do not change.
+
+| Saved count | Session review and score | Progress and the repeat comparison |
+|---|---|---|
+| Zero, both steps finished (mark 2) | "0 detected (best effort)", scored as 0 | Eligible when every other §4 condition holds |
+| Zero, a step did not finish (marks 3, 4, 5), an older or missing mark, or a live preview was saved | The same words and score, when all four keys are present | Excluded with `no_clarity_evidence`; no target is stored |
+| Any counted key missing or invalid | Fillers are not shown as a zero and are not scored | Excluded with `no_clarity_evidence` |
+| No words | No filler claim | Excluded |
+
+The second row is a known difference: the review shows a best-effort zero that Progress does not use. A repeat is still compared only with a take counted
+the same way (`sameFillerMethod`).
+
 **Comparable cohort** = exact `engine` × exact `engine_version` × exact `model_name` × formula version. `model_name` is included because `engine_version` is **not proven** to uniquely and durably identify the producing model for every engine — `sessions` stores the two independently (`engine_version`, `model_name`), so version alone could silently mix two models. A user who changes engine, version or model **starts a new cohort**; no cross-cohort difference is ever computed or displayed, and the interface says the comparison restarted rather than showing a false jump.
 
 ---

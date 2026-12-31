@@ -10,7 +10,8 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION,
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
   ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION } from './exactMigrationGate.mjs';
+  FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION,
+  FINISHED_ZERO_FILLER_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -709,6 +710,16 @@ const STRIPE_REFUND_FOLLOWUPS_SUCCESSOR = [STRIPE_REFUND_FOLLOWUPS_MIGRATION, {
 // apply's own before/after check proves those permissions. Admitted only as the ledger's last row, directly after paid account deletion.
 const SERVICE_ONLY_RPC_GRANTS_SUCCESSOR = [SERVICE_ONLY_RPC_GRANTS_MIGRATION, {}];
 
+// A finished zero filler count (#1472) replaces only the Progress evaluation, whose inherited default grants differ between the two declared
+// contexts exactly as they already do after 128. Admitted only as the ledger's last row, directly after the service-only grants. Both
+// fingerprints come from a PGlite replay that first reproduced both predecessors.
+const FINISHED_ZERO_FILLER_SUCCESSOR = [FINISHED_ZERO_FILLER_MIGRATION, {
+  'function:public.record_progress_evaluation(uuid)': '910ef469a38ed1b6714c11556ef1eebe',
+}];
+const RETAINED_PRODUCTION_FINISHED_ZERO = Object.freeze({
+  'function:public.record_progress_evaluation(uuid)': '804032a3923a99c212a7550eefc15511',
+});
+
 export function t2ReleaseContract(root, installed, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)
     || Object.keys(options).some(key => key !== 'catalogContext')) {
@@ -747,8 +758,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const serviceOnlyGrants = observedAfter.at(-1) === SERVICE_ONLY_RPC_GRANTS_MIGRATION.version;
-  const beforeGrants = serviceOnlyGrants ? observedAfter.slice(0, -1) : observedAfter;
+  const finishedZeroFiller = observedAfter.at(-1) === FINISHED_ZERO_FILLER_MIGRATION.version;
+  const beforeFinishedZero = finishedZeroFiller ? observedAfter.slice(0, -1) : observedAfter;
+  const serviceOnlyGrants = beforeFinishedZero.at(-1) === SERVICE_ONLY_RPC_GRANTS_MIGRATION.version;
+  const beforeGrants = serviceOnlyGrants ? beforeFinishedZero.slice(0, -1) : beforeFinishedZero;
   const paidDeletion = beforeGrants.at(-1) === PAID_ACCOUNT_DELETION_MIGRATION.version;
   const beforePaid = paidDeletion ? beforeGrants.slice(0, -1) : beforeGrants;
   const feedbackReply = beforePaid.at(-1) === FEEDBACK_REPLY_EMAIL_MIGRATION.version;
@@ -778,6 +791,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
     || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
+    || (finishedZeroFiller && !serviceOnlyGrants)
     || (serviceOnlyGrants && !paidDeletion)
     || (paidDeletion && [NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION].some(({ version }) => !observedSuccessors.includes(version)))
     || observedSuccessors.some((version, index) => admittedSuccessors[index]?.[0].version !== version))) {
@@ -791,6 +805,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(feedbackReply ? [FEEDBACK_REPLY_EMAIL_SUCCESSOR] : []),
     ...(paidDeletion ? [PAID_ACCOUNT_DELETION_SUCCESSOR] : []),
     ...(serviceOnlyGrants ? [SERVICE_ONLY_RPC_GRANTS_SUCCESSOR] : []),
+    ...(finishedZeroFiller ? [FINISHED_ZERO_FILLER_SUCCESSOR] : []),
     ...(refundFollowups ? [STRIPE_REFUND_FOLLOWUPS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.
@@ -1034,7 +1049,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     strictAppInstance ? STRICT_APP_INSTANCE_CATALOG_DELTA : {},
     takeCrossesExpiry ? TAKE_CROSSES_EXPIRY_CATALOG_DELTA : {}, atCapLease ? AT_CAP_LEASE_CATALOG_DELTA : {},
     atCapFirstCompletion ? AT_CAP_FIRST_COMPLETION_CATALOG_DELTA : {}, closedTabCheckpoint ? CLOSED_TAB_CHECKPOINT_CATALOG_DELTA : {},
-    successorDelta);
+    successorDelta, finishedZeroFiller && catalogContext === 'retained-production' ? RETAINED_PRODUCTION_FINISHED_ZERO : {});
   for (const [key, value] of Object.entries(expected)) if (value === null) delete expected[key];
   // The independent source-derived C1 checker also refuses future/partial
   // objects and old body/ACL/trigger shapes, even before their ledger entry.
@@ -1107,6 +1122,15 @@ export function t2ReleaseContract(root, installed, options = {}) {
     const replacements = new Map(replaced.map(fn => [fn.signature, fn]));
     c1.functions = c1.functions.map(fn => replacements.has(fn.signature)
       ? { signature: fn.signature, expected: replacements.get(fn.signature) } : fn);
+  }
+  // A finished zero filler count (#1472) replaces the Progress evaluation, one of the C1 functions, and defines nothing else.
+  if (finishedZeroFiller) {
+    const evaluation = functionDefinitions(readFileSync(join(root, 'backend/supabase/migrations', FINISHED_ZERO_FILLER_MIGRATION.file), 'utf8'));
+    if (evaluation.length !== 1 || evaluation[0].signature !== 'public.record_progress_evaluation(uuid)'
+      || !c1.functions.some(fn => fn.signature === evaluation[0].signature)) {
+      throw new Error(`T2 observer successor source mismatch: ${FINISHED_ZERO_FILLER_MIGRATION.version}`);
+    }
+    c1.functions = c1.functions.map(fn => fn.signature === evaluation[0].signature ? { signature: fn.signature, expected: evaluation[0] } : fn);
   }
   const futureFile = join(root, 'backend/supabase/migrations', NEXT_RELEASE_SOURCE.file);
   if (!lstatSync(futureFile).isFile() || realpathSync(futureFile) !== futureFile) throw new Error('T2 release source alias');
