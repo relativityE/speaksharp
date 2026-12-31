@@ -13,8 +13,10 @@ import {
   COACHING_WORD_TARGET_MIN,
   providerRetryHooks,
   askedAgainIfSilent,
+  readSignedInUser,
   deadlineHooks,
   PRE_CLOCK_PROFILE_READ_MS,
+  PRE_CLOCK_TOTAL_MS,
   READ_AGAIN_AFTER_MS,
   AUTO_CONSENT_READ_MS, AUTO_SELECTED_GEMINI_CAP_MS,
 } from './index.ts';
@@ -91,6 +93,8 @@ interface MockOptions {
   admission?: Record<string, unknown>;
   admissionError?: unknown;
   settlementError?: unknown;
+  /** Runs as the admission lands, before its answer comes back. */
+  onAdmission?: () => void;
   updateError?: unknown;
   /** The persistence RPC's returned `data` (default: null with an error, else the readback). */
   persistData?: unknown;
@@ -378,9 +382,11 @@ function mockSupabase(options: MockOptions = {}) {
     quotaCount: 0,
     entitlementChecks: 0,
     userChecks: 0,
+    userTokens: [] as Array<string | undefined>,
     instanceChecks: 0,
     admissionArgs: null as Record<string, unknown> | null,
     settlementArgs: null as Record<string, unknown> | null,
+    settlementCalls: 0,
     localRetirementArgs: null as Record<string, unknown> | null,
     legacyUpdateCount: 0,
     sessionColumns: [] as string[],
@@ -412,13 +418,16 @@ function mockSupabase(options: MockOptions = {}) {
   };
   const client = {
     auth: {
-      getUser: () => {
+      getUser: (token?: string) => {
+        state.userTokens.push(token);
         const answer = userId
           ? { data: { user: { id: userId } }, error: null }
           : { data: { user: null }, error: { message: 'Unauthorized' } };
         const check = state.userChecks++;
         const ms = Array.isArray(slow.getUser) ? slow.getUser[check] : slow.getUser;
         if (!ms) return Promise.resolve(answer);
+        // SILENT: this try never answers, so a second one can be asked beside it.
+        if (ms === SILENT) return new Promise<typeof answer>(() => {});
         // auth-js takes no abort signal. A bound the handler made for this check fires on the injected clock, and the answer
         // itself still comes, late: once the test has the response (or, if nothing raced it, after a real 2 s, with the
         // clock at the full stall so the test fails instead of hanging).
@@ -462,6 +471,7 @@ function mockSupabase(options: MockOptions = {}) {
             answer = { data: { admitted: true, operationId: args?.p_operation_id }, error: null };
           }
           state.admissionAnswers[claim] = answer.data;
+          options.onAdmission?.();
           return answer;
         };
         const lands = slow.admissionLands?.[claim];
@@ -477,6 +487,7 @@ function mockSupabase(options: MockOptions = {}) {
       }
       if (name === 'finish_account_coaching_failure_v1') {
         state.settlementArgs = args ?? null;
+        state.settlementCalls++;
         return abortableCall(slow.settle, () => {
           if (!options.settlementError) operationPhase(args, (phase) => phase === 'admitted' ? String(args?.p_outcome) : null);
           return { data: !options.settlementError, error: options.settlementError ?? null };
@@ -4991,6 +5002,52 @@ Deno.test('a silent read asked again: real library, real time, one shared bound'
     const r = await run([1_300, 'silent'], 2_500);
     assertEquals([r.data, r.asked, r.stopped, r.cut], [{ id: 'answer-1300' }, 2, [2], false], 'the second request is stopped');
   });
+  await t.step('live, Dec 31: a silent signed-in user check is really sent again with the token; without it auth-js queues the second and nothing is sent', async () => {
+    const ask = async (withToken: boolean) => {
+      const sent: string[] = [];
+      const client = createClient('https://project.supabase.co', 'anon-key', {
+        global: {
+          headers: { Authorization: 'Bearer caller-token' },
+          fetch: (url: string | URL | Request, init?: RequestInit) => {
+            sent.push(`${new URL(String(url)).pathname} ${new Headers(init?.headers).get('Authorization')}`);
+            return sent.length === 1 ? new Promise<Response>(() => {})
+              : Promise.resolve(new Response(JSON.stringify({ id: 'user-a', aud: 'authenticated' }), { status: 200 }));
+          },
+        },
+        auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+      });
+      const bound = new AbortController();
+      const timer = setTimeout(() => bound.abort(), 1_500);
+      try {
+        const cut = new Promise<null>((resolve) => bound.signal.addEventListener('abort', () => resolve(null), { once: true }));
+        const answer = await Promise.race([cut,
+          askedAgainIfSilent(bound.signal, () => withToken ? readSignedInUser(client, 'Bearer caller-token') : client.auth.getUser())]);
+        return { user: answer?.data.user?.id ?? null, sent };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const [token, queued] = await Promise.all([ask(true), ask(false)]);
+    const request = '/auth/v1/user Bearer caller-token';
+    assertEquals(token, { user: 'user-a', sent: [request, request] });
+    assertEquals(queued, { user: null, sent: [request] }, 'control: the call this replaces');
+  });
+  await t.step('the signed-in user check: a missing or malformed token asks nothing and signs nobody in; a refused one is still refused', async () => {
+    let sent = 0;
+    const client = createClient('https://project.supabase.co', 'anon-key', {
+      global: { headers: { Authorization: 'Bearer another-token' }, fetch: () => {
+        sent++;
+        return Promise.resolve(new Response(JSON.stringify({ code: 403, error_code: 'bad_jwt', msg: 'invalid JWT' }), { status: 403 }));
+      } },
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+    });
+    for (const header of [null, '', 'Bearer', 'Bearer ', 'caller-token', 'Basic caller-token', 'Bearer two tokens']) {
+      const none = await readSignedInUser(client, header);
+      assertEquals([none.data.user, sent], [null, 0], JSON.stringify(header));
+    }
+    const refused = await readSignedInUser(client, 'Bearer caller-token');
+    assertEquals([refused.data.user, refused.error !== null, sent], [null, true, 1]);
+  });
   await t.step('silent twice: cut at the one bound, never later', async () => {
     const r = await run(['silent', 'silent'], 1_500);
     assertEquals([r.failed, r.asked, r.cut], [true, 2, true]);
@@ -5017,7 +5074,7 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 4_000, []]);
     nothingSpent(r);
   });
-  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): asked twice, then 503 by 2 s', async () => {
+  await t.step('the signed-in user check (it takes no signal; its late answer, user or failure, is ignored): 503 by 2 s', async () => {
     for (const getUserRejects of [false, true]) {
       const r = await preClockRun({ slow: { getUser: STALL_MS, getUserRejects } });
       assertEquals([r.status, r.body.code, r.elapsed, r.state.sessionColumns], [503, 'profile_unavailable', 2 * READ, []],
@@ -5025,29 +5082,25 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
       nothingSpent(r);
     }
   });
-  await t.step('live, Dec 30 (503 after 1.46 s): one account check that gives no answer is asked once more, and the review is written', async () => {
-    const cases: Array<[string, MockOptions['slow'], number[]]> = [
-      ['the signed-in user', { getUser: [STALL_MS] }, [2, 1, 2]],
-      ['the active instance', { appInstance: [STALL_MS] }, [1, 2, 2]],
-      ['the entitlement', { entitlement: [STALL_MS] }, [1, 1, 3]],
+  await t.step('live, Dec 31 (503, the user check 2 s): an account check that answers after 1.3 s still counts, and the review is written', async () => {
+    const cases: Array<[string, MockOptions['slow']]> = [
+      ['the signed-in user', { getUser: [1_300] }],
+      ['the active instance', { appInstance: [1_300] }],
+      ['the entitlement', { entitlement: [1_300] }],
     ];
-    for (const [label, slow, checks] of cases) {
+    for (const [label, slow] of cases) {
       const r = await preClockRun({ slow });
-      assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, READ], label);
-      assertEquals([r.state.userChecks, r.state.instanceChecks, r.state.entitlementChecks], checks, label);
+      assertEquals([r.status, r.body.suggestions?.what_worked, r.elapsed], [200, suggestionA.what_worked, 1_300], label);
       assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
     }
   });
-  await t.step('the active-instance check: no answer twice is a 503 by 2 s; a refusal or a read error is final at the first answer', async () => {
-    const stalled = await preClockRun({ slow: { appInstance: [STALL_MS, STALL_MS] } });
-    assertEquals([stalled.status, stalled.body.code, stalled.elapsed, stalled.state.instanceChecks], [503, 'profile_unavailable', 2 * READ, 2]);
+  await t.step('the active-instance check: no answer is a 503 by 2 s; a refusal or a read error is final at the first answer', async () => {
+    const stalled = await preClockRun({ slow: { appInstance: [STALL_MS] } });
+    assertEquals([stalled.status, stalled.body.code, stalled.elapsed], [503, 'profile_unavailable', 2 * READ]);
     nothingSpent(stalled);
     const refused = await preClockRun({ appInstance: false });
     assertEquals([refused.status, refused.body.code, refused.state.instanceChecks], [409, 'app_instance_not_admitted', 1]);
     nothingSpent(refused);
-    const late = await preClockRun({ appInstance: false, slow: { appInstance: [STALL_MS] } });
-    assertEquals([late.status, late.body.code, late.state.instanceChecks], [409, 'app_instance_not_admitted', 2], 'the second answer can still refuse');
-    nothingSpent(late);
     const errored = await preClockRun({ appInstanceError: { code: 'XX000' } });
     assertEquals([errored.status, errored.body.code, errored.state.instanceChecks], [503, 'profile_unavailable', 1]);
     nothingSpent(errored);
@@ -5084,6 +5137,27 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
         assertEquals([slow_check, slow_check_ms], [Object.keys(slow!)[0], READ_AGAIN_AFTER_MS], `${label}: the diagnostic names it`);
         assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
       }
+      // Live, Dec 30 (503 after 1.46 s) and Dec 31: the three account checks are asked again the same way.
+      const checks: Array<[string, string, MockOptions['slow'], number[]]> = [
+        ['the signed-in user', 'user', { getUser: [SILENT] }, [2, 1, 2]],
+        ['the active instance', 'app_instance', { appInstance: [SILENT] }, [1, 2, 2]],
+        ['the entitlement', 'entitlement', { entitlement: [SILENT] }, [1, 1, 3]],
+      ];
+      for (const [label, name, slow, asked] of checks) {
+        pauses = 0;
+        const r = await preClockRun({ slow });
+        assertEquals([r.status, r.elapsed, pauses], [200, READ_AGAIN_AFTER_MS, 1], label);
+        assertEquals([r.state.userChecks, r.state.instanceChecks, r.state.entitlementChecks], asked, label);
+        const { slow_check, slow_check_ms } = r.body.diagnostics as Record<string, unknown>;
+        assertEquals([slow_check, slow_check_ms], [name, READ_AGAIN_AFTER_MS], `${label}: the diagnostic names it`);
+        assertEquals([r.state.admissionCalls.length, r.state.quotaCount, r.sent], [1, 1, 1], `${label}: one admission, one quota unit, one AI call`);
+      }
+      const noUser = await preClockRun({ userId: null, slow: { getUser: [SILENT] } });
+      assertEquals([noUser.status, noUser.state.userTokens], [401, ['test-token', 'test-token']], 'the second user answer can still refuse');
+      nothingSpent(noUser);
+      const otherInstance = await preClockRun({ appInstance: false, slow: { appInstance: [SILENT] } });
+      assertEquals([otherInstance.status, otherInstance.body.code, otherInstance.state.instanceChecks], [409, 'app_instance_not_admitted', 2]);
+      nothingSpent(otherInstance);
       // The second answer is an answer like any other: it can still refuse, and nothing is spent.
       const signedOut = await preClockRun({ profile: 'unauthenticated', slow: { profile: [SILENT] } });
       assertEquals([signedOut.status, signedOut.state.profileReads], [401, 2]);
@@ -5131,19 +5205,19 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.state.entitlementChecks], [503, 'consent_unavailable', TABLE, 0]);
     nothingSpent(r);
   });
-  await t.step('the entitlement check: asked twice, then refused by 2 s exactly as today\'s failed check is, never access', async () => {
+  await t.step('the entitlement check: no answer is refused by 2 s exactly as today\'s failed check is, never access', async () => {
     const failedCheck = await preClockRun({ entitlementError: { code: 'XX000' } });
-    const r = await preClockRun({ slow: { entitlement: [STALL_MS, STALL_MS] } });
+    const r = await preClockRun({ slow: { entitlement: [STALL_MS] } });
     assertEquals([r.status, r.body.code, r.d.reason, r.elapsed], [failedCheck.status, failedCheck.body.code, failedCheck.d.reason, 2 * READ]);
-    assertEquals([r.status, r.state.entitlementChecks, failedCheck.state.entitlementChecks], [503, 2, 1], 'an answered failure is final');
+    assertEquals([r.status, failedCheck.state.entitlementChecks], [503, 1], 'an answered failure is final');
     nothingSpent(r);
   });
-  await t.step('a saved review\'s replay: an entitlement check stalled twice is refused by 2 s; a stalled receipt and authority read still replay by 2.5 s', async () => {
+  await t.step('a saved review\'s replay: an entitlement check with no answer is refused by 2 s; a stalled receipt and authority read still replay by 2.5 s', async () => {
     const cached = { session: savedSession({ ai_suggestions: suggestionA }) };
-    const refused = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS, STALL_MS] } });
+    const refused = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS] } });
     assertEquals([refused.status, refused.elapsed, refused.state.authorityRpcCount], [503, 2 * READ, 0]);
-    const second = await preClockRun({ ...cached, slow: { entitlement: [STALL_MS] } });
-    assertEquals([second.status, second.body.suggestions?.what_worked, second.elapsed], [200, suggestionA.what_worked, READ]);
+    const late = await preClockRun({ ...cached, slow: { entitlement: [1_300] } });
+    assertEquals([late.status, late.body.suggestions?.what_worked, late.elapsed], [200, suggestionA.what_worked, 1_300]);
     const replay = await preClockRun({ ...cached, slow: { cacheReceipt: STALL_MS, authorityRead: STALL_MS } });
     assertEquals([replay.status, replay.body.suggestions?.what_worked, replay.elapsed], [200, suggestionA.what_worked, WRITE + READ]);
     nothingSpent(replay);
@@ -5193,6 +5267,47 @@ Deno.test('PO 2026-12-04 pre-timer bounds: a call that stalls before the 45 s bu
     assertEquals([r.status, r.body.code, r.elapsed, r.rpc('read_coaching_fallback_state_v1').length, r.anthropicBodies.length],
       [503, 'account_admission_unverified', WRITE, 0, 0]);
     assertEquals([...r.mock.state.operations.values()], ['refused']);
+  });
+  await t.step('checks that take over 12 s in all shorten the AI budget by the excess: every AI hanging, the request still ends within the page\'s 60 s', async () => {
+    const hang = { gemini: [{ hang: true as const }, { hang: true as const }], claude: [{ hang: true as const }] };
+    const prompt = await fallbackRun(hang);
+    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const r = await fallbackRun({ ...hang, slow });
+    const checks = 17_200;
+    assertEquals([prompt.status, r.status], [502, 502]);
+    assertEquals([prompt.elapsed <= PROVIDER_BUDGET_MS, r.elapsed > checks, r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS], [true, true, true], `took ${prompt.elapsed} and ${r.elapsed} ms`);
+  });
+  await t.step('the shortened AI budget still covers the save: slow checks, Gemini hanging, Claude answering, slow bookkeeping', async () => {
+    const slow = { profile: 3_900, getUser: [1_900], appInstance: [1_900], session: [2_400], consent: [2_400], entitlement: [1_900], admission: [1_400], quota: 1_400 };
+    const r = await fallbackRun({ gemini: [{ hang: true }], claude: [{ status: 200 }], slow });
+    assertEquals([r.status, r.d.fallback_path, r.mock.state.updated !== null], [200, 'selected_gemini>claude', true]);
+    assertEquals(r.elapsed <= PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS, true, `took ${r.elapsed} ms`);
+  });
+  // Sam's review of 4e6eb09c: an ended request spends no daily unit. `at` is where the time runs out or the page is left.
+  for (const [label, end, status, reason] of [
+    ['the time ran out', (_left: AbortController) => { retryClock.mono += PRE_CLOCK_TOTAL_MS + PROVIDER_BUDGET_MS + 5_000; }, 502, 'provider_timeout'],
+    ['the page left', (left: AbortController) => left.abort(), 499, 'request_cancelled'],
+  ] as const) {
+    for (const [at, admissions, settlements] of [['before the admission', 0, 0], ['during the admission', 1, 1]] as const) {
+      await t.step(`${label} ${at}: no daily unit, no AI request, nothing saved, ${settlements} settlement(s)`, async () => {
+        resetProvider();
+        const left = new AbortController();
+        const consent = { get data() { end(left); return R8_YES; }, error: null };
+        const mock = mockSupabase(admissions === 0 ? { consentReads: [consent as never] } : { onAdmission: () => end(left) });
+        const response = await handler(request(undefined, left.signal), mock.create);
+        const result = await response.json();
+        await runAfterResponse();
+        assertEquals([response.status, result.reason, result.diagnostics.provider_attempts], [status, reason, 0]);
+        assertEquals([mock.state.admissionCalls.length, mock.state.quotaCount, fetchCount, mock.state.updated], [admissions, 0, 0, null]);
+        assertEquals([mock.state.settlementCalls, [...mock.state.operations.values()]], [settlements, admissions === 0 ? [] : ['refused']]);
+      });
+    }
+  }
+  await t.step('a refusal by one of the account checks names the check that refused, not the slowest one', async () => {
+    const r = await preClockRun({ slow: { profile: 3_900, getUser: [STALL_MS] } });
+    assertEquals([r.status, r.body.code, r.d.slow_check, r.d.slow_check_ms], [503, 'profile_unavailable', 'user', 2 * READ]);
+    const slowOnly = await preClockRun({ slow: { profile: 3_900 } });
+    assertEquals([slowOnly.status, slowOnly.d.slow_check, slowOnly.d.slow_check_ms], [200, 'profile', 3_900], 'control: a request that is served names its slowest check');
   });
   await t.step('control: every one of those calls taking its full bound is not cut, and the review is saved', async () => {
     const r = await preClockRun({ slow: { profile: TABLE, getUser: READ, session: [TABLE], consent: [TABLE], entitlement: [READ],

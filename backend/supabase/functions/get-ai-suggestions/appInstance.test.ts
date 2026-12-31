@@ -33,7 +33,7 @@ Deno.test('coaching rejects a missing, wrong or unconfirmed app instance before 
 });
 
 
-Deno.test('bounds both app-instance admission checks at 1s, asks once more, and returns a retryable 503 without downstream work', async () => {
+Deno.test('bounds both app-instance admission checks at 2s, refuses an answer that comes after it, and returns a retryable 503 without downstream work', async () => {
   const uuid = '11111111-1111-4111-8111-111111111111';
   const previousTimeout = deadlineHooks.timeout;
   try {
@@ -59,9 +59,12 @@ Deno.test('bounds both app-instance admission checks at 1s, asks once more, and 
           const controller = deadlines.at(-1)!;
           return {
             abortSignal: (signal: AbortSignal) => {
-              assert.equal(signal, controller.signal, 'instance RPC must receive its own deadline');
               return new Promise<{ data: boolean; error: null }>((resolve) => {
-                queueMicrotask(() => { controller.abort(); queueMicrotask(() => resolve({ data: true, error: null })); });
+                queueMicrotask(() => {
+                  controller.abort();
+                  assert.equal(signal.aborted, true, 'instance RPC must be cut by its own deadline');
+                  queueMicrotask(() => resolve({ data: true, error: null }));
+                });
               });
             },
           };
@@ -75,8 +78,8 @@ Deno.test('bounds both app-instance admission checks at 1s, asks once more, and 
       () => { throw Error('a timed-out instance reached the privileged provider path'); }, () => true, undefined,
       { selection: () => null, auto: () => true });
       assert.equal(response.status, 503);
-      assert.deepEqual(bounds, readiness ? [PRE_CLOCK_PROFILE_READ_MS, 1000, 1000] : [PRE_CLOCK_PROFILE_READ_MS, 1000, 1000, 1000]);
-      assert.equal(checks, 2);
+      assert.deepEqual(bounds, readiness ? [PRE_CLOCK_PROFILE_READ_MS, 2000] : [PRE_CLOCK_PROFILE_READ_MS, 2000, 2000]);
+      assert.equal(checks, 1);
       if (readiness) assert.equal(await response.text(), '');
       else assert.notEqual((await response.json()).code, 'app_instance_not_admitted');
     }

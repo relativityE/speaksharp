@@ -87,10 +87,11 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
 /**
  * PO 2026-12-04 (pre-timer bounds): the 45 s budget starts only once a request is admitted, so the calls BEFORE it get their own
  * bound, in every mode:
- * - PRE_CLOCK_READ_MS for a check no library retries: the signed-in user check, the active-instance check, the entitlement check,
- *   a replay's authority read. The first three decide whether anyone gets coaching at all, so one that gives no answer within its
- *   bound is asked once more, with the same bound (live, Dec 29 and Dec 30: one slow answer ended the whole request). They only
- *   read, an answer is always final, and no answer twice still refuses.
+ * - PRE_CLOCK_READ_MS for a replay's authority read, which no library retries.
+ * - PRE_CLOCK_CHECK_MS for the signed-in user check, the active-instance check and the entitlement check, which decide whether
+ *   anyone gets coaching at all. One with no answer after 1 s is asked once more beside the first (askedAgainIfSilent), so an
+ *   answer that takes 1.3 s still counts. The total is the same 2 s as the two separate 1 s tries this replaces. They only
+ *   read, an answer is always final, and no answer still refuses.
  * - PRE_CLOCK_RETRIED_READ_MS for a table read (the session, each Focus Points read, the first consent read).
  *   The initial profile read alone has its own bounded 4 s window after the observed live timeout. Each of these reads is
  *   asked a second time inside its bound when the first gives no answer (askedAgainIfSilent).
@@ -107,6 +108,9 @@ export const AUTO_AFTER_ANSWER_MS = AUTO_CONSENT_READ_MS + AUTO_ENTITLEMENT_READ
  * differs, Off included: the same calls, in the same order, with the same answers.
  */
 export const PRE_CLOCK_READ_MS = 1_000;
+export const PRE_CLOCK_CHECK_MS = 2 * PRE_CLOCK_READ_MS;
+/** The page waits 60 s. Checks that take longer than this in all shorten the 45 s budget by the excess, so both always fit. */
+export const PRE_CLOCK_TOTAL_MS = 12_000;
 export const PRE_CLOCK_RETRIED_READ_MS = 2_500;
 // The live account-profile read has separately timed out. Give this read more recovery headroom only;
 // all other pre-admission reads keep their bounds, and a missing or expired answer still refuses access.
@@ -212,6 +216,18 @@ export async function askedAgainIfSilent<T>(bound: AbortSignal, read: (signal: A
     answered.abort();
   }
 }
+/**
+ * The signed-in user, asked of the auth server with the caller's own token. auth-js runs `getUser()` WITHOUT a token one at a time,
+ * under its lock: while a first call is silent, a second is queued and never sent, so asking again did nothing (live, Dec 31).
+ * With the token each call is its own request, with the same answer and the same refusals. No well-formed token: nobody is signed in,
+ * and nothing is asked, because a call without one would fall back to the client's own session. At most two requests are sent; one
+ * that is still silent is ignored, not cancelled (auth-js takes no signal). It only reads.
+ */
+export const readSignedInUser = async (client: Pick<SupabaseClient, 'auth'>, authHeader: string | null):
+  Promise<{ data: { user: { id: string; app_metadata?: unknown } | null }; error: unknown }> => {
+  const token = /^Bearer\s+(\S+)$/i.exec(authHeader ?? '')?.[1];
+  return token ? await client.auth.getUser(token) : { data: { user: null }, error: null };
+};
 /** The checks made before the 45 s budget, as named in the diagnostic (closed list; the client keeps the same one). */
 export const COACHING_CHECKS = ['profile', 'user', 'app_instance', 'session', 'focus', 'consent', 'entitlement'] as const;
 /**
@@ -971,15 +987,19 @@ export async function handler(
   // order, Claude's cap/eligibility outcome and what happened to the override. Closed vocabularies, content-free.
   let fallbackDiagnostic: { path: AutoStep[]; claude: string; override: string } | null = null;
   // The slowest check before the budget, reported only once it has taken long enough to be asked again: which one it was and for
-  // how long, so a refused or slow request names its cause. Content-free.
-  const checkTimes: { slowest: { check: typeof COACHING_CHECKS[number]; ms: number } | null } = { slowest: null };
+  // how long, so a slow request names its cause. A `profile_unavailable` refusal, which three checks share, names the check that
+  // refused (`last`) instead. Content-free.
+  type CheckTime = { check: typeof COACHING_CHECKS[number]; ms: number };
+  const checkTimes: { slowest: CheckTime | null; last: CheckTime | null } = { slowest: null, last: null };
+  const checksFrom = deadlineHooks.now();
   const timed = async <T>(check: typeof COACHING_CHECKS[number], call: () => PromiseLike<T>): Promise<T> => {
     const from = deadlineHooks.now();
     try {
       return await call();
     } finally {
       const ms = Math.round(deadlineHooks.now() - from);
-      if (ms >= READ_AGAIN_AFTER_MS && ms > (checkTimes.slowest?.ms ?? 0)) checkTimes.slowest = { check, ms };
+      checkTimes.last = { check, ms };
+      if (ms >= READ_AGAIN_AFTER_MS && ms > (checkTimes.slowest?.ms ?? 0)) checkTimes.slowest = checkTimes.last;
     }
   };
   let promptSha256: string | null = null;
@@ -1006,6 +1026,7 @@ export async function handler(
     const rawReason = closedDiagnosticReason(payload, status, diagnosticPhase);
     const errorDescriptor = status >= 200 && status < 300 ? null
       : coachingErrorDescriptor(rawReason, providerStatus, providerErrorCodes);
+    const namedCheck = rawReason === 'profile_unavailable' ? checkTimes.last : checkTimes.slowest;
     const diagnostic = {
       schema_version: 'coaching_diagnostic_v1',
       request_id: diagnosticRequestId,
@@ -1056,7 +1077,7 @@ export async function handler(
       retry_after_malformed: retryAfterMalformed,
       retry_after_s: retryAfterS,
       stopped_over_budget: stoppedOverBudget,
-      ...(checkTimes.slowest ? { slow_check: checkTimes.slowest.check, slow_check_ms: Math.min(600_000, checkTimes.slowest.ms) } : {}),
+      ...(namedCheck ? { slow_check: namedCheck.check, slow_check_ms: Math.min(600_000, namedCheck.ms) } : {}),
       ...(fallbackDiagnostic ? {
         fallback_mode: 'auto',
         fallback_path: fallbackDiagnostic.path.join('>') || null,
@@ -1092,6 +1113,7 @@ export async function handler(
     // This eliminates the redundant getUser() + eq('id', user.id) pattern
     // PO 2026-12-04 (pre-timer bounds): every call before the 45 s budget is bounded; see PRE_CLOCK_READ_MS.
     const preClockRead = () => deadlineHooks.timeout(PRE_CLOCK_READ_MS);
+    const preClockCheck = () => deadlineHooks.timeout(PRE_CLOCK_CHECK_MS);
     const preClockTableRead = () => deadlineHooks.timeout(PRE_CLOCK_RETRIED_READ_MS);
     const profileDeadline = deadlineHooks.timeout(PRE_CLOCK_PROFILE_READ_MS);
     const { error: profileError } = await timed('profile', () => askedAgainIfSilent(profileDeadline, (signal) => supabaseClient
@@ -1128,39 +1150,28 @@ export async function handler(
 
     // Refuse a second instance before reading a take, spending quota or calling a provider.
     const appInstance = req.headers.get('x-speaksharp-app-instance');
-    const readAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable' | 'no_answer'> => {
+    const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
       // The database owns rollout state. A timeout or read error is not evidence of a different active instance.
       const instance = appInstance && DIAGNOSTIC_UUID.test(appInstance) ? appInstance : null;
-      const deadline = preClockRead();
-      if (deadline.aborted) return 'no_answer';
+      const deadline = preClockCheck();
       try {
-        const query = supabaseClient.rpc('check_app_instance', { p_instance_id: instance });
-        const request = typeof query.abortSignal === 'function' ? query.abortSignal(deadline) : query;
-        const result = await withinBound(Promise.resolve(request), deadline);
-        if (!result || deadline.aborted) return 'no_answer';
-        if (result.error) return 'unavailable';
-        return result.data === true ? 'allowed' : result.data === false ? 'refused' : 'unavailable';
+        const result = await withinBound(askedAgainIfSilent(deadline, (signal) => {
+          const query = supabaseClient.rpc('check_app_instance', { p_instance_id: instance });
+          return typeof query.abortSignal === 'function' ? query.abortSignal(signal) : query;
+        }), deadline);
+        if (result && !deadline.aborted && !result.error) {
+          return result.data === true ? 'allowed' : result.data === false ? 'refused' : 'unavailable';
+        }
       } catch {
-        return deadline.aborted ? 'no_answer' : 'unavailable';
+        // Refused below, as a read error is.
       }
-    };
-    const checkAppAdmission = async (): Promise<'allowed' | 'refused' | 'unavailable'> => {
-      const first = await readAppAdmission();
-      const answer = first === 'no_answer' ? await readAppAdmission() : first;
-      if (answer === 'no_answer') console.error('The active-instance check did not answer within its bound.');
-      return answer === 'no_answer' ? 'unavailable' : answer;
+      if (deadline.aborted) console.error('The active-instance check did not answer within its bound.');
+      return 'unavailable';
     };
     // The entitlement read before the 45 s budget: new coaching and a saved pair's replay ask it the same way.
-    const readEntitlementBeforeBudget = async () => {
-      const read = async () => {
-        const deadline = preClockRead();
-        const answer = await supabaseClient.rpc('check_usage_limit').abortSignal(deadline);
-        return { data: answer.data, error: answer.error, cut: answer.error !== null && deadline.aborted };
-      };
-      return await timed('entitlement', async () => {
-        const first = await read();
-        return first.cut ? await read() : first;
-      });
+    const readEntitlementBeforeBudget = () => {
+      const deadline = preClockCheck();
+      return timed('entitlement', () => askedAgainIfSilent(deadline, (signal) => supabaseClient.rpc('check_usage_limit').abortSignal(signal)));
     };
 
     // A synthetic readiness probe has separate admission: it never enters the session/usage/write path.
@@ -1215,11 +1226,9 @@ export async function handler(
 
     // auth-js takes no abort signal: the check is raced against its bound, and a cut one is a 503 (profile_unavailable), never
     // "not signed in".
-    const readUser = () => {
-      const deadline = preClockRead();
-      return withinBound(supabaseClient.auth.getUser(), deadline);
-    };
-    const userAnswer = await timed('user', async () => await readUser() ?? await readUser());
+    const userDeadline = preClockCheck();
+    const userAnswer = await timed('user', () =>
+      withinBound(askedAgainIfSilent(userDeadline, () => readSignedInUser(supabaseClient, authHeader)), userDeadline));
     if (!userAnswer) {
       console.error('The signed-in user check did not answer within its bound.');
       return finish({ error: 'Unable to verify account access. Please try again.' }, 503);
@@ -1475,6 +1484,19 @@ export async function handler(
     }
     diagnosticProvider = selection.providerId;
 
+    const checksOverran = () => Math.max(0, deadlineHooks.now() - checksFrom - PRE_CLOCK_TOTAL_MS);
+    // Asked before the admission and again before the daily unit is spent: a request the page has left, or whose checks leave no room
+    // for one AI attempt after the writes still to come, ends here. An admission that already landed is settled in `finally`.
+    const endBeforeSending = (writesToCome: number): Response | null => {
+      if (req.signal.aborted) return finish({ error: 'AI coaching request was cancelled.', reason: 'request_cancelled' }, 499);
+      const afterAnswer = !pinned && fallbackActive() ? AUTO_AFTER_ANSWER_MS : 0;
+      if (canAdmitAttempt(checksOverran() + writesToCome * PRE_CLOCK_WRITE_MS + afterAnswer)) return null;
+      stoppedOverBudget = true;
+      return finish({ error: 'AI coaching could not be generated. Please try again.', reason: 'provider_timeout' }, 502);
+    };
+    const endedBeforeAdmission = endBeforeSending(2);
+    if (endedBeforeAdmission) return endedBeforeAdmission;
+
     const operationIdentity = { p_user_id: userId, p_session_id: sessionId, p_operation_id: crypto.randomUUID() };
     const claimAdmission = async () => {
       const deadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
@@ -1498,6 +1520,9 @@ export async function handler(
       return finish({ error: 'Unable to verify account access for new coaching. Please try again.', code: 'account_admission_unverified', reason: 'authority_unverified' }, 503);
     }
     coachingAdmission = operationIdentity;
+
+    const endedBeforeQuota = endBeforeSending(1);
+    if (endedBeforeQuota) return endedBeforeQuota;
 
     diagnosticPhase = 'quota';
     const quotaDeadline = deadlineHooks.timeout(PRE_CLOCK_WRITE_MS);
@@ -1562,7 +1587,7 @@ export async function handler(
     // Off (null), nothing below differs from before: one locked selection and today's retries.
     // #1258 option A: ONE budget, started immediately before attempt 1 (Auto: before its state read), covering every attempt and
     // every wait. Off, nothing is awaited between here and attempt 1, exactly as before.
-    const budgetStartedAt = retryRuntime.now();
+    const budgetStartedAt = retryRuntime.now() - checksOverran();
     budgetStarted = true;
     const budgetLeft = () => PROVIDER_BUDGET_MS - (retryRuntime.now() - budgetStartedAt);
     // Auto's bookkeeping calls each get their own bound or what is left of the budget, whichever is less; none starts with none.
