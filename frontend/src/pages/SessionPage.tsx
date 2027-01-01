@@ -43,6 +43,8 @@ import { useQueryClient } from '@tanstack/react-query';
 import { resolveTranscriptView } from '@/lib/storage';
 import { coachingReadsFirstPartOnly } from '@/services/review/coachingReach';
 import { useRepeatPracticeTarget } from '@/services/progress/repeatPracticeTarget';
+import { MIC_NO_SOUND_YET, MIC_NO_SOUND_YET_DETAIL } from '@/utils/micSilence';
+import { useInPageRepeat } from '@/hooks/useInPageRepeat';
 import { armPracticeCue, dropUnusedPracticeCue, usePracticeCue } from '@/services/progress/practiceCue';
 import type { LocalTranscriptReview } from '@/services/SpeechRuntimeController';
 
@@ -180,6 +182,7 @@ export const SessionPage: React.FC = () => {
     // #1258 C10 — the honest wait: from the accepted press until capture is live on real frames.
     const startupWaitStartedAt = useSessionStore(state => state.startupWaitStartedAt);
     const captureLive = useSessionStore(state => state.captureLive);
+    const micNoSound = useSessionStore(state => state.micNoSound);
     const startupWaiting = startupWaitStartedAt !== null && !captureLive;
     const [startupSlow, setStartupSlow] = React.useState(false);
     const [startupRetryPending, setStartupRetryPending] = React.useState(false);
@@ -630,6 +633,9 @@ export const SessionPage: React.FC = () => {
     // clear, no Retry Save/attribution recovery pending, runtime READY, page visible. The controller enforces
     // destroy-before-create and stands down on any change; a Start joins it.
     const progressGateClear = progressGate === null;
+    // The review's own repeat buttons link the next take to this one first, as the saved review does ("What changed" needs it).
+    // The Progress gate clears only once this take's evaluation is saved.
+    const inPageRepeat = useInPageRepeat(showAnalyticsPrompt && progressGateClear ? reviewSessionId ?? '' : '');
     const nextTakeEligible = showAnalyticsPrompt && !!finalizedAnalysis; // == postSaveReady, computed before the early return
     // Codex r4291244687: visibility is STATE, so a review that became eligible while the tab was hidden prewarms on return.
     const [pageVisible, setPageVisible] = React.useState(() => typeof document === 'undefined' || document.visibilityState === 'visible');
@@ -804,8 +810,8 @@ export const SessionPage: React.FC = () => {
         if (startupWaiting) {
             return {
                 type: 'initializing',
-                message: 'Getting your mic ready…',
-                ...(startupSlow ? { detail: 'This is taking longer than usual.' } : {}),
+                message: micNoSound ? MIC_NO_SOUND_YET : 'Getting your mic ready…',
+                ...(micNoSound ? { detail: MIC_NO_SOUND_YET_DETAIL } : startupSlow ? { detail: 'This is taking longer than usual.' } : {}),
             } as SttStatus;
         }
 
@@ -1101,7 +1107,9 @@ export const SessionPage: React.FC = () => {
                     metricsFillerCount={metrics.fillerCount}
                     onStartStop={() => { void handleStartStop(); }}
                     // Repeat means the SAME product: select Open Mic before Start, so a queued Focus choice cannot ride in.
-                    onPracticeAgain={() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop(); }}
+                    onPracticeAgain={() => inPageRepeat.repeat(() => { if (chooseOpenMic() === 'deferred') return; void handleStartStop({ startOnly: true }); })}
+                    repeatLinking={inPageRepeat.linking}
+                    repeatError={inPageRepeat.error}
                     history={practiceHistory ?? []}
                     privateModelStatus={privateModelStatus}
                     reviewEngine={finalizedAnalysis?.mode ?? null}
@@ -1109,7 +1117,7 @@ export const SessionPage: React.FC = () => {
                     onDownloadModel={() => {
                         void import('@/services/SpeechRuntimeController').then(m => m.speechRuntimeController.initiateModelDownload('private'));
                     }}
-                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving || focusHoldsStart}
+                    isButtonDisabled={isButtonDisabled || leftTakeStillSaving || focusHoldsStart || inPageRepeat.linking}
                     focusStartHeld={focusHoldsStart}
                     focusStartNotice={focusStartNotice}
                     fillerData={metrics.fillerData}
@@ -1214,13 +1222,13 @@ export const SessionPage: React.FC = () => {
                     // #1256 P1 — "Retry these points" must REBIND the finished brief before starting, or the
                     // retry becomes an Open Mic take (the live brief was cleared on save) and can never
                     // finalize the saved point set. Rebinding restores it as the active Focus Points brief.
-                    onRetryPoints={() => {
+                    onRetryPoints={() => inPageRepeat.repeat(() => {
                         // Never start a take as one product while the choice of another is still pending.
                         if (completedObjectiveBrief && chooseFocusPoints(completedObjectiveBrief) === 'deferred') return;
                         // Item 7: this one recording repeats the sentence the review shows now; a start that never records drops it.
                         const cue = armPracticeCue(takeMeaning.evaluation, completedObjectiveBrief);
-                        void Promise.resolve(cue ? handleStartStop({ practiceCue: cue }) : handleStartStop()).finally(() => dropUnusedPracticeCue(cue));
-                    }}
+                        void Promise.resolve(handleStartStop({ startOnly: true, ...(cue ? { practiceCue: cue } : {}) })).finally(() => dropUnusedPracticeCue(cue));
+                    })}
                     // #1407 — neither of these starts recording and neither changes product. They open the
                     // EXISTING setup form; the user still presses Start when they are ready.
                     onEditPoints={() => openSetup('edit')}
@@ -1281,7 +1289,7 @@ export const SessionPage: React.FC = () => {
                 isListening={isListening}
                 starting={startupWaiting}
                 // After a review this bar starts Open Mic, which never waits for the meaning model.
-                isButtonDisabled={isButtonDisabled || leftTakeStillSaving || (isObjectiveSession && focusHoldsStart)}
+                isButtonDisabled={isButtonDisabled || leftTakeStillSaving || inPageRepeat.linking || (isObjectiveSession && focusHoldsStart)}
                 modelLoadingProgress={visibleModelLoadingProgress}
                 onStartStop={() => {
                     // Confidence check pilot (flag default OFF, session-only): the mobile bar starts takes without the

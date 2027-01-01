@@ -135,6 +135,8 @@ const J1D = ['history-preserved', 'switches-mic-off', 'signed-out', 'return-owne
     'repeat-page-shows-saved-target-no-clarity',
     // PO human test 2026-12-27.
     'progress-keeps-latest-score-after-short-take',
+    // PO 2027-01-01: what changed from the take it repeats, for both ways of repeating.
+    'repeat-shows-what-changed',
     'signout-no-unauthorized-read', 'signout-no-stale-request'].map((id) => [`J1.d:${id}`, id, 'J1.d']);
 
 // G10 (Dec 25): J1.c and J1.d on their own run-owned account (rwt-j1-own-account.live.spec.ts, helpers/rwtJ1OwnAccount.ts) are
@@ -368,6 +370,8 @@ const ABANDON_NAVIGATE_ONLY = Object.freeze([
     // Audit Dec 23 (#11): the cold first press's own row (was a throw recorded only as scenario execution).
     ['cold first press keeps the mic disabled while the model loads', 'cold-first-press-mic-disabled-while-loading'],
     ['a muted microphone is said on screen and clears when sound returns', 'muted-mic-said-and-clears'],
+    ['no sound before recording is said on screen, and recording starts when sound arrives', 'no-sound-before-recording-said-and-recovers'],
+    ['a repeat cancelled before recording records nothing and leaves no link', 'repeat-cancelled-before-recording-leaves-nothing'],
 ]);
 const ABANDON_CLOSE_TAB_ONLY = Object.freeze([
     ['left take recovered once, as interrupted, after the tab closed', 'left-take-recovered-once-as-interrupted'],

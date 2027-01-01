@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     BLOCKED_COPY, LEASE_BUSY_COPY, CLOSED_TAB_REPLACEMENT_HISTORY_ROW, closedTabReplacementHistoryVerdict, CLOSED_TAB_TAKE_ROW, LEASE_LIVENESS_MS, LEASE_RECOVERY_MARGIN_MS, type ReturnEntryFacts, CLOUD_STT_REQUEST, DISPLACED_COPY, LEAVE_PROMPT_COPY, SAME_BROWSER_TAB_COPY, STOP_FAILED_ALERT_COPY, type TabState,
     MUTED_MIC_ROW, mutedMicVerdict, setMicMutedInPage, toldAtOnceVerdict,
+    CANCELLED_REPEAT_ROW, REPEAT_INTENT_KEY, cancelledRepeatVerdict, SILENT_START_ROW, SILENT_START_TEXT, endSilentMicInPage, silenceMicInPage, silentStartSeenInPage, silentStartVerdict,
     TWO_TAB_SUITE, RECOVERY_NOTICE_COPY, answerLeaveDialog, classifyRecoveryClaim, leavePromptVerdict, leftTakeSavedOnce, leftTakeSavedVerdict, newLeaveDialogs, newRowsSince, nextTakeOnlyItselfVerdict, priorTakeSaved, noCloudVerdict, recoveryNoticeVerdict, releasedVerdict, returnStartVerdict,
     secondTabBlockedVerdict, takeOverRowsVerdict, takeOverVerdict, leaseRefusalWindowVerdict, modelWorkBeforeRefusal, type LeaseRefusalWindow, type ObservationClose, pressPrivateStartForLease,
 } from '../live/helpers/rwtAbandonTakeover';
@@ -20,6 +21,7 @@ import {
     leftTakeIdOf, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
 } from '../live/helpers/rwtAbandonTakeover';
 import { SessionCreateBinding } from '../live/helpers/rwtRecoveryCapture';
+import { MIC_NO_SOUND_YET } from '../../frontend/src/utils/micSilence';
 import { closedTabSavedNotice } from '../../frontend/src/lib/closedTabSavedNotice';
 import { interpretAcquireResult } from '../../frontend/src/services/recordingLeasePolicy';
 import {
@@ -1109,6 +1111,79 @@ describe('#1593 case 11 — the lease refusal is judged over its WHOLE window (S
     });
 });
 
+describe('PO 2027-01-01: J5.b presses its first Start with a microphone that sends no sound', () => {
+    afterEach(() => vi.unstubAllGlobals());
+    const good = { silenced: 1, saw: 'notice', recordedWhileSilent: false, startedAfter: true, noticeGone: true } as const;
+    it.each([
+        ['said, held, then began by itself', good, 'PASS'],
+        ['never said (the stuck page)', { ...good, saw: 'neither' }, 'FAIL'],
+        ['recorded at once', { ...good, saw: 'recording' }, 'FAIL'],
+        ['recorded silence after saying so', { ...good, recordedWhileSilent: true }, 'FAIL'],
+        ['never began after sound returned', { ...good, startedAfter: false, noticeGone: false }, 'FAIL'],
+        ['the notice stayed', { ...good, noticeGone: false }, 'FAIL'],
+        ['nothing was silenced', { ...good, silenced: 0 }, 'HOLD'],
+    ] as const)('%s', (_label, facts, status) => expect(silentStartVerdict(facts).status).toBe(status));
+
+    it('silences the microphone the app holds and the one it opens next, and gives both back', async () => {
+        const stream = () => { const track = { readyState: 'live', enabled: true }; return { track, getAudioTracks: () => [track] }; };
+        const [held, next, later] = [stream(), stream(), stream()];
+        const streams = [held];
+        const opened = [next, later];
+        vi.stubGlobal('window', { __rwtMicStreams__: streams });
+        vi.stubGlobal('navigator', { mediaDevices: { getUserMedia: async () => { const s = opened.shift()!; streams.push(s); return s; } } });
+        silenceMicInPage();
+        await navigator.mediaDevices.getUserMedia({ audio: true });
+        expect([held.track.enabled, next.track.enabled]).toEqual([false, false]);
+        expect(endSilentMicInPage()).toBe(2);
+        await navigator.mediaDevices.getUserMedia({ audio: true });
+        expect([held.track.enabled, next.track.enabled, later.track.enabled]).toEqual([true, true, true]);
+    });
+
+    it('the published RECORDING state alone is not a recording: the recorder must be on the page', () => {
+        const page = (state: string, recorder: boolean, text: string | null) => vi.stubGlobal('document', {
+            documentElement: { getAttribute: () => state }, querySelector: () => (recorder ? {} : null), querySelectorAll: () => (text ? [{ textContent: text }] : []),
+        });
+        const seen = () => silentStartSeenInPage([SILENT_START_TEXT, 'recorder-bar']);
+        page('RECORDING', false, `${SILENT_START_TEXT} Check that it’s on.`); expect(seen()).toBe('notice');
+        page('RECORDING', false, 'Getting your mic ready…'); expect(seen()).toBe(false);
+        page('RECORDING', true, null); expect(seen()).toBe('recording');
+        page('READY', true, null); expect(seen()).toBe(false);
+    });
+
+    const left = { saw: 'notice', linked: true, arrived: true, recordingAfter: false, liveTracksAfter: 0, linkAfter: false, newCompletedTakes: 0, attemptHasTake: false } as const;
+    it.each([
+        ['left while it waited, nothing kept', left, 'PASS'],
+        ['the page stayed silent about the microphone', { ...left, saw: 'neither' }, 'FAIL'],
+        ['it recorded before the person left', { ...left, saw: 'recording' }, 'FAIL'],
+        ['the person could not leave', { ...left, arrived: false }, 'FAIL'],
+        ['it recorded after the person left', { ...left, recordingAfter: true }, 'FAIL'],
+        ['the microphone stayed open', { ...left, liveTracksAfter: 1 }, 'FAIL'],
+        ['the link waits for the next take', { ...left, linkAfter: true }, 'FAIL'],
+        ['a take was saved', { ...left, newCompletedTakes: 1 }, 'FAIL'],
+        ['the attempt got a take', { ...left, attemptHasTake: true }, 'FAIL'],
+        ['the rows were not read', { ...left, newCompletedTakes: null }, 'HOLD'],
+        ['there was no link to lose', { ...left, linked: false }, 'HOLD'],
+    ] as const)('a cancelled repeat: %s', (_label, facts, status) => expect(cancelledRepeatVerdict(facts).status).toBe(status));
+
+    it('the cancelled repeat is J5.b’s last step, pressed once, and reads the product’s own link', () => {
+        const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
+        const step = spec.slice(spec.indexOf('async function cancelRepeatBeforeRecording('), spec.indexOf('async function startJ5bFirstTake('));
+        expect(step.match(/again\.click\(/g)).toHaveLength(1);
+        const order = ['gate.confirm()', 'page.evaluate(silenceMicInPage)', 'again.click(', 'silentStartSeen(', "openProductsItem(page, 'focus-points')", 'page.evaluate(endSilentMicInPage)', 'CANCELLED_REPEAT_WATCH_MS', 'tabState(page)'].map((x) => step.indexOf(x));
+        expect(order.every((at, i) => at > (order[i - 1] ?? -1))).toBe(true);
+        expect(spec.indexOf('await cancelRepeatBeforeRecording(')).toBeGreaterThan(spec.indexOf("receipt.row('next take saves only itself'"));
+        expect(src('frontend/src/services/progress/practiceAgainIntent.ts')).toContain(`const KEY = '${REPEAT_INTENT_KEY}';`);
+        expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).toContain(CANCELLED_REPEAT_ROW);
+        expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain(CANCELLED_REPEAT_ROW);
+    });
+
+    it('looks for the product’s own sentence, and is a required J5.b row', () => {
+        expect(SILENT_START_TEXT).toBe(MIC_NO_SOUND_YET);
+        expect(requiredAutomatedRows(ABANDON_NAVIGATE_SUITE)!.product).toContain(SILENT_START_ROW);
+        expect(requiredAutomatedRows(ABANDON_CLOSE_TAB_SUITE)!.product).not.toContain(SILENT_START_ROW);
+    });
+});
+
 describe('J5.b uses the mic presented by the Private-only product', () => {
     it('presses the one enabled cold or warm mic, preserves consent, and waits for recording without a mode check', () => {
         const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
@@ -1119,7 +1194,11 @@ describe('J5.b uses the mic presented by the Private-only product', () => {
         // Audit Dec 23 (#11): the cold check has its own row, and an enabled mic while loading still stops the journey.
         expect(path).toContain("if (coldTransition === 'loading-enabled') throw");
         expect(path).toContain("receipt.row('cold first press keeps the mic disabled while the model loads', cold.status, cold.detail,");
-        expect(path).toContain('isRecording(page, Math.max(1, deadline - performance.now()))');
+        expect(path).toContain('isRecording(page, Math.max(30_000, deadline - performance.now()))');
+        // Silenced before the press; given back only after the page spoke and was watched; then it must begin by itself.
+        const order = ['await page.evaluate(silenceMicInPage); beforePress();', "if (saw === 'notice') await page.waitForTimeout(SILENT_START_WATCH_MS)", 'await page.evaluate(endSilentMicInPage)', 'const startedAfter = await isRecording('].map((x) => path.indexOf(x));
+        expect(order.every((at, i) => at > (order[i - 1] ?? -1))).toBe(true);
+        expect(path).toContain("if (!startedAfter) throw");
         expect(path).not.toMatch(/selectBenchmarkMode|waitForPrivateEngineReady|startBenchmarkRecording/);
         expect(spec).toMatch(/if \(variant === 'navigate-away'\) \{\s*await startJ5bFirstTake/);
     });

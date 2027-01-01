@@ -129,6 +129,8 @@ export interface SessionState {
      * indicator (`Speak now`, the timer, `● RECORDING`, the waveform, `Recording active`) reads this.
      */
     captureLive: boolean;
+    /** The start in progress is waiting on a microphone that has sent no sound at all (utils/micSilence.ts). Ends with the wait. */
+    micNoSound: boolean;
     isInitiating: boolean;
     isReady: boolean;
     transcript: TranscriptState;
@@ -390,6 +392,7 @@ const initialState: SessionState = {
     isListening: false,
     startupWaitStartedAt: null,
     captureLive: false,
+    micNoSound: false,
     isInitiating: false,
     isReady: false,
     transcript: {

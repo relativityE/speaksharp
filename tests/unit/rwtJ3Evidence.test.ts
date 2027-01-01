@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import {
+    type FocusRepeatChange, focusRepeatChangeVerdict,
     J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_PRIVACY_ROW, J3_SAVED_TIMING_ROW, focusAcceptancePrivacyVerdict,
     armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus,
     readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type RepeatReopenObservation, type SavedTimingObservation,
@@ -268,10 +269,34 @@ const identity = (over: Partial<SavedFocusIdentityObservation> = {}) => savedFoc
     expectedBriefId: 'b1', savedBriefId: 'b1', expected: labels.map((label, i) => ({ label, railStatus: fixtureStatuses[i] })),
     savedPoints: points, evidence: repeatEvidence, visibleEvidence: visible, ...over,
 });
+const change = (over: Partial<FocusRepeatChange> = {}): FocusRepeatChange => ({
+    firstEligible: true, repeatEligible: true, retryAttempts: 1, made: { before: 3, after: 2, total: 4 },
+    read: { sections: 1, originalHref: '/progress/s1', comparisons: 1, heading: 'What changed', points: 'Points made: 3 of 4 → 2 of 4' }, ...over,
+});
 const repeat = (over: Partial<RepeatReopenObservation> = {}): RepeatReopenObservation => ({
     reviewMode: 'coaching_on', firstSessionId: 's1', repeatSessionId: 's2', firstObjectiveId: 'o1',
     repeatObjective: { id: 'o2', source_session_id: 's2', brief_id: 'b1' }, repeatCoachingSaved: true, firstBriefId: 'b1',
-    repeatIdentity: identity(), firstMismatchesAfter: [], repeatCardId: 's2', ...over,
+    repeatIdentity: identity(), firstMismatchesAfter: [], repeatCardId: 's2', repeatChange: change(), ...over,
+});
+
+describe('focusRepeatChangeVerdict — "What changed" on the reopened repeat, and the link "Retry this set" made', () => {
+    const shown = (over: object) => change({ read: { ...change().read!, ...over } });
+    it.each([
+        ['both takes\' own points, in order', change(), 'PASS', 'repeat_change_matches_saved_points'],
+        ['not observed', null, 'HOLD', 'repeat_change_unread'],
+        ['the card was not read', change({ read: null }), 'HOLD', 'repeat_change_unread'],
+        ['the saved links were not read', change({ retryAttempts: null }), 'HOLD', 'repeat_change_unread'],
+        ['Retry this set linked nothing', change({ retryAttempts: 0 }), 'FAIL', 'retry_this_set_not_linked'],
+        ['Retry this set linked twice', change({ retryAttempts: 2 }), 'FAIL', 'retry_this_set_not_linked'],
+        ['a take that cannot be compared', change({ firstEligible: false }), 'HOLD', 'repeat_takes_not_comparable'],
+        ['no comparison shown', shown({ comparisons: 0, heading: null, points: null }), 'FAIL', 'repeat_change_missing'],
+        ['compared with another take', shown({ originalHref: '/progress/s9' }), 'FAIL', 'repeat_change_of_another_take'],
+        ['the two takes swapped', shown({ points: 'Points made: 2 of 4 → 3 of 4' }), 'FAIL', 'repeat_change_wrong_points'],
+        ['points the app could not check', shown({ points: 'Points: not compared, because they weren’t all checked in both takes.' }), 'HOLD', 'repeat_points_not_checked'],
+    ] as const)('%s', (_name, o, status, reason) => {
+        expect(focusRepeatChangeVerdict(o, 's1')).toEqual({ status, reason });
+        expect(j3bRepeatReopenVerdict(repeat({ repeatChange: o }))).toEqual(status === 'PASS' ? { status, reason: 'repeat_saved_and_reopened' } : { status, reason });
+    });
 });
 
 describe('j3bRepeatReopenVerdict — one repeat on the same set, its own save, reopened', () => {
@@ -581,6 +606,6 @@ describe('J3.b reads only the repeat\'s own review card (Sam, Nov 19 on 947d357)
         expect(step.indexOf('if (repeatCardId === repeatSessionId) {')).toBeGreaterThan(load);
         expect(step.indexOf("repeatReviewCard(tab, repeatSessionId).getByTestId('review-evidence').first()")).toBeGreaterThan(load);
         expect(step).not.toMatch(/tab\.getByTestId\('review-evidence'\)/);
-        expect(step).toMatch(/firstMismatchesAfter, repeatCardId, repeatFailure \}\);/);
+        expect(step).toMatch(/firstMismatchesAfter, repeatCardId, repeatFailure, repeatChange \}\);/);
     });
 });

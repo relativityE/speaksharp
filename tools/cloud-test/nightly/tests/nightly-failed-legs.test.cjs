@@ -59,7 +59,7 @@ test('the two reviewed selections plan exactly their legs, each with its full-ru
     const full = planned(record(null));
     const of = (p, leg) => p.tests.filter(t => t.split('::')[0] === leg);
     for (const [legs, count, jobs, coaching, id] of [
-        [COACHING_4, 103, ['coaching-j1', 'ordinary-j1-d', 'ordinary-j4-a', 'ordinary-j5-c', 'ordinary-j6'], { 'coaching-j1': 4 }, 'coaching-4'],
+        [COACHING_4, 104, ['coaching-j1', 'ordinary-j1-d', 'ordinary-j4-a', 'ordinary-j5-c', 'ordinary-j6'], { 'coaching-j1': 4 }, 'coaching-4'],
         [COACHING_11, 69, ['coaching-j3-a', 'coaching-j3-b'], { 'coaching-j3-a': 7, 'coaching-j3-b': 4 }, 'coaching-11']]) {
         const plan = planned(failedLegs(legs));
         assert.equal(plan.scope, 'subset');
@@ -82,7 +82,7 @@ test('the two reviewed selections plan exactly their legs, each with its full-ru
         assert.equal(planned(failedLegs([...legs].reverse())).digest, plan.digest);
     }
     // Together they are the 171 subtests the full nightly plans for the eight failed and held legs.
-    assert.equal(103 + 69, FAILED.reduce((n, leg) => n + of(full, leg).length, 0));
+    assert.equal(104 + 69, FAILED.reduce((n, leg) => n + of(full, leg).length, 0));
     assert.deepEqual(planned(failedLegs(COACHING_4)).runs.find(r => r.job === 'coaching-j1').legs, ['J1.a', 'J1.b']);
     assert.equal(DISPATCHES.find(d => d.id === 'J1.d').coaching, 0);
     assert.equal(DISPATCHES.find(d => d.id === 'J1.d').consent, 'save_on');
@@ -557,12 +557,12 @@ test("J5.c selected: its isolated checks are planned, their own stack job runs, 
 
 test('the full nightly and ordinary-only subsets keep their exact plan digests (each binds the whole catalog, so a new row changes them all)', () => {
     const digest = (request, authorized) => planned(record(request, authorized)).digest;
-    assert.equal(digest(null), '9e0530aa770ac2db71239a43f743369375b1b94f52f842732450cab832d1bd35');
-    for (const [ids, want] of [[['J4.a'], 'bbc38868f0a564baffcecd3f09483016dd7c4e5cb5abc2d6359995256a7869e9'],
-        [['J4.a', 'J5.c', 'J6'], 'df8ee48dc9dd590b5d51913e96603a94c1c52f3db966a8079762a47f9b91984e'],
-        [['J4.a', 'J5.c', 'J6', 'J1.d'], '30525cadfc571cc9ea67dffcacd423707696eee2151bee85d575ee3849e970a9']])
+    assert.equal(digest(null), '869609819052c7bc8bf436bb04cdbd488e68b02e3310c9908ccf422931d6fb91');
+    for (const [ids, want] of [[['J4.a'], '1054e910d436750701824a6bd2a43a8c1ceabcb5c72a4e04ace8aa4da9e7a1e6'],
+        [['J4.a', 'J5.c', 'J6'], 'd5fc9b3e4c2f3d5c3d0dd5edd902687da620af551e617cf125a27fc6cbad6d12'],
+        [['J4.a', 'J5.c', 'J6', 'J1.d'], '645651445fed7dc279e6cb6d4eef66dc760246f7880027f4ed13ad322bc2348a']])
         assert.equal(digest({ mode: 'custom', ids }, ids), want, ids.join('+'));
-    assert.equal(planned(record(null)).tests.length, 305);
+    assert.equal(planned(record(null)).tests.length, 308);
 });
 
 test('Dec 30: the four legs of 52797861259 that did not pass plan exactly, on their full subtests and reviewed requests', () => {

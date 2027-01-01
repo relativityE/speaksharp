@@ -22,7 +22,7 @@ const ORDINARY_STOP_ROWS = Object.freeze({
         'retry-save-leaves-one-saved-session', 'retry-save-saved-the-exact-payload-once', 'open-mic-start-no-clarity-score']),
     'J5.a': Object.freeze(['cold-start-is-pending', 'start-transition-observed', 'abandoned-start-settles-after-leaving', 'leaving-pending-start-releases-microphone',
         'leaving-pending-start-creates-no-session', 'return-to-open-mic-exposes-truthful-start-state', 'return-does-not-resume-abandoned-recording']),
-    'J5.b': Object.freeze(['cold-first-press-mic-disabled-while-loading', 'take-is-recording-before-leaving', 'muted-mic-said-and-clears', 'leave-prompt-answered-leave',
+    'J5.b': Object.freeze(['cold-first-press-mic-disabled-while-loading', 'no-sound-before-recording-said-and-recovers', 'take-is-recording-before-leaving', 'muted-mic-said-and-clears', 'leave-prompt-answered-leave',
         'leaving-mid-recording-releases-the-microphone', 'return-does-not-resume-the-abandoned-take', 'leaving-saved-the-left-take', 'recovery-notice-is-truthful']),
     'J6': Object.freeze(['enforcement-on-for-this-run', 'second-tab-refused', 'other-device-refused', 'try-again-still-refused', 'first-browser-take-saved-once',
         'first-browser-review-shows-saved-values', 'first-browser-take-reopens']),

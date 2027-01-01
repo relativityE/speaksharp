@@ -76,6 +76,9 @@ const DEFAULT_VIEW = { headerLine: null, latest: null, focusText: 'Focus: Speak 
     statCards: ['speaking_pace', 'pause_rhythm', 'filler_words_per_min', 'session_improvement'],
     cardValues: POOLED };
 /** A complete, passing J1.d observation. Each failing control below changes exactly one fact. */
+const CHANGE = (name: string) => ({ name, originalId: 'take', before: '51 / 80', after: '73 / 80', read: {
+    sections: 1, originalHref: '/progress/take', comparisons: 1, heading: 'What changed', score: 'Score: 51 → 73 out of 80 (+22 pts)', points: null, said: null,
+    parts: [{ part: 'filler', text: 'Filler words: 8 → 30 of 30 (+22 pts)' }, { part: 'pause', text: 'Pauses: 18 → 18 of 25 (no change)' }, { part: 'pace', text: 'Pace: 25 → 25 of 25 (no change)' }] } });
 const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
     knownTakeDigests: [TAKE_A, TAKE_B, TAKE_C, TAKE_D], knownTakesHold: null,
     latestScored: { saved: true, want: '55 / 100', wantTake: TAKE_C, card: { takeId: TAKE_C, score: '55 / 100', note: 'Score from Dec 27, 5:10 PM. Your newest session has no score: 41 words, needs 75.' } },
@@ -106,6 +109,8 @@ const good = (over: Partial<J1dObservations> = {}): J1dObservations => ({
         breakdown: { opened: true, parts: [{ id: 'filler', earned: 30, max: 30 }, { id: 'pause', earned: 15, max: 25 }, { id: 'pace', earned: 0, max: 25 }, { id: 'content', earned: 10, max: 20 }], sum: { earned: 55, outOf: 100 } } },
     savedImprovement: { takeDigest: TAKE_C, ownerDigest: OWNER, shown: { kind: 'score', label: '55 / 100', change: '+15 pts vs. your first session (40)' } },
     expectedImprovement: { status: 'comparison', scoreLabel: '55 / 100', changeLabel: '+15 pts vs. your first session (40)', reason: null },
+    // PO 2027-01-01: both repeats, right after recording and reopened (their own test: rwtRepeatChange.test.ts).
+    repeatChanges: [CHANGE('B, right after recording'), CHANGE('B, reopened'), CHANGE('C, right after recording'), CHANGE('C, reopened')],
     // Findings 44, 45, 49, 50 on the FIXED Progress page.
     ruleMethod: { cards: 1, open: true, empty: false, clarity: false, pace: true, pauses: true, fillers: true },
     // v4's dialog shows each row's own value, or "Not measured" where the row has none (SessionComparisonDialog.tsx:52-54).
@@ -578,6 +583,14 @@ describe('recorder rows come from the sign-out recorder', () => {
         const stale = { sentSeq: 8, answeredSeq: 9, deliveredSeq: null, method: 'GET', path: '/rest/v1/sessions', oldSession: true, status: 401, failed: false };
         expect(j1dVerdicts(good({ recorder: { ...recorderPass(), requests: [stale] } }))['signout-no-stale-request'].status).toBe('FAIL');
     });
+});
+
+it('J1.d FAILs when one of its repeats shows no change, and HOLDs when none was observed', () => {
+    const row = (o: J1dObservations) => j1dVerdicts(o)['repeat-shows-what-changed'];
+    const missing = CHANGE('C, right after recording');
+    missing.read = { ...missing.read, comparisons: 0 };
+    expect(row(good({ repeatChanges: [CHANGE('B, reopened'), missing] }))).toMatchObject({ status: 'FAIL', reason: 'comparison_missing' });
+    expect(row(good({ repeatChanges: null }))).toMatchObject({ status: 'HOLD', reason: 'comparison_unread' });
 });
 
 describe('M6 on J1.d: repeat-page-shows-saved-target-no-clarity', () => {

@@ -14,6 +14,8 @@ import { MOCK_TRANSCRIPTS } from './fixtures/mockData';
 
 const GETTING_READY = 'Getting your mic ready…';
 const TAKING_LONGER = 'This is taking longer than usual.';
+/** PO 2027-01-01: no sound at all from the microphone says so, in place of the general notice. */
+const NO_SOUND_YET = 'We can’t hear your microphone yet.';
 
 const setDelay = (page: Page, ms: number) => page.evaluate((d) => {
     (window as unknown as { __SS_E2E_ENGINE_SETUP_DELAY_MS__?: number }).__SS_E2E_ENGINE_SETUP_DELAY_MS__ = d;
@@ -159,9 +161,9 @@ test.describe('#1258 C10 — Honest Start (mock browser, engine setup delayed)',
         await start.click();
         await expect(page.locator('html')).toHaveAttribute('data-runtime-state', 'RECORDING', { timeout: 15_000 });
         await expect(page.getByTestId('recorder-bar'), 'not live without real frames').toHaveCount(0);
-        await expect.poll(() => bodyText(page), { timeout: 15_000 }).toContain(TAKING_LONGER);
+        await expect.poll(() => bodyText(page), { timeout: 15_000 }).toContain(NO_SOUND_YET);
         const retry = page.getByTestId('startup-try-again');
-        await expect(retry).toBeVisible();
+        await expect(retry).toBeVisible({ timeout: 15_000 });
         const before = await serviceCreations(page);
 
         // The replacement start receives readiness normally.
@@ -170,7 +172,7 @@ test.describe('#1258 C10 — Honest Start (mock browser, engine setup delayed)',
         await expect(page.getByTestId('recorder-bar'), 'the replacement goes live').toBeVisible({ timeout: 20_000 });
         expect(await serviceCreations(page) - before, 'Try again was not a no-op: exactly one replacement engine').toBe(1);
         await expect.poll(() => bodyText(page), { timeout: 5_000 }).toContain('Speak now');
-        expect(await bodyText(page)).not.toContain(TAKING_LONGER);
+        expect(await bodyText(page)).not.toContain(NO_SOUND_YET);
     });
 
     test('10 s from the press: the notice and Try again; Try again cancels with confirmed release and starts exactly one engine', async ({ page }) => {

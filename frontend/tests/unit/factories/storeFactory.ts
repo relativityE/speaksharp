@@ -6,6 +6,7 @@ const initialState: SessionState = {
     isListening: false,
     startupWaitStartedAt: null,
     captureLive: false,
+    micNoSound: false,
     isReady: false,
     transcript: {
         transcript: '',

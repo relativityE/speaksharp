@@ -53,6 +53,8 @@ import {
     closedTabRecoveryVerdict, emptyClosedTabRecoveryFacts, isStorageWrite, lateRetrySaveVerdict, leftTakeIdOf, type LeftTakeBinding, neverReturnVerdict, recoveryEnforcementOf, recoveryRowOf, recoveryRowsSince,
     type ColdTransition, coldFirstPressVerdict, leftTakeValuesVerdict, type ReturnControlProbe, returnControlProbeVerdict,
     worseVerdict, closeTabReleaseVerdict, MID_TAKE_CAP_MS, midTakeReached, liveDraftInPage, enabledCaptureControlInPage,
+    CANCELLED_REPEAT_WATCH_MS, REPEAT_INTENT_KEY, type SilentStart, cancelledRepeatVerdict,
+    SILENT_START_TEXT, SILENT_START_WATCH_MS, endSilentMicInPage, silenceMicInPage, silentStartSeenInPage, silentStartVerdict,
     INTERRUPTED_TOLD, INTERRUPTED_TOLD_LIMIT_MS, MUTED_CLEARED_LIMIT_MS, MUTED_SHOWN_LIMIT_MS, mutedMicVerdict, setMicMutedInPage, toldAtOnceVerdict,
     addCompletedTakeIds, installModelStatusHistory, leaseRefusalWindowVerdict, openObservationWindow, closeObservationWindow, armTakeoverGesture, measureRealmClock, crossRealmBoundary, type ObservationClose, refreshCompletedTakeIds, returnStartVerdict, takeOverRowsVerdict, takeOverVerdict, pressPrivateStartForLease,
 } from './helpers/rwtAbandonTakeover';
@@ -493,9 +495,53 @@ async function startFirstPrivateTake(receipt: RwtReceipt, page: Page, label: str
  * J5.b uses the actual enabled mic action, never a Private-mode selector or a readiness wait before Start.
  * Cold: one Download & start click must record automatically. Warm: one Start click must record.
  */
+/** With the microphone silenced: whether the page says so, or records, first. */
+async function silentStartSeen(page: Page, timeout: number): Promise<SilentStart['saw']> {
+    return page.waitForFunction(silentStartSeenInPage, [SILENT_START_TEXT, RECORDER_BAR] as const, { timeout }).then((h) => h.jsonValue() as Promise<'notice' | 'recording'>).catch(() => 'neither' as const);
+}
+
+/**
+ * PO 2027-01-01, J5.b's last step, after every other check has read its take: one press of the review's own repeat button with the
+ * microphone silenced, then the person leaves. It must never record: no completed take and no coaching request can follow.
+ */
+async function cancelRepeatBeforeRecording(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, uid: string) {
+    const again = page.getByTestId('verdict-practice-again');
+    await expect(again).toBeEnabled({ timeout: 30_000 });
+    const before = await readRows(uid);
+    await gate.confirm();
+    await page.evaluate(silenceMicInPage);
+    await again.click({ timeout: 15_000 });
+    const saw = await silentStartSeen(page, 60_000);
+    const readIntent = () => page.evaluate((key) => {
+        const raw = sessionStorage.getItem(key);
+        return raw ? String((JSON.parse(raw) as { attemptId?: unknown }).attemptId ?? '') : null;
+    }, REPEAT_INTENT_KEY);
+    const attemptId = await readIntent();
+    if (attemptId) receipt.forbid(attemptId);
+    const dialogs = newLeaveDialogs();
+    const answerLeave = (d: Dialog) => { void (answerLeaveDialog(dialogs, { type: d.type(), message: d.message() }) === 'accept' ? d.accept() : d.dismiss()); };
+    page.on('dialog', answerLeave);
+    let arrived = false;
+    try {
+        await openProductsItem(page, 'focus-points');
+        arrived = await page.waitForURL(/\/practice\?product=focus-points/, { timeout: 45_000 }).then(() => true, () => false);
+    } finally { page.off('dialog', answerLeave); }
+    await page.evaluate(endSilentMicInPage); // sound returns: a start that survived the leave would record now
+    await page.waitForTimeout(CANCELLED_REPEAT_WATCH_MS);
+    const after = await tabState(page);
+    const newCompletedTakes = await readRows(uid).then((rows) => newRowsSince(before, rows).filter((r) => r.status === 'completed').length, () => null);
+    const attemptHasTake = attemptId === null ? false : await Promise.resolve(admin!.from('progress_recommendation_attempts')
+        .select('registered_session_id').eq('id', attemptId).maybeSingle())
+        .then(({ data, error }) => (error || !data ? null : (data as { registered_session_id: string | null }).registered_session_id !== null), () => null);
+    const facts = { saw, linked: Boolean(attemptId), arrived, recordingAfter: after.runtimeState === 'RECORDING', liveTracksAfter: after.liveTracks,
+        linkAfter: await readIntent() !== null, newCompletedTakes, attemptHasTake };
+    const verdict = cancelledRepeatVerdict(facts);
+    receipt.row('a repeat cancelled before recording records nothing and leaves no link', verdict.status, verdict.detail, { ...facts, leavePrompts: dialogs.prompts });
+}
+
 async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, beforePress: () => void) {
     const pressed = await pressCaptureControl(page, ['mic-download', 'mic-start'], {
-        beforeClick: async () => { await gate.confirm(); beforePress(); },
+        beforeClick: async () => { await gate.confirm(); await page.evaluate(silenceMicInPage); beforePress(); },
     });
     receipt.meta.firstMicControl = pressed;
     let coldTransition: ColdTransition = null;
@@ -518,8 +564,17 @@ async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: 
     const cold = coldFirstPressVerdict({ pressed, transition: coldTransition });
     receipt.row('cold first press keeps the mic disabled while the model loads', cold.status, cold.detail, { pressed, transition: coldTransition });
     if (coldTransition === 'loading-enabled') throw new Error('J5.b: mic remained enabled during observed Private setup');
-    if (!await isRecording(page, Math.max(1, deadline - performance.now())))
-        throw new Error('J5.b: the single mic action did not begin recording');
+    // The same press, with a microphone that sends no sound yet: said on screen, nothing recorded, then it begins by itself.
+    const notice = page.getByTestId('status-message-text').filter({ hasText: SILENT_START_TEXT });
+    const saw = await silentStartSeen(page, Math.max(1, deadline - performance.now()));
+    if (saw === 'notice') await page.waitForTimeout(SILENT_START_WATCH_MS);
+    const recordedWhileSilent = await page.evaluate(silentStartSeenInPage, [SILENT_START_TEXT, RECORDER_BAR] as const) === 'recording';
+    const silenced = await page.evaluate(endSilentMicInPage);
+    const startedAfter = await isRecording(page, Math.max(30_000, deadline - performance.now()));
+    const silentStart = { silenced, saw, recordedWhileSilent, startedAfter, noticeGone: startedAfter && await notice.count() === 0 };
+    const silent = silentStartVerdict(silentStart);
+    receipt.row('no sound before recording is said on screen, and recording starts when sound arrives', silent.status, silent.detail, silentStart);
+    if (!startedAfter) throw new Error('J5.b: the single mic action did not begin recording');
     gate.recordPass();
 }
 
@@ -536,8 +591,9 @@ const finalizer = new JourneyFinalizer();
  *   3. only after the product's refusal copy, and only once the left take's lease window has passed (J5.c, Sam Dec 7), the
  *      person's one further press — `mic-start` (pressCaptureControl). The close-tab entry's Try again is no Start press.
  * So: 3 in all; `mic-start` at most 3, `mic-download` at most 1, no Retry press.
+ * AHT-09 only, last (PO 2027-01-01): one `verdict-practice-again`, cancelled while the microphone sends no sound. It records nothing.
  */
-const AHT09_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-start': 3, 'mic-download': 1 } };
+const AHT09_START_PRESS_BUDGET: StartPressBudget = { total: 4, perControl: { 'mic-start': 3, 'mic-download': 1, 'verdict-practice-again': 1 } };
 const AHT10_START_PRESS_BUDGET: StartPressBudget = { total: 3, perControl: { 'mic-start': 3, 'mic-download': 1 } };
 /**
  * AHT-11 (one account, two places):
@@ -1241,6 +1297,11 @@ async function abandonAndReturn(page: Page, testInfo: TestInfo, variant: Abandon
         const only = recoveryFenceRow(creations, fence, afterSave, savedSessionId, recoveryRunId, owner.uid, successorReleased);
         receipt.row('next take saves only itself', only.status, only.detail, { ...only.evidence, rowsBefore: rowsBeforeNext.length });
         if (recoveryProbe && only.status === 'PASS' && nextId) recoveryProbe.replacementId = nextId;
+        if (variant === 'navigate-away' && only.status === 'PASS') {
+            watch.setFaultPhase(true); // the cancelled start's own failure is expected
+            await cancelRepeatBeforeRecording(returned, requireGate(consentGate), receipt, owner.uid);
+            watch.setFaultPhase(false);
+        }
         if (variant === 'close-tab' && successorReview) {
             // Audit Dec 23 (#8, #36): the successor's review right after Stop shows the SAVED words and pace, and the take reopened
             // from Analytics by its id shows the saved transcript (digest, before and after a reload) and the saved pace and

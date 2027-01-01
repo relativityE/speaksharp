@@ -28,7 +28,8 @@ import { FINALIZE_SETTLE_MS, FinalizationSteps, OwnedCleanup, aliveReceipt, fina
 import { meaningDecidedEveryPoint, savedFocusIdentityVerdict, withDecidedBy } from './rwtSavedFocusIdentity';
 import { FIRST_TAKE_SAVED_BINDING_ROW, FOCUS_DETECTION_ENGINE_ROW, firstTakeSessionSavedVerdict, focusDetectionEngineVerdict, notDetectedTrueMissVerdict, readFocusDetectionInPage } from './rwtJ3Strengthen';
 import { type AddFillersPage, armAddFillersWatch, focusAddFillersVerdict } from './rwtFocusAddFillers';
-import { J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3ConsentRowRecorder, paceBasisOf, type PaceShown, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
+import { REPEAT_CHANGE_ROOT, readRepeatChange } from './rwtRepeatChange';
+import { type FocusRepeatChange, J3B_REPEAT_ROW, J3_ACCEPTANCE_CONSENT_MODE, J3_SAVED_TIMING_ROW, armJ3bFailureObserver, averagePerPointVerdict, focusSavedTimingVerdict, fullyCoveredCountExpected, j3ConsentRowRecorder, paceBasisOf, type PaceShown, j3bFallbackStatus, j3bRepeatReopenVerdict, j3bUpstreamStatus, readJ3bFailureObserver, readJ3bSavedPanel, repeatReviewCard, type J3bPanelRow } from './rwtJ3Evidence';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { railSettled, readRailRowCount } from './rwtLiveTimedTake';
 import { armTakeMonitor, awaitTakeOutcome, disposeTakeMonitor, holdMeasuredLiveTake, readTakeMonitor, stopMeasuredTake, stopMonitoredTake, takeEvidenceRows, type ArmedTakeMonitor, type TakeOutcome } from './rwtLiveTakeMonitor';
@@ -1568,6 +1569,7 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                 let repeatCoachingSaved: boolean | null = null;
                 let repeatIdentity: ReturnType<typeof savedFocusIdentityVerdict> | null = null;
                 let repeatCardId: string | null = null;
+                let repeatChange: FocusRepeatChange | null = null;
                 let repeatPanelRead: string | null = null;
                 // #2106 (Sam 0e933a05): the card's reads are awaited; a reload during them must never be judged as this card.
                 let repeatReadHeld = true;
@@ -1634,6 +1636,17 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                                         visible = (await block.innerText({ timeout: 10_000 }).catch(() => '')).split('\n');
                                     }
                                 }
+                                // PO 2027-01-01: the same reopened card's "What changed", and the link "Retry this set" made from this take's review.
+                                if (repeatCardId === repeatSessionId) {
+                                    const eligibility = (id: string) => readRepeatEligibility(admin as never, { sessionId: id, userId: owner.uid, formulaVersion: PROGRESS_FORMULA })
+                                        .then((e) => e.state === 'observed' ? e.eligible : null);
+                                    const { data: recs, error: e7 } = await admin!.from('progress_recommendations').select('id').eq('user_id', owner.uid).eq('source_session_id', repeatSessionId);
+                                    const { data: retries, error: e8 } = e7 || !recs || recs.length === 0 ? { data: e7 ? null : [], error: e7 }
+                                        : await admin!.from('progress_recommendation_attempts').select('id').eq('user_id', owner.uid).in('recommendation_id', recs.map((r) => r.id)).limit(3);
+                                    repeatChange = { firstEligible: await eligibility(persistedId!), repeatEligible: await eligibility(repeatSessionId),
+                                        retryAttempts: e8 || !retries ? null : retries.length, read: await readRepeatChange(tab as never, REPEAT_CHANGE_ROOT.saved),
+                                        made: { before: firstTakeRail.filter((status) => status === 'covered').length, after: repeatExpectedFinal.filter((status) => status === 'covered').length, total: points.length } };
+                                }
                             } finally { /* the journey's one page stays open */ }
                             // After every read, before the verdict: still the journey's document on the repeat's own card route.
                             repeatReadHeld = await stillInJourneyDocumentOn(tab, journeyDoc, `/progress/${repeatSessionId}`);
@@ -1657,16 +1670,17 @@ export async function focusPointsJourney(page: Page, testInfo: TestInfo, fixture
                     return;
                 }
                 const v = j3bRepeatReopenVerdict({ reviewMode: reviewModeOf(consent), firstSessionId: persistedId, repeatSessionId, firstObjectiveId,
-                    repeatObjective, repeatCoachingSaved, firstBriefId, repeatIdentity, firstMismatchesAfter, repeatCardId, repeatFailure });
+                    repeatObjective, repeatCoachingSaved, firstBriefId, repeatIdentity, firstMismatchesAfter, repeatCardId, repeatFailure, repeatChange });
                 const providerLimited = v.reason === 'repeat_saved_and_reopened_provider_limited';
                 receipt.row(J3B_REPEAT_ROW, v.status, providerLimited
                     ? `repeat saved and reopened on the same set with its own points and Retry; Gemini ${providerStatus} (${providerStatus === 429 ? 'rate limit' : 'provider unavailable'}); successful repeat coaching not exercised`
                     : v.status === 'PASS'
-                        ? 'the repeat on the same set saved on its own, its saved and reopened point results match the fixture (partial counts as detected), and the first take is unchanged'
+                        ? 'the repeat on the same set saved on its own, its saved and reopened point results and "What changed" match the fixture (partial counts as detected), Retry this set is linked to it, and the first take is unchanged'
                         : 'the repeat take is not proved to be its own save matching the fixture, or it changed the first take',
                 { reason: v.reason, providerStatus, repeatFallback: repeatFailure?.fallback ?? null, repeatCardMatches: repeatCardId === repeatSessionId,
                     repeatPanelRead, repeatFixture: repeatFixture ? `${repeatFixture.key}@${repeatFixture.entry.sha256.slice(0, 12)}` : null,
                     repeatExpected: repeatExpectedFinal.join(','),
+                    retryAttempts: repeatChange?.retryAttempts ?? null, changeShown: repeatChange?.read ? repeatChange.read.comparisons : null,
                     mismatchedOrdinals: repeatIdentity?.mismatchedOrdinals.join(',') ?? null, errors: repeatIdentity?.errors.join('; ') ?? null });
             });
         }
