@@ -163,6 +163,35 @@ describe('Session improvement on the normal saved review', () => {
         await waitFor(() => expect(panel).toHaveTextContent('Comparison restarted for this recording setup.'));
         expect(panel).not.toHaveTextContent('First session sets your baseline');
     });
+
+    // Independent retest 2027-01-01: a Focus Points take showed 74 / 100 after recording, and no score once reopened.
+    it.each([
+        ['a first score', { status: 'baseline', firstSession: true }],
+        ['a score with earlier sessions', { status: 'comparison', average: 60, points: 14, earlierTakes: 1, skipped: 0, firstSession: true, reference: { filler: 60, pace: 60, pause: 60, content: 60 } }],
+    ])('keeps the session\'s own score, and drops only the comparison, when the comparison restarted: %s', async (_case, shape) => {
+        const result = { score: 74, outOf: 100, current: { filler: 70, pace: 80, pause: 72, content: 75 }, ...shape } as unknown as SessionImprovementResult;
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
+        loadSessionImprovement.mockResolvedValue(result);
+        renderPanel(true);
+        expect((await screen.findByTestId('session-improvement-value')).textContent).toBe('74 / 100');
+        const panel = screen.getByTestId('session-improvement');
+        expect(screen.getByTestId('session-improvement-change').textContent).toBe('Comparison restarted for this recording setup.');
+        expect(panel).not.toHaveTextContent(/pts|vs\.|baseline|Earlier average|How this was measured/);
+        fireEvent.click(screen.getByTestId('score-breakdown-trigger'));
+        expect(await screen.findByTestId('score-sum')).toHaveTextContent('= 74 / 100');
+    });
+
+    it.each([
+        [{ status: 'unavailable' }],
+        [{ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }] }],
+    ])('makes up no score or change when the comparison restarted and there is none: $status', async (improvement) => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
+        loadSessionImprovement.mockResolvedValue(improvement);
+        renderPanel(true);
+        await waitFor(() => expect(screen.getByTestId('session-improvement-reason').textContent).toBe('Comparison restarted for this recording setup.'));
+        expect(screen.queryByTestId('session-improvement-value')).toBeNull();
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('60.0');
+    });
 });
 
 describe('#1047 U2 ProgressPanel', () => {
