@@ -1,6 +1,5 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { unsettledUploads } from './lib/fullRelease.mjs';
 import { CANONICAL_PRODUCTION_ORIGIN, extractDeployedRelease } from './lib/releaseEvidenceEligibility.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -59,7 +58,9 @@ export async function authorizeProductionRelease(input, readGithub) {
     const intent = releaseIntent(input);
     if (!intent.allowed) return intent;
     // No release or migration starts, or changes anything, while an earlier frontend upload may still reach production.
+    // Loaded here only: the nightly and evidence tools that read this file never authorize a release, and copy it without that module.
     try {
+        const { unsettledUploads } = await import('./lib/fullRelease.mjs');
         if ((await unsettledUploads(readGithub, { runId: input.runId, attempt: input.runAttempt })).length) return { allowed: false, state: 'HOLD', reason: 'earlier_frontend_upload_unsettled' };
     } catch { return { allowed: false, state: 'HOLD', reason: 'earlier_releases_unreadable' }; }
     return qualifyExactMain(input.expectedSha, readGithub);
