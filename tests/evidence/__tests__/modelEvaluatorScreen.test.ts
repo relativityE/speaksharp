@@ -1,8 +1,8 @@
 // One line per model, the shared adapter, and the fixed screen rules. No model and no network.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, parse } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { createAdapter, createGeneralAdapter, piecesOf, recognizerConfig, withoutMarks, type GeneralRuntime } from '../../../scripts/model-evaluator/adapters/general';
 import type { AdapterContext } from '../../../scripts/model-evaluator/adapter';
@@ -152,14 +152,9 @@ describe('the shared adapter', () => {
     await expect(createGeneralAdapter(() => ({ ...load(), version: '1.0.0' }))(context()).initialize()).rejects.toThrow('PREREQUISITE_RUNTIME_VERSION_MISMATCH');
   });
   it('the installed runtime is the pinned one, and missing files are an error with a name', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'runtime-'));
-    try {
-      mkdirSync(join(root, '.cache/m'), { recursive: true });
-      writeFileSync(join(root, '.cache/m/t.txt'), 'a 0\n');
-      writeFileSync(join(root, 'package.json'), '{}');
-      await expect(createAdapter(context({}, root)).initialize()).rejects.toThrow('PREREQUISITE_RUNTIME_MISSING');
-      await expect(createAdapter(context({}, process.cwd())).initialize()).rejects.toThrow('Failed to create OfflineRecognizer');
-    } finally { rmSync(root, { recursive: true, force: true }); }
+    // From the top of the disk: a temporary folder can sit inside a checkout, where the installed package would still be found.
+    await expect(createAdapter(context({}, parse(process.cwd()).root)).initialize()).rejects.toThrow('PREREQUISITE_RUNTIME_MISSING');
+    await expect(createAdapter(context({}, process.cwd())).initialize()).rejects.toThrow('Failed to create OfflineRecognizer');
   });
   it('cuts at pauses, and speech without one at its quietest moment, losing and repeating nothing', () => {
     const paused = tone(50); paused.fill(0, 24 * SR, 25 * SR);
