@@ -1167,9 +1167,9 @@ describe('PO 2027-01-01: J5.b presses its first Start with a microphone that sen
 
     it('the cancelled repeat is J5.b’s last step, pressed once, and reads the product’s own link', () => {
         const spec = src('tests/live/rwt-abandon-and-two-tabs.live.spec.ts');
-        const step = spec.slice(spec.indexOf('async function cancelRepeatBeforeRecording('), spec.indexOf('async function startJ5bFirstTake('));
+        const step = spec.slice(spec.indexOf('async function cancelRepeatBeforeRecording('), spec.indexOf('async function startFirstPrivateTake('));
         expect(step.match(/again\.click\(/g)).toHaveLength(1);
-        const order = ['gate.confirm()', 'page.evaluate(silenceMicInPage)', 'again.click(', 'silentStartSeen(', "openProductsItem(page, 'focus-points')", 'page.evaluate(endSilentMicInPage)', 'CANCELLED_REPEAT_WATCH_MS', 'tabState(page)'].map((x) => step.indexOf(x));
+        const order = ['gate.confirm()', 'returned.evaluate(silenceMicInPage)', 'again.click(', 'silentStartSeen(', "openProductsItem(returned, 'focus-points')", 'returned.evaluate(endSilentMicInPage)', 'CANCELLED_REPEAT_WATCH_MS', 'tabState(returned)'].map((x) => step.indexOf(x));
         expect(order.every((at, i) => at > (order[i - 1] ?? -1))).toBe(true);
         expect(spec.indexOf('await cancelRepeatBeforeRecording(')).toBeGreaterThan(spec.indexOf("receipt.row('next take saves only itself'"));
         expect(src('frontend/src/services/progress/practiceAgainIntent.ts')).toContain(`const KEY = '${REPEAT_INTENT_KEY}';`);

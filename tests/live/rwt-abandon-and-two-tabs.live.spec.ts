@@ -473,6 +473,50 @@ async function openOpenMic(page: Page, firstVisit?: () => Promise<void>): Promis
     await page.waitForURL(/\/session/, { timeout: 45_000 });
 }
 
+/** With the microphone silenced: whether the page says so, or records, first. */
+async function silentStartSeen(page: Page, timeout: number): Promise<SilentStart['saw']> {
+    return page.waitForFunction(silentStartSeenInPage, [SILENT_START_TEXT, RECORDER_BAR] as const, { timeout }).then((h) => h.jsonValue() as Promise<'notice' | 'recording'>).catch(() => 'neither' as const);
+}
+
+/**
+ * PO 2027-01-01, J5.b's last step, after every other check has read its take: one press of the review's own repeat button with the
+ * microphone silenced, then the person leaves. It must never record: no completed take and no coaching request can follow.
+ */
+async function cancelRepeatBeforeRecording(returned: Page, gate: CaptureConsentGate, receipt: RwtReceipt, uid: string) {
+    const again = returned.getByTestId('verdict-practice-again');
+    await expect(again).toBeEnabled({ timeout: 30_000 });
+    const before = await readRows(uid);
+    await gate.confirm();
+    await returned.evaluate(silenceMicInPage);
+    await again.click({ timeout: 15_000 });
+    const saw = await silentStartSeen(returned, 60_000);
+    const readIntent = () => returned.evaluate((key) => {
+        const raw = sessionStorage.getItem(key);
+        return raw ? String((JSON.parse(raw) as { attemptId?: unknown }).attemptId ?? '') : null;
+    }, REPEAT_INTENT_KEY);
+    const attemptId = await readIntent();
+    if (attemptId) receipt.forbid(attemptId);
+    const dialogs = newLeaveDialogs();
+    const answerLeave = (d: Dialog) => { void (answerLeaveDialog(dialogs, { type: d.type(), message: d.message() }) === 'accept' ? d.accept() : d.dismiss()); };
+    returned.on('dialog', answerLeave);
+    let arrived = false;
+    try {
+        await openProductsItem(returned, 'focus-points');
+        arrived = await returned.waitForURL(/\/practice\?product=focus-points/, { timeout: 45_000 }).then(() => true, () => false);
+    } finally { returned.off('dialog', answerLeave); }
+    await returned.evaluate(endSilentMicInPage); // sound returns: a start that survived the leave would record now
+    await returned.waitForTimeout(CANCELLED_REPEAT_WATCH_MS);
+    const after = await tabState(returned);
+    const newCompletedTakes = await readRows(uid).then((rows) => newRowsSince(before, rows).filter((r) => r.status === 'completed').length, () => null);
+    const attemptHasTake = attemptId === null ? false : await Promise.resolve(admin!.from('progress_recommendation_attempts')
+        .select('registered_session_id').eq('id', attemptId).maybeSingle())
+        .then(({ data, error }) => (error || !data ? null : (data as { registered_session_id: string | null }).registered_session_id !== null), () => null);
+    const facts = { saw, linked: Boolean(attemptId), arrived, recordingAfter: after.runtimeState === 'RECORDING', liveTracksAfter: after.liveTracks,
+        linkAfter: await readIntent() !== null, newCompletedTakes, attemptHasTake };
+    const verdict = cancelledRepeatVerdict(facts);
+    receipt.row('a repeat cancelled before recording records nothing and leaves no link', verdict.status, verdict.detail, { ...facts, leavePrompts: dialogs.prompts });
+}
+
 /**
  * The first take, with the #1835 final readback inside each capture-capable press, immediately before its click (as J1.a;
  * Sam, #1916): on a cold first use the model helper itself presses Download to start speaking, so it reads consent back at
@@ -495,50 +539,6 @@ async function startFirstPrivateTake(receipt: RwtReceipt, page: Page, label: str
  * J5.b uses the actual enabled mic action, never a Private-mode selector or a readiness wait before Start.
  * Cold: one Download & start click must record automatically. Warm: one Start click must record.
  */
-/** With the microphone silenced: whether the page says so, or records, first. */
-async function silentStartSeen(page: Page, timeout: number): Promise<SilentStart['saw']> {
-    return page.waitForFunction(silentStartSeenInPage, [SILENT_START_TEXT, RECORDER_BAR] as const, { timeout }).then((h) => h.jsonValue() as Promise<'notice' | 'recording'>).catch(() => 'neither' as const);
-}
-
-/**
- * PO 2027-01-01, J5.b's last step, after every other check has read its take: one press of the review's own repeat button with the
- * microphone silenced, then the person leaves. It must never record: no completed take and no coaching request can follow.
- */
-async function cancelRepeatBeforeRecording(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, uid: string) {
-    const again = page.getByTestId('verdict-practice-again');
-    await expect(again).toBeEnabled({ timeout: 30_000 });
-    const before = await readRows(uid);
-    await gate.confirm();
-    await page.evaluate(silenceMicInPage);
-    await again.click({ timeout: 15_000 });
-    const saw = await silentStartSeen(page, 60_000);
-    const readIntent = () => page.evaluate((key) => {
-        const raw = sessionStorage.getItem(key);
-        return raw ? String((JSON.parse(raw) as { attemptId?: unknown }).attemptId ?? '') : null;
-    }, REPEAT_INTENT_KEY);
-    const attemptId = await readIntent();
-    if (attemptId) receipt.forbid(attemptId);
-    const dialogs = newLeaveDialogs();
-    const answerLeave = (d: Dialog) => { void (answerLeaveDialog(dialogs, { type: d.type(), message: d.message() }) === 'accept' ? d.accept() : d.dismiss()); };
-    page.on('dialog', answerLeave);
-    let arrived = false;
-    try {
-        await openProductsItem(page, 'focus-points');
-        arrived = await page.waitForURL(/\/practice\?product=focus-points/, { timeout: 45_000 }).then(() => true, () => false);
-    } finally { page.off('dialog', answerLeave); }
-    await page.evaluate(endSilentMicInPage); // sound returns: a start that survived the leave would record now
-    await page.waitForTimeout(CANCELLED_REPEAT_WATCH_MS);
-    const after = await tabState(page);
-    const newCompletedTakes = await readRows(uid).then((rows) => newRowsSince(before, rows).filter((r) => r.status === 'completed').length, () => null);
-    const attemptHasTake = attemptId === null ? false : await Promise.resolve(admin!.from('progress_recommendation_attempts')
-        .select('registered_session_id').eq('id', attemptId).maybeSingle())
-        .then(({ data, error }) => (error || !data ? null : (data as { registered_session_id: string | null }).registered_session_id !== null), () => null);
-    const facts = { saw, linked: Boolean(attemptId), arrived, recordingAfter: after.runtimeState === 'RECORDING', liveTracksAfter: after.liveTracks,
-        linkAfter: await readIntent() !== null, newCompletedTakes, attemptHasTake };
-    const verdict = cancelledRepeatVerdict(facts);
-    receipt.row('a repeat cancelled before recording records nothing and leaves no link', verdict.status, verdict.detail, { ...facts, leavePrompts: dialogs.prompts });
-}
-
 async function startJ5bFirstTake(page: Page, gate: CaptureConsentGate, receipt: RwtReceipt, beforePress: () => void) {
     const pressed = await pressCaptureControl(page, ['mic-download', 'mic-start'], {
         beforeClick: async () => { await gate.confirm(); await page.evaluate(silenceMicInPage); beforePress(); },
