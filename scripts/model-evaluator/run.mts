@@ -12,7 +12,7 @@ import type { AdapterFactory, DecodedClip, ModelAdapter } from './adapter';
 import type { AssetTransfer } from './asset-transfer';
 import { countFillerWords } from '../../frontend/src/utils/fillerWordUtils';
 import { MEASUREMENT_VERSION, measureStages, speechFingerprint, validateLabels, type MeasuredClip } from './measure';
-import { meaningFingerprint, MEANING_VERSION, runMeaningArm, validateMeaningCorpus, type MeaningCorpus, type MeaningManifest } from './meaning';
+import { heardIn, meaningFingerprint, MEANING_VERSION, runMeaningArm, runMeaningArms, validateMeaningCorpus, type ArmFiles, type MeaningCorpus, type MeaningManifest } from './meaning';
 import { ranIn } from './screen';
 import { printScreen, printTable } from './table';
 import { isPlain, runStandard } from './standard';
@@ -85,7 +85,7 @@ async function loadAdapter(manifest: ArmManifest, device: DeviceManifest, source
 const limitMs = (name: string, ms: number) => Number(process.env[`EVAL_TEST_${name}_LIMIT_MS`]) || ms;
 const LOAD_LIMIT_MS = limitMs('LOAD', 600_000), DECODE_LIMIT_MS = limitMs('DECODE', 180_000), CLOSE_LIMIT_MS = limitMs('CLOSE', 30_000);
 /** Focus Points: which points are marked, which are marked wrongly, and which part got each one wrong. */
-async function compareMeaning({ baseUrl, signal, log }: { baseUrl: string; signal: AbortSignal; log: (line: string) => void }): Promise<void> {
+async function compareMeaning({ baseUrl, signal, log, files }: { baseUrl: string; signal: AbortSignal; log: (line: string) => void; files: ArmFiles | null }): Promise<void> {
   const source = readSourceBinding(root);
   const [baseline, candidate, corpus, device] = [await readManifest<MeaningManifest>('baseline'), await readManifest<MeaningManifest>('candidate'),
     await readManifest<MeaningCorpus>('corpus'), await readManifest<DeviceManifest>('device')];
@@ -93,15 +93,15 @@ async function compareMeaning({ baseUrl, signal, log }: { baseUrl: string; signa
   validateMeaningCorpus(corpus.value);
   const out = resolve(arg('out'));
   const speechPath = process.argv.includes('--speech-report') ? resolve(arg('speech-report')) : null;
-  const speech = speechPath ? JSON.parse(await readFile(speechPath, 'utf8')) as { speechSha256: string; baseline: ModelArm } : null;
-  const transcripts = new Map((speech?.baseline.results ?? []).filter((row) => row.trial === 0 && row.transcript).map((row) => [row.clipId, row.transcript!]));
+  const speech = speechPath ? JSON.parse(await readFile(speechPath, 'utf8')) as { speechSha256: string; corpus: { clips: Array<{ id: string }> }; baseline: ModelArm } : null;
+  const transcripts = heardIn(speech);
   const options = { root, baseUrl, headless: device.value.headless !== false, source, signal, log, transcripts };
-  // One model in memory at a time.
-  const arms = { baseline: await runMeaningArm(baseline.value, corpus.value, options), candidate: await runMeaningArm(candidate.value, corpus.value, options) };
+  const [first, second] = await runMeaningArms(files, (armIndex) => runMeaningArm([baseline, candidate][armIndex].value, corpus.value, options));
+  const arms = { baseline: first, candidate: second };
   assertSameSource(source, readSourceBinding(root));
   const report = {
     mode: 'meaning', schemaVersion: 1, measurementVersion: MEANING_VERSION, corpusSha256: meaningFingerprint(corpus.value.items), createdAt: new Date().toISOString(),
-    source, device: device.value, speechReport: speech ? { sha256: sha(await readFile(speechPath!)), speechSha256: speech.speechSha256 } : null,
+    source, device: device.value, speechReport: speech ? { sha256: sha(await readFile(speechPath!)), speechSha256: speech.speechSha256, clips: [...transcripts.keys()], noResult: [...transcripts].filter(([, text]) => text === null).map(([id]) => id) } : null,
     inputManifestSha256: { baseline: baseline.sha256, candidate: candidate.sha256, corpus: corpus.sha256, device: device.sha256 },
     corpus: corpus.value, ...arms, acceptance: { verdict: 'HOLD', reasons: ['measured_not_approved'] },
     unsupportedMetrics: ['live_marks_within_10_seconds', 'browser_worker_memory'],
@@ -113,8 +113,6 @@ async function compareMeaning({ baseUrl, signal, log }: { baseUrl: string; signa
   process.exitCode = 2;
 }
 
-/** Fetches one arm's model files just before it loads, and removes them once it is closed. */
-interface ArmFiles { fetch(armIndex: number): Promise<void>; remove(armIndex: number): Promise<void> }
 async function main({ serverUrl, floor, signal, files }: { serverUrl?: string; floor: DiskFloor; signal: AbortSignal; files: ArmFiles | null }): Promise<void> {
   const source = readSourceBinding(root);
   const baselineManifest = await readManifest<ArmManifest>('baseline');
@@ -491,7 +489,7 @@ async function compareModels(): Promise<void> {
     const serverUrl = server?.baseUrl ?? (process.argv.includes('--base-url') ? arg('base-url') : undefined);
     const meaning = manifests.map((value) => (value as { kind?: string }).kind === 'meaning');
     if (meaning.some((is) => is !== meaning[0])) throw new Error('a speech model cannot be compared with a meaning model');
-    if (meaning[0]) await compareMeaning({ baseUrl: serverUrl!, signal, log });
+    if (meaning[0]) await compareMeaning({ baseUrl: serverUrl!, signal, log, files });
     else await main({ serverUrl, floor, signal, files });
   } finally {
     unwatch();

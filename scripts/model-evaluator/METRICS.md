@@ -222,14 +222,15 @@ promotion qualification or proof of zero incumbent performance regression.
 - **Groups are never pooled**: Open Mic and Focus Points, real and computer voices, and silence. A clip nobody assigned says so.
 - **Frozen speech.** `speechSha256` covers the sounds, words and labels. A corpus with `frozenSha256` is refused if any of them changed.
 
-### How Focus Points meaning models are measured (`meaning.ts`, version `meaning-measure-1`)
+### How Focus Points meaning models are measured (`meaning.ts`, version `meaning-measure-2`)
 
 A manifest and corpus with `"kind": "meaning"` run the app's own meaning worker and rules on frozen sentences, and on the transcript
 of a recording when `--speech-report` names a finished speech report. Every wrong mark gets one cause:
 
 | Cause | Meaning |
 |---|---|
-| `transcript` | Right on the words that were said, wrong on the words the speech model wrote |
+| `transcript` | Right on the words that were said, wrong on the words the speech model wrote, including when it wrote none |
+| `no_speech_result` | The speech model gave no result for the recording. Always counted as wrong, so a failure can't raise the score |
 | `rules` | The model and the app's rules disagree: the model accepts the point and the rules do not, or the reverse |
 | `splitting` | The model gives the right answer on the whole text, and the wrong one on the pieces the app cuts it into |
 | `model` | The model itself gives the wrong answer |

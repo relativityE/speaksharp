@@ -11,7 +11,7 @@ import { verifyServedSource } from './served-source';
 import type { SourceBinding } from './source-binding';
 import { withLimit } from './step-limit';
 
-export const MEANING_VERSION = 'meaning-measure-1';
+export const MEANING_VERSION = 'meaning-measure-2';
 export interface MeaningManifest {
   version: 1; kind: 'meaning';
   /** The model the app ships, from its own pins. Anything else names its files. */
@@ -27,7 +27,7 @@ export interface MeaningItem {
   clip?: string;
 }
 export interface MeaningCorpus { version: 1; kind: 'meaning'; trials: number; items: MeaningItem[]; frozenSha256?: string }
-export type MeaningCause = 'transcript' | 'splitting' | 'rules' | 'model';
+export type MeaningCause = 'transcript' | 'no_speech_result' | 'splitting' | 'rules' | 'model';
 export interface MeaningRow extends MeaningJudgement {
   itemId: string; kind: string; read: 'script' | 'transcript'; trial: number; want: MeaningItem['want']; right: boolean; cause: MeaningCause | null;
 }
@@ -89,8 +89,38 @@ async function modelFor(root: string, manifest: MeaningManifest): Promise<Meanin
 
 export interface MeaningRunOptions {
   root: string; baseUrl: string; headless: boolean; source: SourceBinding; signal: AbortSignal; log: (line: string) => void;
-  /** clip id -> the transcript of each trial in a speech report. */
-  transcripts: ReadonlyMap<string, string>;
+  transcripts: Heard;
+}
+/** What the speech model wrote for each recording it was given. An empty text is a result; `null` means it gave none. */
+export type Heard = ReadonlyMap<string, string | null>;
+export const heardIn = (speech: { corpus: { clips: ReadonlyArray<{ id: string }> }; baseline: { results: ReadonlyArray<{ clipId: string; trial: number; transcript: string | null }> } } | null): Heard =>
+  new Map((speech?.corpus.clips ?? []).map(({ id }) => [id, speech!.baseline.results.find((row) => row.clipId === id && row.trial === 0)?.transcript ?? null]));
+
+/**
+ * One point, judged on the written words and, when its recording is in the speech report, on what was heard. An empty transcript is judged like
+ * any other. A recording with no speech result is always wrong: a failure to hear it can never raise the score by dropping out of it.
+ */
+export async function judgeItem(item: MeaningItem, trial: number, transcripts: Heard, judge: (point: string, text: string) => Promise<MeaningJudgement>): Promise<MeaningRow[]> {
+  const row = (read: MeaningRow['read'], judged: MeaningJudgement, more: Pick<MeaningRow, 'right' | 'cause'>): MeaningRow => ({ itemId: item.id, kind: item.kind, read, trial, want: item.want, ...judged, ...more });
+  const script = await judge(item.point, item.text);
+  const rows = [row('script', script, { right: isRight(item.want, script.status), cause: causeOf(item.want, script, null) })];
+  const heard = item.clip ? transcripts.get(item.clip) : undefined;
+  if (heard === null) rows.push(row('transcript', { status: 'missing', modelOnClauses: { accepted: false, score: 0 }, whole: 0, questions: 0, ms: 0 }, { right: false, cause: 'no_speech_result' }));
+  else if (heard !== undefined) {
+    const judged = await judge(item.point, heard);
+    rows.push(row('transcript', judged, { right: isRight(item.want, judged.status), cause: causeOf(item.want, judged, script) }));
+  }
+  return rows;
+}
+
+/** Fetches one arm's model files just before it loads, and removes them once it is closed. */
+export interface ArmFiles { fetch(armIndex: number): Promise<void>; remove(armIndex: number): Promise<void> }
+/** One model at a time: its files are fetched, it is measured and closed, and its files go before the next one starts. */
+export async function runMeaningArms<T>(files: ArmFiles | null, run: (armIndex: number) => Promise<T>): Promise<[T, T]> {
+  const one = async (armIndex: number) => {
+    try { await files?.fetch(armIndex); return await run(armIndex); } finally { await files?.remove(armIndex); }
+  };
+  return [await one(0), await one(1)];
 }
 export async function runMeaningArm(manifest: MeaningManifest, corpus: MeaningCorpus, options: MeaningRunOptions) {
   const { root, baseUrl, headless, source, signal, log, transcripts } = options;
@@ -121,14 +151,7 @@ export async function runMeaningArm(manifest: MeaningManifest, corpus: MeaningCo
     const judge = (point: string, text: string) => withLimit('meaning_judge', 60_000, () => open.evaluate(({ p, t }) => window.__MEANING_EVALUATOR__!.judge(p, t), { p: point, t: text }), signal);
     for (let trial = 0; trial < corpus.trials; trial += 1) {
       log(`  pass ${trial + 1} of ${corpus.trials}: ${corpus.items.length} points`);
-      for (const item of corpus.items) {
-        const add = (read: MeaningRow['read'], judged: MeaningJudgement, script: MeaningJudgement | null) => rows.push({ itemId: item.id, kind: item.kind, read, trial,
-          want: item.want, ...judged, right: isRight(item.want, judged.status), cause: causeOf(item.want, judged, script) });
-        const script = await judge(item.point, item.text);
-        add('script', script, null);
-        const heard = item.clip ? transcripts.get(item.clip) : undefined;
-        if (heard) add('transcript', await judge(item.point, heard), script);
-      }
+      for (const item of corpus.items) rows.push(...await judgeItem(item, trial, transcripts, judge));
     }
     return { identity: { modelId: model.modelId, revision: model.revision, assetDigest: model.digest, runtime: 'the app\'s own meaning worker', backend: 'wasm' },
       browser: { channel: 'chrome', version: browser.version() }, servedSource: served, downloadBytes: model.files.reduce((sum, f) => sum + f.bytes, 0),

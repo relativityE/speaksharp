@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { groupTotals, measureFillers, measureStages, measureWords, placeFillers, speechFingerprint, validateLabels, type MeasuredClip } from '../../../scripts/model-evaluator/measure';
 import { serveFiles } from '../../../scripts/model-evaluator/file-server';
-import { causeOf, meaningFingerprint, validateMeaningCorpus, type MeaningCorpus } from '../../../scripts/model-evaluator/meaning';
+import { causeOf, heardIn, judgeItem, meaningFingerprint, runMeaningArms, summarizeMeaning, validateMeaningCorpus, type MeaningCorpus } from '../../../scripts/model-evaluator/meaning';
 import { isPlain, mayGoOn, pairs, standardRuns } from '../../../scripts/model-evaluator/standard';
 import { meaningTable, speechTable, type MeaningReport, type SpeechReport } from '../../../scripts/model-evaluator/table';
 
@@ -92,6 +92,33 @@ describe('cause of a wrong point', () => {
     expect(causeOf('covered', judged('missing', false, 0.1), null)).toBe('model');
     expect(causeOf('missing', judged('covered', true, 0.9), null)).toBe('model');
   });
+  it('keeps a recording in the score when nothing was heard in it, and never lets a failed one help', async () => {
+    const clips = ['said', 'empty', 'failed', 'dropped'].map((id) => ({ id }));
+    const heard = heardIn({ corpus: { clips }, baseline: { results: [{ clipId: 'said', trial: 0, transcript: 'the words' }, { clipId: 'said', trial: 1, transcript: 'later' }, { clipId: 'empty', trial: 0, transcript: '' }, { clipId: 'failed', trial: 0, transcript: null }] } });
+    expect([...heard]).toEqual([['said', 'the words'], ['empty', ''], ['failed', null], ['dropped', null]]);
+    const asked: string[] = [];
+    const judge = async (_point: string, text: string) => { asked.push(text); return { status: text ? 'covered' as const : 'missing' as const, modelOnClauses: { accepted: Boolean(text), score: text ? 1 : 0 }, whole: text ? 1 : 0, questions: text ? 1 : 0, ms: 1 }; };
+    const rowsFor = async (clip: string | undefined, want: 'covered' | 'missing') => (await judgeItem({ id: 'x', point: 'p', text: 'script', want, kind: 'k', clip }, 0, heard, judge)).filter((row) => row.read === 'transcript').map(({ right, cause }) => ({ right, cause }));
+    expect(await rowsFor('said', 'covered')).toEqual([{ right: true, cause: null }]);
+    expect(await rowsFor('empty', 'covered')).toEqual([{ right: false, cause: 'transcript' }]);
+    expect(asked).toContain('');
+    // Nothing was heard, so "missing" would look right by accident.
+    for (const clip of ['failed', 'dropped']) for (const want of ['covered', 'missing'] as const) expect(await rowsFor(clip, want)).toEqual([{ right: false, cause: 'no_speech_result' }]);
+    // Not one of the recordings this speech report covers, and no recording at all.
+    expect([await rowsFor('elsewhere', 'covered'), await rowsFor(undefined, 'covered')]).toEqual([[], []]);
+    const all = (await Promise.all(['said', 'empty', 'failed'].map((clip) => judgeItem({ id: clip, point: 'p', text: 'script', want: 'covered', kind: 'k', clip }, 0, heard, judge)))).flat();
+    expect(summarizeMeaning(all).groups['k:transcript']).toMatchObject({ items: 3, right: 1, causes: { transcript: 1, no_speech_result: 1 } });
+  });
+  it('fetches each model before it runs and removes its files before the next, also when it fails', async () => {
+    const steps: string[] = [];
+    const files = { fetch: async (i: number) => { steps.push(`fetch ${i}`); }, remove: async (i: number) => { steps.push(`remove ${i}`); } };
+    expect(await runMeaningArms(files, async (i) => { steps.push(`run ${i}`); return i; })).toEqual([0, 1]);
+    expect(steps).toEqual(['fetch 0', 'run 0', 'remove 0', 'fetch 1', 'run 1', 'remove 1']);
+    steps.length = 0;
+    await expect(runMeaningArms(files, async () => { throw new Error('stopped'); })).rejects.toThrow('stopped');
+    expect(steps).toEqual(['fetch 0', 'remove 0']);
+    expect(await runMeaningArms(null, async (i) => i)).toEqual([0, 1]);
+  });
   it('refuses a frozen set that changed', () => {
     const corpus: MeaningCorpus = { version: 1, kind: 'meaning', trials: 2, items: [{ id: 'x', point: 'p', text: 't', want: 'covered', kind: 'said' }] };
     expect(() => validateMeaningCorpus({ ...corpus, frozenSha256: meaningFingerprint(corpus.items) })).not.toThrow();
@@ -143,13 +170,18 @@ describe('table', () => {
   it('refuses a Focus Points table unless every model was given every sentence in every pass', () => {
     const arm = (...rows: MeaningReport['baseline']['rows'][number][]) => ({ identity: { modelId: 'm' }, loadMs: 1, downloadBytes: 1, rows, summary: { groups: {}, changedBetweenTrials: 0, medianMsPerQuestion: null, slowestCheckMs: null } });
     const passes = [0, 1].map((trial) => ({ itemId: 'x', read: 'script' as const, trial }));
-    const table = (candidate: MeaningReport['candidate'], baseline = arm(...passes)) => () => meaningTable([{ name: 'a', report: { mode: 'meaning', measurementVersion: 'v', corpusSha256: 's', corpus: { trials: 2, items: [{ id: 'x' }] },
-      source: { head: 'h', worktreeSha256: 'w' }, device: { label: 'd' }, speechReport: null, baseline, candidate } }]);
+    const table = (candidate: MeaningReport['candidate'], baseline = arm(...passes), speechReport: MeaningReport['speechReport'] = null) => () => meaningTable([{ name: 'a', report: { mode: 'meaning', measurementVersion: 'v', corpusSha256: 's', corpus: { trials: 2, items: [{ id: 'x', clip: 'c' }] },
+      source: { head: 'h', worktreeSha256: 'w' }, device: { label: 'd' }, speechReport, baseline, candidate } }]);
     expect(table(arm(...passes))).not.toThrow();
     expect(table(arm(passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
     expect(table(arm(...passes, passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
     expect(table(arm(passes[0]), arm(passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
     expect(table(arm(...passes, { itemId: 'x', read: 'transcript', trial: 0 }))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    // The speech model was given this recording, so leaving its rows out of both models is not "complete".
+    const both = arm(...passes, ...passes.map((row) => ({ ...row, read: 'transcript' as const })));
+    expect(table(arm(...passes), arm(...passes), { sha256: 's', clips: ['c'] })).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(table(both, both, { sha256: 's', clips: ['c'] })).not.toThrow();
+    expect(table(both, both, { sha256: 's' } as MeaningReport['speechReport'])).toThrow('TABLE_REPORT_TOO_OLD');
   });
 });
 

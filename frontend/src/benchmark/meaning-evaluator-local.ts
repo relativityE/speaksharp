@@ -84,7 +84,8 @@ async function judge(point: string, text: string): Promise<MeaningJudgement> {
     for (const window of windows) best = Math.max(best, (await ask(window, toHypothesis(claim.text))).entail);
     score = Math.min(score, best);
   }
-  return { status: result.status, modelOnClauses: { accepted: score >= ENTAIL_THRESHOLD, score }, whole: (await ask(text, toHypothesis(point))).entail, questions, ms };
+  return { status: result.status, modelOnClauses: { accepted: score >= ENTAIL_THRESHOLD, score }, // The app asks the model nothing about a take with no words, and neither does this.
+    whole: text.trim() ? (await ask(text, toHypothesis(point))).entail : 0, questions, ms };
 }
 
 window.__MEANING_EVALUATOR__ = { load, judge, dispose };

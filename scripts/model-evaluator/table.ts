@@ -52,17 +52,18 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
 }
 
 interface MeaningArm { identity: { modelId: string }; loadMs: number; downloadBytes: number; summary: ReturnType<typeof summarizeMeaning>; rows: ReadonlyArray<Pick<MeaningRow, 'itemId' | 'read' | 'trial'>> }
-export interface MeaningReport { mode: 'meaning'; measurementVersion: string; corpusSha256: string; corpus: { trials: number; items: ReadonlyArray<{ id: string }> }; source: { head: string; worktreeSha256: string }; device: { label: string }; speechReport: { sha256: string } | null; baseline: MeaningArm; candidate: MeaningArm }
+export interface MeaningReport { mode: 'meaning'; measurementVersion: string; corpusSha256: string; corpus: { trials: number; items: ReadonlyArray<{ id: string; clip?: string }> }; source: { head: string; worktreeSha256: string }; device: { label: string }; speechReport: { sha256: string; clips: readonly string[] } | null; baseline: MeaningArm; candidate: MeaningArm }
 
 /** Every sentence, written and heard, in every pass, once, and the same ones for every model. */
 function assertSameSentences(reports: ReadonlyArray<{ name: string; report: MeaningReport }>): void {
   const keys = (arm: MeaningArm) => arm.rows.map((row) => `${row.itemId}:${row.read}:${row.trial}`).sort();
   const first = JSON.stringify(keys(reports[0].report.baseline));
   for (const { name, report } of reports) for (const arm of ['baseline', 'candidate'] as const) {
-    const mine = keys(report[arm]), got = new Set(mine), { trials, items } = report.corpus;
-    const wanted = [...items.map(({ id }) => `${id}:script`), ...report[arm].rows.filter((row) => row.read === 'transcript').map((row) => `${row.itemId}:transcript`)];
-    const missing = wanted.some((key) => Array.from({ length: trials }, (_, trial) => `${key}:${trial}`).some((one) => !got.has(one)));
-    if (missing || got.size !== mine.length || JSON.stringify(mine) !== first) throw new Error(`TABLE_TRIALS_INCOMPLETE: ${name}, ${arm}: not every model was given the same sentences in every pass.`);
+    // What should be there comes from the recordings the speech model was given, never from the rows that are left.
+    const { trials, items } = report.corpus, mine = keys(report[arm]), heard = new Set(report.speechReport?.clips);
+    const wanted = items.flatMap(({ id, clip }) => [`${id}:script`, ...(clip && heard.has(clip) ? [`${id}:transcript`] : [])])
+      .flatMap((key) => Array.from({ length: trials }, (_, trial) => `${key}:${trial}`)).sort();
+    if (JSON.stringify(mine) !== JSON.stringify(wanted) || JSON.stringify(mine) !== first) throw new Error(`TABLE_TRIALS_INCOMPLETE: ${name}, ${arm}: not every model was given the same sentences in every pass.`);
   }
 }
 
@@ -73,6 +74,7 @@ export function meaningTable(reports: ReadonlyArray<{ name: string; report: Mean
     if (report.corpusSha256 !== first.corpusSha256 || report.speechReport?.sha256 !== first.speechReport?.sha256) throw new Error(`TABLE_SENTENCES_DIFFER: ${name} used other sentences or transcripts.`);
     if (report.source.worktreeSha256 !== first.source.worktreeSha256) throw new Error(`TABLE_CODE_DIFFERS: ${name} ran on other code.`);
     if (report.device.label !== first.device.label) throw new Error(`TABLE_DEVICE_DIFFERS: ${name} ran on another device setup.`);
+    if (report.speechReport && !report.speechReport.clips) throw new Error(`TABLE_REPORT_TOO_OLD: ${name} does not say which recordings were heard. Run it again.`);
   }
   assertSameSentences(reports);
   const out = [`Sentences ${first.corpusSha256.slice(0, 12)}, rules ${first.measurementVersion}, code ${first.source.head.slice(0, 9)}, ${first.device.label}`, '',
@@ -82,7 +84,7 @@ export function meaningTable(reports: ReadonlyArray<{ name: string; report: Mean
     const name = `${arm.identity.modelId}${arm === report.candidate && arm.identity.modelId === report.baseline.identity.modelId ? ' (repeat)' : ''}`;
     for (const [group, g] of Object.entries(arm.summary.groups)) {
       const [kind, read] = group.split(':');
-      const causes = Object.entries(g.causes).map(([cause, n]) => `${cause} ${n}`).join(', ') || 'none';
+      const causes = Object.entries(g.causes).map(([cause, n]) => `${cause.replace(/_/g, ' ')} ${n}`).join(', ') || 'none';
       const row = line([name, kind.replace(/_/g, ' '), read, `${g.right} of ${g.items}`, `${g.covered} / ${g.partial} / ${g.missing}`, `${g.modelAlone} of ${g.items}`, causes]);
       if (!seen.has(row)) { seen.add(row); out.push(row); }
     }
