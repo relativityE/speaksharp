@@ -215,7 +215,7 @@ describe('an unproven upload blocks every later release and migration', () => {
     expect(await last(gone5)).toEqual({ runId: '5', attempt: null, jobId: '9000', sha: SHA, ended: null });
   });
 
-  it.each([['waiting', []], ['queued', []], ['in_progress', []], ['in_progress', [step(STEP.build)]], ['in_progress', [step(STEP.recheck, null)]], ['in_progress', [step(STEP.recheck), step(STEP.upload, null)]]])('another release\'s frontend job that is %s blocks, whatever step it is on', async (status, steps) => {
+  it.each([['waiting', []], ['queued', []], ['in_progress', []], ['in_progress', [step(STEP.build)]], ['in_progress', [step(STEP.recheck, null)]], ['in_progress', [step(STEP.recheck), step(STEP.upload, null)]]])('another release\'s frontend job that is %s blocks, whatever step it is on (case %#)', async (status, steps) => {
     const rows = [proven, { run: 77, state: 'in_progress', job: job(FRONTEND_JOB, { status, steps }) }];
     expect(await open(rows, { runId: '77', attempt: '1' })).toEqual([]);
     for (const own of [{ runId: '77', attempt: '2' }, { runId: '78', attempt: '1' }, {}, undefined]) expect(await open(rows, own)).toEqual(['77:false']);
