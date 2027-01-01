@@ -35,7 +35,9 @@ export function handshake(question, jobs, { runId, sha }) {
   }
   if (question === 'go-ahead' || question === 'still-held') {
     // The Edge job holds the release. Once it has ended, for any reason, its earlier go-ahead no longer counts.
-    if (jobs.some(job => /^release-edge(?: \/ |$)/.test(job.name) && job.status === 'completed' && (job === edge || job.conclusion !== 'success'))) return stop('edge_job_ended');
+    // The Edge part always lists its migration and account-closure jobs as skipped. That is normal, unless the whole part was skipped.
+    const ended = job => job === edge || job.name === 'release-edge' || !['success', 'skipped'].includes(job.conclusion);
+    if (jobs.some(job => /^release-edge(?: \/ |$)/.test(job.name) && job.status === 'completed' && ended(job))) return stop('edge_job_ended');
     return edge?.status === 'in_progress' && passed(edge, STEP.goAhead) ? READY : WAIT;
   }
   if (question === 'frontend-done') {

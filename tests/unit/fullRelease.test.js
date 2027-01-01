@@ -27,6 +27,20 @@ const job = (name, over = {}) => ({ name, run_id: RUN, run_attempt: 1, head_sha:
 const ended = (name, conclusion, steps = [], over = {}) => job(name, { status: 'completed', conclusion, steps, ...over });
 const uploaded = [STEP.upload, STEP.served, STEP.settled, STEP.live].map(name => step(name));
 
+/** How GitHub lists the Edge part's other jobs while `deploy-edge-functions` waits or runs, worked out from the workflow's own conditions. */
+const EDGE_SIBLINGS = (() => {
+  const results = {};
+  const result = name => results[name] ??= (() => {
+    const { needs = [], if: condition } = edge.jobs[name], before = [needs].flat();
+    const context = { inputs: { deploy_production: true, deploy_edge_functions: true, operation: 'edge-functions', full_release: true }, github: { event_name: 'workflow_dispatch', ref: 'refs/heads/main' },
+      always: () => true, cancelled: () => false, needs: Object.fromEntries(before.map(other => [other, { result: result(other), outputs: { allowed: 'true', deploy_edge_functions: 'true', account_closure_only: 'false' } }])) };
+    const runs = (/(always|cancelled)\(\)/.test(condition) || before.every(other => result(other) === 'success')) && evaluate(condition, context);
+    return runs ? 'success' : 'skipped';
+  })();
+  // Anything that needs the publishing job is not listed yet.
+  return Object.keys(edge.jobs).filter(name => edge.jobs[name] !== edgeJob && ![edge.jobs[name].needs ?? []].flat().includes('deploy-edge-functions')).map(name => ended(`release-edge / ${name}`, result(name)));
+})();
+
 describe('the two jobs answer each other only from this run\'s own record', () => {
   const ask = (question, jobs) => { const { state, reason } = handshake(question, jobs, { runId: RUN, sha: SHA }); return reason ?? state; };
   it('uses the names the workflows really have', () => {
@@ -40,6 +54,19 @@ describe('the two jobs answer each other only from this run\'s own record', () =
     expect([release.jobs[SETTLE_JOB].environment.name, release.jobs[SETTLE_JOB].name]).toEqual(['production-frontend', undefined]);
   });
   const go = [step(STEP.goAhead)];
+  it('a release without a migration lists these Edge jobs as skipped, as the real run 53058926472 did', () => {
+    expect(Object.fromEntries(EDGE_SIBLINGS.map(({ name, conclusion }) => [name.replace('release-edge / ', ''), conclusion]))).toEqual({
+      'validate-edge-configuration': 'success', 'verify-t2-database-prerequisites': 'skipped', 'invalidate-account-closure-authority': 'skipped',
+      'require-account-closure-main-gate': 'skipped', 'deploy-account-closure-only': 'skipped', 'deploy-production-db': 'skipped' });
+  });
+  it.each(['go-ahead', 'still-held'])('%s: those skipped jobs neither end the release nor hide that it ended', question => {
+    expect(ask(question, [...EDGE_SIBLINGS, job(EDGE_JOB, { status: 'waiting' })])).toBe('wait');
+    expect(ask(question, [...EDGE_SIBLINGS, job(EDGE_JOB, { steps: go })])).toBe('ready');
+    for (const conclusion of ['success', 'failure', 'cancelled', 'skipped']) expect(ask(question, [...EDGE_SIBLINGS, ended(EDGE_JOB, conclusion, go)])).toBe('edge_job_ended');
+    for (const conclusion of ['failure', 'cancelled', 'timed_out', null]) {
+      expect(ask(question, [...EDGE_SIBLINGS.slice(1), { ...EDGE_SIBLINGS[0], conclusion }, job(EDGE_JOB, { steps: go })])).toBe('edge_job_ended');
+    }
+  });
   it.each([
     ['build-ready', 'the build is still running', [job(FRONTEND_JOB, { steps: [step(STEP.build, null)] })], 'wait'],
     ['build-ready', 'the job is not listed yet', [], 'wait'],
@@ -412,7 +439,7 @@ async function runBoth({ fail = '', cancelEdgeAfter = '', cancelEdgeOnceFrontend
     for (const [name, text] of Object.entries(files)) writeFileSync(join(dir, name), text, { mode: 0o755 });
     for (const [name, text] of [['log', ''], ['summary', ''], ['preload.mjs', PRELOAD]]) writeFileSync(join(dir, name), text);
     const record = { edge: job(EDGE_JOB, { status: 'waiting' }), frontend: job(FRONTEND_JOB) };
-    const save = () => { writeFileSync(join(dir, 'record.tmp'), JSON.stringify(Object.values(record))); renameSync(join(dir, 'record.tmp'), join(dir, 'record')); };
+    const save = () => { writeFileSync(join(dir, 'record.tmp'), JSON.stringify([...EDGE_SIBLINGS, ...Object.values(record)])); renameSync(join(dir, 'record.tmp'), join(dir, 'record')); };
     save();
     const runJob = async (key, steps) => {
       const mine = record[key], outcomes = {}; let ok = true;
