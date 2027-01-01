@@ -200,6 +200,27 @@ test.describe('PO 2027-01-01: a repeat shows what changed from the take it repea
     await page.getByTestId('repeat-origin').screenshot({ path: testInfo.outputPath('repeat-what-changed.png') });
   });
 
+  test('the link back to the earlier session is easy to read and underlined, in light and dark colors', async ({ page }) => {
+    await seedFocusRepeat(page, { before: ['covered', 'covered', 'covered', 'missed'], after: ['covered', 'covered', 'covered', 'covered'] });
+    await navigateToRoute(page, `/progress/${REPEAT_ID}`);
+    const link = page.getByTestId('repeat-origin-link');
+    for (const dark of [false, true]) {
+      await page.evaluate((on) => document.documentElement.classList.toggle('dark', on), dark);
+      await expect(link).toHaveCSS('text-decoration-line', 'underline');
+      // WCAG contrast of the link's color on the card it sits on; 4.5 is the least for text this size.
+      await expect.poll(() => link.evaluate((element) => {
+        const light = (color: string) => {
+          const [r, g, b] = (color.match(/[\d.]+/g) ?? []).slice(0, 3).map(Number)
+            .map(value => value / 255).map(value => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        };
+        const card = element.closest('[data-testid="repeat-origin"]') as Element;
+        const [low, high] = [light(getComputedStyle(element).color), light(getComputedStyle(card).backgroundColor)].sort((a, b) => a - b);
+        return (high + 0.05) / (low + 0.05);
+      })).toBeGreaterThan(4.5);
+    }
+  });
+
   test('a worse repeat is shown as worse', async ({ page }) => {
     await seedFocusRepeat(page, { before: ['covered', 'covered', 'missed', 'covered'], after: ['missed', 'partial', 'missed', 'covered'], repeatFillers: 9 });
     await navigateToRoute(page, `/progress/${REPEAT_ID}`);

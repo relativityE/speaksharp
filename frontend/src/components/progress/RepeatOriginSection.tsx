@@ -84,7 +84,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
     return (
         <section data-testid="repeat-origin" aria-label="Repeat of an earlier session" className="rounded-xl border border-primary/20 bg-background p-4 space-y-1">
             <p className="text-sm font-semibold text-foreground">
-                <Link data-testid="repeat-origin-link" to={`/progress/${encodeURIComponent(view.originalSessionId)}`} className="text-signature underline">
+                <Link data-testid="repeat-origin-link" to={`/progress/${encodeURIComponent(view.originalSessionId)}`} className="rounded-sm text-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground">
                     {label ? `Repeat of your ${label} session` : 'Repeat of your earlier session'}
                 </Link>
             </p>
