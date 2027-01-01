@@ -1,0 +1,38 @@
+{
+  "streaming-zipformer": {
+    "address": "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26@672fbf1b30579d6585301139bb363f42a0ad4a24",
+    "type": "transducer",
+    "streaming": true,
+    "decoding": "greedy_search"
+  },
+  "streaming-zipformer-4-paths": {
+    "address": "csukuangfj/sherpa-onnx-streaming-zipformer-en-2023-06-26@672fbf1b30579d6585301139bb363f42a0ad4a24",
+    "type": "transducer",
+    "streaming": true,
+    "decoding": "modified_beam_search",
+    "maxActivePaths": 4
+  },
+  "peel-listen-71mb": {
+    "address": "BananaPeelLabs/peel-listen-1/71mb@e0b0d515b74bdc63f7ca8dd63a95493038d35392",
+    "type": "transducer",
+    "streaming": false,
+    "decoding": "modified_beam_search",
+    "maxActivePaths": 4
+  },
+  "peel-listen-71mb-one-guess": {
+    "address": "BananaPeelLabs/peel-listen-1/71mb@e0b0d515b74bdc63f7ca8dd63a95493038d35392",
+    "type": "transducer",
+    "streaming": false,
+    "decoding": "greedy_search"
+  },
+  "parakeet-110m": {
+    "address": "akm9191/sherpa-onnx-parakeet-tdt-110m-int8@c15c8bf5d4d9b189fb45b423b285a2dffae39064",
+    "type": "transducer",
+    "streaming": false,
+    "decoding": "greedy_search"
+  },
+  "moonshine-streaming-medium": "tests/evidence/fixtures/model-evaluator/candidate-moonshine-streaming-medium.json",
+  "granite-turboctc": "tests/evidence/fixtures/model-evaluator/candidate-granite-turboctc.json",
+  "parakeet-tdt-v3": "tests/evidence/fixtures/model-evaluator/candidate-parakeet-tdt-v3.json",
+  "nli-deberta-v3-base": "tests/evidence/fixtures/model-evaluator/candidate-nli-deberta-v3-base.json"
+}

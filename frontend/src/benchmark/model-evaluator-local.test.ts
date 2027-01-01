@@ -114,7 +114,7 @@ describe('model evaluator operation ownership', () => {
     const first = prepare(FIRST);
     expect(await harness.initialize(FIRST, 'wasm')).toMatchObject({ candidateId: FIRST, decodedCount: 0 });
     expect(first.engine.grantModelConsent).not.toHaveBeenCalled();
-    expect(await harness.decodePcmBase64(PCM)).toEqual({ transcript: FIRST, inputSha256: '0'.repeat(64) });
+    expect(await harness.decodePcmBase64(PCM)).toEqual({ transcript: FIRST, inputSha256: '0'.repeat(64), stages: null });
     expect(first.engine.transcribe).toHaveBeenCalledWith(new Float32Array([0.25]), { final: true, spokenFillers: true });
     expect(harness.state).toMatchObject({ candidateId: FIRST, decodedCount: 1, lastTranscript: FIRST });
     await harness.dispose();

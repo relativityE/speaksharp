@@ -6,7 +6,7 @@
  * two ordinary words on EACH side of it agree in both texts (the start and the end of the recording count as agreement).
  * Where a repeated phrase leaves more than one place it could belong, it is not added.
  */
-const CANONICAL: Readonly<Record<string, 'um' | 'uh' | 'ah'>> = {
+export const CANONICAL: Readonly<Record<string, 'um' | 'uh' | 'ah'>> = {
     um: 'um', umm: 'um', uhm: 'um', uh: 'uh', uhh: 'uh', ah: 'ah', ahh: 'ah',
 };
 /** Ordinary words that must agree on each side of a hinted filler. */

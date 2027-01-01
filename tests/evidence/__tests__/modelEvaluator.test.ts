@@ -127,6 +127,11 @@ describe('#1565 paired model evaluator', () => {
       expect(Object.keys(report.slices)).toEqual(['all']);
     });
 
+    it('does not take the model\'s own no-speech marker for words', () => {
+      expect(compareModelArms(corpus, run(' [BLANK_AUDIO]'), run(' [BLANK_AUDIO]'), policy)).toMatchObject({ verdict: 'PASS', silence: { candidate: { results: 2, withText: 0 } } });
+      expect(compareModelArms(corpus, run(''), run('[BLANK_AUDIO] thank you'), policy).verdict).toBe('FAIL');
+    });
+
     it('fails a candidate that invents words, even the words the clip had before it was muted', () => {
       for (const invented of ['thank you', muted.reference]) {
         const report = compareModelArms(corpus, run(''), run(invented), policy);

@@ -1,5 +1,7 @@
 import { aggregateCorpusArm, scoreCorpusUtterance, type AggregateWer, type CorpusScore } from './benchmarkScore';
 import type { PairedEvidenceIdentity } from './certification/pairedEvidence';
+import { textForWordErrors } from './modelText';
+import { silenceOutcome } from './silenceOutcome';
 
 export interface ModelIdentity {
   engine: string;
@@ -37,9 +39,15 @@ export interface ModelArm {
     clipId: string;
     trial: number;
     transcript: string | null;
+    /** Exactly what the model wrote, before its own notation was read. */
+    rawTranscript?: string | null;
     finalLatencyMs: number | null;
     audioDurationMs?: number;
     realTimeFactor?: number | null;
+    /** Each processing step's own text and time, from the same decode. */
+    stages?: Array<{ name: string; text: string | null; ms: number }>;
+    /** Fillers a sound detector timed itself. */
+    timedFillers?: Array<{ type: 'um' | 'uh' | 'ah'; atMs: number }>;
     fillerDetection?: { referenceCount: number; detectedCount: number; detectedByKey: Record<string, number> } | null;
     inputSha256: string;
     error?: string;
@@ -195,16 +203,16 @@ export function compareModelArms(
       }
       if (isSilentClip(clip)) {
         silence.results += 1;
-        // No answer is not the same as answering "nothing was said".
-        if (result.transcript === null) fail.push(`${name}_no_answer_on_silence:${key}`);
-        else if (result.transcript.trim()) {
+        const outcome = silenceOutcome(result.transcript);
+        if (outcome === 'no_response') fail.push(`${name}_no_answer_on_silence:${key}`);
+        else if (outcome === 'invented_words') {
           silence.withText += 1;
           // Today's model is recorded, not judged: its mistake must not fail the candidate.
           if (name === 'candidate') fail.push(`${name}_text_on_silence:${key}`);
         }
         continue;
       }
-      scores.push(scoreCorpusUtterance(key, clip.reference, result.transcript));
+      scores.push(scoreCorpusUtterance(key, clip.reference, textForWordErrors(result.transcript)));
     }
     const expected = clips.flatMap((clip) => Array.from({ length: trials }, (_, trial) => `${clip.id}:${trial}`));
     for (const key of expected) if (!seen.has(key)) fail.push(`${name}_missing_result:${key}`);

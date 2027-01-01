@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { fillerPrf, punctuationPlacementPrf, FILLER_METRIC_VERSION, PUNCTUATION_METRIC_VERSION } from '../qualityMetrics';
 
-describe('#1037 qualityMetrics — filler recognition (filler_v1)', () => {
+describe('#1037 qualityMetrics — filler recognition (filler_v2)', () => {
     it('scores perfect recognition of both fillers', () => {
         const r = fillerPrf('so um I think uh yes', 'so um I think uh yes');
         expect(r.version).toBe(FILLER_METRIC_VERSION);

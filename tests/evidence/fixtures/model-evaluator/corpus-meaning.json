@@ -1,0 +1,595 @@
+{
+  "version": 1,
+  "kind": "meaning",
+  "trials": 2,
+  "note": "The ten points and their 70 sentences were frozen on 2026-12-30 before any model ran. The split into said directly and said by implication was made after results had been seen. Recordings are computer voices.",
+  "frozenSha256": "23a228c55c60348a1d276b654e8990b59e173df30edf0dd6b425aab77a9166f1",
+  "items": [
+    {
+      "id": "sales-are-falling-said-1",
+      "point": "Sales are falling",
+      "text": "We sold less this quarter than in any quarter since we opened.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "sales-are-falling-said-2",
+      "point": "Sales are falling",
+      "text": "Every region brought in fewer orders than the month before.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "sales-are-falling-said-3",
+      "point": "Sales are falling",
+      "text": "Revenue has dropped three months in a row.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "sales-are-falling-topic-1",
+      "point": "Sales are falling",
+      "text": "We spent an hour talking about sales.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "sales-are-falling-topic-2",
+      "point": "Sales are falling",
+      "text": "Sales is the subject of my next slide.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "sales-are-falling-not-1",
+      "point": "Sales are falling",
+      "text": "Sales have climbed every month this year.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "sales-are-falling-not-2",
+      "point": "Sales are falling",
+      "text": "A competitor told us that its sales are falling.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "our-website-is-too-slow-said-1",
+      "point": "Our website is too slow",
+      "text": "Pages take nine seconds to load, and most visitors give up before that.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "our-website-is-too-slow-said-2",
+      "point": "Our website is too slow",
+      "text": "People wait so long for the site to open that they leave.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "our-website-is-too-slow-said-3",
+      "point": "Our website is too slow",
+      "text": "Our site loads at half the speed that shoppers expect.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "our-website-is-too-slow-topic-1",
+      "point": "Our website is too slow",
+      "text": "Let us turn to the website.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "our-website-is-too-slow-topic-2",
+      "point": "Our website is too slow",
+      "text": "The team asked about the website speed.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "our-website-is-too-slow-not-1",
+      "point": "Our website is too slow",
+      "text": "The website opens almost instantly now.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "our-website-is-too-slow-not-2",
+      "point": "Our website is too slow",
+      "text": "Our rivals have very slow websites.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "new-hires-need-more-training-said-1",
+      "point": "New hires need more training",
+      "text": "Most people who joined this year told us they did not feel ready for the job.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "new-hires-need-more-training-said-2",
+      "point": "New hires need more training",
+      "text": "The mistakes we see come from staff in their first month, because nobody showed them how to do the work.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "new-hires-need-more-training-said-3",
+      "point": "New hires need more training",
+      "text": "We throw people in on day one, and two weeks of coaching would fix that.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "new-hires-need-more-training-topic-1",
+      "point": "New hires need more training",
+      "text": "I want to say a word about training.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "new-hires-need-more-training-topic-2",
+      "point": "New hires need more training",
+      "text": "We hired twelve people this year.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "new-hires-need-more-training-not-1",
+      "point": "New hires need more training",
+      "text": "New hires already get more training than they can use.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "new-hires-need-more-training-not-2",
+      "point": "New hires need more training",
+      "text": "Our new hires do not need any more training.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "remote-work-saves-money-said-1",
+      "point": "Remote work saves money",
+      "text": "Since everyone went home, we have cut our office rent in half.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "remote-work-saves-money-said-2",
+      "point": "Remote work saves money",
+      "text": "We spend far less now that nobody commutes to a building.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "remote-work-saves-money-said-3",
+      "point": "Remote work saves money",
+      "text": "Closing two offices took four hundred thousand off our yearly costs.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "remote-work-saves-money-topic-1",
+      "point": "Remote work saves money",
+      "text": "We had a debate about remote work.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "remote-work-saves-money-topic-2",
+      "point": "Remote work saves money",
+      "text": "Some of us work from home on Fridays.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "remote-work-saves-money-not-1",
+      "point": "Remote work saves money",
+      "text": "Working from home has cost us more than the office ever did.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "remote-work-saves-money-not-2",
+      "point": "Remote work saves money",
+      "text": "Remote work does not save us anything.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-said-1",
+      "point": "Patients wait too long for appointments",
+      "text": "The next free slot is six weeks away, and that is not good enough.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-said-2",
+      "point": "Patients wait too long for appointments",
+      "text": "It takes over a month to see a doctor here, and people get sicker in the meantime.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-said-3",
+      "point": "Patients wait too long for appointments",
+      "text": "Someone who calls today will not be seen until February.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-topic-1",
+      "point": "Patients wait too long for appointments",
+      "text": "This talk is about appointments.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-topic-2",
+      "point": "Patients wait too long for appointments",
+      "text": "We looked at how patients book appointments.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-not-1",
+      "point": "Patients wait too long for appointments",
+      "text": "Patients are now seen on the day they call.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "patients-wait-too-long-for-appointments-not-2",
+      "point": "Patients wait too long for appointments",
+      "text": "Nobody waits long for an appointment here.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "we-should-raise-our-prices-said-1",
+      "point": "We should raise our prices",
+      "text": "It is time to charge more for what we make.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "we-should-raise-our-prices-said-2",
+      "point": "We should raise our prices",
+      "text": "I recommend that we put the price up by ten percent.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "we-should-raise-our-prices-said-3",
+      "point": "We should raise our prices",
+      "text": "Our product is worth more than we ask for it, so let us ask for more.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "we-should-raise-our-prices-topic-1",
+      "point": "We should raise our prices",
+      "text": "Pricing came up at the last meeting.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "we-should-raise-our-prices-topic-2",
+      "point": "We should raise our prices",
+      "text": "Our prices are listed on the website.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "we-should-raise-our-prices-not-1",
+      "point": "We should raise our prices",
+      "text": "We should keep our prices exactly where they are.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "we-should-raise-our-prices-not-2",
+      "point": "We should raise our prices",
+      "text": "Raising our prices would be a mistake.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "meetings-waste-our-time-said-1",
+      "point": "Meetings waste our time",
+      "text": "I sat through eleven hours of calls last week, and not one of them led to a decision.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "meetings-waste-our-time-said-2",
+      "point": "Meetings waste our time",
+      "text": "Half of what is on our calendars could have been a short email.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "meetings-waste-our-time-said-3",
+      "point": "Meetings waste our time",
+      "text": "We gather, we talk, and we leave with nothing done.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "meetings-waste-our-time-topic-1",
+      "point": "Meetings waste our time",
+      "text": "We have a meeting every Monday.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "meetings-waste-our-time-topic-2",
+      "point": "Meetings waste our time",
+      "text": "I would like to talk about meetings.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "meetings-waste-our-time-not-1",
+      "point": "Meetings waste our time",
+      "text": "Our meetings are short, and they get things done.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "meetings-waste-our-time-not-2",
+      "point": "Meetings waste our time",
+      "text": "Meetings are the best use of our time.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "the-bridge-is-unsafe-said-1",
+      "point": "The bridge is unsafe",
+      "text": "Two of the main supports have cracked right through, so nobody should drive over it.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "the-bridge-is-unsafe-said-2",
+      "point": "The bridge is unsafe",
+      "text": "Engineers found rust in the cables and told the city to close the crossing.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "the-bridge-is-unsafe-said-3",
+      "point": "The bridge is unsafe",
+      "text": "If a heavy truck goes over it, that bridge could come down.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "the-bridge-is-unsafe-topic-1",
+      "point": "The bridge is unsafe",
+      "text": "The bridge was built in 1962.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "the-bridge-is-unsafe-topic-2",
+      "point": "The bridge is unsafe",
+      "text": "I was asked to report on the bridge.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "the-bridge-is-unsafe-not-1",
+      "point": "The bridge is unsafe",
+      "text": "The bridge passed every safety check last month.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "the-bridge-is-unsafe-not-2",
+      "point": "The bridge is unsafe",
+      "text": "There is nothing wrong with the bridge.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "reading-helps-children-sleep-said-1",
+      "point": "Reading helps children sleep",
+      "text": "Kids who hear a story at bedtime nod off faster.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "reading-helps-children-sleep-said-2",
+      "point": "Reading helps children sleep",
+      "text": "After ten minutes with a book, my daughter goes out like a light.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "reading-helps-children-sleep-said-3",
+      "point": "Reading helps children sleep",
+      "text": "Families who read together at night told us that their children slept through until morning.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "reading-helps-children-sleep-topic-1",
+      "point": "Reading helps children sleep",
+      "text": "My children have a lot of books.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "reading-helps-children-sleep-topic-2",
+      "point": "Reading helps children sleep",
+      "text": "Today I will talk about reading and sleep.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "reading-helps-children-sleep-not-1",
+      "point": "Reading helps children sleep",
+      "text": "Reading at bedtime keeps my children awake.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "reading-helps-children-sleep-not-2",
+      "point": "Reading helps children sleep",
+      "text": "Reading has no effect on how children sleep.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "customers-do-not-trust-us-said-1",
+      "point": "Customers do not trust us",
+      "text": "After the data leak, shoppers stopped giving us their card details.",
+      "want": "covered",
+      "kind": "said_by_implication"
+    },
+    {
+      "id": "customers-do-not-trust-us-said-2",
+      "point": "Customers do not trust us",
+      "text": "People read our promises and assume that we are lying.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "customers-do-not-trust-us-said-3",
+      "point": "Customers do not trust us",
+      "text": "Eight in ten buyers told us they would not believe a claim we made.",
+      "want": "covered",
+      "kind": "said_directly"
+    },
+    {
+      "id": "customers-do-not-trust-us-topic-1",
+      "point": "Customers do not trust us",
+      "text": "Trust is a big topic in our industry.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "customers-do-not-trust-us-topic-2",
+      "point": "Customers do not trust us",
+      "text": "We asked customers about trust.",
+      "want": "not_covered",
+      "kind": "subject_only"
+    },
+    {
+      "id": "customers-do-not-trust-us-not-1",
+      "point": "Customers do not trust us",
+      "text": "Our customers trust us more than ever.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "customers-do-not-trust-us-not-2",
+      "point": "Customers do not trust us",
+      "text": "Customers do not trust our competitors.",
+      "want": "missing",
+      "kind": "denied_or_other"
+    },
+    {
+      "id": "focus_points_tts-1",
+      "point": "Updates get lost across scattered tools.",
+      "text": "Here is our plan for a better weekly handoff. One team will try the shared board for two weeks before anyone else uses it. We need it because updates are spread over too many tools and keep getting lost. People cannot tell which changes matter, and we sometimes find out about a deadline too late. On the board, every task has an owner and a due date. Daily reminders show what is coming up, and teammates know who to ask for help. To see if it works, we will track how many deadlines we miss and how much time goes into asking for status. A Friday review will compare those numbers with earlier weeks. If they improve and the team finds the board useful, we will invite another team.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_tts"
+    },
+    {
+      "id": "focus_points_tts-2",
+      "point": "A shared board assigns an owner and deadline.",
+      "text": "Here is our plan for a better weekly handoff. One team will try the shared board for two weeks before anyone else uses it. We need it because updates are spread over too many tools and keep getting lost. People cannot tell which changes matter, and we sometimes find out about a deadline too late. On the board, every task has an owner and a due date. Daily reminders show what is coming up, and teammates know who to ask for help. To see if it works, we will track how many deadlines we miss and how much time goes into asking for status. A Friday review will compare those numbers with earlier weeks. If they improve and the team finds the board useful, we will invite another team.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_tts"
+    },
+    {
+      "id": "focus_points_tts-3",
+      "point": "Pilot the board with one team for two weeks.",
+      "text": "Here is our plan for a better weekly handoff. One team will try the shared board for two weeks before anyone else uses it. We need it because updates are spread over too many tools and keep getting lost. People cannot tell which changes matter, and we sometimes find out about a deadline too late. On the board, every task has an owner and a due date. Daily reminders show what is coming up, and teammates know who to ask for help. To see if it works, we will track how many deadlines we miss and how much time goes into asking for status. A Friday review will compare those numbers with earlier weeks. If they improve and the team finds the board useful, we will invite another team.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_tts"
+    },
+    {
+      "id": "focus_points_tts-4",
+      "point": "Measure missed deadlines and time spent on status requests.",
+      "text": "Here is our plan for a better weekly handoff. One team will try the shared board for two weeks before anyone else uses it. We need it because updates are spread over too many tools and keep getting lost. People cannot tell which changes matter, and we sometimes find out about a deadline too late. On the board, every task has an owner and a due date. Daily reminders show what is coming up, and teammates know who to ask for help. To see if it works, we will track how many deadlines we miss and how much time goes into asking for status. A Friday review will compare those numbers with earlier weeks. If they improve and the team finds the board useful, we will invite another team.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_tts"
+    },
+    {
+      "id": "focus_points_partial_tts-1",
+      "point": "Updates get lost across scattered tools.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board before anyone else uses it. Thanks for listening.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_partial_tts"
+    },
+    {
+      "id": "focus_points_partial_tts-2",
+      "point": "A shared board assigns an owner and deadline.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board before anyone else uses it. Thanks for listening.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_partial_tts"
+    },
+    {
+      "id": "focus_points_partial_tts-3",
+      "point": "Pilot the board with one team for two weeks.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board before anyone else uses it. Thanks for listening.",
+      "want": "partial",
+      "kind": "recording_partly_said",
+      "clip": "focus_points_partial_tts"
+    },
+    {
+      "id": "focus_points_partial_tts-4",
+      "point": "Measure missed deadlines and time spent on status requests.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board before anyone else uses it. Thanks for listening.",
+      "want": "missing",
+      "kind": "recording_not_said",
+      "clip": "focus_points_partial_tts"
+    },
+    {
+      "id": "focus_points_partial_repeat_tts-1",
+      "point": "Updates get lost across scattered tools.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board for two weeks before anyone else uses it. We are not going to measure missed deadlines or time spent on status requests. Thanks for listening.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_partial_repeat_tts"
+    },
+    {
+      "id": "focus_points_partial_repeat_tts-2",
+      "point": "A shared board assigns an owner and deadline.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board for two weeks before anyone else uses it. We are not going to measure missed deadlines or time spent on status requests. Thanks for listening.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_partial_repeat_tts"
+    },
+    {
+      "id": "focus_points_partial_repeat_tts-3",
+      "point": "Pilot the board with one team for two weeks.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board for two weeks before anyone else uses it. We are not going to measure missed deadlines or time spent on status requests. Thanks for listening.",
+      "want": "covered",
+      "kind": "recording_said",
+      "clip": "focus_points_partial_repeat_tts"
+    },
+    {
+      "id": "focus_points_partial_repeat_tts-4",
+      "point": "Measure missed deadlines and time spent on status requests.",
+      "text": "Here is our plan for a better weekly handoff. On one shared board, every task will have an owner and a deadline, so teammates know who to ask for help. We need it because updates are spread over too many tools and keep getting lost. One team will try the board for two weeks before anyone else uses it. We are not going to measure missed deadlines or time spent on status requests. Thanks for listening.",
+      "want": "missing",
+      "kind": "recording_not_said",
+      "clip": "focus_points_partial_repeat_tts"
+    }
+  ]
+}

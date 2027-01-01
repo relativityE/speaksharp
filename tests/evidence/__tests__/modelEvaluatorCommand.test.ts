@@ -7,6 +7,7 @@ import { spawn,spawnSync } from 'node:child_process';
 import process from 'node:process';
 import { decodeWav16kMono } from '../../../scripts/model-evaluator/wav';
 import { prepareControlInput } from '../../../scripts/model-evaluator/controls';
+import { measureArm } from '../../../scripts/model-evaluator/screen';
 
 function runControl(options:Record<string,unknown>={}, degraded=false, flags:string[]=[], baselineOptions:Record<string,unknown>={}){
   return withCommand(options,degraded,flags,baselineOptions,({args,env,out,stepLog})=>{
@@ -77,9 +78,30 @@ it('CLI dispatches the same hash-bound actually muted PCM to both arms and prese
   expect(report.baseline.results[0].inputSha256).toBe(report.corpus.clips[0].sha256);
   expect(report.candidate.results[0].inputSha256).toBe(report.baseline.results[0].inputSha256);
   // The test double says "hello world" to silence, which is an invented transcript, never a perfect score.
-  expect(report.candidate.results[0].score).toEqual({path:'silence',ok:false});
+  expect(report.candidate.results[0].score).toEqual({path:'silence',outcome:'invented_words',ok:false});
   expect(report.acceptance.verdict).toBe('FAIL');
   expect(report.acceptance.reasons).toContain('candidate_text_on_silence:a:0');
+},25_000);
+it('one silent recording gets one verdict: report, paired comparison, silence group and screening table agree',()=>{
+  const cases:Array<[string|null,string]>=[[' [BLANK_AUDIO]','clean'],['','clean'],['(music)','clean'],[null,'no_response'],['thank you','invented_words'],['[BLANK_AUDIO] thank you','invented_words'],['um','invented_words'],['[thank you]','invented_words']];
+  const said=cases.map(([text])=>text),outcomes=cases.map(([,outcome])=>outcome);
+  const {report}=runControl({transcripts:said.slice(4)},true,[],{transcripts:said.slice(0,4)});
+  for(const [name,expected]of [['baseline',outcomes.slice(0,4)],['candidate',outcomes.slice(4)]]as const){
+    const count=(outcome:string)=>expected.filter(item=>item===outcome).length;
+    expect(report[name].results.map((row:{score:{outcome:string}})=>row.score.outcome)).toEqual(expected);
+    expect(report[name].results.map((row:{score:{ok:boolean}})=>row.score.ok)).toEqual(expected.map(outcome=>outcome==='clean'));
+    expect(report.comparison.silence[name]).toEqual({results:4,withText:count('invented_words')});
+    expect(report.comparison.reasons.filter((reason:string)=>reason.startsWith(`${name}_no_answer_on_silence`))).toHaveLength(count('no_response'));
+    expect(measureArm(report,name).silent).toEqual({withWords:count('invented_words'),noResponse:count('no_response'),of:4});
+  }
+  expect(report.comparison.reasons.filter((reason:string)=>reason.startsWith('candidate_text_on_silence'))).toEqual(['candidate_text_on_silence:a:0','candidate_text_on_silence:b:0','candidate_text_on_silence:a:1','candidate_text_on_silence:b:1']);
+  const group=(name:string)=>report[name].measured.stages.as_used.groups.silence;
+  expect([group('baseline').words.added,group('baseline').unanswered]).toEqual([0,1]);
+  expect([group('candidate').words.added,group('candidate').fillers.wrong]).toEqual([6,1]);
+  // The app would show nothing here. The report keeps the raw words beside that, and the screen names them.
+  expect(report.candidate.results[3]).toMatchObject({transcript:'[thank you]',rawTranscript:'[thank you]',cleanedTranscript:'',hiddenByTheApp:['[thank you]']});
+  expect(measureArm(report,'candidate').hidden).toEqual([{clipId:'b',phrase:'[thank you]'}]);
+  expect(report.baseline.results[0]).toMatchObject({rawTranscript:' [BLANK_AUDIO]',cleanedTranscript:'',hiddenByTheApp:[]});
 },25_000);
 it('CLI preserves decoded rows but fails if scoped source changes during execution',()=>{
   const {status,report}=runControl({sourceMutation:true});
@@ -114,6 +136,8 @@ it('--one-at-a-time closes the first model before loading the second, and measur
   const decodes=(arm:string)=>Array.from({length:4},()=>`${arm}:decode`);
   expect(steps).toEqual(['baseline:load',...decodes('baseline'),'baseline:close','candidate:load',...decodes('candidate'),'candidate:close']);
   expect(report.modelsInMemory).toBe('one_at_a_time');
+  expect(report.configuration.candidate).toMatchObject({identity:{runtime:'deterministic-test-double',assetDigest:'a'.repeat(64)},adapterOptions:{arm:'candidate'}});
+  expect(report.memory.candidate).toMatchObject({beforeBytes:expect.any(Number),addedBytes:expect.any(Number)});
   expect(report.pairedEvidence).toMatchObject({status:'COMPLETE',expectedRows:4,validatedPairs:4});
 },25_000);
 it('by default both models stay loaded and take turns, in the opposite order on the second pass',()=>{
@@ -135,6 +159,7 @@ it('a model that stops answering is closed at once, takes no more recordings, an
 it.each([['fails',{initFailure:true}],['never finishes',{initHang:true}]])('a model whose loading %s is closed before the next one loads',(_name,broken)=>{
   const {report,steps}=runControl({},false,['--one-at-a-time'],broken);
   expect(steps.slice(0,3)).toEqual(['baseline:load','baseline:close','candidate:load']);
+  expect(report.memory.baseline).toBeNull();
   expect(steps.filter(step=>step==='baseline:close')).toHaveLength(1);
   expect(report.baseline.results.every((row:{transcript:string|null})=>row.transcript===null)).toBe(true);
 },25_000);
@@ -212,3 +237,26 @@ it.each([
     expect([existsSync(stepLog),existsSync(out)]).toEqual([false,false]);
   });
 },25_000);
+
+it('scores by position and group, refuses a changed frozen set, and prints a table only from its own reports',()=>{
+  withCommand({},false,[],{},({args,env,out})=>{
+    const cli=(argv:string[])=>spawnSync(process.execPath,argv,{cwd:process.cwd(),encoding:'utf8',timeout:20_000,env});
+    const corpusPath=resolve(args[args.indexOf('--corpus')+1]);const corpus=JSON.parse(readFileSync(corpusPath,'utf8'));
+    corpus.clips=corpus.clips.map((clip:object)=>({...clip,reference:'um hello world',product:'open_mic',voice:'computer'}));
+    writeFileSync(corpusPath,JSON.stringify({...corpus,frozenSha256:'f'.repeat(64)}));
+    const refused=cli(args);expect(refused.status).toBe(1);expect(refused.stderr).toContain('frozen_corpus_changed');expect(existsSync(out)).toBe(false);
+    writeFileSync(corpusPath,JSON.stringify(corpus));
+    expect(cli(args).status).toBe(2);
+    const report=JSON.parse(readFileSync(out,'utf8'));
+    const groups=report.candidate.measured.stages.as_used.groups;
+    expect(Object.keys(groups)).toEqual(['product:open_mic','voice:computer']);
+    expect(groups['voice:computer'].fillers).toMatchObject({spoken:4,found:0,wrong:0});
+    expect(groups['voice:computer'].words.errorRate).toBe(0);
+    expect(report.scoring.fillerLabels).toEqual({timedByAListener:0,fromTheWrittenScript:2});
+    const table=cli(['--import','tsx','scripts/model-evaluator/run.mts','--table',out]);
+    expect(table.stdout).toContain('| voice:computer | 0 of 4 |');expect(table.status).toBe(0);
+    const old=join(dirname(out),'old.json');writeFileSync(old,JSON.stringify({...report,measurementVersion:undefined}));
+    const stale=cli(['--import','tsx','scripts/model-evaluator/run.mts','--table',out,old]);
+    expect(stale.status).toBe(1);expect(stale.stderr).toContain('TABLE_REPORT_TOO_OLD');
+  });
+},60_000);

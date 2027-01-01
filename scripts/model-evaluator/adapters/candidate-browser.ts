@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { AdapterContext, ModelAdapter } from '../adapter';
+import type { AdapterContext, DecodedClip, ModelAdapter } from '../adapter';
+import type { PrivateFillerStages } from '../../../frontend/src/contracts/fillerMethod';
 import type { ModelIdentity } from '../../../tests/evidence/modelEvaluator';
 import { AssetTransferRecorder } from '../asset-transfer';
 import { closeBrowser, launchOwned } from '../browser-close';
@@ -13,7 +14,8 @@ import { readCandidateCatalog } from '../product-campaign';
 import { expectedModelIdentity, verifyModelPackage } from '../../../frontend/src/services/transcription/modelPackage';
 import { isApprovedUpstreamPin } from '../../../frontend/src/services/transcription/moonshineAssetPins';
 import type { PrivateRuntimeEvidence } from '../../../frontend/src/contracts/IPrivateSTTEngine';
-import { assertServedRelease, servedSourceFiles, sha256, viteRawSource } from '../source-binding';
+import { sha256 } from '../source-binding';
+import { verifyServedSource } from '../served-source';
 
 export async function configuredAssetDigest(root: string, candidateId: CandidateId, modelId: string): Promise<string> {
   const candidate = readCandidateCatalog(root)[candidateId];
@@ -130,10 +132,28 @@ declare global {
   interface Window {
     __MODEL_EVALUATOR__?: {
       initialize: (id: CandidateId, backend: 'wasm' | 'webgpu', consentToDownload?: boolean) => Promise<BrowserRuntime>;
-      decodePcmBase64: (base64: string) => Promise<{ transcript: string; inputSha256: string }>;
+      decodePcmBase64: (base64: string) => Promise<{ transcript: string; inputSha256: string; stages: PrivateFillerStages | null }>;
       dispose: () => Promise<void>;
     };
+    __PRIVATE_V2_GAP_CHECK_ONLY__?: boolean;
   }
+}
+
+/**
+ * Moonshine's runtime runs on several threads. The dev server copies neither its binary nor its thread script, and the page is not
+ * cross-origin isolated, so without these local-only routes the runtime waits forever and the model is blamed for it.
+ */
+export async function serveMoonshineRuntime(page: Page, repositoryRoot: string): Promise<void> {
+  const isolated = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' };
+  const runtime = (file: string) => readFile(join(repositoryRoot, 'node_modules/@moonshine-ai/moonshine-wasm/dist', file));
+  const [wasm, threads] = await Promise.all([runtime('moonshine.wasm'), runtime('moonshine.mjs')]);
+  // On the context, not the page: a page route does not see what a worker asks for.
+  await page.context().route('**/moonshine.wasm', (route) => route.fulfill({ status: 200, contentType: 'application/wasm', body: wasm }));
+  await page.context().route('**/moonshine.mjs?worker_file*', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', headers: isolated, body: threads }));
+  await page.route('**/model-evaluator.local.html', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, headers: { ...response.headers(), ...isolated } });
+  });
 }
 
 /** Model-only browser adapter using the product facade; the page is local and internal-only. */
@@ -163,7 +183,7 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
   let launching: Promise<Browser> | null = null;
   let closed = false;
   let page: Page | null = null;
-  let pending: { transcript: string; inputSha256: string } | null = null;
+  let pending: DecodedClip | null = null;
   let acquisition: unknown | null = null;
   let runtimeObservation: PrivateRuntimeEvidence | null = null;
   let browserVersion: string | null = null;
@@ -202,33 +222,10 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
       page = await browser.newPage();
       page.setDefaultTimeout(180_000);
       await transfer.attach(page);
-      if (candidate.engine === 'moonshine-streaming') {
-        // Vite prebundles the package JS but does not copy its adjacent Emscripten binary. Without
-        // this local-only route, `/node_modules/.vite/deps/moonshine.wasm` returns index.html ("<!do")
-        // and the model is blamed for a harness packaging failure.
-        const wasm = await readFile(join(context.repositoryRoot,
-          'node_modules/@moonshine-ai/moonshine-wasm/dist/moonshine.wasm'));
-        await page.route('**/moonshine.wasm', (route) => route.fulfill({
-          status: 200, contentType: 'application/wasm', body: wasm,
-        }));
-      }
+      if (candidate.engine === 'moonshine-streaming') await serveMoonshineRuntime(page, context.repositoryRoot);
       await page.goto(new URL('/model-evaluator.local.html', context.baseUrl).toString());
-      servedRelease = await page.evaluate(() =>
-        (window as unknown as { __APP_RELEASE__?: string }).__APP_RELEASE__ ?? null);
-      assertServedRelease(source, servedRelease);
       const sourceStarted = performance.now();
-      const files = servedSourceFiles(source);
-      if (!files.length) throw new Error('served_source_inventory_empty');
-      for (let offset = 0; offset < files.length; offset += 16) {
-        await Promise.all(files.slice(offset, offset + 16).map(async file => {
-          const url = new URL(`/${file.path.slice('frontend/'.length)}?raw&import`, context.baseUrl);
-          const response = await page!.request.get(url.toString());
-          if (!response.ok() || sha256(viteRawSource(await response.text())) !== file.sha256) {
-            throw new Error(`served_source_mismatch:${file.path}`);
-          }
-          verifiedSourceFiles++;
-        }));
-      }
+      ({ release: servedRelease, files: verifiedSourceFiles } = await verifyServedSource(page, context.baseUrl, source));
       timings.servedSourceVerificationMs = performance.now() - sourceStarted;
       await page.waitForFunction(() => Boolean(window.__MODEL_EVALUATOR__));
       timings.pageReadyMs = performance.now() - pageStarted;
@@ -248,6 +245,10 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
             /swiftshader|software/i.test(`${gpuAdapter.vendor} ${gpuAdapter.architecture} ${gpuAdapter.device}`)) {
           throw new Error('real WebGPU adapter unavailable or differs from device manifest');
         }
+      }
+      if (context.options.fillerSteps !== undefined) {
+        if (context.options.fillerSteps !== 'gap_check_only' || candidateId !== 'v2:base.en') throw new Error('filler_steps_unsupported');
+        await page.evaluate(() => { window.__PRIVATE_V2_GAP_CHECK_ONLY__ = true; });
       }
       const initializeStarted = performance.now();
       const state = await page.evaluate(({ id, backend, consentToDownload }) =>
@@ -281,8 +282,13 @@ export function createAdapter(context: AdapterContext): ModelAdapter {
     async decode(pcm16k: Float32Array): Promise<void> {
       if (!page || pending) throw new Error('candidate browser is unavailable or has an unfinalized take');
       const bytes = Buffer.from(pcm16k.buffer, pcm16k.byteOffset, pcm16k.byteLength);
-      pending = await page.evaluate((base64) => window.__MODEL_EVALUATOR__!.decodePcmBase64(base64),
+      const { transcript, inputSha256, stages } = await page.evaluate((base64) => window.__MODEL_EVALUATOR__!.decodePcmBase64(base64),
         bytes.toString('base64'));
+      pending = { transcript, inputSha256, ...(stages ? { stages: [
+        { name: 'pause_cuts', ...stages.plain },
+        ...(stages.secondListen ? [{ name: 'second_listen', ...stages.secondListen }] : []),
+        ...(stages.gapCheck ? [{ name: 'gap_check', ...stages.gapCheck }] : []),
+      ] } : {}) };
     },
     async finalize() {
       if (!pending) throw new Error('no pending candidate decode');

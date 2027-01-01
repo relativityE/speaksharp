@@ -48,7 +48,9 @@ type WorkerRequest =
      * #1818: decode the take again with a prompt of fillers and add those it agrees on to `parts`, the finished text of each window.
      * It stops at the next token once `budgetMs` has passed or it is asked to stop.
      */
-    | { id: number; type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number }
+    | { id: number; type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number; captureEvidence?: boolean;
+        /** Local evaluator only: the last step alone, as for a take too long for the second decode. */
+        gapCheckOnly?: boolean }
     /** Nobody waits for the filler pass any more. No reply: the pass itself still answers, as not complete. */
     | { id: number; type: 'stop-fillers' }
     | { id: number; type: 'destroy' };
@@ -98,7 +100,9 @@ type WorkerResponse =
     /** `gapError`: the last step failed, and the fillers both decodes agreed on, for the whole take, were kept. */
     | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string;
         /** Whether the second decode, and whether the last step, covered the whole take. */
-        agreed: boolean; settled: boolean }
+        agreed: boolean; settled: boolean;
+        /** Only when evidence was asked for: what the second decode alone gave (null when it did not finish), and its time. */
+        stages?: { agreedText: string | null; agreedMs: number } }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -452,7 +456,7 @@ async function releaseModelFromFillerPass(): Promise<void> {
  * `complete` is false when any part of the take was left out: the caller then keeps the ordinary transcript as it is.
  */
 async function transcribeFillers(
-    id: number, audio: Float32Array, texts: string[], hint: string, windowSeconds: number, budgetMs: number, pass: { stop: boolean },
+    id: number, audio: Float32Array, texts: string[], hint: string, windowSeconds: number, budgetMs: number, pass: { stop: boolean }, captureEvidence = false, gapCheckOnly = false,
 ): Promise<void> {
     if (!transcriber) throw new Error('TransformersJS worker engine not initialized. Call init() first.');
     const { tokenizer, processor, model } = transcriber as unknown as HintedDecoder;
@@ -474,7 +478,7 @@ async function transcribeFillers(
     const features: unknown[] = [];
     let added = 0;
     try {
-        for (const window of windows) {
+        for (const window of gapCheckOnly ? [] : windows) {
             await letMessagesIn();
             // At this pace the take cannot be finished in time, and a part of it is of no use: do not keep the person waiting.
             const done = agreed.length;
@@ -491,6 +495,7 @@ async function transcribeFillers(
         if (!(error instanceof FillerPassStopped)) throw error;
     }
     const decodedAgain = agreed.length === windows.length;
+    const stages = captureEvidence ? { agreedText: decodedAgain ? joinWindows(agreed) : null, agreedMs: Math.round(spent()) } : undefined;
     const from = decodedAgain ? agreed : texts;
     if (!decodedAgain) added = 0;
     let text = decodedAgain ? joinWindows(agreed) : '';
@@ -531,7 +536,7 @@ async function transcribeFillers(
             gapError = error instanceof Error ? error.name : 'Error';
         }
     }
-    post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()), agreed: decodedAgain, settled: settledAll, ...(gapError ? { gapError } : {}) });
+    post({ id, type: 'fillers', text, added: complete ? added : 0, complete, latencyMs: Math.round(spent()), agreed: decodedAgain, settled: settledAll, ...(gapError ? { gapError } : {}), ...(stages ? { stages } : {}) });
 }
 
 self.onmessage = (event: MessageEvent<WorkerRequest>) => {
@@ -552,7 +557,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                 {
                     await releaseModelFromFillerPass();
                     const pass = { stop: false, settled: Promise.resolve() };
-                    const run = transcribeFillers(request.id, request.audio, request.parts, request.hint, request.windowSeconds, request.budgetMs, pass);
+                    const run = transcribeFillers(request.id, request.audio, request.parts, request.hint, request.windowSeconds, request.budgetMs, pass, request.captureEvidence, request.gapCheckOnly);
                     pass.settled = run.catch(() => undefined);
                     fillerPass = pass;
                     try { await run; } finally { if (fillerPass === pass) fillerPass = null; }

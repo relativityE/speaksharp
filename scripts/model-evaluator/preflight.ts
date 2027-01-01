@@ -11,7 +11,8 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { requireFreeSpace, type DiskFloor } from './disk-space';
 import { verifyProjectRuntimeBindings } from './runtime-bindings.mjs';
 
-export interface ModelFile { path: string; url: string; bytes: number; sha256: string }
+/** `gitSha1` is the hash a model site gives its small text files instead of a SHA-256; `sha256` is then empty. */
+export interface ModelFile { path: string; url: string; bytes: number; sha256: string; gitSha1?: string }
 export interface LocalModel { assetDirectory: string; files: ModelFile[] }
 /**
  * A file this run created: a file put in its place by anyone else is not ours. Linux reuses a deleted file's `ino` at once, so its size and last write, read just before it is
@@ -76,7 +77,8 @@ async function assertPlainFolders(root: string, path: string): Promise<void> {
     if (!found.isDirectory()) throw new Error(`PREFLIGHT_MODEL_DIRECTORY: ${relative(root, current)} is a link or a file, so it was left alone.`);
   }
 }
-const isReviewed = (bytes: number, sha256: string, file: ModelFile) => bytes === file.bytes && sha256 === file.sha256;
+const hashFor = (file: ModelFile) => (file.gitSha1 ? createHash('sha1').update(`blob ${file.bytes}\0`) : createHash('sha256'));
+const isReviewed = (bytes: number, digest: string, file: ModelFile) => bytes === file.bytes && digest === (file.gitSha1 ?? file.sha256);
 
 export interface ModelFileOptions {
   download: boolean; floor: DiskFloor; signal?: AbortSignal; fetcher?: typeof fetch; log?: Log;
@@ -97,7 +99,7 @@ export async function ensureModelFiles(root: string, model: LocalModel, options:
     if (!found) { missing.push(file); continue; }
     const bytes = found.isFile() ? await readFile(target) : null;
     // It was here before this run, so it is not ours to replace.
-    if (!bytes || !isReviewed(bytes.length, createHash('sha256').update(bytes).digest('hex'), file)) {
+    if (!bytes || !isReviewed(bytes.length, hashFor(file).update(bytes).digest('hex'), file)) {
       throw new Error(`PREFLIGHT_MODEL_FILE_DIFFERS: ${relative(root, target)} is not the reviewed file, and was left alone. Move it away and rerun.`);
     }
   }
@@ -128,7 +130,7 @@ async function fetchModelFile(root: string, target: string, file: ModelFile, { f
   const mine: OwnedFile = { path: partial, dev, ino };
   owned.push(mine);
   try {
-    const hash = createHash('sha256');
+    const hash = hashFor(file);
     let size = 0, unchecked = 0;
     try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {

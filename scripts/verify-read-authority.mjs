@@ -22,7 +22,7 @@ import { appendFileSync } from 'node:fs';
 // TypeScript helper the unit tests execute. This script previously re-implemented all three, so the
 // tested classifier and the one that actually runs in production could drift apart silently while
 // every classifier test stayed green. Run with `node --experimental-strip-types` — Node is pinned to
-// 22.12.0 by .nvmrc, which supports it.
+// 22.23.4 by .nvmrc, which supports it.
 import { projectRefFromUrl, isLoadBalancerHost, probeProject, classifyFromProjectProbe }
     from '../tests/helpers/readEndpointAuthority.ts';
 

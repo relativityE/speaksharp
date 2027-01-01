@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { chromium } from 'playwright';
-import { configuredAssetDigest, createAdapter } from '../../../scripts/model-evaluator/adapters/candidate-browser';
+import { configuredAssetDigest, createAdapter, serveMoonshineRuntime } from '../../../scripts/model-evaluator/adapters/candidate-browser';
 import { sha256 } from '../../../scripts/model-evaluator/source-binding';
 import graniteManifest from '../fixtures/model-evaluator/candidate-granite-turboctc.json';
 import { CANDIDATES } from '../../../frontend/src/services/transcription/candidateRegistry';
@@ -124,5 +124,25 @@ describe('#1565 candidate asset binding', () => {
       await expect(adapter.initialize()).rejects.toThrow(fault === 'stale_release' ? 'served_release' : 'served_source_mismatch');
       expect(initialize).not.toHaveBeenCalled();
     } finally { await adapter.dispose(); launch.mockRestore(); vi.unstubAllGlobals(); delete window.__MODEL_EVALUATOR__; }
+  });
+});
+
+describe('the page Moonshine loads in', () => {
+  it('serves the thread script to workers and isolates the page, or its runtime never starts', async () => {
+    const routes: Array<{ from: string; url: string; reply: (route: never) => unknown }> = [];
+    const add = (from: string) => async (url: string, reply: (route: never) => unknown) => { routes.push({ from, url, reply }); };
+    const page = { route: add('page'), context: () => ({ route: add('context') }) };
+    await serveMoonshineRuntime(page as never, process.cwd());
+    const reply = async (url: string) => {
+      const sent: Array<{ headers?: Record<string, string>; body?: Buffer }> = [];
+      const route = { fulfill: async (value: object) => { sent.push(value); }, fetch: async () => ({ headers: () => ({ 'content-type': 'text/html' }) }) };
+      await routes.find((entry) => entry.url === url)!.reply(route as never);
+      return sent[0];
+    };
+    const isolated = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'credentialless' };
+    expect(routes.map(({ from, url }) => `${from} ${url}`)).toEqual(['context **/moonshine.wasm', 'context **/moonshine.mjs?worker_file*', 'page **/model-evaluator.local.html']);
+    expect((await reply('**/moonshine.mjs?worker_file*')).headers).toEqual(isolated);
+    expect((await reply('**/moonshine.mjs?worker_file*')).body!.length).toBeGreaterThan(1000);
+    expect((await reply('**/model-evaluator.local.html')).headers).toEqual({ 'content-type': 'text/html', ...isolated });
   });
 });

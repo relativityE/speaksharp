@@ -45,7 +45,7 @@ export interface CorpusRunInput {
 export interface CorpusRow extends SttEvidenceRow {
     thermal_state: ThermalState;
     wer_detail: ReturnType<typeof wordErrorRate> | null;
-    /** filler_v1 P/R/F1 — null unless the route is proven and a transcript+ground truth exist. */
+    /** filler_v2 P/R/F1 — null unless the route is proven and a transcript+ground truth exist. */
     filler_metric: PrfResult | null;
     /** punct_v1 sentence-placement P/R/F1 — same guard. */
     punctuation_metric: PrfResult | null;

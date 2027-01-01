@@ -389,7 +389,7 @@ const CANDIDATE_DEFINITIONS = deepFreeze({
             + 'qualification awaits the PO-authorized human comparison and down-selection',
         comparisonReady: true,
         engine: 'moonshine-streaming',
-        execution: { family: 'moonshine-streaming', variant: 'MOONSHINE_STREAMING_MEDIUM', modelArch: 'MOONSHINE_STREAMING_MEDIUM', implemented: true, liveResultKind: 'snapshot', preprocessing: PCM_16K, decode: moonshineDecode('MediumStreaming') },
+        execution: { family: 'moonshine-streaming', variant: 'MOONSHINE_STREAMING_MEDIUM', modelArch: 'MOONSHINE_STREAMING_MEDIUM', implemented: true, liveResultKind: 'snapshot', preparationBudgetMs: 120_000, preprocessing: PCM_16K, decode: moonshineDecode('MediumStreaming') },
         runtime: { package: '@moonshine-ai/moonshine-wasm', version: '0.1.5' },
         model: {
             id: 'medium-streaming-en',

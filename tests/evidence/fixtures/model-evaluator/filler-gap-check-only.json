@@ -1,0 +1,4 @@
+{
+  "version": 1,
+  "adapterOptions": { "candidateId": "v2:base.en", "fillerSteps": "gap_check_only" }
+}

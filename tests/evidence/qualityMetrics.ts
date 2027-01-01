@@ -4,13 +4,19 @@
  * a new version. Every rate is `null` when it is unmeasurable (no reference/hypothesis items), NEVER a
  * fabricated 1.0 or 0 — the same honesty rule WER follows.
  */
+import { CANONICAL } from '../../frontend/src/services/transcription/fillerHintMerge';
+import { builtInFillerKeyFor } from '../../frontend/src/utils/fillerVariants';
 import { normalizeTranscript } from './werMetric';
 
-export const FILLER_METRIC_VERSION = 'filler_v1';
+/** v2: which words are fillers, and which filler each spelling is, comes from the app's one table instead of a second list kept here. */
+export const FILLER_METRIC_VERSION = 'filler_v2';
 export const PUNCTUATION_METRIC_VERSION = 'punct_v1';
 
-/** Disfluency lexicon for filler_v1 (normalized tokens). */
-const FILLERS = new Set(['um', 'umm', 'uh', 'uhh', 'er', 'err', 'erm', 'ah', 'ahh', 'hmm', 'mm', 'mmm']);
+/** The spoken filler (um, uh, ah) a word is, in any spelling the app counts or its second listen can write: "umm" is an um. */
+export function vocalFillerOf(word: string): 'um' | 'uh' | 'ah' | null {
+    const key = Object.hasOwn(CANONICAL, word) ? CANONICAL[word] : builtInFillerKeyFor(word);
+    return key === 'um' || key === 'uh' || key === 'ah' ? key : null;
+}
 
 export interface PrfResult {
     version: string;
@@ -49,10 +55,10 @@ function prf(version: string, refItems: string[], hypItems: string[]): PrfResult
     return { version, truePositives: tp, falsePositives: fp, falseNegatives: fn, precision, recall, f1, referenceCount: refItems.length, hypothesisCount: hypItems.length };
 }
 
-/** filler_v1 — recognition of disfluencies. Whisper commonly drops fillers, so recall is honestly low. */
+/** filler_v2 — recognition of disfluencies. Whisper commonly drops fillers, so recall is honestly low. */
 export function fillerPrf(referenceGroundTruth: string, hypothesis: string): PrfResult {
-    const ref = normalizeTranscript(referenceGroundTruth).filter((t) => FILLERS.has(t));
-    const hyp = normalizeTranscript(hypothesis).filter((t) => FILLERS.has(t));
+    const ref = normalizeTranscript(referenceGroundTruth).flatMap((t) => vocalFillerOf(t) ?? []);
+    const hyp = normalizeTranscript(hypothesis).flatMap((t) => vocalFillerOf(t) ?? []);
     return prf(FILLER_METRIC_VERSION, ref, hyp);
 }
 

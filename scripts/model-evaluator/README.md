@@ -1,11 +1,81 @@
-# Compare speech models
+# Evaluate the models
 
-One command compares two models on the same recordings and writes a report:
+```sh
+pnpm model:evaluate
+```
+
+That is the whole command. It measures the app's speech model with each filler step, then the app's Focus Points model on the same
+recordings, and prints one table for each. It downloads nothing. Reports go to `.cache/model-evaluator/reports/`.
+
+To compare other models with the app's full finalization, give their names. A model that isn't on the computer needs `--download`:
+
+```sh
+pnpm model:evaluate peel-listen-71mb parakeet-110m --download
+```
+
+It prints one table: today's app beside every model, with PASS or FAIL and the reasons. The rules are the same for every model and are
+in `screen.ts`:
+
+- **Word errors:** no group (real voices, computer voices, speech with no pauses) more than 1 percentage point worse than today.
+- **Sentences:** none lost or repeated.
+- **Real-voice fillers:** none lost, misnamed more often, or added.
+
+Speed, computer-voice fillers, memory and download size are shown and never decide the result. Words written on silence don't decide it
+either, but are flagged as a release blocker. **A PASS means the model is worth a browser test. It does not approve one:** live streaming in
+the browser, on the exact version tested here, is the deciding test. `NOT MEASURED` and `NOT SUPPORTED` are written out, never left blank or counted as zero.
+
+**Nothing a model writes can disappear.** Each result keeps the raw output, the text the app would show, and any phrase the app would hide.
+Words in brackets count as words the model wrote, on speech and on silence. Only the known markers listed in
+`tests/evidence/modelText.ts`, such as `[BLANK_AUDIO]`, are left out of scoring.
+
+Models are fetched, measured, closed and removed one at a time. To print the table again: `pnpm model:evaluate --screen <report> <report>`.
+
+# Add a model
+
+Describe it in `models.json`. No code changes for a supported type:
+
+```json
+"my-model": {
+  "address": "owner/name/folder@<full 40-character revision>",
+  "type": "transducer",
+  "streaming": false,
+  "decoding": "greedy_search"
+}
+```
+
+| Setting | Allowed values |
+| --- | --- |
+| `address` | A public Hugging Face page, an optional folder, and the exact revision |
+| `type` | `transducer` (Zipformer, Parakeet TDT), `whisper`, `moonshine`, `senseVoice`, `nemoCtc`, `zipformerCtc`, `canary`, `cohereTranscribe` |
+| `streaming` | `true` or `false`. Only `transducer`, `nemoCtc` and `zipformerCtc` can stream in this runtime |
+| `decoding` | `greedy_search`, or `modified_beam_search` for a transducer |
+| `maxActivePaths` | 1 to 32. Required with `modified_beam_search`, refused otherwise |
+
+All but `maxActivePaths` are required. **Nothing is guessed from a name:** a missing, unknown or impossible setting is refused before anything is
+fetched, and so is a page whose files don't fit the declared type. A setting that is allowed but wrong, such as `streaming` on a model that
+wasn't made for it, shows only when the model loads.
+
+The resolved configuration holds the declared settings, the revision, the runtime, and every file with its size and hash. It is saved in
+`.cache/model-evaluator/manifests/` and copied into every report.
+
+An entry can instead be the path of a manifest, for a model that has its own adapter. New weights for a type the app already runs need a
+package descriptor and `pnpm model:import package.json`. Any other type needs one adapter in `adapters/` (`initialize`, `decode`, `finalize`,
+`dispose`) and a manifest naming it in `adapterModule`.
+
+The shared adapter runs outside Chrome on one processor thread: it measures the model, not the browser or the app, and its times compare only
+with other models it runs.
+
+**An adapter is for evaluation only.** Running a new type of model inside the app also needs an app engine, typed profile and asset pins, plus
+product proof and owner approval.
+
+# Choose the files yourself
+
+The full form compares any two models on the same recordings and writes a report:
 
 ```sh
 F=tests/evidence/fixtures/model-evaluator
 pnpm model:evaluate --baseline $F/baseline-shared-v2.json \
-  --candidate $F/candidate-kirinki-110m-int8.json \
+  --candidate $F/candidate-granite-turboctc.json \
   --corpus $F/corpus-synthetic-smoke.json \
   --device $F/device-local-registered.json \
   --out .cache/model-evaluator/report.json --download
@@ -22,19 +92,6 @@ It does the setup itself:
 - **Memory:** both models stay loaded and take turns on each recording, which gives the fairest timing. Add `--one-at-a-time` on a computer with 8 GB of memory: each model is loaded, measured and closed before the next one starts.
 
 `HOLD` is the expected result of a clean comparison without an approved policy. It means "measured, not approved". Read the transcripts, word error rate and filler counts in the report.
-
-# Add a model
-
-| The new model is | You add | New code |
-| --- | --- | --- |
-| A new export of a compact NeMo TDT model (Parakeet 110M, Kirinki) | One candidate manifest; copy `candidate-kirinki-110m-int8.json` | None |
-| New weights for a type the app already runs | One package descriptor, then `pnpm model:import package.json` | None |
-| A new type of model | One adapter in `adapters/` implementing `adapter.ts`, and one manifest that names it in `adapterModule` | One file |
-
-The adapter has four methods: `initialize`, `decode`, `finalize` and `dispose`. The runner loads whatever file `adapterModule` names; there is no list to register it in.
-
-**An adapter is for evaluation only.** Running a new type of model inside the app also needs an app engine, typed profile and asset pins, plus product proof and owner approval. An adapter that runs under Node measures the model, not the browser or the app.
-
 
 ---
 
@@ -103,7 +160,7 @@ separate approval.
 
 ## Command-line and shared SpeakSharp modes
 
-Use the existing frozen dependency tree matching `pnpm-lock.yaml`, Node 22.12.0,
+Use the existing frozen dependency tree matching `pnpm-lock.yaml`, Node 22.23.4,
 pnpm 10.29.1 and installed Chrome. A clean checkout alone does not include ignored
 speech weights or dependencies. `model:evaluate` restores the locked
 speech libraries itself. Obtain approval before downloading models; verify each
@@ -245,7 +302,7 @@ the documented setup, consent and shared-host interlock prerequisites.
 
 Using the same shared baseline manifest in both arms proves adapter execution and baseline-vs-baseline mechanics, not candidate non-inferiority. The three synthetic WAVs are one speaker cluster, lack required noisy/accented/long-take/Focus slices, and have no approved numeric policy; a successful smoke therefore returns HOLD (exit code 2). FAIL exits 1. This first increment never emits an overall PASS: even if its model-only comparison passes, missing product-path and required metrics hold acceptance. A report's transcript content is from public synthetic fixtures only; do not publish private recordings or user transcripts.
 
-The current bounded slate is incumbent Whisper, Granite TurboCTC and Parakeet TDT. Retained v4, distil and Moonshine manifests belong to earlier comparisons; retaining them does not select those alternatives. WebGPU needs a real-device run with a headed browser and checked GPU vendor. The local browser adapter uses `model-evaluator.local.html`, a dev-server-only page excluded from Vite's production build input; it requires `VITE_INTERNAL_BUILD=true`. The unchanged lock retains `@huggingface/transformers@4.3.0`; configured package pins are not introspected weight identity. Older v4 receipts describe the former pin-set check, not present execution. Current model-only and browser evaluators reject retired v4 candidates; do not run the historical manifests. Moonshine's model/revision also come from configured pins because its runtime does not introspect them; its pinned loader verifies downloaded bytes.
+The current bounded slate is incumbent Whisper, Granite TurboCTC and Parakeet TDT. Other manifests belong to earlier comparisons; keeping them does not select those models. WebGPU needs a real-device run with a headed browser and checked GPU vendor. The local browser adapter uses `model-evaluator.local.html`, a dev-server-only page excluded from Vite's production build input; it requires `VITE_INTERNAL_BUILD=true`. The unchanged lock retains `@huggingface/transformers@4.3.0`; configured package pins are not introspected weight identity. Older v4 receipts describe the former pin-set check, not present execution. Current model-only and browser evaluators reject retired v4 candidates; do not run the historical manifests. Moonshine's model/revision also come from configured pins because its runtime does not introspect them; its pinned loader verifies downloaded bytes.
 
 Current scope: pooled and per-slice WER, paired cluster-bootstrap upper bounds, model/input identity, finalized decode latency, audio duration and real-time factor. Each completed transcript records the shipping coachable-filler regex count, the same count on its human reference, and detected keys. This is **final-transcript detection**, not a human-annotated contextual filler score or the product's interim/final counting path.
 
@@ -256,3 +313,20 @@ This successor reconciles retained #1567 source `6846c01e` with current main and
 The browser adapters disable the page's HTTP cache and record model-asset response bytes and the request window visible to Playwright. Dedicated-worker cache state is unproven, and a v4 worker can fetch assets absent from that browser-level counter. For v4, use the separate `workerAcquisition` receipt for model fetch time and coverage; its `completeness`, `reasonCode`, and `unobservableReason` must accompany any reported number. Cross-origin responses without Timing-Allow-Origin can hide byte sizes, so null bytes are not zero. Neither request window isolates network transfer from gaps between requests. Total adapter initialization includes browser launch and asset verification, including elapsed time on failed attempts; it is **not** pure model-load time.
 
 The runner marks first useful partial, isolated cold model load, persistent cache size, browser/worker memory, and product start-stop-next-take as unavailable. Focus keyword coverage, a complete multi-speaker/slice corpus, and separate Open Mic/Focus browser proof remain required before accepting a model. A corpus assembled only from the smoke fixtures cannot produce PASS. Policy margins require Product Owner acceptance before a real candidate run; do not tune them from observed results.
+
+## Meaning models and the results table
+
+```bash
+F=tests/evidence/fixtures/model-evaluator
+pnpm model:evaluate --baseline $F/meaning-shipped.json --candidate $F/meaning-shipped.json \
+  --corpus $F/corpus-meaning.json --device $F/device-local-wasm.json --speech-report speech.json --out meaning.json
+```
+
+`--table` prints one table from finished speech reports. It refuses reports made with other recordings, scoring rules, code or
+device setup, so numbers that can't be compared never share a table:
+
+```bash
+pnpm model:evaluate --table speech.json other-speech.json
+```
+
+Recordings of real people stay under `.cache/model-evaluator/`, which git ignores. Never commit one, or a report made from one.
