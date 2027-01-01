@@ -12,6 +12,7 @@ export const STEP = Object.freeze({
   upload: 'Upload one prebuilt production release',
   served: 'Verify the canonical served identity',
   settled: 'Confirm the provider finished this exact upload',
+  live: 'Verify production points at this exact upload',
 });
 
 const stop = reason => ({ state: 'stop', reason });
@@ -40,7 +41,7 @@ export function handshake(question, jobs, { runId, sha }) {
   if (question === 'frontend-done') {
     if (!frontend) return stop('frontend_job_missing');
     if (frontend.status !== 'completed') return WAIT;
-    return frontend.conclusion === 'success' && [STEP.upload, STEP.served, STEP.settled].every(name => passed(frontend, name)) ? READY : stop('frontend_not_verified');
+    return frontend.conclusion === 'success' && [STEP.upload, STEP.served, STEP.settled, STEP.live].every(name => passed(frontend, name)) ? READY : stop('frontend_not_verified');
   }
   return stop('unknown_question');
 }
@@ -77,21 +78,25 @@ export const REVIEWED_ENDS = Object.freeze({});
 export const proofUrl = ({ runId, attempt, sha, jobId, end }) => `https://speaksharp-public.vercel.app/?releaseProof=${runId}-${attempt}-${sha}-${jobId}-${end}`;
 const PROOF = /^https:\/\/speaksharp-public\.vercel\.app\/\?releaseProof=([1-9]\d*)-([1-9]\d*)-([0-9a-f]{40})-([1-9]\d*)-(none|all|dpl_[A-Za-z0-9]+)$/;
 const LINK = /^https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
-const DAY = 24 * 60 * 60_000;
 const kind = end => (end.startsWith('dpl_') ? 'finished' : end);
 
-/** What the lasting record alone proves: `finished`, `none`, `all`, `missing` (no proof) or `conflict` (anything that does not add up). */
+/**
+ * What the lasting record alone proves: `finished`, `none`, `all`, `missing` (no proof) or `conflict` (anything that does not add up).
+ *
+ * GitHub names its own app on the record, but on a status only the person who started the run. So each status must come from that same
+ * person and from no other app. Nothing in GitHub's answer tells such a status from one that person's own token wrote, which is why the
+ * job itself is asked first, for as long as GitHub still has it.
+ */
 function lastingProof(record, statuses, runId, jobId) {
   const claims = statuses.filter(status => /releaseProof/.test(status.environment_url ?? ''));
+  const own = status => status.creator?.id === record.creator?.id && Number.isSafeInteger(status.creator?.id) && !status.performed_via_github_app;
+  if (!statuses.every(own) || new Set(claims.map(status => status.environment_url)).size > 1) return { end: 'conflict' };
   if (!claims.length) return { end: 'missing' };
-  if (new Set(claims.map(status => status.environment_url)).size !== 1) return { end: 'conflict' };
   const [, run, attempt, sha, job, value] = PROOF.exec(claims[0].environment_url) ?? [];
-  // GitHub adds `inactive` later, when a newer record replaces this one. The job itself ends in exactly one of the other three.
-  const ends = new Set(statuses.map(status => status.state).filter(state => ['success', 'failure', 'error'].includes(state)));
-  const [state] = ends, end = value && kind(value);
-  const trusted = value && run === runId && job === jobId && sha === record.sha && ends.size === 1
-    && claims.some(status => status.state === state)
-    && (end === 'all' ? state === 'success' : end === 'none' ? state !== 'success' : true);
+  // A job ends once. GitHub adds `inactive` later, when a newer record replaces this one.
+  const [last, ...more] = statuses.filter(status => ['success', 'failure', 'error'].includes(status.state)), end = value && kind(value);
+  const trusted = value && run === runId && job === jobId && sha === record.sha && !more.length && claims.includes(last)
+    && (end === 'all' ? last.state === 'success' : end === 'none' ? last.state !== 'success' : true);
   return trusted ? { end, attempt } : { end: 'conflict' };
 }
 
@@ -107,28 +112,31 @@ function endFromJob(job) {
   return uploads.length === 1 && uploads[0].conclusion === 'skipped' ? 'none' : 'open';
 }
 
-/** The job behind a record, only if GitHub still holds it and it is this workflow's own deliberate run on main. */
+/**
+ * The job behind a record. `gone` only when GitHub answers "not found" for both the job and its run, as it does once it has dropped their
+ * details; any other failed read throws. No `job` and not `gone`: what answered is not this workflow's own deliberate run on main.
+ */
 async function jobBehind(read, runId, jobId, sha) {
-  const [run, job] = await Promise.all([read(`${REPOSITORY}/actions/runs/${runId}`), read(`${REPOSITORY}/actions/jobs/${jobId}`)]).catch(() => [null, null]);
+  const ask = path => read(`${REPOSITORY}/actions/${path}`).catch(error => { if (error?.status === 404) return null; throw error; });
+  const [run, job] = await Promise.all([ask(`runs/${runId}`), ask(`jobs/${jobId}`)]);
   const own = run?.path === '.github/workflows/production-release.yml' && run.event === 'workflow_dispatch' && run.head_branch === 'main' && String(run.id) === runId;
-  return own && String(job.id) === jobId && String(job.run_id) === runId && job.head_sha === sha && run.head_sha === sha ? job : null;
+  const matches = own && job && String(job.id) === jobId && String(job.run_id) === runId && job.head_sha === sha && run.head_sha === sha;
+  return { gone: run === null && job === null, job: matches ? job : null };
 }
 
 /** One record: how its upload ended, or `open` with what is known about it. */
-async function judge(read, record, statuses, now) {
+async function judge(read, record, statuses) {
   const links = new Set(statuses.map(status => status.log_url));
   const [runId, jobId] = links.size === 1 ? LINK.exec([...links][0] ?? '')?.slice(1) ?? [] : [];
-  const found = { id: record.id, runId: runId ?? null, jobId: jobId ?? null, sha: record.sha, ended: null };
-  if (!jobId) return { ...found, end: 'open' };
-  const proof = lastingProof(record, statuses, runId, jobId);
-  if (proof.end === 'conflict') return { ...found, end: 'open' };
-  // A proof stands by itself only once the job's details may be gone. Until then the two must agree.
-  const recent = !(now - Date.parse(record.created_at) > DAY);
-  if (proof.end !== 'missing' && !recent) return { ...found, ended: true, end: proof.end };
-  const job = await jobBehind(read, runId, jobId, record.sha);
-  if (!job) return { ...found, end: 'open' };
-  const end = endFromJob(job), agrees = proof.end === 'missing' || (proof.end === end && proof.attempt === String(job.run_attempt));
-  return { ...found, attempt: String(job.run_attempt), frontend: job.name === FRONTEND_JOB, ended: job.status === 'completed', end: agrees ? end : 'open' };
+  const found = { id: record.id, runId: runId ?? null, attempt: null, jobId: jobId ?? null, sha: record.sha, ended: null, end: 'open' };
+  if (!jobId) return found;
+  const proof = lastingProof(record, statuses, runId, jobId), { gone, job } = await jobBehind(read, runId, jobId, record.sha);
+  // The proof stands by itself only once the job is gone. Until then the two must agree.
+  if (gone) return proof.attempt ? { ...found, attempt: proof.attempt, ended: true, end: proof.end } : found;
+  if (!job) return found;
+  const end = endFromJob(job), attempt = String(job.run_attempt);
+  const agrees = proof.end === 'missing' || (proof.end === end && proof.attempt === attempt);
+  return { ...found, attempt, frontend: job.name === FRONTEND_JOB, ended: job.status === 'completed', end: agrees ? end : 'open' };
 }
 
 /**
@@ -143,7 +151,7 @@ async function judge(read, record, statuses, now) {
  * Time passing, the version production serves, or an upload the provider does not list proves nothing. A missing, foreign, incomplete or
  * unreadable history throws.
  */
-export async function unsettledUploads(read, own = {}, { reviewed = REVIEWED_ENDS, now = Date.now() } = {}) {
+export async function unsettledUploads(read, own = {}, { reviewed = REVIEWED_ENDS } = {}) {
   const open = [];
   let last = Infinity;
   for (let page = 1; page <= 10; page++) {
@@ -160,7 +168,7 @@ export async function unsettledUploads(read, own = {}, { reviewed = REVIEWED_END
         if (record.performed_via_github_app?.slug !== 'github-actions' || record.task !== 'deploy' || record.ref !== 'main') throw new Error('foreign record');
         const statuses = await read(`${REPOSITORY}/deployments/${record.id}/statuses?per_page=100`);
         if (!Array.isArray(statuses) || statuses.length >= 100) throw new Error('incomplete statuses');
-        return judge(read, record, statuses, now);
+        return judge(read, record, statuses);
       }));
       for (const upload of judged) {
         if (upload.end === 'all') return open;
@@ -169,7 +177,7 @@ export async function unsettledUploads(read, own = {}, { reviewed = REVIEWED_END
         if (upload.runId && exception?.runId === upload.runId && exception.evidence) continue;
         // The job that is asking, or the one it is releasing with, is its own to judge; an earlier attempt of the same run is not.
         if (upload.frontend && upload.runId === String(own.runId) && upload.attempt === String(own.attempt)) continue;
-        open.push({ runId: upload.runId, jobId: upload.jobId, sha: upload.sha, ended: upload.ended });
+        open.push({ runId: upload.runId, attempt: upload.attempt, jobId: upload.jobId, sha: upload.sha, ended: upload.ended });
       }
     }
     if (records.length > since.length) {

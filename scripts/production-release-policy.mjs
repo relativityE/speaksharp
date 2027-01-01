@@ -226,7 +226,7 @@ export async function readGithub(path) {
         redirect: 'error', signal: AbortSignal.timeout(15_000),
         headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json' },
     });
-    if (!response.ok) throw new Error('read unavailable');
+    if (!response.ok) throw Object.assign(new Error('read unavailable'), { status: response.status });
     return JSON.parse(await boundedBody(response));
 }
 

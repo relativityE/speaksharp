@@ -671,7 +671,7 @@ jobs:
     if: ${{ inputs.deploy_production == true && inputs.operation == 'settle-frontend-upload' && needs.validate-frontend-upload-settlement.result == 'success' }}
     environment:
       name: production-frontend
-      url: ${{ steps.settled.outputs.proof || format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id) }}
+      url: ${{ steps.settled.outputs.proof || (steps.settled.outcome && format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id)) || '' }}
     concurrency:
       group: production-database-migrations
       cancel-in-progress: false
@@ -807,6 +807,16 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: node scripts/frontend-upload-settled.mjs own
+      # Finished is not published: the provider may have refused it, and the served commit could be an older upload of the same commit.
+      - name: Verify production points at this exact upload
+        id: live
+        timeout-minutes: 4
+        env:
+          RELEASE_JOB: ${{ job.check_run_id }}
+          VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: node scripts/frontend-upload-settled.mjs live
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:
