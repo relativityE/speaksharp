@@ -1,7 +1,8 @@
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { loadRepeatTakeComparison, type PartChange, type PointChange, type PointLevel } from '@/services/progress/repeatTakeComparison';
+import { loadRepeatTakeComparison, type PartChange, type PointChange, type PointLevel, type RepeatTakeComparison as RepeatTakeComparisonResult } from '@/services/progress/repeatTakeComparison';
+import { readUntilSettled } from '@/services/progress/settledRead';
 import { SCORE_PART_COPY, signedPoints } from '@/services/progress/sessionImprovementCopy';
 
 const RANK: Record<PointLevel, number> = { missed: 0, partly: 1, made: 2 };
@@ -25,14 +26,23 @@ function Part({ part }: { part: PartChange }) {
     );
 }
 
+/** Nothing in the comparison can still be waiting for this take's own score or points. */
+const settled = ({ score, points }: RepeatTakeComparisonResult): boolean =>
+    score?.status !== 'not_scored' && points?.status !== 'not_checked' && points?.status !== 'different_set';
+
 /** PO 2027-01-01: on a repeat, what changed from the take it repeats: the score, each part of it, and which Focus Points were made. */
-export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, compareDelivery }: {
+export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, compareDelivery, justRecorded = false }: {
     sessionId: string; originalSessionId: string; ownerId: string; compareDelivery: boolean;
+    /** The take was saved a moment ago: what is still being written is read again before anything is called missing. */
+    justRecorded?: boolean;
 }) {
     const query = useQuery({
         // Under this take's own score key, so a score that settles later refreshes this too.
-        queryKey: ['sessionImprovementV3', ownerId, sessionId, 'repeat-of', originalSessionId, compareDelivery],
-        queryFn: () => loadRepeatTakeComparison({ sessionId, originalSessionId, ownerId, compareDelivery }),
+        queryKey: ['sessionImprovementV3', ownerId, sessionId, 'repeat-of', originalSessionId, compareDelivery, ...(justRecorded ? ['after-take'] : [])],
+        queryFn: ({ signal }) => {
+            const read = () => loadRepeatTakeComparison({ sessionId, originalSessionId, ownerId, compareDelivery });
+            return justRecorded ? readUntilSettled(read, settled, signal) : read();
+        },
         staleTime: 60_000,
         retry: false,
     });
@@ -43,7 +53,8 @@ export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, co
         </div>
     );
     const { score, points } = query.data ?? {};
-    if (!score && !points) return null;
+    // The saved session page says why elsewhere; right after recording, this card is the only place.
+    if (!score && !points) return justRecorded && query.data ? <p data-testid="repeat-take-not-compared" className="text-sm text-foreground/80">The two takes couldn’t be compared.</p> : null;
     return (
         <div data-testid="repeat-take-comparison" className="space-y-1 border-b border-primary/20 pb-2 text-sm text-foreground">
             <h3 className="font-semibold">What changed</h3>

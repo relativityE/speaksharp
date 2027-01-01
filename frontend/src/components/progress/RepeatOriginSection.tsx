@@ -1,11 +1,10 @@
 import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
-import React, { useEffect, useRef, useSyncExternalStore } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { useAuthProvider } from '@/contexts/AuthProvider';
-import { loadRepeatOrigin } from '@/services/progress/loadRepeatOrigin';
-import { openAttemptSnapshot, subscribeOpenAttempt } from '@/services/progress/openAttempt';
+import type { RepeatOriginView } from '@/services/progress/loadRepeatOrigin';
+import { useRepeatOrigin } from './useRepeatOrigin';
 import { COUNTED_FILLERS_LABEL, formatOriginalSessionLabel, formatRepeatValues, LEGACY_FILLER_TARGET_COPY, practiceTargetSentence, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
 import { repeatPaceSentence } from './repeatPaceCopy';
 import { RepeatTakeComparison } from './RepeatTakeComparison';
@@ -25,50 +24,59 @@ const TIP_RETENTION_COPY = 'This tip is kept with this repeat until you save ano
 const NO_TIP_COPY = 'No coaching tip is kept for this repeat.';
 const NOT_MEASURED_COPY = 'Not measured in both takes.';
 
+type RepeatView = Extract<RepeatOriginView, { status: 'repeat' }>;
+/** `comparisons` exists only for a pair the loader proved comparable. */
+const comparesDelivery = (view: RepeatView): boolean => Boolean(view.comparisons) && !view.comparisons?.fillerMethodDiffers;
+
+const RepeatOriginError: React.FC<{ onRetry: () => void }> = ({ onRetry }) => (
+    <div data-testid="repeat-origin-error" role="alert" className="flex flex-wrap items-center gap-2 text-sm text-foreground/80">
+        <span>Whether this session repeats an earlier one could not be checked.</span>
+        <Button type="button" variant="outline" size="sm" data-testid="repeat-origin-retry" onClick={onRetry}>Retry</Button>
+    </div>
+);
+
+const RepeatOriginLink: React.FC<{ view: RepeatView }> = ({ view }) => {
+    const label = formatOriginalSessionLabel(view.originalCreatedAt);
+    return (
+        <p className="text-sm font-semibold text-foreground">
+            <Link data-testid="repeat-origin-link" to={`/progress/${encodeURIComponent(view.originalSessionId)}`} className="rounded-sm text-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground">
+                {label ? `Repeat of your ${label} session` : 'Repeat of your earlier session'}
+            </Link>
+        </p>
+    );
+};
+
+/**
+ * PO 2027-01-01: the same comparison on the screen right after recording, for a take the server linked to the one it repeats.
+ * Nothing for any other take, or until that link is stored. The saved session page holds the rest of the repeat's detail.
+ */
+export const AfterTakeRepeat: React.FC<{ sessionId: string; ownerId: string }> = ({ sessionId, ownerId }) => {
+    const query = useRepeatOrigin(sessionId, ownerId);
+    if (query.isPending) return null;
+    const view = query.data;
+    const failed = query.isError || !view || view.status === 'error';
+    if (!failed && view.status !== 'repeat') return null;
+    return (
+        <section data-testid="after-take-repeat" aria-label="Repeat of an earlier session" aria-live="polite" className="mt-3.5 space-y-1 rounded-[14px] border border-neutral-border-strong bg-white px-5 py-[18px]">
+            {failed || view.status !== 'repeat' ? <RepeatOriginError onRetry={() => { void query.refetch(); }} /> : <>
+                <RepeatOriginLink view={view} />
+                <RepeatTakeComparison sessionId={sessionId} originalSessionId={view.originalSessionId} ownerId={ownerId}
+                    compareDelivery={comparesDelivery(view)} justRecorded />
+            </>}
+        </section>
+    );
+};
+
 export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId }) => {
     const { user } = useAuthProvider();
     const userId = user?.id ?? null;
-    const query = useQuery({
-        queryKey: ['repeatOrigin', sessionId, userId],
-        queryFn: () => loadRepeatOrigin(sessionId, userId as string),
-        enabled: !!sessionId && !!userId,
-        staleTime: 60 * 1000,
-    });
-    // The attempt that makes this session a repeat is resolved after save without blocking it (`resolveOpenAttemptWith`),
-    // so a page opened first can read `none` while it is still pending. Resolving clears the open-attempt handoff, which
-    // notifies here (this tab, or another tab through the storage event): read again whenever the handoff changes and
-    // this page does not already show a repeat, so the block appears without a reload. A read already in flight may have
-    // seen the attempt still pending, and `refetch()` would only join it (no data is cached yet), so the fresh read is
-    // queued until that read settles.
-    const handoff = useSyncExternalStore(subscribeOpenAttempt, openAttemptSnapshot, () => null);
-    const lastHandoff = useRef(handoff);
-    const queuedRead = useRef(false);
-    const { refetch, isFetching } = query;
-    const showsRepeat = query.data?.status === 'repeat';
-    useEffect(() => {
-        if (lastHandoff.current === handoff) return;
-        lastHandoff.current = handoff;
-        if (!userId || showsRepeat) return;
-        if (isFetching) queuedRead.current = true;
-        else void refetch();
-    }, [handoff, userId, showsRepeat, isFetching, refetch]);
-    useEffect(() => {
-        if (isFetching || !queuedRead.current) return;
-        queuedRead.current = false;
-        if (userId && !showsRepeat) void refetch();
-    }, [isFetching, userId, showsRepeat, refetch]);
+    const query = useRepeatOrigin(sessionId, userId);
 
     if (!userId || query.isPending) return null;
     const view = query.data;
-    if (query.isError || !view || view.status === 'error') return (
-        <div data-testid="repeat-origin-error" role="alert" className="flex flex-wrap items-center gap-2 text-sm text-foreground/80">
-            <span>Whether this session repeats an earlier one could not be checked.</span>
-            <Button type="button" variant="outline" size="sm" data-testid="repeat-origin-retry" onClick={() => { void query.refetch(); }}>Retry</Button>
-        </div>
-    );
+    if (query.isError || !view || view.status === 'error') return <RepeatOriginError onRetry={() => { void query.refetch(); }} />;
     if (view.status !== 'repeat') return null;
 
-    const label = formatOriginalSessionLabel(view.originalCreatedAt);
     const metric = TARGET_METRIC_LABELS[view.target.metric];
     const result = view.repeatResult;
     // PO/Sam 2026-12-24: an old clarity target is named, but its score, outcome and movement are not shown.
@@ -83,14 +91,9 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
     }) : null;
     return (
         <section data-testid="repeat-origin" aria-label="Repeat of an earlier session" className="rounded-xl border border-primary/20 bg-background p-4 space-y-1">
-            <p className="text-sm font-semibold text-foreground">
-                <Link data-testid="repeat-origin-link" to={`/progress/${encodeURIComponent(view.originalSessionId)}`} className="rounded-sm text-foreground underline underline-offset-4 hover:decoration-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-foreground">
-                    {label ? `Repeat of your ${label} session` : 'Repeat of your earlier session'}
-                </Link>
-            </p>
-            {/* `comparisons` exists only for a pair the loader proved comparable. */}
+            <RepeatOriginLink view={view} />
             <RepeatTakeComparison sessionId={sessionId} originalSessionId={view.originalSessionId} ownerId={userId}
-                compareDelivery={Boolean(view.comparisons) && !view.comparisons?.fillerMethodDiffers} />
+                compareDelivery={comparesDelivery(view)} />
             {view.tip.status === 'saved' && (
                 <>
                     <p data-testid="repeat-origin-tip" className="text-sm text-foreground/80">
