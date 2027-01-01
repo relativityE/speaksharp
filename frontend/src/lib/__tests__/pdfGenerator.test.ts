@@ -137,6 +137,20 @@ describe('generateSessionPdf', () => {
     for (const gone of ['Comparable Progress', 'Practice this next', 'Cut filler words toward', 'Clearer than your']) expect(savedPdf.text).not.toContain(gone);
   });
 
+  // PO 2027-01-01: the report gives the same one step the review shows, never "you're on track" beside a pause step.
+  it('exports the pause step of an on-pace Open Mic take, and keeps the on-track text when its silence was on target', async () => {
+    const next_action_signal = deriveNextActionSignal({ durationSeconds: 120, wordCount: 280, wpm: 140, countedFillerTotal: 0 });
+    const take = (silencePercentage: number, product = 'open_mic') => ({ ...mockSession, product, duration: 120, wpm: 140, next_action_signal,
+      pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 2, longestPause: 3 } }) as Session;
+    await generateSessionPdf(take(32), 'TestUser');
+    expect((await getSavedPdf()).text).toContain('(Shorten your pauses.) Tj');
+    vi.mocked(saveAs).mockClear();
+    await generateSessionPdf(take(12), 'TestUser');
+    const onTrack = (await getSavedPdf()).text;
+    expect(onTrack).toContain('(Your Next Action) Tj');
+    expect(onTrack).not.toContain('Shorten your pauses');
+  });
+
   // #1258 (PM RETURN, #1535): callers report `session_pdf_downloaded` only on a real save, so the generator says which.
   it('resolves true once the PDF is handed to the browser, and false (with the failure toast) when generation fails', async () => {
     const { toast } = await import('sonner');

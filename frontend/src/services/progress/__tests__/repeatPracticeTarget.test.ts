@@ -46,6 +46,21 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); clearOpenAttempt(); setCurrentLogin(null, null); });
 
+describe('PO 2027-01-01: the pause step carries into the repeat', () => {
+    const PAUSE_TEXT = 'Shorten your pauses.';
+    const pauseRow = (silencePercentage: number) => row('open_mic', ON_TRACK, { wpm: 140, duration: 60,
+        pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
+    it('the step shown is the step practised', async () => {
+        rowRead.mockResolvedValue(pauseRow(32));
+        const reference = await validateDisplayedTarget(snapshot({ instruction: PAUSE_TEXT }));
+        await expect(resolveRepeatTarget('owner-1', 'source-1', reference, () => true)).resolves.toMatchObject({ instruction: PAUSE_TEXT });
+    });
+    it('CONTROL: the same words on a take whose silence was on target are refused', async () => {
+        rowRead.mockResolvedValue(pauseRow(12));
+        await expect(validateDisplayedTarget(snapshot({ instruction: PAUSE_TEXT }))).rejects.toThrow('repeat-target-unavailable');
+    });
+});
+
 describe('#1548 legacy Focus sessions without a product marker (Codex P1 r4340455532)', () => {
     // Focus sessions saved before sessions.product existed: the saved review already resolves them as Focus from durable
     // coverage, so Practice again must too, and only from complete durable Focus identity with a saved missed point.

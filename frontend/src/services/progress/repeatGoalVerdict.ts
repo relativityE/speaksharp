@@ -14,6 +14,7 @@
  * words; judging one against the other would invent a result. A target the cue did not name (clear delivery) makes none.
  */
 import { PACE_MIN_WPM, PACE_MAX_WPM, paceOnTrack } from '@/contracts/pacePractice';
+import { pauseDirectionFor, SILENCE_IDEAL } from '@/contracts/pausePractice';
 import type { StructuredTarget } from './progressPresentation';
 import type { RepeatResultView } from './loadSessionProgress';
 
@@ -51,4 +52,14 @@ export function repeatGoalCopy(verdict: RepeatGoalVerdict): string | null {
     const goal = `Pace goal of ${verdict.min}–${verdict.max} words per minute`;
     const inBand = verdict.value >= verdict.min && verdict.value <= verdict.max;
     return verdict.kind === 'achieved' ? `${goal}: ${inBand ? 'achieved' : 'close enough to count'} on this repeat.` : `${goal}: not yet on this repeat.`;
+}
+
+/** PO 2027-01-01: the pause step's goal, judged on the repeat's own silence with the rule that gave the step. Null when either is missing. */
+export function repeatPauseGoalCopy({ lifecycle, pauseGoal }: { lifecycle: string; pauseGoal?: { silencePercent: number | null } }): string | null {
+    const silence = pauseGoal?.silencePercent;
+    if (lifecycle !== 'completed' || silence === null || silence === undefined) return null;
+    const [min, max] = SILENCE_IDEAL;
+    const goal = `Pause goal of ${min}\u2013${max}% silence`;
+    return pauseDirectionFor(silence) !== null ? `${goal}: not yet on this repeat (${Math.round(silence)}%).`
+        : `${goal}: ${silence >= min && silence <= max ? 'achieved' : 'close enough to count'} on this repeat (${Math.round(silence)}%).`;
 }

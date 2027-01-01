@@ -8,7 +8,8 @@ import { useRepeatOrigin } from './useRepeatOrigin';
 import { COUNTED_FILLERS_LABEL, formatOriginalSessionLabel, formatRepeatValues, LEGACY_FILLER_TARGET_COPY, practiceTargetSentence, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
 import { repeatPaceSentence } from './repeatPaceCopy';
 import { RepeatTakeComparison } from './RepeatTakeComparison';
-import { repeatGoalCopy, repeatGoalVerdict } from '@/services/progress/repeatGoalVerdict';
+import { SILENCE_IDEAL } from '@/contracts/pausePractice';
+import { repeatGoalCopy, repeatGoalVerdict, repeatPauseGoalCopy } from '@/services/progress/repeatGoalVerdict';
 
 /**
  * Outcome 4, first increment: on a repeat's Progress page, say which session it repeated (linked) and what the stored
@@ -83,7 +84,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
     const legacyTarget = view.target.metric === 'clear_delivery';
     const shownAbove = !legacyTarget && view.lifecycle === 'completed' && result?.status === 'available';
     // #1265: the repeat judged against the goal the cue gave (achieved / not yet); no line when there is no valid claim.
-    const goalLine = repeatGoalCopy(repeatGoalVerdict(view));
+    const goalLine = repeatGoalCopy(repeatGoalVerdict(view)) ?? repeatPauseGoalCopy(view);
     // Present only when the pace-comparison flag is on (the loader adds it). When the stored target is pace and its
     // values are already shown above, the pace line keeps only the variation sentence so the numbers are not repeated.
     const paceSentence = view.pace ? repeatPaceSentence(view.pace, {
@@ -111,7 +112,8 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
             )}
             {/* An older filler target counted other words too, so it is not shown beside today's counted values. */}
             {!result?.legacyConflict && (
-                <p data-testid="repeat-origin-target" className="text-sm text-foreground/80">{practiceTargetSentence(view.target)}</p>
+                <p data-testid="repeat-origin-target" className="text-sm text-foreground/80">{view.pauseGoal
+                    ? `Practice target: Pauses, ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}% silence.` : practiceTargetSentence(view.target)}</p>
             )}
             {view.lifecycle === 'not_comparable' && !legacyTarget && (
                 <p data-testid="repeat-origin-outcome" className="text-sm text-foreground/80">

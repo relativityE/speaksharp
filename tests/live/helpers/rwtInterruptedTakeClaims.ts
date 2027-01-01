@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { classifyTarget, sha256Hex, type SavedRead, type TargetRow } from './rwtLateCoaching';
-import { openMicNextAction, savedNextActionCopy } from '../../../frontend/src/services/review/savedNextAction';
+import { savedNextActionCopy } from '../../../frontend/src/services/review/savedNextAction';
 import { loadedReviewSessionId } from './rwtJ1dJourney';
 import { routeInJourneyDocument, stillInJourneyDocumentOn, unchangedDocument } from './rwtOnePageReview';
 import type { RenderedCoaching } from './rwtCoachingEvidence';
@@ -182,9 +182,8 @@ export const SAVED_NEXT_ACTION_HEADING = 'What to improve';
 export function expiredNextActionBinding(count: number, action: { session: string | null; kind: string | null; title: string; measure: string; lines: readonly string[] } | null,
     sessionId: string, row: TargetRow): 'bound' | 'unbound' | 'unverified' {
     if (count !== 1 || !action || action.session !== sessionId) return 'unbound';
-    if (!('next_action_signal' in row)) return 'unverified';
-    const expected = openMicNextAction(row.next_action_signal);
-    if (!expected) return 'unverified';
+    const expected = expectedOpenMicNext(row);
+    if (!expected || typeof expected === 'string') return 'unverified';
     const copy = savedNextActionCopy(expected);
     // The whole visible block must be exactly the heading, the title and the measure (Sam's review of bd4d0dfe): any other shown
     // copy anywhere in it, a changed heading or extra text inside the title is unbound, never passed as guidance.

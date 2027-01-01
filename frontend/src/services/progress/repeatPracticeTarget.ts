@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getSupabaseClient } from '@/lib/supabaseClient';
-import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction } from '@/services/review/savedNextAction';
+import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction, type SavedOpenMicTake } from '@/services/review/savedNextAction';
 import { loadSavedFocusPointsCoverage } from '@/services/objective/savedFocusPointsCoverage';
 import { authEpoch, currentOwnerId } from '@/services/loginSessionLog';
 import { getOpenAttemptForUser, openAttemptSnapshot, REPEAT_TARGET_CRITERION, subscribeOpenAttempt, type RepeatTargetReference } from './openAttempt';
@@ -49,11 +49,11 @@ export async function savedActionInstruction(action: SavedNextAction): Promise<{
 async function source(ownerId: string, sessionId: string, current: () => boolean) {
     const check = () => { if (!current()) throw unavailable(); };
     check();
-    const { data, error } = await getSupabaseClient().from('sessions').select('product,next_action_signal')
+    const { data, error } = await getSupabaseClient().from('sessions').select('product,next_action_signal,wpm,duration,pause_metrics')
         .eq('id', sessionId).eq('user_id', ownerId).maybeSingle();
     check();
     if (error || !data) throw unavailable();
-    const row = data as { product?: unknown; next_action_signal?: unknown };
+    const row = data as SavedOpenMicTake & { product?: unknown };
     const marker = row.product === 'open_mic' || row.product === 'focus_points' ? row.product : null;
     if (marker === null && row.product != null) throw unavailable();
     // A Focus repeat needs the complete durable point set and its saved results. A legacy row saved before sessions.product
@@ -61,7 +61,7 @@ async function source(ownerId: string, sessionId: string, current: () => boolean
     let coverage: Awaited<ReturnType<typeof loadSavedFocusPointsCoverage>> | null = null;
     let action: SavedNextAction | null;
     if (marker === 'open_mic') {
-        action = openMicNextAction(row.next_action_signal);
+        action = openMicNextAction(row);
     } else {
         coverage = await loadSavedFocusPointsCoverage(sessionId);
         check();

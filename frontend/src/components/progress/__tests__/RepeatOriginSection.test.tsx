@@ -102,6 +102,15 @@ describe('outcome 4 RepeatOriginSection', () => {
         expect(screen.queryByTestId('repeat-pace-comparison')).toBeNull();
     });
 
+    it('PO 2027-01-01: a repeat of a take whose step was its pauses names that goal and judges it, not the legacy target', async () => {
+        loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED, pauseGoal: { silencePercent: 12 },
+            target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 88, units: 'points' } }));
+        renderSection();
+        expect(await screen.findByTestId('repeat-origin-target')).toHaveTextContent(/^Practice target: Pauses, 5–20% silence\.$/);
+        expect(screen.getByTestId('repeat-origin')).toHaveTextContent('Pause goal of 5–20% silence: achieved on this repeat (12%).');
+        expect(screen.getByTestId('repeat-origin')).not.toHaveTextContent(/legacy/i);
+    });
+
     it('CASUALTY: a legacy Clear Delivery target is named as legacy, with no clarity values, outcome or progress', async () => {
         loadRepeatOrigin.mockResolvedValue(repeat({ comparisons: MEASURED,
             target: { metric: 'clear_delivery', direction: 'maintain', targetValue: 88, units: 'points' },

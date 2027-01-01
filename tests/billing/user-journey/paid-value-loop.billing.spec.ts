@@ -338,7 +338,7 @@ class PaidValueLoop {
     this.stage = 'coaching';
     // Coaching is requested automatically after the save; the stored pair is the authority for what must render.
     const stored = await this.poll(async () => {
-      const read = await this.admin.from('sessions').select('ai_suggestions,next_action_signal').eq('id', this.firstTake).eq('user_id', this.uid).maybeSingle();
+      const read = await this.admin.from('sessions').select('ai_suggestions,next_action_signal,wpm,duration,pause_metrics').eq('id', this.firstTake).eq('user_id', this.uid).maybeSingle();
       requireFact(!read.error, 'coaching_read_failed');
       return read.data?.ai_suggestions ? read.data : null;
     }, row => row !== null, 'coaching_not_saved', 180_000);
@@ -449,7 +449,7 @@ class PaidValueLoop {
       await other.goto(`${this.targets.app}/account`);
       await expect(other.getByTestId('membership-status')).toContainText('Membership · Active');
       assertComparisonShown(expected, await this.observeComparison(other));
-      const stored = await this.admin.from('sessions').select('ai_suggestions,next_action_signal').eq('id', this.firstTake).maybeSingle();
+      const stored = await this.admin.from('sessions').select('ai_suggestions,next_action_signal,wpm,duration,pause_metrics').eq('id', this.firstTake).maybeSingle();
       requireFact(!stored.error, 'coaching_read_failed');
       const review = other.getByTestId('saved-review');
       requireFact(coachingShownAsSaved(savedCoaching(stored.data?.ai_suggestions), await shownCoaching(review), this.firstTake, stored.data),

@@ -26,6 +26,7 @@ function query(table: string) {
 }
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ from: (t: string) => query(t), rpc: vi.fn() }) }));
 import { loadRepeatOrigin } from '../loadRepeatOrigin';
+import { repeatPauseGoalCopy } from '../repeatGoalVerdict';
 import { deriveNextActionSignal } from '@/utils/nextAction';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 
@@ -88,5 +89,39 @@ describe('controls: no pace goal the original did not give', () => {
         const view = await loadRepeatOrigin('B', USER);
         expect(view.status).toBe('repeat');
         expect(view).not.toHaveProperty('originalPaceGoal');
+    });
+});
+
+describe('PO 2027-01-01: the repeat knows the pause goal the original take gave', () => {
+    const measured = (silencePercentage: number) => ({ product: 'open_mic', wpm: 140, duration: 60,
+        pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
+    const pair = (original: Row, repeat: Row) => {
+        seed(cueAt(140));
+        tables.sessions = tables.sessions.map((row) => ({ ...row, ...(row.id === 'A' ? original : repeat) }));
+    };
+    it.each([
+        ['met', 12, 'Pause goal of 5\u201320% silence: achieved on this repeat (12%).'],
+        ['close', 23, 'Pause goal of 5\u201320% silence: close enough to count on this repeat (23%).'],
+        ['not met', 30, 'Pause goal of 5\u201320% silence: not yet on this repeat (30%).'],
+    ])('%s', async (_label, silence, copy) => {
+        pair(measured(32), measured(silence));
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).toMatchObject({ status: 'repeat', pauseGoal: { silencePercent: silence } });
+        expect(repeatPauseGoalCopy({ lifecycle: 'completed', ...(view as { pauseGoal?: { silencePercent: number | null } }).pauseGoal && { pauseGoal: { silencePercent: silence } } })).toBe(copy);
+    });
+    it('a repeat with no usable pause measurement is not judged', async () => {
+        pair(measured(32), { ...measured(12), pause_metrics: null });
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ pauseGoal: { silencePercent: null } });
+        expect(repeatPauseGoalCopy({ lifecycle: 'completed', pauseGoal: { silencePercent: null } })).toBeNull();
+    });
+    it('a repeat that is not complete is not judged', () => {
+        expect(repeatPauseGoalCopy({ lifecycle: 'not_comparable', pauseGoal: { silencePercent: 12 } })).toBeNull();
+    });
+    it.each<[string, Row]>([
+        ['silence on target', measured(12)],
+        ['a Focus Points take', { ...measured(32), product: 'focus_points' }],
+    ])('CONTROL: an original with %s gave no pause goal', async (_label, original) => {
+        pair(original, measured(12));
+        expect(await loadRepeatOrigin('B', USER)).not.toHaveProperty('pauseGoal');
     });
 });

@@ -24,7 +24,8 @@ const page = (over: Partial<Parameters<typeof classifyShownNext>[0]> = {}) => ({
 const shown = (over: Partial<Extract<ShownNext, { kind: 'saved_action' }>> = {}): ShownNext =>
     ({ kind: 'saved_action', sessionId: ID, actionKind: 'pace', source: 'app', title: TITLE, measure: MEASURE, ...over });
 const NONE: ShownNext = { kind: 'no_measured_step' };
-const pace = expectedOpenMicNext({ next_action_signal: FAST });
+const MEASURED = { wpm: 140, duration: 60, pause_metrics: { silencePercentage: 12, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } };
+const pace = expectedOpenMicNext({ ...MEASURED, next_action_signal: FAST });
 
 describe('classifyShownNext', () => {
     it('one bound action, the exact sentence, or nothing', () => {
@@ -143,7 +144,7 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(expectedLiveFocusWell(POINTS, ' '), 'no saved sentence').toBeNull();
     });
     it.each([
-        ['on target', expectedOpenMicNext({ next_action_signal: null })],
+        ['on target', expectedOpenMicNext({ ...MEASURED, next_action_signal: null })],
         ['a reopened Focus take that missed a point', expectedFocusNext(['detected', 'not_detected', 'partial', null])],
         ['a reopened Focus take with every point found', expectedFocusNext(['detected', 'detected'])],
         ['no usable point result', expectedFocusNext(['unavailable', null])],
@@ -151,6 +152,12 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(expected).toBeNull();
         expect(shownNextAgrees(NONE, ID, 'Pause.', expected)).toBe(true);
         expect(shownNextAgrees(shown(), ID, 'Pause.', expected), 'an action the row does not give').toBe(false);
+    });
+    it('an on-pace take with too much silence shows exactly its pause step, never the "none" sentence', () => {
+        const pause = expectedOpenMicNext({ ...MEASURED, pause_metrics: { ...MEASURED.pause_metrics, silencePercentage: 32 }, next_action_signal: {
+            reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' } });
+        expect(shownNextAgrees(shown({ actionKind: 'pause', title: 'Shorten your pauses.', measure: 'This take: 32% silence. Aim for 5\u201320%.' }), ID, 'Pause.', pause)).toBe(true);
+        expect(shownNextAgrees(NONE, ID, 'Pause.', pause)).toBe(false);
     });
     it.each([
         ['a missing eligible action', NONE, ID, pace],
@@ -164,7 +171,7 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         ['an unread row, sentence shown', NONE, ID, 'unread' as const],
     ])('control: %s never agrees', (_label, step, id, expected) => expect(shownNextAgrees(step, id, 'Pause.', expected)).toBe(false));
     it('a row or a result set that was not read is unread, never "no action"', () => {
-        for (const row of [null, undefined, {}]) expect(expectedOpenMicNext(row)).toBe('unread');
+        for (const row of [null, undefined, {}, { next_action_signal: FAST }, { ...MEASURED }]) expect(expectedOpenMicNext(row)).toBe('unread');
         for (const verdicts of [null, undefined, [], ['something_else']]) expect(expectedFocusNext(verdicts)).toBe('unread');
     });
 });

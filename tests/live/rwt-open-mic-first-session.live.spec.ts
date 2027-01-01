@@ -152,6 +152,7 @@ import { RETENTION_ROW, observeCompletions, observeRetention, paceChangeVerdict,
 import { J1_REPEAT_HOLD_MAX_MS, REPEAT_HOLD_MAX_MS } from './helpers/rwtSaveHold';
 import { coachingTakeContractVerdict } from './helpers/rwtCoachingEvidence';
 import { coachingPromptBindingRow, coachingRequestBudgetRow, createCoachingTakeCapture } from './helpers/rwtCoachingCollector';
+import type { SavedOpenMicTake } from '../../frontend/src/services/review/savedNextAction';
 import { expectedOpenMicNext, nextStepShownFor, readShownNext, renderedCoachingOf, shownNextAgrees, type ExpectedNext, type ShownNext } from './helpers/rwtShownNext';
 import { LATE_COACHING_ROW, answerOrder, deferredLateCoachingSink, latestAnsweredAt, ownerSessionReader } from './helpers/rwtLateCoaching';
 import { coachingSaveTiming, combineInterruptedClaims, interruptedTimingClaim, interruptedVisibleClaim, type Claim, type TimingObservation } from './helpers/rwtInterruptedTakeClaims';
@@ -951,14 +952,14 @@ test.describe('RWT — Open Mic first session @live', () => {
                         .toBe('ready').then(() => true, () => false);
                     const retryWell = ready ? await readCoachingPhrase(card, 'review-what-went-well') : '';
                     const retryNextState = ready ? await readShownNext(card) : ({ kind: 'none' } as ShownNext);
-                    const { data: retrySaved, error: retrySavedErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal')
+                    const { data: retrySaved, error: retrySavedErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal,wpm,duration,pause_metrics')
                         .eq('id', persistedId).eq('user_id', capturedUid).single();
                     const retryPair = retrySavedErr ? null : classifySavedCoaching(retrySaved?.ai_suggestions ?? null);
                     if (retryPair?.state === 'pair') receipt.forbid(retryPair.well, retryPair.next);
                     receipt.forbid(retryWell, retryNextState.kind === 'saved_action' && retryNextState.source === 'ai' ? retryNextState.title : '');
                     // #2300: the one step shown is this take's own saved action (or the "no measured next step" sentence), as on
                     // the first read; the AI's saved tip is shown only when it names the same saved target.
-                    const retryExpected = retrySavedErr ? 'unread' as const : expectedOpenMicNext(retrySaved as { next_action_signal?: unknown } | null);
+                    const retryExpected = retrySavedErr ? 'unread' as const : expectedOpenMicNext(retrySaved as SavedOpenMicTake | null);
                     const retryMatches = ready && retryPair?.state === 'pair' && samePhrase(retryWell, retryPair.well)
                         && shownNextAgrees(retryNextState, persistedId, retryPair.next, retryExpected);
                     receipt.row('first-take coaching Try again recovers', retryMatches ? 'PASS' : 'FAIL',
@@ -1000,7 +1001,7 @@ test.describe('RWT — Open Mic first session @live', () => {
 
                 // The visible text must BE the saved coaching response, field for field (compared in Node only), and the ONE next
                 // step must be the one this take's saved pace cue gives; the AI's own step is never shown by itself.
-                const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal')
+                const { data: savedRow, error: savedAiErr } = await admin!.from('sessions').select('ai_suggestions,next_action_signal,wpm,duration,pause_metrics')
                     .eq('id', persistedId).eq('user_id', capturedUid).single();
                 if (savedAiErr) throw new Error(`saved coaching read failed (fail closed): ${savedAiErr.code ?? 'unknown'}`);
                 const savedAi = (savedRow?.ai_suggestions ?? null) as { what_worked?: unknown; what_to_try_next?: unknown } | null;
@@ -1008,7 +1009,7 @@ test.describe('RWT — Open Mic first session @live', () => {
                 savedNext = typeof savedAi?.what_to_try_next === 'string' ? savedAi.what_to_try_next.trim() : '';
                 receipt.forbid(savedWell, savedNext);
                 const wellMatches = savedWell !== '' && samePhrase(shownWell, savedWell);
-                savedNextStep = expectedOpenMicNext(savedRow as { next_action_signal?: unknown } | null);
+                savedNextStep = expectedOpenMicNext(savedRow as SavedOpenMicTake | null);
                 const nextMatches = savedNext !== '' && shownNextAgrees(shownNextState, persistedId, savedNext, savedNextStep);
                 // Under EXTERNAL a saved coaching response must still be ABSENT: a pair saved for a failed request is ours, not
                 // the provider's, so it is never waived (successDependentRow only replaces a row with no answer to compare).

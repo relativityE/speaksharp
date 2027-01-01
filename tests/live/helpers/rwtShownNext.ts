@@ -1,5 +1,5 @@
 import type { Locator } from '@playwright/test';
-import { focusNextAction, openMicNextAction, savedNextActionCopy, type SavedNextAction } from '../../../frontend/src/services/review/savedNextAction';
+import { focusNextAction, OPEN_MIC_ACTION_COLUMNS, openMicNextAction, savedNextActionCopy, type SavedNextAction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
 import {
     KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE, focusMeaningReview, isPointsFoundNote, strengthFor,
 } from '../../../frontend/src/services/review/focusMeaningReview';
@@ -74,8 +74,9 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
 /** What this take must show: its action, null when it has none, or 'unread' when its results could not be read. */
 export type ExpectedNext = SavedNextAction | null | 'all_points_found' | 'unread';
 
-export const expectedOpenMicNext = (row: { next_action_signal?: unknown } | null | undefined): ExpectedNext =>
-    row && 'next_action_signal' in row ? openMicNextAction(row.next_action_signal) : 'unread';
+/** Every column the app reads it from must have been read; a missing one is never "no step". */
+export const expectedOpenMicNext = (row: SavedOpenMicTake | null | undefined): ExpectedNext =>
+    row && OPEN_MIC_ACTION_COLUMNS.every(column => column in row) ? openMicNextAction(row) : 'unread';
 
 const SAVED_RESULTS: ReadonlySet<string> = new Set(['detected', 'partial', 'not_detected', 'unavailable']);
 /** A REOPENED Focus take whose points were not all decided by meaning: readable saved results, and no action from them. A point with no saved result is 'unavailable'. */

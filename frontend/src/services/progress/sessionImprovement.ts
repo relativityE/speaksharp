@@ -4,7 +4,7 @@ import { readTranscriptLevels, transcriptShare, type TranscriptLevels } from '@/
 import { loadSavedFocusPointsCoverage, type SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
-import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { measuredSilencePercent } from '@/contracts/pausePractice';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
 /**
@@ -91,16 +91,8 @@ function assessAvailableDelivery(row: ImprovementEvaluation, session: Improvemen
         !finiteIn(row.duration_seconds, PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS, Number.MAX_SAFE_INTEGER) ||
         !integerIn(row.word_count, PROGRESS_ELIGIBILITY.MIN_WORD_COUNT, Number.MAX_SAFE_INTEGER)) return null;
 
-    let pause: number | null = null;
-    if (hasValidPauseEvidence(session.pause_metrics)) {
-        const { silencePercentage, transitionPauses, extendedPauses, longestPause } = session.pause_metrics as Record<string, unknown>;
-        // The placeholder of zeros is already refused above. Zero counted pauses is a real measurement; a count without a length is not.
-        if (finiteIn(silencePercentage, 0, 100) && integerIn(transitionPauses, 0, Number.MAX_SAFE_INTEGER) &&
-            integerIn(extendedPauses, 0, Number.MAX_SAFE_INTEGER) &&
-            finiteIn(longestPause, transitionPauses + extendedPauses > 0 ? Number.MIN_VALUE : 0, row.duration_seconds)) {
-            pause = inBand(silencePercentage, SILENCE_IDEAL, SILENCE_TOLERANCE);
-        }
-    }
+    const silence = measuredSilencePercent(session.pause_metrics, row.duration_seconds);
+    const pause = silence === null ? null : inBand(silence, SILENCE_IDEAL, SILENCE_TOLERANCE);
     // #38 (PO 2026-12-23): the review's counted words from the take's own saved map, not the evaluation's all-word total.
     const fillers = countedFillers(row, session);
     return {

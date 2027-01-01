@@ -23,11 +23,13 @@
  * sentence) when either take lacks it. `repeat-origin-pace` (:163-165) is the pace sentence.
  *
  * Wiring: J1.d, on each known take it already reopens after the return; every take that renders `repeat-origin` (J1.b's repeat)
- * is judged. The saved attempt is read from the page with the page's own session (RLS, two GETs, no write). 0 s of waiting.
+ * is judged. The saved attempt is read from the page with the page's own session (RLS, two or three GETs, no write). 0 s of waiting.
  * Deterministic (HOLDS-BARS.md §3): J1.b's own row requires the available repeat result, and exactly then v5 renders its clarity
  * block and v6b2 its measured comparisons; a run where no shown repeat reached that form HOLDs `no_stored_comparison`.
  */
 import { COUNTED_FILLERS_LABEL, LEGACY_CLEAR_DELIVERY_LABEL, TARGET_METRIC_LABELS } from '../../../frontend/src/components/progress/repeatOutcomeCopy';
+import { SILENCE_IDEAL } from '../../../frontend/src/contracts/pausePractice';
+import { openMicNextAction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
 import type { SavedSignal } from './rwtDeliveryMarkers';
 
 export const REPEAT_ORIGIN_ROW = 'repeat-page-shows-saved-target-no-clarity';
@@ -88,7 +90,11 @@ export function fillerMapSaved(signal: SavedSignal | null | undefined): boolean 
 }
 
 /** What the owner saved for this repeat: how its attempt resolved, the practised tip (null: none kept), its target metric and the original take. */
-export interface RepeatSaved { tip: string | null; targetMetric: string; originalId: string; lifecycle: 'completed' | 'not_comparable' }
+export interface RepeatSaved {
+    tip: string | null; targetMetric: string; originalId: string; lifecycle: 'completed' | 'not_comparable';
+    /** Read only for an original already at a good pace (no pace goal): its saved measures, which say whether its one step was its pauses. */
+    original?: SavedOpenMicTake & { product?: unknown };
+}
 
 /**
  * Self-contained (page.evaluate): the owner's saved attempt for `id` and its recommendation, with the page's own stored session
@@ -122,7 +128,10 @@ export async function readRepeatSavedInPage(a: { origin: string; anon: string; i
     const rec = recs[0] as { id?: unknown; source_session_id?: unknown; target_metric?: unknown };
     if (rec.id !== at.recommendation_id || typeof rec.source_session_id !== 'string' || typeof rec.target_metric !== 'string') return null;
     const tip = typeof at.practised_tip === 'string' && at.practised_tip.trim() !== '' ? at.practised_tip.trim() : null;
-    return { tip, targetMetric: rec.target_metric, originalId: rec.source_session_id, lifecycle: at.lifecycle };
+    const saved = { tip, targetMetric: rec.target_metric, originalId: rec.source_session_id, lifecycle: at.lifecycle as RepeatSaved['lifecycle'] };
+    if (rec.target_metric !== 'clear_delivery') return saved;
+    const originals = await read(`sessions?select=product,next_action_signal,wpm,duration,pause_metrics&id=eq.${encodeURIComponent(rec.source_session_id)}`);
+    return originals?.length === 1 ? { ...saved, original: originals[0] as NonNullable<RepeatSaved['original']> } : null;
 }
 
 /** One reopened take: what the page showed, what was saved (undefined: unread), and whether each take measured pace and pauses. */
@@ -140,6 +149,8 @@ export interface RepeatObservation {
 export type RepeatOriginVerdict = { status: 'PASS' | 'FAIL' | 'HOLD'; reason: string; detail: string };
 const norm = (t: unknown) => (typeof t === 'string' ? t.replace(/\s+/g, ' ').trim() : '');
 const shownNumber = (t: string | null) => t !== null && /\d/.test(t);
+/** RepeatOriginSection.tsx `repeat-origin-target` for a repeat of a take whose step was its pauses. */
+const PAUSE_TARGET = `Practice target: Pauses, ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}% silence.`;
 /** RepeatOriginSection.tsx `repeat-pace-comparison`: both takes' measured pace. */
 const ON_PACE_COMPARISON = /^Pace: \d+ → \d+ words per minute$/;
 const changeShown = (t: string | null) => t !== null && /\d\s*→\s*\d/.test(t);
@@ -174,7 +185,10 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
         return { status: 'FAIL', reason: 'tip_not_original', detail: 'the tip shown is not the original take\'s saved tip' };
     }
     if (r.target !== null) {
-        const want = o.saved.targetMetric === 'clear_delivery' ? `Practice target: ${LEGACY_CLEAR_DELIVERY_LABEL}.`
+        const original = o.saved.original;
+        // PO 2027-01-01: an on-pace original whose step was its pauses names that goal instead of the retired clarity one.
+        const pauseStep = o.saved.targetMetric === 'clear_delivery' && original?.product === 'open_mic' && openMicNextAction(original)?.kind === 'pause';
+        const want = pauseStep ? PAUSE_TARGET : o.saved.targetMetric === 'clear_delivery' ? `Practice target: ${LEGACY_CLEAR_DELIVERY_LABEL}.`
             : TARGET_METRIC_LABELS[o.saved.targetMetric as keyof typeof TARGET_METRIC_LABELS] ? `Practice target: ${TARGET_METRIC_LABELS[o.saved.targetMetric as keyof typeof TARGET_METRIC_LABELS]}, ` : null;
         if (want === null || !r.target.startsWith(want)) {
             return { status: 'FAIL', reason: 'target_not_saved', detail: 'the practice target shown is not the saved practice target' };

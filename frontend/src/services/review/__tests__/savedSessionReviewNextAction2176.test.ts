@@ -28,6 +28,7 @@ const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked.', 
 const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
 const BASELINE = { reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: 'rec_v1' };
 const ON_TRACK = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
+const pauses = (silencePercentage: number) => ({ silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 });
 const coverage = (statuses: Array<'detected' | 'not_detected' | 'unavailable'>, meaningVerified = true): SavedFocusPointsCoverage => ({
     kind: 'coverage', detected: statuses.filter((x) => x === 'detected').length, total: statuses.length, evidenceRows: statuses.length,
     brief: { briefId: 'b', projectId: 'p', topic: 'Synthetic' },
@@ -52,6 +53,20 @@ describe('R3 #2176: the reopened take carries its one saved, measurable next act
             row = saved({ next_action_signal: signal });
             expect((await loadSavedSessionReview('s1')).nextAction).toBeUndefined();
         }
+    });
+
+    it.each([
+        ['far too much silence', 32, 'less_silence'],
+        ['almost no silence', 1, 'more_silence'],
+    ] as const)('PO 2027-01-01: Open Mic on pace with %s gives the pause step, measured', async (_label, silencePercent, direction) => {
+        row = saved({ next_action_signal: ON_TRACK, wpm: 140, pause_metrics: pauses(silencePercent) });
+        expect((await loadSavedSessionReview('s1')).nextAction).toEqual({ kind: 'pause', direction, silencePercent });
+    });
+
+    it('Focus Points never gets the pause step, even on pace with too much silence', async () => {
+        row = saved({ product: 'focus_points', next_action_signal: ON_TRACK, wpm: 140, pause_metrics: pauses(40) });
+        focus = coverage(['detected', 'detected']);
+        expect((await loadSavedSessionReview('s1')).nextAction).toBeUndefined();
     });
 
     it('Focus Points: the missed points against the whole set, never the pace cue saved on the same row', async () => {

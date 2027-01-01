@@ -52,9 +52,9 @@ vi.mock('@/services/review/savedSessionReview', () => ({ loadSavedSessionReview:
 import { sessionService } from '../domainServices';
 import { openMicNextAction, savedNextActionCopy, type SavedNextAction } from '@/services/review/savedNextAction';
 
-const paceAction = (value: number) => openMicNextAction({
+const paceAction = (value: number) => openMicNextAction({ next_action_signal: {
     reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value, comparator: 'above_target', templateVersion: 'rec_v1',
-}) as SavedNextAction;
+} }) as SavedNextAction;
 
 describe('sessionService.getRecentReviewable (#1042 PR4 — narrow Practice Home read)', () => {
     beforeEach(() => {

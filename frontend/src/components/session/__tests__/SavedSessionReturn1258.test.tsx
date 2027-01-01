@@ -60,7 +60,7 @@ describe('one take, one pace (#8)', () => {
     it('the immediate review, measured action, saved metrics and reopened take all say 66', () => {
         const review = resolveReviewPace({ snapshotMetrics: null, savedRow: saved, reviewSessionId: saved.id, authUserId: saved.user_id, saveConfirmed: true });
         expect(review).toEqual({ kind: 'saved', wpm: 66 });
-        const action = openMicNextAction(deriveNextActionSignal({ durationSeconds: 54, wordCount: 60, wpm: CANONICAL, countedFillerTotal: 0 }));
+        const action = openMicNextAction({ next_action_signal: deriveNextActionSignal({ durationSeconds: 54, wordCount: 60, wpm: CANONICAL, countedFillerTotal: 0 }) });
         expect(action).toMatchObject({ kind: 'pace', measuredWpm: 66 });
         expect(savedNextActionCopy(action!).measure).toBe('This take: 66 words per minute.');
         expect(getSessionAnalysisMetrics(saved).wpm).toBe(66);

@@ -16,6 +16,7 @@
  * or the paid Open Mic limits, and does not replace the human coaching review (COACH-01) or value observations (VALUE-01).
  */
 import { expectedOpenMicNext, shownNextAgrees, type ShownNext } from '../../live/helpers/rwtShownNext';
+import type { SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
 import { REQUIRED_STEPS, receipt, requireFact } from './contract';
 import { readSavedReview, type SavedReview } from '../../../frontend/src/components/practice/lastSessionFix';
 import {
@@ -75,7 +76,7 @@ const normalize = (text: string | null) => (text ?? '').replace(/\s+/g, ' ').tri
  * is the one this take's saved pace cue gives — its own action, or the "no measured next step" sentence when it saved none.
  */
 export function coachingShownAsSaved(saved: SavedReview, shown: { well: string | null; next: ShownNext },
-  sessionId: string | undefined, row: { next_action_signal?: unknown } | null): boolean {
+  sessionId: string | undefined, row: SavedOpenMicTake | null): boolean {
   return normalize(shown.well).length > 0 && normalize(shown.well) === normalize(saved.whatWorked)
     && shownNextAgrees(shown.next, sessionId ?? null, saved.whatToTryNext, expectedOpenMicNext(row));
 }

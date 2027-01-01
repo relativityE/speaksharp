@@ -1,6 +1,7 @@
 import type { PracticeSession } from '@/types/session';
 import { getSessionAnalysisMetrics, ANALYTICS_THRESHOLDS } from './sessionAnalysis';
 import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
+import { SILENCE_IDEAL } from '@/contracts/pausePractice';
 import { hasValidPauseEvidence } from './metricValidity';
 
 /**
@@ -30,7 +31,7 @@ export const FILLER_RATE_ZERO_QUALITY = 10; // fillers/min at/above which the fi
 // consumes that authority rather than maintaining its own [120,160], so no surface disagrees on the band.
 export const PACE_IDEAL: [number, number] = [ANALYTICS_THRESHOLDS.TARGET_WPM_MIN, ANALYTICS_THRESHOLDS.TARGET_WPM_MAX];
 export const PACE_TOLERANCE = 60; // wpm outside the band to reach quality 0
-export const SILENCE_IDEAL: [number, number] = [5, 20]; // % of session that is silence — healthy band
+export { SILENCE_IDEAL }; // % of session that is silence — healthy band
 export const SILENCE_TOLERANCE = 20; // percentage points outside the band to reach quality 0
 
 const clamp01 = (v: number): number => Math.max(0, Math.min(1, v));
