@@ -546,6 +546,11 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
             expect(await receiptFor(take(TAKE)))
                 .toEqual({ duration_seconds: 60, word_count: 121, wpm: 66.1, filler_count: 2, clarity_score: 84 });
         });
+        it('says whether the visit was a labelled test, so a customer\'s own test visit is not their first save', async () => {
+            expect((await fullReceiptFor(take(TAKE))).test_visit).toBe(false);
+            window.sessionStorage.setItem('ss_test_visit', '1');
+            try { expect((await fullReceiptFor(take(TAKE))).test_visit).toBe(true); } finally { window.sessionStorage.removeItem('ss_test_visit'); }
+        });
         it('a measure the take did not save is absent, never the live one', async () => {
             expect(await receiptFor(take(TAKE, { ...saved, fillerCount: null, fillerEvidenceKind: 'unobservable', wpm: null })))
                 .toEqual({ duration_seconds: 60, word_count: 121, clarity_score: 84 });

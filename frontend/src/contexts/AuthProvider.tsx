@@ -18,6 +18,7 @@ import { clearLoginSessions, loginStartedAtOf, setCurrentLogin } from '@/service
 import { loadPracticePrivacy } from '@/services/practicePrivacy';
 import { clearLocalStorageExceptUnsettledStarts, resumeReconnectForSignedInOwner } from '@/services/recordingLease';
 import { readProgressFocus } from '@/lib/progressFocusPreference';
+import { noteAccount } from '@/services/conversionOutcome';
 
 /**
  * AUTHENTICATION PROVIDER
@@ -192,6 +193,7 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
         analyticsBuffer.resetIdentity();
       }
       identifiedAnalyticsUserRef.current = null;
+      noteAccount(null);
       // #1259s — a DEFINITIVELY signed-out visitor is a settled identity too. Model setup begins during
       // page initialisation, so acquisition events wait for this moment; without releasing them here a
       // signed-out visitor's events would queue forever and never be measured.
@@ -232,6 +234,8 @@ export function AuthProvider({ children, initialSession = null }: AuthProviderPr
     appliedClaimSignatureRef.current = claimSignature;
     analyticsBuffer.identify(userId); // user.id only — no email/PII to PostHog
     identifiedAnalyticsUserRef.current = userId;
+    // After identify, so a newly confirmed account is counted under its own identity.
+    noteAccount(sessionStateRef.current?.user ?? null);
     // IDENTIFY FIRST, THEN RELEASE. Flushing before identify would attribute a returning user's cold
     // load to anonymous traffic while their warm load landed under their own identity, so the two could
     // never be compared — the exact question this telemetry exists to answer. The account is named, so

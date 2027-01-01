@@ -27,6 +27,7 @@ import { analyticsBuffer } from './services/AnalyticsBuffer';
 import { emitPositiveControl } from './services/telemetry/telemetryHealth';
 import { whenIdentitySettled } from '@/services/transcription/modelAcquisitionTelemetry';
 import { PRODUCTION_RUM_OPTIONS } from './services/productionRum';
+import { captureAcquisition } from './services/acquisition';
 
 declare global {
   interface Window {
@@ -41,6 +42,9 @@ declare global {
 // reload instead of crashing on a missing chunk. Must run first — the app's lazy imports fire later. The
 // loop guard is time-bounded (retained until expiry); we do NOT frame-count a "booted" signal here.
 installStaleChunkRecovery();
+
+// Before the router can change the address: only a closed channel name is kept.
+captureAcquisition();
 
 // STT release-proof config-discipline: publish the canonical runtime environment
 // (port/mode/auth/releaseProofEligible) so the test-agent proof preflight can validate it

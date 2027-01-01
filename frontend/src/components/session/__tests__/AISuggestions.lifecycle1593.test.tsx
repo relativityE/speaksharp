@@ -30,6 +30,8 @@ vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
 }));
 
 vi.mock('@/lib/supabaseClient');
+const noteCoachingShown = vi.hoisted(() => vi.fn());
+vi.mock('@/services/conversionOutcome', () => ({ noteCoachingShown }));
 
 const invoke = vi.fn();
 const from = vi.fn();
@@ -633,8 +635,10 @@ describe('ai_coaching_lifecycle — one observable chain per request (#1593)', (
         const [id] = requestIds();
         await waitFor(() => expect(stagesOf(id)).toContain('ready'));
         expect(stagesOf(id)).not.toContain('rendered');
+        expect(noteCoachingShown).not.toHaveBeenCalled();
         reveal();
         expect(stagesOf(id).slice(-2)).toEqual(['rendered', 'ended:completed']);
+        expect(noteCoachingShown).toHaveBeenCalledTimes(1);
         reveal(); // the observer firing again adds nothing
         expect(stagesOf(id).filter((s) => s === 'rendered')).toHaveLength(1);
     });

@@ -6,6 +6,7 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
 import { billingAccount, stripeKeyMode } from "../_shared/billingAccount.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode } from "../_shared/accountClosureConfigProbe.ts"
+import { reportSettledPayment } from "../_shared/settledPayment.ts"
 import { recordRefundFollowup, scheduleCancellationAfterRefund } from "./refund.ts"
 
 type SupabaseClient = any;
@@ -352,6 +353,14 @@ export async function handler(
     // non-2xx so Stripe/operator evidence cannot mistake it for a valid paid subscription.
     if (grantingStatus && !hasApprovedPrice) {
       return createErrorResponse(ErrorCodes.CONFIG_INVALID_PRICE, "Subscription does not match the configured Pro price", responseHeaders);
+    }
+
+    // Only after access is applied, within one short deadline, and never able to change the answer Stripe gets. A payment that was
+    // not reported is an error in the log, and the reconciliation counts it as missing.
+    if (event.type === "invoice.payment_succeeded" && hasApprovedPrice) {
+      const reported = await reportSettledPayment(supabase, event, subscriptionId, keyMode, getEnv);
+      const unreported = reported === "failed" || reported === "late" || reported === "no_account";
+      console[unreported ? "error" : "log"](`[Stripe Webhook] settled payment ${unreported ? "NOT reported" : "report"}: ${reported} event=${verifiedEventId}`);
     }
 
     if (data?.skipped) {

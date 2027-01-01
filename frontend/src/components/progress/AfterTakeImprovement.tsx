@@ -7,6 +7,7 @@ import { readUntilSettled } from '@/services/progress/settledRead';
 import {
     BASELINE_ASSESSMENT_COPY, partialTotalNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel,
 } from '@/services/progress/sessionImprovementCopy';
+import { noteScoreShown } from '@/services/conversionOutcome';
 
 /** A take too short for a score has its final answer already. */
 const settled = (result: SessionImprovement): boolean =>
@@ -38,6 +39,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coa
         const queryKey = ['sessionImprovementV3', ownerId, sessionId];
         void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
     }, [reviewed, sessionId, ownerId, client]);
+    useEffect(() => { noteScoreShown(sessionId, query.data); }, [sessionId, query.data]);
     const score = sessionImprovementScoreLabel(query.data);
     const note = partialTotalNote(query.data, coachingUnavailable);
     return (

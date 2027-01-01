@@ -98,6 +98,7 @@ Rotate per §3. Never commit real values.
 | `GEMINI_API_KEY` | C (+D sync) | get-ai-suggestions |
 | `ANTHROPIC_API_KEY` | C — Ops-managed in Supabase; NOT synced from GitHub | get-ai-suggestions, Claude only. Ordinary Auto routing may use this key on an admitted fallback when the fallback switch is enabled. An authorized synthetic pin uses the separate one-time grant. Effective live routing and spend require deployed readback; the synthetic grant is not ordinary spend authority. |
 | `ALLOWED_ORIGIN` | C (+D sync) | `_shared/cors.ts` — APPENDS extra exact origins only (see §6) |
+| `POSTHOG_PROJECT_KEY` / `POSTHOG_INGEST_HOST` | C — optional, not yet set; public write key and `https://us.i.posthog.com` or `https://eu.i.posthog.com` only | `stripe-webhook` reports each settled membership invoice as `membership_payment_settled`. Either absent → nothing is sent, billing is unchanged and paid is unmeasured. |
 | `AGENT_SECRET` | C (+D sync) | agent/internal auth |
 | `OBSERVABILITY_SMOKE_SECRET` | C | observability-smoke (must match the GitHub secret of the same name) |
 | `SENTRY_DSN` (backend) / `LOG_LEVEL` (backend) | C | edge-fn error ingest / log level |
@@ -366,6 +367,80 @@ Payment switches close checkout (either OFF ⇒ closed; opening needs both ON wi
 - **Storage / RLS.** Verify any production storage buckets still used have correct RLS policies. Audio files are **not** stored for launch; finalized session records persist transcript/analysis text needed for coaching comparison, PDF regeneration, AI suggestions, and WER-ready validation (retention-duration ADR → `ARCHITECTURE.md`).
 
 ---
+
+### Conversion funnel: what each number counts
+
+| Number | Event | Proof it needs |
+| --- | --- | --- |
+| Landing visitors | `acquisition_landed` | A signed-out visit, once per tab, that is not a labelled test visit. People whose account is older than the visit are returning customers and are left out. |
+| Verified signups | `signup_verified` | The auth service says the email is confirmed. `signed_up_at` is the account's own signup time, whenever the event arrives. `confirmation = automatic` means the project confirmed it, not the mailbox owner. |
+| First saved take | `session_saved` | The server confirmed the save: `duration_seconds` comes from its receipt and is absent without one. Only a save labelled `test_visit = false` counts; a save from before that label existed is unmeasured. A take saved by Retry Save counts once it is assessed. |
+| First assessed take, day-7 return | `assessed_take` | A take saved in this visit, its coaching on screen and a valid score out of 100. Reopening a session, 80 and partial scores never count. |
+| Comparable repeat | `assessed_take` | Two different assessed takes, where the server linked the second to the first (`repeats_take_key`), paired the two measurements (`comparisons`) and, for Focus Points, found the same points checked in both. Open Mic has no points to check, so it proves the same setup, not the same topic. `not_comparable`, `none` and `unknown` are never repeats; anything unproven after the last read stays `unknown`. |
+| Paid members | `membership_payment_settled` | Stripe's signed, paid invoice for exactly the approved membership price, on a live customer account. A return from checkout never counts. |
+
+**Channel** is one of a closed list (`ACQUISITION_CHANNELS`); any other label is `other`, and no label is `unknown`. Link text, campaign names, page addresses and search words are not kept. Before sign-up the name stays in the page's memory and is not written to the browser; it is saved with the account when the person presses Create Account, under the line that says they agree to the Privacy Policy. It is the account's channel, else the first landing's.
+
+**Tests.** `test_account` (browser) and `account_class = test` (billing) come from the server and remove the account, in live mode too. `test_visit` comes from the browser (`?utm_source=ss_test` or an automated browser) and removes that landing, save or take only, so a paying customer who opens a test link still counts. `account_class = unverified` is not counted as paid.
+
+**Windows.** Replace `2027-01-02` in the query with the day this tracking went live: accounts that signed up earlier have no earlier events, so they are left out, not counted as lost. Day 7 is an assessed take from 7 to 8 days after signup, read for accounts at least 8 days old. Paid is the first live customer payment within 37 days of signup (the 30-day trial and 7 days for card retries), read for accounts at least 37 days old. Younger accounts are `pending`, not lost; a later first payment is `paid_outside_window`. Activation, day-7 return and payment are three separate measures of the same signups. Ad blockers can hide browser events, so the browser numbers are floors.
+
+```sql
+SELECT if(signed AND signup_channel != 'unknown', signup_channel, if(landed, landing_channel, 'unknown')) AS channel,
+  countIf(landed AND new_visitor) AS landing_visitors, countIf(landed AND new_visitor AND signed) AS landing_to_signup,
+  countIf(signed) AS verified_signups,
+  countIf(signed AND (saved OR length(take_keys) >= 1)) AS first_saved_take, countIf(signed AND length(take_keys) >= 1) AS first_assessed_take, countIf(signed AND repeated) AS comparable_repeat,
+  countIf(signed AND signed_up_at <= now() - INTERVAL 8 DAY) AS day7_cohort, countIf(signed AND signed_up_at <= now() - INTERVAL 8 DAY AND day7) AS day7_returned,
+  countIf(signed AND signed_up_at > now() - INTERVAL 8 DAY) AS day7_pending,
+  countIf(signed AND signed_up_at <= now() - INTERVAL 37 DAY) AS trial_cohort,
+  countIf(signed AND signed_up_at <= now() - INTERVAL 37 DAY AND paid_in_window) AS trial_cohort_paid,
+  countIf(signed AND signed_up_at > now() - INTERVAL 37 DAY) AS trial_pending, countIf(signed AND signed_up_at > now() - INTERVAL 37 DAY AND paid_in_window) AS paid_already,
+  countIf(signed AND paid_any AND NOT paid_in_window) AS paid_outside_window
+FROM (
+  SELECT person_id,
+    countIf(toString(properties.test_account) = 'true' OR toString(properties.account_class) = 'test' OR coalesce(toString(properties.traffic_type), 'user') NOT IN ('user', '')) > 0 AS is_test,
+    minIf(toDateTime(toString(properties.signed_up_at)), event = 'signup_verified') AS signed_up_at,
+    countIf(event = 'signup_verified') > 0 AND signed_up_at >= greatest(now() - INTERVAL 120 DAY, toDateTime('2027-01-02 00:00:00')) AS signed,
+    countIf(event = 'signup_verified') > 0 AS known_account,
+    argMinIf(toString(properties.acquisition_channel), timestamp, event = 'signup_verified') AS signup_channel,
+    countIf(event = 'acquisition_landed' AND toString(properties.test_visit) != 'true') > 0 AS landed,
+    minIf(timestamp, event = 'acquisition_landed' AND toString(properties.test_visit) != 'true') AS landed_at,
+    argMinIf(toString(properties.acquisition_channel), timestamp, event = 'acquisition_landed' AND toString(properties.test_visit) != 'true') AS landing_channel,
+    NOT known_account OR signed_up_at >= landed_at - INTERVAL 1 HOUR AS new_visitor,
+    countIf(event = 'session_saved' AND coalesce(toString(properties.duration_seconds), '') != '' AND toString(properties.test_visit) = 'false') > 0 AS saved,
+    groupUniqArrayIf(toString(properties.take_key), event = 'assessed_take' AND toString(properties.test_visit) != 'true') AS take_keys,
+    groupUniqArrayIf(toString(properties.repeats_take_key), event = 'assessed_take' AND toString(properties.test_visit) != 'true' AND toString(properties.repeat) = 'comparable') AS repeated_keys,
+    length(take_keys) >= 2 AND hasAny(take_keys, repeated_keys) AS repeated,
+    groupArrayIf(timestamp, event = 'assessed_take' AND toString(properties.test_visit) != 'true') AS take_times,
+    arrayExists(t -> t >= signed_up_at + INTERVAL 7 DAY AND t < signed_up_at + INTERVAL 8 DAY, take_times) AS day7,
+    countIf(event = 'membership_payment_settled' AND toString(properties.stripe_mode) = 'live' AND toString(properties.account_class) = 'customer') > 0 AS paid_any,
+    minIf(timestamp, event = 'membership_payment_settled' AND toString(properties.stripe_mode) = 'live' AND toString(properties.account_class) = 'customer') AS first_paid_at,
+    paid_any AND first_paid_at >= signed_up_at AND first_paid_at < signed_up_at + INTERVAL 37 DAY AS paid_in_window
+  FROM events
+  WHERE timestamp >= now() - INTERVAL 120 DAY
+    AND event IN ('acquisition_landed', 'signup_verified', 'session_saved', 'assessed_take', 'membership_payment_settled')
+  GROUP BY person_id
+)
+WHERE NOT is_test AND (signed OR (landed AND new_visitor))
+GROUP BY channel
+ORDER BY verified_signups DESC, landing_visitors DESC
+```
+
+**Is the paid number complete?** The webhook never delays or retries billing for analytics, so a report can be lost (logged as `settled payment NOT reported`). Certify a period before reading the paid step. This only reads Stripe and PostHog, and prints counts:
+
+```bash
+deno run --allow-env --allow-net scripts/billing-qualification/settledPaymentReconcile.ts 2027-01-05 2027-01-20
+```
+
+It starts from Stripe's own `invoice.payment_succeeded` events, so an old invoice paid late is included. `CERTIFIED` (exit 0) needs all five of these at zero:
+
+- `missing`: a membership payment with no report.
+- `unexpected`: a report with no membership payment.
+- `misattributed`: the report is not under the one account that the subscription names.
+- `unverified`: the report's class is neither `customer` nor `test`, so the funnel leaves the payment out.
+- `incomplete`: an invoice that could not be judged, such as unreadable lines.
+
+Exit 1 is `NOT CERTIFIED`. Exit 2 means a list could not be read, so the period is unverified. Stripe keeps events for 30 days: the period must start within the last 29 days and have ended a day ago, and older periods stay unverified. Until `POSTHOG_PROJECT_KEY` and `POSTHOG_INGEST_HOST` are set and a period is certified, paid is not measured: do not read it as zero. Refunds are not reported.
 
 ## 7. Operational health
 

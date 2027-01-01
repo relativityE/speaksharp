@@ -12,6 +12,7 @@ import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import logger from '../lib/logger';
 import { AuthProblem, AuthSuccess } from '@/components/auth/AuthProblem';
 import { ACCOUNT_SERVICE_DOWN, AUTH_NO_CONNECTION, authOutage, EMAIL_NOT_CONFIRMED } from '@/lib/authOutage';
+import { forgetAcquisition, signupMetadata } from '@/services/acquisition';
 import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PASSWORD_TOO_SHORT } from '@/lib/passwordPolicy';
 
 // --- Types ---
@@ -104,9 +105,12 @@ export default function AuthPage() {
       } else if (view === 'sign_up') {
         logger.info({ event: 'sign_up', phase: 'attempt' }, '[AuthPage] sign-up attempt');
         
+        // The closed channel name travels with the account they are agreeing to create (Privacy Policy, How Data Is Used).
+        const origin = signupMetadata();
         const { data: signUpData, error: signUpError } = await supabase.auth.signUp({
           email: normalizedEmail,
-          password
+          password,
+          ...(origin ? { options: { data: origin } } : {}),
         });
 
         if (signUpError) {
@@ -121,6 +125,7 @@ export default function AuthPage() {
 
         // Credentials succeeded. The backend provisions the free controlled-beta profile.
         setInlineError(null);
+        forgetAcquisition();
 
         // Auto-confirmed sign-up already owns a session. When confirmation is required,
         // a successful sign-up has no session yet: use the confirmation message below.

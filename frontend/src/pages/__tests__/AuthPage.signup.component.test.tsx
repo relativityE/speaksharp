@@ -5,6 +5,7 @@ import { AuthWeakPasswordError } from '@supabase/supabase-js';
 import AuthPage from '../AuthPage';
 import * as AuthProvider from '@/contexts/AuthProvider';
 import * as supabaseClient from '@/lib/supabaseClient';
+import { captureAcquisition } from '@/services/acquisition';
 
 // Speech engine files are not part of this contract; the evidence copy of the repository refuses to serve them.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
@@ -86,6 +87,23 @@ describe('AuthPage signup email validation', () => {
         expect(mockSignUp).toHaveBeenCalledTimes(1);
         expect(mockSignInWithPassword).not.toHaveBeenCalled();
         expect(mockUseAuthProvider.mock.results[0]?.value.setSession).not.toHaveBeenCalled();
+    });
+
+    it('sends where they came from with the new account, once, and nothing when it is unknown', async () => {
+        const user = userEvent.setup();
+        mockSignUp.mockResolvedValue({ data: { user: { id: 'test-user' }, session: null }, error: null });
+        window.location.search = '?utm_source=newsletter&utm_campaign=jan';
+        captureAcquisition();
+        window.location.search = '';
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        await user.type(screen.getByTestId('email-input'), 'person@example.test');
+        await user.type(screen.getByTestId('password-input'), 'plain words are fine');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        await waitFor(() => expect(mockSignUp).toHaveBeenCalledTimes(1));
+        expect(mockSignUp.mock.calls[0][0].options).toEqual({ data: { acquisition_channel: 'email' } });
+        await user.click(screen.getByTestId('sign-up-submit'));
+        await waitFor(() => expect(mockSignUp).toHaveBeenCalledTimes(2));
+        expect(mockSignUp.mock.calls[1][0]).not.toHaveProperty('options');
     });
 
     it.each([

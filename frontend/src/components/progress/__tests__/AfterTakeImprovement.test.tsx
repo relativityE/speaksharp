@@ -12,6 +12,9 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
     ...await original<typeof import('@/services/progress/sessionImprovement')>(), loadSessionImprovement: load,
 }));
 
+const noteScoreShown = vi.hoisted(() => vi.fn());
+vi.mock('@/services/conversionOutcome', () => ({ noteScoreShown }));
+
 const COMPARISON = {
     status: 'comparison', score: 52, outOf: 100, average: 50, points: 2, earlierTakes: 2, skipped: 0, firstSession: false,
     reference: { filler: 50, pace: 50, pause: 50 }, current: { filler: 52, pace: 52, pause: 52 },
@@ -35,6 +38,8 @@ describe('#51 — Session improvement right after recording', () => {
         expect(value()).toHaveTextContent('52 / 100');
         expect(detail()).toHaveTextContent(/^\+2 pts vs\. your recent average \(50\)$/);
         expect(load.mock.calls).toEqual([['take-1', 'owner-1']]);
+        // The conversion count hears the same result, for the same take, that is on screen.
+        expect(noteScoreShown).toHaveBeenLastCalledWith('take-1', COMPARISON);
     });
 
     it('stays neutral while the evaluation is still being written, then shows the number', async () => {

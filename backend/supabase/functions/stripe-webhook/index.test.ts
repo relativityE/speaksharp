@@ -271,6 +271,47 @@ Deno.test("stripe-webhook — canonical snapshot flow", async (t) => {
     }
   });
 
+  await t.step("a settled payment is reported after access is applied; no analytics answer, and no redelivery, changes what Stripe is told", async () => {
+    const settled = { ...madeBy("sub_1"), id: "in_1", status: "paid", amount_paid: 1000, currency: "usd", status_transitions: { paid_at: 1_798_000_000 },
+      lines: { data: [{ amount: 1000, pricing: { price_details: { price: env("STRIPE_PRO_PRICE_ID") } } }], has_more: false } };
+    const withAnalytics = (key: string) => ({ POSTHOG_PROJECT_KEY: "phc_fixture", POSTHOG_INGEST_HOST: "https://us.i.posthog.com" } as Record<string, string>)[key] ?? env(key);
+    const realFetch = globalThis.fetch;
+    try {
+      for (const outcome of ["accepted", "refused", "offline"]) {
+        const order: string[] = []; const ids: string[] = [];
+        const database = {
+          rpc: (name: string) => { order.push(name); return Promise.resolve({ data: { success: true, entitlement: "pro", skipped: order.length > 3 }, error: null }); },
+          from: () => ({ select: () => ({ eq: () => ({ limit: () => Promise.resolve({ data: [{ id: "11111111-1111-4111-8111-111111111111" }], error: null }) }) }) }),
+          auth: { admin: { getUserById: () => Promise.resolve({ data: { user: null }, error: null }) } },
+        };
+        globalThis.fetch = ((_url: string, init: RequestInit) => {
+          order.push("report"); ids.push(JSON.parse(String(init.body)).uuid);
+          return outcome === "offline" ? Promise.reject(new Error("offline")) : Promise.resolve(new Response("{}", { status: outcome === "accepted" ? 200 : 500 }));
+        }) as typeof fetch;
+        for (let delivery = 0; delivery < 2; delivery += 1) {
+          assertEquals((await handler(invoiceEvent("invoice.payment_succeeded", settled), mkStripe(), database, "secret", withAnalytics)).status, 200, outcome);
+        }
+        assertEquals([order.filter((step) => step === "report").length, order[0] !== "report", new Set(ids).size], [2, true, 1], outcome);
+        // The first invoice can arrive before checkout has bound the account: refused and unreported, then counted once on redelivery.
+        ids.length = 0;
+        let bound = false;
+        const early = { ...database, rpc: () => Promise.resolve(bound ? { data: { success: true, entitlement: "pro" }, error: null } : { data: { success: false, error: "not bound" }, error: null }) };
+        const first = await handler(invoiceEvent("invoice.payment_succeeded", settled), mkStripe(), early, "secret", withAnalytics);
+        assertEquals([first.status >= 500, ids.length], [true, 0], outcome);
+        bound = true;
+        assertEquals([(await handler(invoiceEvent("invoice.payment_succeeded", settled), mkStripe(), early, "secret", withAnalytics)).status, ids.length], [200, 1], outcome);
+        // NEGATIVE CONTROL: a failed payment, and a failed write of access, report nothing.
+        ids.length = 0;
+        await handler(invoiceEvent("invoice.payment_failed", settled), mkStripe(), database, "secret", withAnalytics);
+        await handler(invoiceEvent("invoice.payment_succeeded", settled), mkStripe(), { ...database, rpc: () => Promise.resolve({ data: null, error: { message: "down" } }) }, "secret", withAnalytics);
+        // An invoice for something else, on a subscription that holds the approved price today, is not a membership payment.
+        const other = { ...settled, lines: { data: [{ amount: 1000, pricing: { price_details: { price: "price_other" } } }], has_more: false } };
+        assertEquals((await handler(invoiceEvent("invoice.payment_succeeded", other), mkStripe(), database, "secret", withAnalytics)).status, 200, outcome);
+        assertEquals(ids, [], outcome);
+      }
+    } finally { globalThis.fetch = realFetch; }
+  });
+
   await t.step("an invoice in an older shape, or with an unreadable parent, is refused and never read as a one-off invoice", async () => {
     const refused: Record<string, unknown>[] = [{ subscription: "sub_1" }, {}, { parent: "sub_1" }, { parent: {} },
       { parent: { type: "subscription_details" } }, { parent: { type: "subscription_details", subscription_details: null } },
