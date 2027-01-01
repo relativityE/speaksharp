@@ -199,6 +199,18 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/evidence/modelEvaluator.ts',testFile:'tests/evidence/__tests__/modelEvaluator.test.ts',
   callables:['compareModelArms'],
 }, {
+  helperFile:'tests/evidence/corpusLane.ts',testFile:'tests/evidence/__tests__/corpusLane.test.ts',
+  callables:['buildCorpusRow','summarizeLatency'],
+}, {
+  helperFile:'tests/evidence/qualityMetrics.ts',testFile:'tests/evidence/__tests__/qualityMetrics.test.ts',
+  callables:['vocalFillerOf','fillerPrf','punctuationPlacementPrf'],
+}, {
+  helperFile:'tests/evidence/modelText.ts',testFile:'tests/evidence/__tests__/silenceOutcome.test.ts',
+  callables:['textToScore','textForWordErrors','hiddenPhrases'],
+}, {
+  helperFile:'tests/evidence/silenceOutcome.ts',testFile:'tests/evidence/__tests__/silenceOutcome.test.ts',
+  callables:['silenceOutcome','wordsOnSilence'],
+}, {
   helperFile:'tests/evidence/fixtures/model-evaluator/offline-control-adapter.ts',testFile:'tests/evidence/__tests__/offlineControlAdapter.test.ts',
   callables:['createAdapter'],
 }, {

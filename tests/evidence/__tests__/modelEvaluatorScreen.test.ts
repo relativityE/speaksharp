@@ -45,11 +45,11 @@ describe('one entry adds a model', () => {
   ])('refuses %s', (_what, value, why) => { expect(() => checkEntry('m', value)).toThrow(why); });
 
   it.each([
-    ['transducer', ['encoder-1.int8.onnx', 'encoder-1.onnx', 'decoder-1.onnx', 'joiner-1.onnx', 'tokens.txt'], 'encoder-1.int8.onnx'],
-    ['whisper', ['x-encoder.int8.onnx', 'x-decoder.int8.onnx', 'x-tokens.txt'], 'x-encoder.int8.onnx'],
-    ['moonshine', ['encoder_model.ort', 'decoder_model_merged.ort', 'tokens.txt'], 'encoder_model.ort'],
-    ['moonshine', ['preprocess.onnx', 'encode.int8.onnx', 'uncached_decode.int8.onnx', 'cached_decode.int8.onnx', 'tokens.txt'], 'encode.int8.onnx'],
-  ])('finds the files a %s needs', (type, names, encoder) => { expect(filesFor({ address: 'a/b', type }, names).encoder).toBe(encoder); });
+    ['a transducer', 'transducer', ['encoder-1.int8.onnx', 'encoder-1.onnx', 'decoder-1.onnx', 'joiner-1.onnx', 'tokens.txt'], 'encoder-1.int8.onnx'],
+    ['a whisper', 'whisper', ['x-encoder.int8.onnx', 'x-decoder.int8.onnx', 'x-tokens.txt'], 'x-encoder.int8.onnx'],
+    ['a two-file moonshine', 'moonshine', ['encoder_model.ort', 'decoder_model_merged.ort', 'tokens.txt'], 'encoder_model.ort'],
+    ['a four-file moonshine', 'moonshine', ['preprocess.onnx', 'encode.int8.onnx', 'uncached_decode.int8.onnx', 'cached_decode.int8.onnx', 'tokens.txt'], 'encode.int8.onnx'],
+  ])('finds the files %s needs', (_what, type, names, encoder) => { expect(filesFor({ address: 'a/b', type }, names).encoder).toBe(encoder); });
   it('takes every file from the same cut of a model', () => {
     const names = ['left-128', 'left-64'].flatMap((cut) => [`decoder-${cut}.int8.onnx`, `joiner-${cut}.int8.onnx`]).concat('encoder-left-64.int8.onnx', 'tokens.txt');
     expect(filesFor({ address: 'a/b', type: 'transducer' }, names)).toEqual({ encoder: 'encoder-left-64.int8.onnx', decoder: 'decoder-left-64.int8.onnx', joiner: 'joiner-left-64.int8.onnx', tokens: 'tokens.txt' });

@@ -1,13 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CANONICAL } from '../../../frontend/src/services/transcription/fillerHintMerge';
-import { STATIC_FILLER_VARIANTS } from '../../../frontend/src/utils/fillerVariants';
 import { groupTotals, measureFillers, measureStages, measureWords, placeFillers, speechFingerprint, validateLabels, type MeasuredClip } from '../../../scripts/model-evaluator/measure';
 import { serveFiles } from '../../../scripts/model-evaluator/file-server';
 import { causeOf, meaningFingerprint, validateMeaningCorpus, type MeaningCorpus } from '../../../scripts/model-evaluator/meaning';
 import { isPlain, mayGoOn, pairs, standardRuns } from '../../../scripts/model-evaluator/standard';
 import { speechTable, type SpeechReport } from '../../../scripts/model-evaluator/table';
-import { vocalFillerOf } from '../qualityMetrics';
 
 const clip = (reference: string, more: Partial<MeasuredClip> = {}): MeasuredClip => ({ id: 'c', sha256: 'a', reference, ...more });
 const score = (reference: string, transcript: string) => {
@@ -15,14 +12,6 @@ const score = (reference: string, transcript: string) => {
   if (s.status === 'NOT_MEASURED') throw new Error(s.reason);
   return { found: s.positioned, missed: s.missed, invented: s.invented, right: s.exactLabel, unplaced };
 };
-
-describe('one filler counter', () => {
-  it('gives every spelling the app or the second listen can write one name', () => {
-    for (const [form, name] of Object.entries(CANONICAL)) expect([form, vocalFillerOf(form)]).toEqual([form, name]);
-    for (const name of ['um', 'uh', 'ah'] as const) for (const form of STATIC_FILLER_VARIANTS[name]) expect([form, vocalFillerOf(form)]).toEqual([form, name]);
-    expect(vocalFillerOf('like')).toBeNull();
-  });
-});
 
 describe('fillers by position', () => {
   it('counts a filler only where it was said', () => {

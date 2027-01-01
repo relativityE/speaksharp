@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { fillerPrf, punctuationPlacementPrf, FILLER_METRIC_VERSION, PUNCTUATION_METRIC_VERSION } from '../qualityMetrics';
+import { CANONICAL } from '../../../frontend/src/services/transcription/fillerHintMerge';
+import { STATIC_FILLER_VARIANTS } from '../../../frontend/src/utils/fillerVariants';
+import { fillerPrf, punctuationPlacementPrf, vocalFillerOf, FILLER_METRIC_VERSION, PUNCTUATION_METRIC_VERSION } from '../qualityMetrics';
 
 describe('#1037 qualityMetrics — filler recognition (filler_v2)', () => {
     it('scores perfect recognition of both fillers', () => {
@@ -50,4 +52,12 @@ describe('#1037 qualityMetrics — punctuation placement (punct_v1)', () => {
         const r = punctuationPlacementPrf('no terminator here', 'no terminator here');
         expect(r.recall).toBeNull();
     });
+});
+
+describe('one filler counter', () => {
+  it('gives every spelling the app or the second listen can write one name', () => {
+    for (const [form, name] of Object.entries(CANONICAL)) expect([form, vocalFillerOf(form)]).toEqual([form, name]);
+    for (const name of ['um', 'uh', 'ah'] as const) for (const form of STATIC_FILLER_VARIANTS[name]) expect([form, vocalFillerOf(form)]).toEqual([form, name]);
+    expect(vocalFillerOf('like')).toBeNull();
+  });
 });
