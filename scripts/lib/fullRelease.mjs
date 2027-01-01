@@ -32,7 +32,7 @@ export function handshake(question, jobs, { runId, sha }) {
     if (frontend.status === 'completed') return stop('frontend_job_ended');
     return passed(frontend, STEP.build) ? READY : WAIT;
   }
-  if (question === 'go-ahead') {
+  if (question === 'go-ahead' || question === 'still-held') {
     // The Edge job holds the release. Once it has ended, for any reason, its earlier go-ahead no longer counts.
     if (jobs.some(job => /^release-edge(?: \/ |$)/.test(job.name) && job.status === 'completed' && (job === edge || job.conclusion !== 'success'))) return stop('edge_job_ended');
     return edge?.status === 'in_progress' && passed(edge, STEP.goAhead) ? READY : WAIT;
@@ -71,32 +71,64 @@ export const PROVEN_THROUGH = 8996029974;
 export const REVIEWED_ENDS = Object.freeze({});
 
 /**
- * How one frontend job's upload ended, kept in GitHub's lasting record as that job's environment link: the exact run, attempt and commit,
- * then the provider's deployment, `none` (nothing was uploaded) or `all` (settle-frontend-upload confirmed every earlier one).
+ * How one frontend job's upload ended, kept in GitHub's lasting record as that job's environment link: the exact run, attempt, commit and
+ * job, then the provider's deployment, `none` (nothing was uploaded) or `all` (settle-frontend-upload confirmed every earlier one).
  */
-export const proofUrl = ({ runId, attempt, sha, end }) => `https://speaksharp-public.vercel.app/?releaseProof=${runId}-${attempt}-${sha}-${end}`;
-const PROOF = /^https:\/\/speaksharp-public\.vercel\.app\/\?releaseProof=([1-9]\d*)-[1-9]\d*-([0-9a-f]{40})-(none|all|dpl_[A-Za-z0-9]+)$/;
+export const proofUrl = ({ runId, attempt, sha, jobId, end }) => `https://speaksharp-public.vercel.app/?releaseProof=${runId}-${attempt}-${sha}-${jobId}-${end}`;
+const PROOF = /^https:\/\/speaksharp-public\.vercel\.app\/\?releaseProof=([1-9]\d*)-([1-9]\d*)-([0-9a-f]{40})-([1-9]\d*)-(none|all|dpl_[A-Za-z0-9]+)$/;
 const LINK = /^https:\/\/github\.com\/relativityE\/speaksharp\/actions\/runs\/([1-9]\d*)\/job\/([1-9]\d*)$/;
+const DAY = 24 * 60 * 60_000;
+const kind = end => (end.startsWith('dpl_') ? 'finished' : end);
 
-/** Whether this frontend job may have given the provider an upload whose end nobody has proven. */
-function unsettledUpload(job) {
-  const step = name => (job.steps ?? []).find(item => item.name === name);
-  if (job.status === 'completed') {
-    if (job.conclusion === 'skipped' || passed(job, STEP.settled)) return false;
-    // Never picked up by a runner, or stopped before the upload. A lost runner shows neither, so its upload stays unsettled.
-    if (!job.runner_id && !(job.steps ?? []).length) return false;
-    return step(STEP.upload)?.conclusion !== 'skipped';
-  }
-  // Nothing stops the upload once the last check before it has begun.
-  return job.status === 'in_progress' && !['queued', 'pending', undefined].includes(step(STEP.recheck)?.status);
+/** What the lasting record alone proves: `finished`, `none`, `all`, `missing` (no proof) or `conflict` (anything that does not add up). */
+function lastingProof(record, statuses, runId, jobId) {
+  const claims = statuses.filter(status => /releaseProof/.test(status.environment_url ?? ''));
+  if (!claims.length) return { end: 'missing' };
+  if (new Set(claims.map(status => status.environment_url)).size !== 1) return { end: 'conflict' };
+  const [, run, attempt, sha, job, value] = PROOF.exec(claims[0].environment_url) ?? [];
+  // GitHub adds `inactive` later, when a newer record replaces this one. The job itself ends in exactly one of the other three.
+  const ends = new Set(statuses.map(status => status.state).filter(state => ['success', 'failure', 'error'].includes(state)));
+  const [state] = ends, end = value && kind(value);
+  const trusted = value && run === runId && job === jobId && sha === record.sha && ends.size === 1
+    && claims.some(status => status.state === state)
+    && (end === 'all' ? state === 'success' : end === 'none' ? state !== 'success' : true);
+  return trusted ? { end, attempt } : { end: 'conflict' };
+}
+
+/** What the job's own steps show, while GitHub keeps them: `finished`, `none`, `all` or `open`. */
+function endFromJob(job) {
+  if (job.name === SETTLE_JOB) return job.status === 'completed' && job.conclusion === 'success' ? 'all' : 'none';
+  // Any frontend job that has not ended may still upload, whatever step it is on.
+  if (job.name !== FRONTEND_JOB || job.status !== 'completed') return 'open';
+  if (passed(job, STEP.settled)) return 'finished';
+  // Never picked up by a runner, or stopped before the upload. A lost runner shows neither, so its upload stays open.
+  if (job.conclusion === 'skipped' || (!job.runner_id && !(job.steps ?? []).length)) return 'none';
+  const uploads = (job.steps ?? []).filter(step => step.name === STEP.upload);
+  return uploads.length === 1 && uploads[0].conclusion === 'skipped' ? 'none' : 'open';
 }
 
 /** The job behind a record, only if GitHub still holds it and it is this workflow's own deliberate run on main. */
 async function jobBehind(read, runId, jobId, sha) {
-  if (!jobId) return null;
   const [run, job] = await Promise.all([read(`${REPOSITORY}/actions/runs/${runId}`), read(`${REPOSITORY}/actions/jobs/${jobId}`)]).catch(() => [null, null]);
   const own = run?.path === '.github/workflows/production-release.yml' && run.event === 'workflow_dispatch' && run.head_branch === 'main' && String(run.id) === runId;
-  return own && String(job.run_id) === runId && job.head_sha === sha && run.head_sha === sha ? job : null;
+  return own && String(job.id) === jobId && String(job.run_id) === runId && job.head_sha === sha && run.head_sha === sha ? job : null;
+}
+
+/** One record: how its upload ended, or `open` with what is known about it. */
+async function judge(read, record, statuses, now) {
+  const links = new Set(statuses.map(status => status.log_url));
+  const [runId, jobId] = links.size === 1 ? LINK.exec([...links][0] ?? '')?.slice(1) ?? [] : [];
+  const found = { id: record.id, runId: runId ?? null, jobId: jobId ?? null, sha: record.sha, ended: null };
+  if (!jobId) return { ...found, end: 'open' };
+  const proof = lastingProof(record, statuses, runId, jobId);
+  if (proof.end === 'conflict') return { ...found, end: 'open' };
+  // A proof stands by itself only once the job's details may be gone. Until then the two must agree.
+  const recent = !(now - Date.parse(record.created_at) > DAY);
+  if (proof.end !== 'missing' && !recent) return { ...found, ended: true, end: proof.end };
+  const job = await jobBehind(read, runId, jobId, record.sha);
+  if (!job) return { ...found, end: 'open' };
+  const end = endFromJob(job), agrees = proof.end === 'missing' || (proof.end === end && proof.attempt === String(job.run_attempt));
+  return { ...found, attempt: String(job.run_attempt), frontend: job.name === FRONTEND_JOB, ended: job.status === 'completed', end: agrees ? end : 'open' };
 }
 
 /**
@@ -104,15 +136,14 @@ async function jobBehind(read, runId, jobId, sha) {
  * still finish at the provider and replace a later one.
  *
  * GitHub itself writes a deployment record for each job of the `production-frontend` environment before that job starts, naming its
- * commit, run and job, and keeps it after the run's own details are gone (about two days). So that history is the durable record:
- *   - a record with a proof of its own run and commit has ended, and a job's own steps show the same while GitHub keeps them;
- *   - a release uploads, and a recovery passes, only with nothing unproven before it. So the newest proven upload or recovery also
- *     covers everything older, back to PROVEN_THROUGH;
- *   - a record named in REVIEWED_ENDS was judged by itself, and clears nothing else.
+ * commit, run and job, and keeps it after the run's own details are gone (about two days). So that history is the durable record. Each
+ * record is judged by itself: a later release clears nothing before it. Only settle-frontend-upload does, because it passes only after the
+ * provider answered for every open upload one by one; running it now and then also keeps this history short to read.
+ *
  * Time passing, the version production serves, or an upload the provider does not list proves nothing. A missing, foreign, incomplete or
  * unreadable history throws.
  */
-export async function unsettledUploads(read, own = {}, reviewed = REVIEWED_ENDS) {
+export async function unsettledUploads(read, own = {}, { reviewed = REVIEWED_ENDS, now = Date.now() } = {}) {
   const open = [];
   let last = Infinity;
   for (let page = 1; page <= 10; page++) {
@@ -121,27 +152,29 @@ export async function unsettledUploads(read, own = {}, reviewed = REVIEWED_ENDS)
     for (const record of records) {
       if (!Number.isSafeInteger(record.id) || record.id >= last) throw new Error('unordered records');
       last = record.id;
-      if (record.id === PROVEN_THROUGH) return open;
-      if (record.id < PROVEN_THROUGH) throw new Error('missing baseline');
-      // Only GitHub's own job runner writes these. Nothing else may add to this history.
-      if (record.performed_via_github_app?.slug !== 'github-actions' || record.task !== 'deploy' || record.ref !== 'main') throw new Error('foreign record');
-      const statuses = await read(`${REPOSITORY}/deployments/${record.id}/statuses?per_page=100`);
-      if (!Array.isArray(statuses) || statuses.length >= 100) throw new Error('incomplete statuses');
-      const [runId, jobId] = LINK.exec(statuses[0]?.log_url ?? '')?.slice(1) ?? [];
-      if (runId && reviewed[record.id]?.runId === runId && reviewed[record.id].evidence) continue;
-      const succeeded = statuses.some(status => status.state === 'success');
-      const ends = statuses.map(status => PROOF.exec(status.environment_url ?? '')).filter(proof => proof && proof[1] === runId && proof[2] === record.sha).map(proof => proof[3]);
-      if (ends.some(end => end.startsWith('dpl_')) || (succeeded && ends.includes('all'))) return open;
-      if (ends.includes('none')) continue;
-      const job = await jobBehind(read, runId, jobId, record.sha);
-      if (job?.name === SETTLE_JOB) { if (job.conclusion === 'success') return open; continue; }
-      if (job?.name === FRONTEND_JOB) {
-        if (passed(job, STEP.settled) && passed(job, STEP.upload)) return open;
-        if (!unsettledUpload(job)) continue;
+    }
+    const since = records.filter(record => record.id > PROVEN_THROUGH);
+    for (let first = 0; first < since.length; first += 10) {
+      const judged = await Promise.all(since.slice(first, first + 10).map(async record => {
+        // Only GitHub's own job runner writes these. Nothing else may add to this history.
+        if (record.performed_via_github_app?.slug !== 'github-actions' || record.task !== 'deploy' || record.ref !== 'main') throw new Error('foreign record');
+        const statuses = await read(`${REPOSITORY}/deployments/${record.id}/statuses?per_page=100`);
+        if (!Array.isArray(statuses) || statuses.length >= 100) throw new Error('incomplete statuses');
+        return judge(read, record, statuses, now);
+      }));
+      for (const upload of judged) {
+        if (upload.end === 'all') return open;
+        if (upload.end !== 'open') continue;
+        const exception = reviewed[upload.id];
+        if (upload.runId && exception?.runId === upload.runId && exception.evidence) continue;
         // The job that is asking, or the one it is releasing with, is its own to judge; an earlier attempt of the same run is not.
-        if (runId === String(own.runId) && String(job.run_attempt) === String(own.attempt)) continue;
+        if (upload.frontend && upload.runId === String(own.runId) && upload.attempt === String(own.attempt)) continue;
+        open.push({ runId: upload.runId, jobId: upload.jobId, sha: upload.sha, ended: upload.ended });
       }
-      open.push({ runId: runId ?? null, ended: job ? job.status === 'completed' : null });
+    }
+    if (records.length > since.length) {
+      if (records[since.length].id === PROVEN_THROUGH) return open;
+      break;
     }
     if (records.length < 100) break;
   }

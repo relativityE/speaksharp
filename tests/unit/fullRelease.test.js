@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { awaitHandshake, LIMITS } from '../../scripts/full-release-handshake.mjs';
 import { earlierUploads, ownUpload } from '../../scripts/frontend-upload-settled.mjs';
 import { EDGE_JOB, FRONTEND_JOB, handshake, PROVEN_THROUGH, proofUrl, REVIEWED_ENDS, SETTLE_JOB, STEP, unsettledUploads } from '../../scripts/lib/fullRelease.mjs';
+import { EDGE_FUNCTIONS } from '../../scripts/publish-edge-functions.mjs';
 import { authorizeProductionRelease } from '../../scripts/production-release-policy.mjs';
 
 const load = name => yaml.load(readFileSync(resolve(process.cwd(), `.github/workflows/${name}.yml`), 'utf8'));
@@ -95,81 +96,109 @@ describe('the two jobs answer each other only from this run\'s own record', () =
 
 const reached = (conclusion, later = []) => [step(STEP.recheck), step(STEP.upload, conclusion), ...later];
 const BASE = { id: PROVEN_THROUGH };
+const NOW = Date.parse('2026-12-31T12:00:00Z'), OLD = '2026-12-29T12:00:00Z', RECENT = '2026-12-31T09:00:00Z';
+const jobNumber = index => String(9000 + index);
 /**
- * GitHub's lasting history for the frontend environment, oldest first: `{ run, state, job, end }`. A job of `undefined` means its details
- * are gone; `end` is the proof it left. `over` and `wf` change the record and the run behind it.
+ * GitHub's lasting history for the frontend environment, oldest first: `{ run, state, job, end }`. Without a `job` its details are gone, as
+ * they are after two days; `end` is the proof it left. `over`, `wf` and `proof` change the record, the run behind it and the proof.
  */
 const history = (rows, { base = [BASE], fail = () => false } = {}) => async path => {
   if (fail(path)) throw new Error('private-value');
-  const number = id => id - PROVEN_THROUGH - 1;
   const page = /\/deployments\?environment=production-frontend&per_page=100&page=(\d+)$/.exec(path)?.[1];
-  if (page) return [...base, ...rows.map((row, index) => ({ id: PROVEN_THROUGH + index + 1, sha: SHA, task: 'deploy', ref: 'main', performed_via_github_app: { slug: 'github-actions' }, ...row.over }))].reverse().slice((page - 1) * 100, page * 100);
+  if (page) return [...base, ...rows.map((row, index) => ({ id: PROVEN_THROUGH + index + 1, sha: SHA, task: 'deploy', ref: 'main', created_at: row.job ? RECENT : OLD, performed_via_github_app: { slug: 'github-actions' }, ...row.over }))].reverse().slice((page - 1) * 100, page * 100);
   const id = /\/deployments\/(\d+)\/statuses\?per_page=100$/.exec(path)?.[1];
   if (id) {
-    const { run, state, link, end, proof } = rows[number(id)];
-    const url = proof ?? (end ? proofUrl({ runId: run, attempt: 1, sha: SHA, end }) : '');
-    return [state, 'in_progress', 'queued', 'waiting'].flat().map((name, index) => ({ state: name, environment_url: index ? '' : url, log_url: link ?? `https://github.com/relativityE/speaksharp/actions/runs/${run}/job/${id}` }));
+    const index = id - PROVEN_THROUGH - 1, { run, state, link, end, proof = {}, statuses } = rows[index];
+    const url = end ? proofUrl({ runId: run, attempt: 1, sha: SHA, jobId: jobNumber(index), end, ...proof }) : '';
+    const log_url = link ?? `https://github.com/relativityE/speaksharp/actions/runs/${run}/job/${jobNumber(index)}`;
+    return statuses?.({ url, log_url }) ?? [state, 'in_progress', 'queued', 'waiting'].flat().map(name => ({ state: name, environment_url: ['success', 'failure', 'error'].includes(name) ? url : '', log_url }));
   }
-  const run = /\/actions\/runs\/(\d+)$/.exec(path)?.[1];
-  const row = run ? rows.find(item => String(item.run) === run) : rows[number(/\/actions\/jobs\/(\d+)$/.exec(path)[1])];
+  const run = /\/actions\/runs\/(\d+)$/.exec(path)?.[1], index = run ? -1 : /\/actions\/jobs\/(\d+)$/.exec(path)[1] - 9000;
+  const row = run ? rows.find(item => String(item.run) === run) : rows[index];
   if (!row.job) throw new Error('read unavailable');
-  return run ? { id: Number(run), path: '.github/workflows/production-release.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: SHA, ...row.wf } : { ...row.job, run_id: row.run };
+  return run ? { id: Number(run), path: '.github/workflows/production-release.yml', event: 'workflow_dispatch', head_branch: 'main', head_sha: SHA, ...row.wf } : { id: Number(jobNumber(index)), ...row.job, run_id: row.run };
 };
 const UPLOADED = 'dpl_Synthetic1';
 const proven = { run: 1, state: 'success', end: UPLOADED };
 
 describe('an unproven upload blocks every later release and migration', () => {
-  const open = async (rows, own, options) => (await unsettledUploads(history(rows, options), own)).map(({ runId, ended: over }) => `${runId}:${over}`);
+  const open = async (rows, own, options) => (await unsettledUploads(history(rows, options), own, { now: NOW })).map(({ runId, ended: over }) => `${runId}:${over}`);
   const failed = (steps, over = {}, row = {}) => ({ run: 5, state: 'failure', job: ended(FRONTEND_JOB, 'failure', steps, over), ...row });
-  const unproven = failed(reached('cancelled'));
+  const unproven = failed(reached('cancelled')), gone = { run: 5, state: 'failure' };
+  const complete = [step(STEP.served), step(STEP.settled)];
   it.each([
-    ['nothing since the reviewed starting record', [], []],
-    ['the newest upload is proven', [proven], []],
+    ['nothing since the starting record', [], []],
+    ['an upload proven long ago', [proven], []],
     ['a proven upload whose record was later retired', [{ ...proven, state: ['inactive', 'success'] }], []],
-    ['a failed job whose upload ended, by its lasting proof', [{ run: 5, state: 'failure', end: UPLOADED }], []],
-    ['a failed job that uploaded nothing, by its lasting proof', [{ run: 5, state: 'failure', end: 'none' }], []],
-    ['the upload was never reached', [failed([step(STEP.build, 'failure'), step(STEP.upload, 'skipped')])], []],
+    ['a failed job whose upload ended', [{ ...gone, end: UPLOADED }], []],
+    ['a failed job that uploaded nothing', [{ ...gone, end: 'none' }], []],
+    ['a recent upload whose proof and steps agree', [{ ...proven, job: ended(FRONTEND_JOB, 'success', reached('success', complete)) }], []],
+    ['a recent job that failed before its upload', [failed([step(STEP.build, 'failure'), step(STEP.upload, 'skipped')], {}, { end: 'none' })], []],
+    ['the same without the proof link', [failed([step(STEP.build, 'failure'), step(STEP.upload, 'skipped')])], []],
     ['the job ended before a runner took it', [{ run: 5, state: 'error', job: ended(FRONTEND_JOB, 'cancelled', [], { runner_id: 0 }) }], []],
     ['the upload failed and the provider confirmed its end', [failed(reached('failure', [step(STEP.settled)]))], []],
-    ['a success whose proof is missing, while its steps can be read', [{ run: 5, state: 'success', job: ended(FRONTEND_JOB, 'success', reached('success', [step(STEP.served), step(STEP.settled)])) }], []],
     ['the upload failed without that confirmation', [failed(reached('failure', [step(STEP.settled, 'failure')]))], ['5:true']],
     ['uploaded and served, but the provider never confirmed', [failed(reached('success', [step(STEP.served), step(STEP.settled, 'failure')]))], ['5:true']],
     ['the upload was cancelled', [unproven], ['5:true']],
     ['the runner was lost during the upload', [failed(reached(null))], ['5:true']],
     ['the runner was lost and left no steps', [failed([])], ['5:true']],
+    ['two upload steps', [failed([...reached('skipped'), step(STEP.upload, 'skipped')])], ['5:true']],
     ['a success of a job that never asked the provider', [{ run: 5, state: 'success', job: ended(FRONTEND_JOB, 'success', reached('success', [step(STEP.served)])) }], ['5:true']],
     ['a success without a proof, its details gone', [{ run: 5, state: 'success' }], ['5:null']],
-    ['a failed job whose details are gone', [{ run: 5, state: 'failure' }], ['5:null']],
+    ['a failed job whose details are gone', [gone], ['5:null']],
     ['a record that never ended and whose details are gone', [{ run: 5, state: 'in_progress' }], ['5:null']],
-    ['a record that names no job', [{ run: 5, state: 'failure', link: '' }], ['null:null']],
-    ['a record that points somewhere else', [{ run: 5, state: 'failure', link: 'https://github.com/other/repo/actions/runs/5/job/2' }], ['null:null']],
-    ['a proof of another run', [{ run: 5, state: 'success', proof: proofUrl({ runId: 6, attempt: 1, sha: SHA, end: UPLOADED }) }], ['5:null']],
-    ['a proof of another commit', [{ run: 5, state: 'success', proof: proofUrl({ runId: 5, attempt: 1, sha: OTHER, end: UPLOADED }) }], ['5:null']],
-    ['a proof that only looks like one', [{ run: 5, state: 'success', proof: `https://evil.example/?u=${proofUrl({ runId: 5, attempt: 1, sha: SHA, end: UPLOADED })}` }], ['5:null']],
-    ['a recovery\'s words on a job that failed', [{ run: 5, state: 'failure', end: 'all' }], ['5:null']],
+    ['a record that names no job', [{ ...gone, link: '' }], ['null:null']],
+    ['a record that points somewhere else', [{ ...gone, link: 'https://github.com/other/repo/actions/runs/5/job/9000' }], ['null:null']],
     ['a job of another commit answers', [failed([step(STEP.upload, 'skipped')], { head_sha: OTHER })], ['5:null']],
+    ['another job answers', [failed([step(STEP.upload, 'skipped')], { id: 1 })], ['5:null']],
     ['another workflow answers', [failed([step(STEP.upload, 'skipped')], {}, { wf: { path: '.github/workflows/ci.yml' } })], ['5:null']],
     ['a run nobody started by hand answers', [failed([step(STEP.upload, 'skipped')], {}, { wf: { event: 'push' } })], ['5:null']],
     ['a run of another branch answers', [failed([step(STEP.upload, 'skipped')], {}, { wf: { head_branch: 'x' } })], ['5:null']],
-    ['another run is uploading now', [{ run: 5, state: 'in_progress', job: job(FRONTEND_JOB, { steps: [step(STEP.recheck), step(STEP.upload, null)] }) }], ['5:false']],
-    ['another run has begun its last check', [{ run: 5, state: 'in_progress', job: job(FRONTEND_JOB, { steps: [step(STEP.recheck, null)] }) }], ['5:false']],
-    ['another run is only building or waiting for its go-ahead', [{ run: 5, state: 'in_progress', job: job(FRONTEND_JOB, { steps: [step(STEP.build)] }) }], []],
-    ['another run is queued', [{ run: 5, state: 'queued', job: job(FRONTEND_JOB, { status: 'queued', runner_id: null }) }], []],
-    ['a later job that uploaded nothing clears nothing', [unproven, { run: 6, state: 'failure', end: 'none' }], ['5:true']],
+    ['a newer release that succeeded clears nothing before it', [unproven, { ...proven, run: 6 }], ['5:true']],
+    ['nor does a later job that uploaded nothing', [unproven, { run: 6, state: 'failure', end: 'none' }], ['5:true']],
     ['a recovery that failed proves nothing', [unproven, { run: 6, state: 'failure', job: ended(SETTLE_JOB, 'failure') }], ['5:true']],
+    ['and leaves nothing unproven itself', [{ run: 6, state: 'failure', end: 'none' }], []],
     ['a recovery that passed', [unproven, { run: 6, state: 'success', end: 'all' }], []],
-    ['every unproven upload counts, not only the newest', [unproven, { ...unproven, run: 6 }, { run: 7, state: 'failure', end: 'none' }], ['6:true', '5:true']],
+    ['a recovery does not cover what came after it', [{ run: 6, state: 'success', end: 'all' }, { ...unproven, run: 7 }], ['7:true']],
+    ['every unproven upload counts', [unproven, { ...unproven, run: 6 }, { ...proven, run: 7 }], ['6:true', '5:true']],
   ])('%s', async (_case, rows, expected) => { expect(await open(rows)).toEqual(expected); });
 
-  it('leaves only the asking job itself out: same run and same attempt', async () => {
-    const rows = [proven, { run: 77, state: 'in_progress', job: job(FRONTEND_JOB, { steps: [step(STEP.recheck, null)] }) }];
+  const claim = state => ({ url, log_url }) => [{ state, environment_url: url, log_url }];
+  it.each([
+    ['another run', { proof: { runId: 6 } }], ['another commit', { proof: { sha: OTHER } }], ['another job', { proof: { jobId: 1 } }],
+    ['an unknown end', { proof: { end: 'sure' } }], ['a longer link', { proof: { end: `${UPLOADED}&x=1` } }],
+    ['a recovery\'s words on a job that failed', { state: 'failure', end: 'all' }], ['nothing uploaded, on a success', { end: 'none' }],
+    ['a job that has not ended', { statuses: claim('in_progress') }], ['only a retired status', { statuses: claim('inactive') }],
+    ['two different ends of the job', { statuses: read => [...claim('success')(read), ...claim('failure')(read)] }],
+    ['two different proofs', { statuses: read => [...claim('success')(read), { state: 'success', log_url: read.log_url, environment_url: read.url.replace(UPLOADED, 'dpl_Synthetic2') }] }],
+    ['statuses of two jobs', { statuses: read => [...claim('success')(read), { state: 'waiting', log_url: `${read.log_url}1` }] }],
+    ['a proof on a status of its own, beside the real end', { statuses: read => [{ state: 'failure', log_url: read.log_url }, { ...claim('in_progress')(read)[0] }] }],
+  ])('a lasting proof that does not add up proves nothing: %s', async (_case, over) => {
+    expect(await open([proven, { ...proven, run: 5 }])).toEqual([]);
+    expect(await open([proven, { ...proven, run: 5, ...over }])).toHaveLength(1);
+  });
+  it.each([
+    ['another attempt', { proof: { attempt: 2 } }],
+    ['steps that show no upload', { job: ended(FRONTEND_JOB, 'success', reached('skipped')) }],
+    ['steps that show an unconfirmed upload', { job: ended(FRONTEND_JOB, 'failure', reached('cancelled')) }],
+    ['a job that is still running', { job: job(FRONTEND_JOB, { steps: reached('success') }) }],
+    ['a job that cannot be read', { job: undefined, over: { created_at: RECENT } }],
+    ['no readable date', { job: undefined, over: { created_at: '' } }],
+  ])('for the first day a proof must also agree with the job itself: %s', async (_case, over) => {
+    const agreed = { ...proven, run: 5, job: ended(FRONTEND_JOB, 'success', reached('success', complete)) };
+    expect(await open([agreed])).toEqual([]);
+    expect(await open([{ ...agreed, ...over }])).toHaveLength(1);
+  });
+
+  it.each([['waiting', []], ['queued', []], ['in_progress', []], ['in_progress', [step(STEP.build)]], ['in_progress', [step(STEP.recheck, null)]], ['in_progress', [step(STEP.recheck), step(STEP.upload, null)]]])('another release\'s frontend job that is %s blocks, whatever step it is on', async (status, steps) => {
+    const rows = [proven, { run: 77, state: 'in_progress', job: job(FRONTEND_JOB, { status, steps }) }];
     expect(await open(rows, { runId: '77', attempt: '1' })).toEqual([]);
     for (const own of [{ runId: '77', attempt: '2' }, { runId: '78', attempt: '1' }, {}, undefined]) expect(await open(rows, own)).toEqual(['77:false']);
   });
 
   it('a reviewed exception clears the one upload it names, and only with its run and the provider\'s evidence', async () => {
     const rows = [unproven, { ...unproven, run: 6 }], first = PROVEN_THROUGH + 1;
-    const left = async reviewed => (await unsettledUploads(history(rows), {}, reviewed)).map(({ runId }) => runId);
+    const left = async reviewed => (await unsettledUploads(history(rows), {}, { reviewed, now: NOW })).map(({ runId }) => runId);
     expect(await left({ [first + 1]: { runId: '6', evidence: 'x' } })).toEqual(['5']);
     expect(await left({ [first]: { runId: '5', evidence: 'x' } })).toEqual(['6']);
     for (const entry of [{ runId: '5' }, { evidence: 'x' }, { runId: '6', evidence: 'x' }, true]) expect(await left({ [first]: entry })).toEqual(['6', '5']);
@@ -186,7 +215,7 @@ describe('an unproven upload blocks every later release and migration', () => {
       [[{ ...unproven, over: { performed_via_github_app: null } }]], [[{ ...unproven, over: { performed_via_github_app: { slug: 'other' } } }]],
       [[{ ...unproven, over: { ref: 'x' } }]], [[{ ...unproven, over: { task: 'x' } }]], [[unproven, { ...unproven, over: { id: PROVEN_THROUGH + 1 } }]],
       [[{ ...unproven, state: Array(100).fill('failure') }]],
-    ]) await expect(unsettledUploads(history(rows, options))).rejects.toThrow();
+    ]) await expect(unsettledUploads(history(rows, options), {}, { now: NOW })).rejects.toThrow();
   });
 
   const intent = { deployProduction: true, eventName: 'workflow_dispatch', ref: 'refs/heads/main', repository: 'relativityE/speaksharp', expectedSha: SHA, resolvedSha: SHA, runId: '9', runAttempt: '1' };
@@ -211,9 +240,10 @@ describe('an unproven upload blocks every later release and migration', () => {
 });
 
 describe('only the provider\'s final answer for an exact upload settles it', () => {
-  const meta = { releaseRun: '77', releaseAttempt: '1' }, uid = 'dpl_Synthetic1', env = { VERCEL_ACCESS_TOKEN: 'synthetic', VERCEL_ORG_ID: 'team', VERCEL_PROJECT_ID: 'project', GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1' };
+  const meta = { releaseRun: '77', releaseAttempt: '1', releaseJob: '9000', releaseSha: SHA }, uid = UPLOADED;
+  const env = { VERCEL_ACCESS_TOKEN: 'synthetic', VERCEL_ORG_ID: 'team', VERCEL_PROJECT_ID: 'project', GITHUB_RUN_ID: '77', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA, RELEASE_JOB: '9000' };
   const ready = { id: uid, uid, meta, target: 'production', readyState: 'READY', readySubstate: 'PROMOTED', aliasAssigned: true, aliasError: null };
-  /** Answers like the provider: its list filters by run, one deployment is read by id, and the rest is checked here. */
+  /** Answers like the provider, except that its list ignores the filter: what comes back is checked here. One deployment is read by id. */
   const provider = (deployments, { status = 200, found } = {}) => vi.fn(async url => {
     const { pathname } = new URL(url);
     if (pathname !== '/v7/deployments') return new Response(JSON.stringify(found ?? deployments.find(item => pathname.endsWith(`/${item.uid}`))), { status });
@@ -232,14 +262,16 @@ describe('only the provider\'s final answer for an exact upload settles it', () 
     ['ready but rolling', { readySubstate: 'ROLLING' }, 'unfinished'],
     ['an unknown state', { readyState: 'NEW' }, 'unfinished'],
     ['not a production deployment', { target: null }, 'mismatch'],
-    ['another attempt of this run', { meta: { ...meta, releaseAttempt: '2' } }, 'missing'],
-    ['another run\'s deployment', { meta: { ...meta, releaseRun: '76' } }, 'missing'],
+    ['another job\'s deployment', { meta: { ...meta, releaseJob: '9001' } }, 'missing'],
+    ['another attempt', { meta: { ...meta, releaseAttempt: '2' } }, 'mismatch'],
+    ['another run', { meta: { ...meta, releaseRun: '76' } }, 'mismatch'],
+    ['another commit', { meta: { ...meta, releaseSha: OTHER } }, 'mismatch'],
   ])('the release\'s own upload: %s', async (_case, over, expected) => { expect(await ownUpload(env, { fetcher: provider([{ ...ready, ...over }]), pause })).toEqual(expected === 'finished' ? { state: expected, end: uid } : { state: expected }); });
 
-  it('the release\'s own upload: asks for this run only, waits a bounded time and never counts silence as finished', async () => {
+  it('the release\'s own upload: asks for this job only, waits a bounded time and never counts silence as finished', async () => {
     const fetcher = provider([ready]);
     expect((await ownUpload(env, { fetcher, pause })).state).toBe('finished');
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://api.vercel.com/v7/deployments?teamId=team&projectId=project&meta-releaseRun=77&limit=100', `https://api.vercel.com/v13/deployments/${uid}?teamId=team`]);
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['https://api.vercel.com/v7/deployments?teamId=team&projectId=project&meta-releaseJob=9000&limit=100', `https://api.vercel.com/v13/deployments/${uid}?teamId=team`]);
     const waits = vi.fn(pause);
     expect((await ownUpload(env, { fetcher: provider([]), pause: waits })).state).toBe('missing');
     expect(waits).toHaveBeenCalledTimes(11);
@@ -247,48 +279,51 @@ describe('only the provider\'s final answer for an exact upload settles it', () 
     expect((await ownUpload(env, { fetcher: provider([ready], { found: { ...ready, id: 'dpl_Other' } }), pause })).state).toBe('mismatch');
     expect((await ownUpload(env, { fetcher: provider([ready], { status: 500 }), pause })).state).toBe('unreadable');
     expect((await ownUpload({ ...env, VERCEL_ACCESS_TOKEN: '' }, { fetcher, pause })).state).toBe('configuration_missing');
+    expect((await ownUpload({ ...env, RELEASE_JOB: '' }, { fetcher, pause })).state).toBe('configuration_missing');
   });
 
   const lost = { run: 77, state: 'failure', job: ended(FRONTEND_JOB, 'cancelled', reached('cancelled')) };
-  const second = { ...ready, uid: 'dpl_Synthetic2', id: 'dpl_Synthetic2' };
+  const second = { ...ready, uid: 'dpl_Synthetic2', id: 'dpl_Synthetic2', meta: { ...meta, releaseAttempt: '2', releaseJob: '9001' } };
   it.each([
     ['nothing is unproven', [proven], provider([]), 'finished'],
     ['the lost upload finished', [lost], provider([ready]), 'finished'],
     ['its job details are gone, and it finished', [{ ...lost, job: undefined }], provider([ready]), 'finished'],
-    ['a rerun lost a second upload, and both finished', [lost, lost], provider([ready, second]), 'finished'],
+    ['two lost uploads, each with its own finished deployment', [lost, lost], provider([ready, second]), 'finished'],
+    ['two deployments for the same one of two uploads', [lost, lost], provider([ready, { ...second, meta }]), 'missing'],
+    ['two deployments for one upload', [lost], provider([ready, { ...second, meta }]), 'duplicate'],
+    ['the same deployment answers for two uploads', [lost, lost], provider([ready, { ...ready, meta: second.meta }], { found: { ...ready, meta: second.meta } }), 'mismatch'],
     ['the lost upload is still running at the provider', [lost], provider([{ ...ready, readyState: 'BUILDING' }]), 'unfinished'],
-    ['one of two is not finished', [lost], provider([ready, { ...second, aliasAssigned: false }]), 'unfinished'],
-    ['that job is still running', [{ run: 77, state: 'in_progress', job: job(FRONTEND_JOB, { steps: [step(STEP.recheck, null)] }) }], provider([ready]), 'still_running'],
-    ['a record that names no run', [{ ...lost, link: '' }], provider([ready]), 'unidentified'],
+    ['one of two is not finished', [lost, lost], provider([ready, { ...second, aliasAssigned: false }]), 'unfinished'],
+    ['that job is still running', [{ run: 77, state: 'in_progress', job: job(FRONTEND_JOB) }], provider([ready]), 'still_running'],
+    ['a record that names no job', [{ ...lost, link: '' }], provider([ready]), 'unidentified'],
     ['the provider does not list it', [lost], provider([]), 'missing'],
-    ['the provider lists one of two', [lost, lost], provider([ready]), 'missing'],
-    ['another run\'s upload does not answer for it', [lost], provider([{ ...ready, meta: { ...meta, releaseRun: '76' } }]), 'missing'],
+    ['a newer success does not stand in for it', [lost, { ...proven, run: 78 }], provider([second]), 'missing'],
+    ['a deployment of another run', [lost], provider([{ ...ready, meta: { ...meta, releaseRun: '76' } }]), 'mismatch'],
+    ['a deployment of another commit', [lost], provider([{ ...ready, meta: { ...meta, releaseSha: OTHER } }]), 'mismatch'],
     ['the provider cannot be read', [lost], provider([], { status: 403 }), 'unreadable'],
   ])('recovery: %s', async (_case, rows, fetcher, state) => {
-    expect(await earlierUploads(env, { read: history(rows), fetcher })).toEqual(state === 'finished' ? { state, end: 'all' } : { state });
+    expect(await earlierUploads(env, { read: history(rows), fetcher, now: NOW })).toEqual(state === 'finished' ? { state, end: 'all' } : { state });
   });
 
   it('the upload carries that identity, and the question is asked after a failed or cancelled upload too', () => {
     const named = name => frontendJob.steps.find(item => item.name === name);
-    expect(named(STEP.upload).run).toContain('--meta "releaseRun=$GITHUB_RUN_ID" --meta "releaseAttempt=$GITHUB_RUN_ATTEMPT"');
+    expect(named(STEP.upload).run).toContain('--meta "releaseRun=$GITHUB_RUN_ID" --meta "releaseAttempt=$GITHUB_RUN_ATTEMPT" --meta "releaseJob=$RELEASE_JOB" --meta "releaseSha=$GITHUB_SHA"');
     const asks = outcome => evaluate(named(STEP.settled).if, { always: () => true, steps: { upload: { outcome } } });
     expect(['success', 'failure', 'cancelled', 'skipped', ''].map(asks)).toEqual([true, true, true, false, false]);
     expect(frontendJob.steps.some(item => item['continue-on-error'])).toBe(false);
 
   });
   it('each job leaves the proof the check reads: the finished upload, that nothing was uploaded, or nothing at all', () => {
-    const url = (workflowJob, steps) => evaluate(workflowJob.environment.url, { steps });
-    const outcomes = (settled, none) => ({ settled: { outputs: settled ? { proof: settled } : {} }, no_upload: { outputs: none ? { proof: none } : {} } });
-    expect([url(frontendJob, outcomes('A', undefined)), url(frontendJob, outcomes(undefined, 'B')), url(release.jobs[SETTLE_JOB], outcomes('C'))]).toEqual(['A', 'B', 'C']);
-    expect(url(frontendJob, outcomes()) || '').toBe('');
-    expect(release.jobs[SETTLE_JOB].steps.at(-1).id).toBe('settled');
-    const none = frontendJob.steps.find(item => item.id === 'no_upload');
-    expect(['success', 'failure', 'cancelled', 'skipped', ''].map(outcome => evaluate(none.if, { always: () => true, steps: { upload: { outcome } } }))).toEqual([false, false, false, true, false]);
-    const folder = mkdtempSync(join(tmpdir(), 'proof-')), output = join(folder, 'output');
-    spawnSync('bash', ['-ec', none.run], { env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, GITHUB_RUN_ID: '5', GITHUB_RUN_ATTEMPT: '1', GITHUB_SHA: SHA } });
-    const written = readFileSync(output, 'utf8');
-    rmSync(folder, { recursive: true });
-    expect(written).toBe(`proof=${proofUrl({ runId: 5, attempt: 1, sha: SHA, end: 'none' })}\n`);
+    const format = (text, ...values) => text.replace(/\{(\d)\}/g, (_match, index) => values[index]);
+    const url = (workflowJob, proof, upload) => evaluate(workflowJob.environment.url, { format, github: { run_id: 5, run_attempt: 1, sha: SHA }, job: { check_run_id: 9000 }, steps: { settled: { outputs: proof ? { proof } : {} }, upload: { outcome: upload } } });
+    const none = proofUrl({ runId: 5, attempt: 1, sha: SHA, jobId: 9000, end: 'none' }), settle = release.jobs[SETTLE_JOB];
+    expect([url(frontendJob, 'A', 'success'), url(frontendJob, '', 'skipped')]).toEqual(['A', none]);
+    for (const upload of ['success', 'failure', 'cancelled', '']) expect(url(frontendJob, '', upload)).toBe('');
+    expect([url(settle, 'C'), url(settle, '')]).toEqual(['C', none]);
+    expect(settle.steps.at(-1).id).toBe('settled');
+    for (const item of [...frontendJob.steps, ...settle.steps].filter(({ id }) => ['upload', 'settled'].includes(id))) expect(item.env.RELEASE_JOB).toBe('${{ job.check_run_id }}');
+    // Without a job id nothing starts, so no upload can exist that no proof could name.
+    expect(frontendJob.steps.find(item => item.name === STEP.build).run).toContain('[[ "$RELEASE_JOB" =~ ^[1-9][0-9]*$ ]] || {');
   });
   it('as its own process, it passes only on "finished" and never by doing nothing', () => {
     for (const args of [[], ['own'], ['earlier'], ['other'], ['own', 'x']]) {
@@ -314,8 +349,9 @@ exit 0
 `;
 const inputs = { full_release: true, switch_deletion_off: true, operation: 'full-release' };
 
-/** Runs both jobs at once. `fail` names one command to fail; `cancelEdgeAfter` ends the Edge job right after that step. The scripts folder is a link. */
-async function runBoth({ fail = '', cancelEdgeAfter = '' } = {}) {
+/** Runs both jobs at once. `fail` names one command to fail; `cancelEdgeAfter` ends the Edge job right after that step, and
+ * `cancelEdgeOnceFrontendPassed` once the frontend job has passed that one. The scripts folder is a link. */
+async function runBoth({ fail = '', cancelEdgeAfter = '', cancelEdgeOnceFrontendPassed = '' } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'full-release-'));
   try {
     const files = { node: NODE_STAND_IN, npx: '#!/bin/bash\necho "$JOB: npx $3" >> "$LOG"\n[ "$JOB: npx $3" = "$FAIL" ] && exit 1\nexit 0\n',
@@ -334,13 +370,14 @@ async function runBoth({ fail = '', cancelEdgeAfter = '' } = {}) {
         const entry = { name: item.name, status: starts ? 'in_progress' : 'completed', conclusion: starts ? null : 'skipped' };
         mine.steps.push(entry); save();
         if (starts) {
-          const env = Object.fromEntries(Object.entries(item.env ?? {}).filter(([, value]) => /^\$\{\{ .*(steps\.|inputs\.full_release)/.test(value)).map(([name, value]) => [name, String(evaluate(value, context))]));
+          const env = Object.fromEntries(Object.entries(item.env ?? {}).filter(([, value]) => /^\$\{\{ .*(steps\.|inputs\.full_release|inputs\.operation)/.test(value)).map(([name, value]) => [name, String(evaluate(value, context))]));
           const status = await new Promise(done => spawn('/bin/bash', ['-e', '-c', item.run], { stdio: 'ignore', cwd: dir, env: { ...process.env, PATH: `${dir}:/usr/bin:/bin`, NODE_OPTIONS: '', JOB: key, LOG: join(dir, 'log'), FAIL: fail,
             REAL_NODE: process.execPath, PRELOAD: join(dir, 'preload.mjs'), RECORD: join(dir, 'record'), RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: join(dir, 'summary'), GITHUB_RUN_ID: String(RUN), GITHUB_RUN_ATTEMPT: '1', GH_TOKEN: 'synthetic',
-            EXPECTED_HEAD_SHA: SHA, EXPECTED_RELEASE_SHA: SHA, SUPABASE_PROJECT_ID: 'synthetic', SUPABASE_DB_PASSWORD: 'synthetic', SUPABASE_ACCESS_TOKEN: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic',
+            EXPECTED_HEAD_SHA: SHA, EXPECTED_RELEASE_SHA: SHA, GITHUB_SHA: SHA, RELEASE_JOB: '9000', SUPABASE_PROJECT_ID: 'synthetic', SUPABASE_DB_PASSWORD: 'synthetic', SUPABASE_ACCESS_TOKEN: 'synthetic', SUPABASE_SERVICE_ROLE_KEY: 'synthetic',
             VERCEL_ACCESS_TOKEN: 'synthetic', VERCEL_ORG_ID: 'synthetic', VERCEL_PROJECT_ID: 'synthetic', ...env } }).on('close', done));
           Object.assign(entry, { status: 'completed', conclusion: status === 0 ? 'success' : 'failure' });
           ok &&= status === 0;
+          if (key === 'frontend' && item.name === cancelEdgeOnceFrontendPassed) Object.assign(record.edge, { status: 'completed', conclusion: 'cancelled' });
           if (key === 'edge' && item.name === cancelEdgeAfter) { Object.assign(mine, { status: 'completed', conclusion: 'cancelled' }); save(); return; }
         }
         if (item.id) outcomes[item.id] = entry.conclusion;
@@ -351,21 +388,22 @@ async function runBoth({ fail = '', cancelEdgeAfter = '' } = {}) {
     // `setup-environment` needs the repository's scripts at their own paths.
     spawnSync('ln', ['-s', resolve(process.cwd(), 'scripts'), join(dir, 'scripts')]);
     await Promise.all([runJob('edge', edgeJob.steps), runJob('frontend', frontendJob.steps)]);
-    const log = readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').map(line => line.replace(/(publish-edge-functions\.mjs).*/, '$1'));
+    const log = readFileSync(join(dir, 'log'), 'utf8').trim().split('\n').map(line => line.replace(/(publish-edge-functions\.mjs(?: --verify)?).*/, '$1'));
     return { log, edge: record.edge.conclusion, frontend: record.frontend.conclusion, report: readFileSync(join(dir, 'summary'), 'utf8').trim().split('\n').at(-1) };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 const OFF = 'edge: account-completion-activation.mjs disable', ON = 'edge: account-completion-activation.mjs enable', PUBLISH = 'edge: publish-edge-functions.mjs';
+const VERIFIED = 'edge: publish-edge-functions.mjs --verify';
 const UPLOAD = 'frontend: npx deploy', BUILD = 'frontend: npx build', SETTLED = 'frontend: frontend-upload-settled.mjs own', SERVED = 'frontend: production-release-policy.mjs served';
-const ORDER = [BUILD, 'edge: t2-migration-postflight.mjs verify before-deletion-off', OFF, 'edge: t2-migration-postflight.mjs verify edge-release', 'edge: account-closure-invalidate.mjs', PUBLISH, UPLOAD, SERVED, SETTLED, 'edge: production-release-policy.mjs served', ON];
+const ORDER = [BUILD, 'edge: t2-migration-postflight.mjs verify before-deletion-off', OFF, 'edge: t2-migration-postflight.mjs verify edge-release', 'edge: account-closure-invalidate.mjs', PUBLISH, VERIFIED, UPLOAD, SERVED, SETTLED, 'edge: production-release-policy.mjs served', ON];
 
 describe('both jobs of a full release, side by side', () => {
-  it('does everything once, in order: build, off, Edge Functions, frontend, on', async () => {
+  it('does everything once, in order: build, off, Edge Functions published and verified, frontend, on', async () => {
     const { log, report, ...results } = await runBoth();
     expect(results).toEqual({ edge: 'success', frontend: 'success' });
     expect(log.filter(line => ORDER.includes(line))).toEqual(ORDER);
     // Main is read again right before the upload, and by the Edge job right before its go-ahead.
-    expect(log[log.indexOf(UPLOAD) - 1]).toBe('frontend: production-release-policy.mjs authorize');
+    expect(log.slice(log.indexOf(UPLOAD) - 2, log.indexOf(UPLOAD))).toEqual(['frontend: production-release-policy.mjs authorize', 'frontend: full-release-handshake.mjs still-held']);
     expect(report).toBe('Account deletion was switched off and read back as off. Deletion authority was revoked, then the publish step succeeded. The version checks decide the release. The frontend was released and read back. Account deletion was switched back on and confirmed.');
   }, 30_000);
 
@@ -385,6 +423,22 @@ describe('both jobs of a full release, side by side', () => {
     expect(log).not.toContain(UPLOAD);
     expect(log).not.toContain(ON);
   }, 30_000);
+  it('the Edge job is cancelled after its go-ahead was taken, before the last check: still no upload', async () => {
+    const { log, frontend } = await runBoth({ cancelEdgeOnceFrontendPassed: frontendJob.steps.find(({ run }) => run?.endsWith(' go-ahead')).name });
+    expect(frontend).toBe('failure');
+    expect(log.filter(line => line.startsWith('frontend: ')).slice(-2)).toEqual(['frontend: production-release-policy.mjs authorize', 'frontend: full-release-handshake.mjs still-held']);
+    expect(log).not.toContain(UPLOAD);
+    expect(log).not.toContain(ON);
+  }, 30_000);
+  it('the Edge check right before the go-ahead reads every function the separate job lists, and only a full release adds it', () => {
+    const verify = edgeJob.steps.find(({ name }) => name === 'Verify the live Edge Functions before the frontend may follow');
+    expect(verify.run).toBe('node scripts/publish-edge-functions.mjs --verify "$RUNNER_TEMP/edge-versions-after.json"');
+    expect(verify.env).toEqual(Object.fromEntries(['EXPECTED_HEAD_SHA', 'EDGE_PUBLICATION_FILE'].map(name => [name, edgeJob.steps.find(({ id }) => id === 'deploy_edge').env[name]])));
+    const separate = edge.jobs['verify-edge-functions'].steps.find(({ name }) => name === 'Verify reviewed Edge Functions are deployed').run;
+    expect(/for function_name in ([^;]+);/.exec(separate)[1].split(' ')).toEqual([...EDGE_FUNCTIONS]);
+    expect([true, false].map(full_release => evaluate(verify.if, { inputs: { full_release } }))).toEqual([true, false]);
+    expect(edgeJob.steps.indexOf(verify)).toBe(edgeJob.steps.findIndex(({ id }) => id === 'go_ahead') - 1);
+  });
 });
 
 describe('the operation is explicit, exact and adds no credential to a job', () => {

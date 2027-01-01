@@ -671,7 +671,7 @@ jobs:
     if: ${{ inputs.deploy_production == true && inputs.operation == 'settle-frontend-upload' && needs.validate-frontend-upload-settlement.result == 'success' }}
     environment:
       name: production-frontend
-      url: ${{ steps.settled.outputs.proof }}
+      url: ${{ steps.settled.outputs.proof || format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id) }}
     concurrency:
       group: production-database-migrations
       cancel-in-progress: false
@@ -689,6 +689,7 @@ jobs:
         id: settled
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_JOB: ${{ job.check_run_id }}
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
@@ -721,7 +722,7 @@ jobs:
     # The link is not a page to open: it is this upload's proof, kept in GitHub's lasting record after the run's details are gone.
     environment:
       name: production-frontend
-      url: ${{ steps.settled.outputs.proof || steps.no_upload.outputs.proof }}
+      url: ${{ steps.settled.outputs.proof || (steps.upload.outcome == 'skipped' && format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id)) || '' }}
     # In a full release the Edge job of this run holds the production lock, and this job uploads only while that job is running.
     concurrency:
       group: ${{ inputs.operation == 'full-release' && format('full-release-frontend-{0}', github.run_id) || 'production-database-migrations' }}
@@ -743,8 +744,11 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           VERCEL_GIT_COMMIT_SHA: ${{ inputs.expected_head_sha }}
+          RELEASE_JOB: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
+          # The upload and its proof are tied to this exact job, so without its id nothing may start.
+          [[ "$RELEASE_JOB" =~ ^[1-9][0-9]*$ ]] || { echo '::error::GitHub gave no job id'; exit 1; }
           [ -n "$VERCEL_ACCESS_TOKEN" ] && [ -n "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ]
           npx --yes vercel@48.2.0 pull --yes --environment=production --token "$VERCEL_ACCESS_TOKEN"
           npx --yes vercel@48.2.0 build --prod --token "$VERCEL_ACCESS_TOKEN"
@@ -759,17 +763,23 @@ jobs:
           DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/production-release-policy.mjs authorize
+          FULL_RELEASE: ${{ inputs.operation == 'full-release' }}
+        run: |
+          set -euo pipefail
+          node scripts/production-release-policy.mjs authorize
+          # The Edge job may have ended since its go-ahead. This is the last thing asked before the upload.
+          if [ "$FULL_RELEASE" = true ]; then node scripts/full-release-handshake.mjs still-held; fi
       - name: Upload one prebuilt production release
         id: upload
         timeout-minutes: 10
         env:
+          RELEASE_JOB: ${{ job.check_run_id }}
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: |
           set -euo pipefail
-          npx --yes vercel@48.2.0 deploy --prebuilt --prod --yes --meta "releaseRun=$GITHUB_RUN_ID" --meta "releaseAttempt=$GITHUB_RUN_ATTEMPT" --token "$VERCEL_ACCESS_TOKEN"
+          npx --yes vercel@48.2.0 deploy --prebuilt --prod --yes --meta "releaseRun=$GITHUB_RUN_ID" --meta "releaseAttempt=$GITHUB_RUN_ATTEMPT" --meta "releaseJob=$RELEASE_JOB" --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_ACCESS_TOKEN"
       - name: Verify the canonical served identity
         env:
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_head_sha }}
@@ -792,14 +802,11 @@ jobs:
         if: ${{ always() && (steps.upload.outcome == 'success' || steps.upload.outcome == 'failure' || steps.upload.outcome == 'cancelled') }}
         timeout-minutes: 4
         env:
+          RELEASE_JOB: ${{ job.check_run_id }}
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: node scripts/frontend-upload-settled.mjs own
-      - name: Record that nothing was uploaded
-        id: no_upload
-        if: ${{ always() && steps.upload.outcome == 'skipped' }}
-        run: echo "proof=https://speaksharp-public.vercel.app/?releaseProof=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA-none" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

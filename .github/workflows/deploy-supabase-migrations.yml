@@ -412,8 +412,16 @@ jobs:
           # Versions only. Account deletion is switched on against this record (production-release.yml), so it outlives the day.
           retention-days: 14
 
-      # `full-release` only. The version record above ties every live function to this run's publication, so the frontend may follow. The
-      # frontend job takes this step's success as its go-ahead, and only while this job is still running.
+      # `full-release` only: a fresh read of production before the frontend may follow. Every reviewed function must be live exactly once,
+      # active, and still this run's own publication. The separate verify-edge-functions job checks less (that each name is listed) and
+      # runs after this job has ended, so here it only reports.
+      - name: Verify the live Edge Functions before the frontend may follow
+        if: ${{ inputs.full_release == true }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          EDGE_PUBLICATION_FILE: ${{ runner.temp }}/edge-publication.json
+        run: node scripts/publish-edge-functions.mjs --verify "$RUNNER_TEMP/edge-versions-after.json"
+      # The frontend job takes this step's success as its go-ahead, and only while this job is still running.
       - name: Let the frontend release go ahead
         id: go_ahead
         if: ${{ inputs.full_release == true }}

@@ -4,6 +4,7 @@
  *
  *   node scripts/full-release-handshake.mjs build-ready     Edge job, before any change: the frontend build has finished
  *   node scripts/full-release-handshake.mjs go-ahead        frontend job, before its upload: the Edge job published, said go, and is still running
+ *   node scripts/full-release-handshake.mjs still-held      the same question again, right before the upload
  *   node scripts/full-release-handshake.mjs frontend-done   Edge job: the frontend job uploaded and verified what production serves
  *
  * Environment: GH_TOKEN (read), EXPECTED_HEAD_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT. First attempt only: a rerun never joins a release.
@@ -16,7 +17,7 @@ import { readGithub } from './production-release-policy.mjs';
 
 const MINUTE = 60_000;
 // `go-ahead` also covers the wait for the one approval, and ends before GitHub's six-hour job limit does.
-export const LIMITS = Object.freeze({ 'build-ready': 20 * MINUTE, 'go-ahead': 330 * MINUTE, 'frontend-done': 20 * MINUTE });
+export const LIMITS = Object.freeze({ 'build-ready': 20 * MINUTE, 'go-ahead': 330 * MINUTE, 'still-held': 2 * MINUTE, 'frontend-done': 20 * MINUTE });
 
 export async function awaitHandshake(question, { runId, attempt, sha }, { read = readGithub, now = Date.now, pause = ms => new Promise(done => setTimeout(done, ms)) } = {}) {
   if (!Object.hasOwn(LIMITS, question)) return { state: 'stop', reason: 'unknown_question' };
