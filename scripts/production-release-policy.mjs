@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { unsettledUploads } from './lib/fullRelease.mjs';
 import { CANONICAL_PRODUCTION_ORIGIN, extractDeployedRelease } from './lib/releaseEvidenceEligibility.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -57,6 +58,10 @@ export function releaseIntent(input = {}) {
 export async function authorizeProductionRelease(input, readGithub) {
     const intent = releaseIntent(input);
     if (!intent.allowed) return intent;
+    // No release or migration starts, or changes anything, while an earlier frontend upload may still reach production.
+    try {
+        if ((await unsettledUploads(readGithub, { runId: input.runId, attempt: input.runAttempt })).length) return { allowed: false, state: 'HOLD', reason: 'earlier_frontend_upload_unsettled' };
+    } catch { return { allowed: false, state: 'HOLD', reason: 'earlier_releases_unreadable' }; }
     return qualifyExactMain(input.expectedSha, readGithub);
 }
 
@@ -211,7 +216,7 @@ export async function discoverServedRelease(fetchImpl = globalThis.fetch, readGi
 export function inputFromEnvironment(env) {
     return { deployProduction: env.DEPLOY_PRODUCTION, eventName: env.GITHUB_EVENT_NAME,
         ref: env.GITHUB_REF, repository: env.GITHUB_REPOSITORY,
-        expectedSha: env.EXPECTED_HEAD_SHA, resolvedSha: env.GITHUB_SHA };
+        expectedSha: env.EXPECTED_HEAD_SHA, resolvedSha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID, runAttempt: env.GITHUB_RUN_ATTEMPT };
 }
 
 export async function readGithub(path) {

@@ -155,7 +155,7 @@ describe('the operation is explicit, exact and separate', () => {
   it('is refused before the protected job unless the existing environment is reviewed and allows main only', () => {
     const [, step] = release.jobs['validate-release'].steps;
     expect(release.jobs['release-edge'].needs).toContain('validate-release');
-    for (const operation of release.on.workflow_dispatch.inputs.operation.options) expect(evaluate(step.if, { inputs: { operation } })).toBe(operation === OPERATION);
+    for (const operation of release.on.workflow_dispatch.inputs.operation.options) expect(evaluate(step.if, { inputs: { operation } })).toBe([OPERATION, 'full-release'].includes(operation));
     // Word for word the check the separate deletion operations make.
     const check = text => text.slice(text.indexOf('gh api "repos'), text.indexOf('== ["main"]')).replace(/\s+/g, ' ');
     expect(check(step.run)).toBe(check(release.jobs['validate-account-deletion-operation'].steps[0].run));
@@ -179,7 +179,7 @@ describe('the operation is explicit, exact and separate', () => {
     expect(publishing('disable-account-deletion')).toEqual(['validate-account-deletion-operation', 'disable-account-deletion']);
     const caller = release.jobs['release-edge'];
     const asks = operation => evaluate(caller.with.switch_deletion_off, { inputs: { operation } });
-    for (const operation of release.on.workflow_dispatch.inputs.operation.options) expect(asks(operation)).toBe(operation === OPERATION);
+    for (const operation of release.on.workflow_dispatch.inputs.operation.options) expect(asks(operation)).toBe([OPERATION, 'full-release'].includes(operation));
     // Account deletion is later switched on against this same job's version record, so the job and operation names stay the same.
     expect(caller.with.operation).toBe('edge-functions');
     expect(release.jobs['release-account-closure'].with.switch_deletion_off).toBeUndefined();

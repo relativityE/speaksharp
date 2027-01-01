@@ -100,8 +100,8 @@ describe('deploy-supabase-migrations Edge deploy/readback job conditions', () =>
     const report = steps.at(-1);
     expect(report.name).toBe('Report how far this release got');
     expect(report.if).toBe('${{ always() }}');
-    expect(report.env).toEqual({ AUTHORITY_OUTCOME: "${{ needs.invalidate-account-closure-authority.result == 'success' && 'success' || steps.invalidate_authority.outcome }}", DEPLOY_OUTCOME: '${{ steps.deploy_edge.outcome }}', DELETION_OFF_OUTCOME: '${{ steps.deletion_off.outcome }}' });
-    const said = execFileSync('bash', ['-ec', report.run], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTHORITY_OUTCOME: authority, DEPLOY_OUTCOME: publication, DELETION_OFF_OUTCOME: 'skipped', GITHUB_STEP_SUMMARY: '/dev/null' } });
+    expect(report.env).toEqual({ AUTHORITY_OUTCOME: "${{ needs.invalidate-account-closure-authority.result == 'success' && 'success' || steps.invalidate_authority.outcome }}", DEPLOY_OUTCOME: '${{ steps.deploy_edge.outcome }}', DELETION_OFF_OUTCOME: '${{ steps.deletion_off.outcome }}', FULL_RELEASE: '${{ inputs.full_release }}', GO_AHEAD_OUTCOME: '${{ steps.go_ahead.outcome }}', FRONTEND_OUTCOME: '${{ steps.frontend_done.outcome }}', DELETION_ON_OUTCOME: '${{ steps.deletion_on.outcome }}' });
+    const said = execFileSync('bash', ['-ec', report.run], { encoding: 'utf8', env: { PATH: process.env.PATH, AUTHORITY_OUTCOME: authority, DEPLOY_OUTCOME: publication, DELETION_OFF_OUTCOME: 'skipped', FULL_RELEASE: 'false', GITHUB_STEP_SUMMARY: '/dev/null' } });
     expect(said).toContain(reached);
     expect(said.trim().endsWith('Nothing was retried or switched back on.')).toBe(true);
     expect(report.run).not.toMatch(/node |supabase |curl |gh /);
@@ -172,7 +172,7 @@ describe('account-closure-only: main-gated, exactly one function, post-129 ledge
   const jqFile = (file, args, input) => execFileSync('jq', [...args, '-f', resolve(process.cwd(), file)], { encoding: 'utf8', input });
 
   it('is a separate, exactly confirmed production-release operation that never enables the ten-function path', () => {
-    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'edge-functions-deletion-off', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant', 'coaching-only', 'retire-obsolete-edge', 'enable-account-deletion', 'disable-account-deletion']);
+    expect(release.on.workflow_dispatch.inputs.operation.options).toEqual(['frontend', 'edge-functions', 'edge-functions-deletion-off', 'full-release', 'settle-frontend-upload', 'account-closure-only', 'enable-coaching-readiness', 'claude-test-grant', 'coaching-only', 'retire-obsolete-edge', 'enable-account-deletion', 'disable-account-deletion']);
     const caller = release.jobs['release-account-closure'];
     expect(caller.uses).toBe('./.github/workflows/deploy-supabase-migrations.yml');
     expect(caller.with).toMatchObject({ operation: 'account-closure-only', deploy_edge_functions: false, deploy_production: true });

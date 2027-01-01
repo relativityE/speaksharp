@@ -11,6 +11,7 @@ import {
     HOLD_REASONS, generateReleaseRecord, markdownReleaseRecord, recordTrigger, releaseRecordControls,
 } from '../../scripts/lib/releaseDocumentationRecord.mjs';
 import { validateReleaseRecordFile } from '../../scripts/lib/releaseRecordFile.mjs';
+import { PROVEN_THROUGH } from '../../scripts/lib/fullRelease.mjs';
 import { renderResult, runReleaseRecord } from '../../scripts/production-release-record.mjs';
 
 const sha = 'a'.repeat(40);
@@ -33,6 +34,7 @@ function fixture({ runs = [run(100)], jobs = cleanJobs, main = [sha], served = s
         calls, now: date,
         readGithub: async path => {
             calls.push(path);
+            if (path.includes('/deployments?environment=production-frontend')) return [{ id: PROVEN_THROUGH }];
             if (path.endsWith('/git/ref/heads/main')) return { object: { sha: markers.length > 1 ? markers.shift() : markers[0] } };
             if (path.includes('/actions/workflows/ci.yml/runs?')) return { workflow_runs: runs };
             if (path.includes('/actions/runs/100/attempts/2/jobs?')) return { jobs };
@@ -93,7 +95,9 @@ test('the record uses the release policy\'s own exact-main qualification, unchan
         repository: 'relativityE/speaksharp', expectedSha: sha, resolvedSha: sha,
     }, gate.readGithub);
     assert.deepEqual(release, { allowed: true, state: 'QUALIFIED', releaseSha: sha, ciRunId: 100, ciAttempt: 2 });
-    assert.deepEqual(gate.calls, front.calls);
+    // Only the gate also asks, first, whether an earlier frontend upload is still unproven.
+    assert.match(gate.calls[0], /\/deployments\?environment=production-frontend&per_page=100&page=1$/);
+    assert.deepEqual(gate.calls.slice(1), front.calls);
 });
 
 test('the observer only watches: qualifyExactMain returns the same verdict with or without it', async () => {

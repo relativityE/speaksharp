@@ -28,6 +28,16 @@ on:
         type: boolean
         required: false
         default: false
+      full_release:
+        description: 'After that Edge release: let the frontend job of the same run upload, then switch account deletion back on'
+        type: boolean
+        required: false
+        default: false
+      approved_price_sha256:
+        description: 'full_release only: SHA-256 of the approved LIVE Stripe price id'
+        type: string
+        required: false
+        default: ''
   workflow_dispatch:
     inputs:
       deploy_production:
@@ -61,6 +71,7 @@ concurrency:
 permissions:
   contents: read
   actions: read
+  deployments: read
 
 jobs:
   validate-edge-configuration:
@@ -96,6 +107,8 @@ jobs:
           OPERATION: ${{ inputs.operation }}
           CONFIRM_INPUT: ${{ inputs.confirm }}
           SWITCH_DELETION_OFF: ${{ inputs.switch_deletion_off }}
+          FULL_RELEASE: ${{ inputs.full_release }}
+          APPROVED_PRICE_SHA256: ${{ inputs.approved_price_sha256 }}
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
@@ -112,6 +125,11 @@ jobs:
           case "${SWITCH_DELETION_OFF:-false}:$OPERATION" in
             false:* | true:edge-functions) ;;
             *) echo '::error::only an Edge-only release may switch account deletion off'; exit 1 ;;
+          esac
+          case "${FULL_RELEASE:-false}:${SWITCH_DELETION_OFF:-false}" in
+            false:*) ;;
+            true:true) [[ "$APPROVED_PRICE_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::a full release needs the approved price'; exit 1; } ;;
+            *) echo '::error::a full release must switch account deletion off first'; exit 1 ;;
           esac
           deploy_edge="$CALLED_DEPLOY_EDGE"
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
@@ -241,7 +259,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/production-release-policy.mjs authorize
 
-      # `edge-functions-deletion-off` only (production-release.yml): the three steps below switch account deletion off inside this
+      # `full-release` only: nothing changes until the frontend job of this same run has a finished build, so a broken build costs nothing.
+      - name: Wait for this run's frontend build before any change
+        if: ${{ inputs.full_release == true }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/full-release-handshake.mjs build-ready
+
+      # `edge-functions-deletion-off` and `full-release` only (production-release.yml): the three steps below switch account deletion off inside this
       # one approval. Reads come first, so a problem that can be foreseen stops the release with deletion still on. The switch-off
       # counts only once the database reads back as off; anything else stops the job before any function changes. The strict
       # database check after it then proves OFF again, and the revocation further down is still its own separate step.
@@ -386,6 +412,51 @@ jobs:
           # Versions only. Account deletion is switched on against this record (production-release.yml), so it outlives the day.
           retention-days: 14
 
+      # `full-release` only. The version record above ties every live function to this run's publication, so the frontend may follow. The
+      # frontend job takes this step's success as its go-ahead, and only while this job is still running.
+      - name: Let the frontend release go ahead
+        id: go_ahead
+        if: ${{ inputs.full_release == true }}
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/production-release-policy.mjs authorize
+      - name: Wait for the frontend release and read production back
+        id: frontend_done
+        if: ${{ inputs.full_release == true }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          EXPECTED_RELEASE_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/full-release-handshake.mjs frontend-done
+          node scripts/production-release-policy.mjs served
+      # The same command, evidence and 15-minute minimum as `enable-account-deletion`, against the version record this job just made. It
+      # rechecks exact green main itself, first and again after the wait.
+      - name: Switch account deletion back on and confirm it
+        id: deletion_on
+        if: ${{ inputs.full_release == true }}
+        timeout-minutes: 30
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          APPROVED_PRICE_SHA256: ${{ inputs.approved_price_sha256 }}
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/t2-pooler.env"; set +a
+          export PGPASSWORD="$SUPABASE_DB_PASSWORD"
+          unset DB_URL
+          export SUPABASE_URL="https://$SUPABASE_PROJECT_ID.supabase.co"
+          export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          export EDGE_RELEASE_RUN="$RELEASE_REF"
+          export EDGE_RECONCILIATION_FILE="$PWD/edge-version-reconciliation.json"
+          node scripts/account-completion-activation.mjs enable | tee -a "$GITHUB_STEP_SUMMARY"
+
       # Says how far a stopped release got. It only reports: nothing is retried, republished or switched back on.
       - name: Report how far this release got
         if: ${{ always() }}
@@ -393,6 +464,10 @@ jobs:
           AUTHORITY_OUTCOME: ${{ needs.invalidate-account-closure-authority.result == 'success' && 'success' || steps.invalidate_authority.outcome }}
           DEPLOY_OUTCOME: ${{ steps.deploy_edge.outcome }}
           DELETION_OFF_OUTCOME: ${{ steps.deletion_off.outcome }}
+          FULL_RELEASE: ${{ inputs.full_release }}
+          GO_AHEAD_OUTCOME: ${{ steps.go_ahead.outcome }}
+          FRONTEND_OUTCOME: ${{ steps.frontend_done.outcome }}
+          DELETION_ON_OUTCOME: ${{ steps.deletion_on.outcome }}
         run: |
           case "$AUTHORITY_OUTCOME:$DEPLOY_OUTCOME" in
             success:success) reached='Deletion authority was revoked, then the publish step succeeded. The version checks decide the release.' ;;
@@ -407,7 +482,17 @@ jobs:
             success:*) reached="Account deletion was switched off and read back as off. $reached" ;;
             *) reached='Switching account deletion off was NOT confirmed: its state is unknown, so read it back before anything else. Deletion authority was not touched and NO function was published.' ;;
           esac
-          echo "$reached Nothing was retried or switched back on." | tee -a "$GITHUB_STEP_SUMMARY"
+          ending='Nothing was retried or switched back on.'
+          if [ "$FULL_RELEASE" = true ] && [ "$DEPLOY_OUTCOME" = success ]; then
+            case "$GO_AHEAD_OUTCOME:$FRONTEND_OUTCOME:$DELETION_ON_OUTCOME" in
+              success:success:success) ending='The frontend was released and read back. Account deletion was switched back on and confirmed.' ;;
+              success:success:skipped | success:success:) ending='The frontend was released and read back. Account deletion stays off.' ;;
+              success:success:*) ending='The frontend was released and read back. Switching account deletion on was NOT confirmed: read its state back before anything else.' ;;
+              success:*) ending='The frontend had the go-ahead but was NOT confirmed: read back what production serves. Account deletion stays off.' ;;
+              *) ending='The frontend never had the go-ahead, so nothing was uploaded. Account deletion stays off.' ;;
+            esac
+          fi
+          echo "$reached $ending" | tee -a "$GITHUB_STEP_SUMMARY"
 
   # account-closure-only (deletion rollout step 5, plan #1952): publish EXACTLY the account-closure bundle at the exact
   # SHA, on the post-129 ledger with completion OFF and unbound, and prove that only account-closure advanced. No other
