@@ -1,18 +1,18 @@
 /** Prints one table from finished reports. Every number comes from a report; what no report measured says so. */
 import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
-import type { summarizeMeaning } from './meaning';
+import type { MeaningRow, summarizeMeaning } from './meaning';
 import type { GroupTotals } from './measure';
-import { screenTable, type ScreenReport } from './screen';
+import { assertSameTrials, ranIn, screenTable, type ScreenReport, type TrialReport } from './screen';
 
 const EMPTY = 'not measured';
 interface SpeechArm { manifest: { modelId: string; backend: string }; variant?: string | null; measured?: { stages: Record<string, { ranOn: number; of: number; groups: Record<string, GroupTotals> }> } }
-export interface SpeechReport { mode: 'raw-decode'; measurementVersion?: string; speechSha256?: string; source: { head: string; worktreeSha256: string }; device: { label: string }; declaredPopulation?: { trials: number }; baseline: SpeechArm; candidate: SpeechArm }
+export interface SpeechReport extends TrialReport { mode: 'raw-decode'; measurementVersion?: string; speechSha256?: string; source: { head: string; worktreeSha256: string }; device: { label: string }; declaredPopulation?: { trials: number }; baseline: SpeechArm & TrialReport['baseline']; candidate: SpeechArm & TrialReport['candidate']; adapterExecutionEvidence?: { baseline: unknown; candidate: unknown } }
 
 const line = (cells: string[]) => `| ${cells.join(' | ')} |`;
 const percent = (value: number | null) => (value === null ? EMPTY : `${(value * 100).toFixed(1)}%`);
 
-/** Two results share a table only when they used the same recordings, rules, code and device setup. */
+/** Two results share a table only when they used the same recordings the same number of times, and the same rules, code and device setup. */
 function assertSameConditions(reports: ReadonlyArray<{ name: string; report: SpeechReport }>): void {
   if (!reports.length) throw new Error('TABLE_NEEDS_A_REPORT');
   const [{ report: first }] = reports;
@@ -23,6 +23,7 @@ function assertSameConditions(reports: ReadonlyArray<{ name: string; report: Spe
     if (report.source.worktreeSha256 !== first.source.worktreeSha256) throw new Error(`TABLE_CODE_DIFFERS: ${name} ran on other code.`);
     if (report.device.label !== first.device.label) throw new Error(`TABLE_DEVICE_DIFFERS: ${name} ran on another device setup.`);
   }
+  assertSameTrials(reports);
 }
 
 export function speechTable(reports: ReadonlyArray<{ name: string; report: SpeechReport }>): string {
@@ -30,10 +31,11 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
   const [{ report: first }] = reports;
   const out = [`Speech ${first.speechSha256!.slice(0, 12)}, rules ${first.measurementVersion}, code ${first.source.head.slice(0, 9)}, ${first.device.label}`,
     ...(first.declaredPopulation ? [`Every recording was run ${first.declaredPopulation.trials} times and each run is counted.`] : []), '',
-    line(['Model', 'Step', 'Group', 'Fillers found', 'Right name', 'um / uh / ah found', 'Wrong fillers', 'Word errors', 'Repeated / lost words', 'Seconds per second of speech', 'Step ran on']),
-    line(Array.from({ length: 11 }, () => '---'))];
+    line(['Model', 'Step', 'Group', 'Fillers found', 'Right name', 'um / uh / ah found', 'Wrong fillers', 'Word errors', 'Repeated / lost words', 'Seconds per second of speech, in Chrome', 'Seconds per second of speech, outside Chrome', 'Step ran on']),
+    line(Array.from({ length: 12 }, () => '---'))];
   const seen = new Set<string>();
   for (const { report } of reports) for (const arm of [report.baseline, report.candidate]) {
+    const place = ranIn(report.adapterExecutionEvidence?.[arm === report.baseline ? 'baseline' : 'candidate']);
     const again = arm === report.candidate && arm.manifest.modelId === report.baseline.manifest.modelId && arm.manifest.backend === report.baseline.manifest.backend
       && (arm.variant ?? null) === (report.baseline.variant ?? null);
     // A step that never ran has nothing of its own to show.
@@ -41,7 +43,7 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
       const cells = [`${arm.manifest.modelId} (${arm.manifest.backend}${arm.variant ? `, ${arm.variant}` : ''}${again ? ', repeat' : ''})`, stage, group,
         `${t.fillers.found} of ${t.fillers.spoken}`, t.fillers.rightName === null ? EMPTY : `${t.fillers.rightName}`,
         (['um', 'uh', 'ah'] as const).map((type) => `${t.fillers.byType[type].found}/${t.fillers.byType[type].spoken}`).join(' · '), `${t.fillers.wrong}`,
-        percent(t.words.errorRate), `${t.words.repeated} / ${t.words.lost}`, t.secondsPerSecond === null ? EMPTY : t.secondsPerSecond.toFixed(2), `${ranOn} of ${of}`];
+        percent(t.words.errorRate), `${t.words.repeated} / ${t.words.lost}`, ...(['Chrome', 'outside Chrome'] as const).map((here) => (place && place !== here ? '–' : !place || t.secondsPerSecond === null ? EMPTY : t.secondsPerSecond.toFixed(2))), `${ranOn} of ${of}`];
       const row = line(cells);
       if (!seen.has(row)) { seen.add(row); out.push(row); }
     }
@@ -49,8 +51,20 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
   return out.join('\n');
 }
 
-interface MeaningArm { identity: { modelId: string }; loadMs: number; downloadBytes: number; summary: ReturnType<typeof summarizeMeaning> }
-export interface MeaningReport { mode: 'meaning'; measurementVersion: string; corpusSha256: string; source: { head: string; worktreeSha256: string }; device: { label: string }; speechReport: { sha256: string } | null; baseline: MeaningArm; candidate: MeaningArm }
+interface MeaningArm { identity: { modelId: string }; loadMs: number; downloadBytes: number; summary: ReturnType<typeof summarizeMeaning>; rows: ReadonlyArray<Pick<MeaningRow, 'itemId' | 'read' | 'trial'>> }
+export interface MeaningReport { mode: 'meaning'; measurementVersion: string; corpusSha256: string; corpus: { trials: number; items: ReadonlyArray<{ id: string }> }; source: { head: string; worktreeSha256: string }; device: { label: string }; speechReport: { sha256: string } | null; baseline: MeaningArm; candidate: MeaningArm }
+
+/** Every sentence, written and heard, in every pass, once, and the same ones for every model. */
+function assertSameSentences(reports: ReadonlyArray<{ name: string; report: MeaningReport }>): void {
+  const keys = (arm: MeaningArm) => arm.rows.map((row) => `${row.itemId}:${row.read}:${row.trial}`).sort();
+  const first = JSON.stringify(keys(reports[0].report.baseline));
+  for (const { name, report } of reports) for (const arm of ['baseline', 'candidate'] as const) {
+    const mine = keys(report[arm]), got = new Set(mine), { trials, items } = report.corpus;
+    const wanted = [...items.map(({ id }) => `${id}:script`), ...report[arm].rows.filter((row) => row.read === 'transcript').map((row) => `${row.itemId}:transcript`)];
+    const missing = wanted.some((key) => Array.from({ length: trials }, (_, trial) => `${key}:${trial}`).some((one) => !got.has(one)));
+    if (missing || got.size !== mine.length || JSON.stringify(mine) !== first) throw new Error(`TABLE_TRIALS_INCOMPLETE: ${name}, ${arm}: not every model was given the same sentences in every pass.`);
+  }
+}
 
 export function meaningTable(reports: ReadonlyArray<{ name: string; report: MeaningReport }>): string {
   const [{ report: first }] = reports;
@@ -60,6 +74,7 @@ export function meaningTable(reports: ReadonlyArray<{ name: string; report: Mean
     if (report.source.worktreeSha256 !== first.source.worktreeSha256) throw new Error(`TABLE_CODE_DIFFERS: ${name} ran on other code.`);
     if (report.device.label !== first.device.label) throw new Error(`TABLE_DEVICE_DIFFERS: ${name} ran on another device setup.`);
   }
+  assertSameSentences(reports);
   const out = [`Sentences ${first.corpusSha256.slice(0, 12)}, rules ${first.measurementVersion}, code ${first.source.head.slice(0, 9)}, ${first.device.label}`, '',
     line(['Model', 'What was said', 'Read from', 'Right', 'Marked made / partly / not', 'Model alone says made', 'Cause of wrong marks']), line(Array.from({ length: 7 }, () => '---'))];
   const seen = new Set<string>(), notes: string[] = [];

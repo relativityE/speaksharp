@@ -4,7 +4,7 @@ import { groupTotals, measureFillers, measureStages, measureWords, placeFillers,
 import { serveFiles } from '../../../scripts/model-evaluator/file-server';
 import { causeOf, meaningFingerprint, validateMeaningCorpus, type MeaningCorpus } from '../../../scripts/model-evaluator/meaning';
 import { isPlain, mayGoOn, pairs, standardRuns } from '../../../scripts/model-evaluator/standard';
-import { speechTable, type SpeechReport } from '../../../scripts/model-evaluator/table';
+import { meaningTable, speechTable, type MeaningReport, type SpeechReport } from '../../../scripts/model-evaluator/table';
 
 const clip = (reference: string, more: Partial<MeasuredClip> = {}): MeasuredClip => ({ id: 'c', sha256: 'a', reference, ...more });
 const score = (reference: string, transcript: string) => {
@@ -102,8 +102,9 @@ describe('cause of a wrong point', () => {
 describe('table', () => {
   const report = (more: Partial<SpeechReport> = {}): SpeechReport => {
     const stages = measureStages([clip('um hi', { product: 'open_mic', voice: 'real' })], [{ clipId: 'c', transcript: 'um hi', latencyMs: 500, audioMs: 1000 }]);
-    const arm = { manifest: { modelId: 'm', backend: 'wasm' }, measured: { stages } };
-    return { mode: 'raw-decode', measurementVersion: 'v', speechSha256: 's'.repeat(64), source: { head: 'h'.repeat(40), worktreeSha256: 'w' }, device: { label: 'd' }, baseline: arm, candidate: { ...arm }, ...more };
+    const arm = { manifest: { modelId: 'm', backend: 'wasm' }, measured: { stages }, results: [{ clipId: 'c', trial: 0 }] };
+    return { mode: 'raw-decode', measurementVersion: 'v', speechSha256: 's'.repeat(64), source: { head: 'h'.repeat(40), worktreeSha256: 'w' }, device: { label: 'd' }, corpus: { trials: 1, clips: [{ id: 'c', sha256: 'a' }] },
+      adapterExecutionEvidence: { baseline: { browser: {} }, candidate: { browser: {} } }, baseline: arm, candidate: { ...arm }, ...more };
   };
   it('prints each measured row once', () => {
     const lines = speechTable([{ name: 'a', report: report() }, { name: 'b', report: report() }]).split('\n').filter((l) => l.includes('| voice:real |'));
@@ -120,6 +121,35 @@ describe('table', () => {
     expect(table({ source: { head: 'h', worktreeSha256: 'x' } })).toThrow('TABLE_CODE_DIFFERS');
     expect(table({ device: { label: 'x' } })).toThrow('TABLE_DEVICE_DIFFERS');
     expect(table({ measurementVersion: undefined })).toThrow('TABLE_REPORT_TOO_OLD');
+  });
+  it('refuses models that were not all given every pass of the same recordings', () => {
+    const with_ = (other: Partial<SpeechReport>) => () => speechTable([{ name: 'a', report: report() }, { name: 'b', report: report(other) }]);
+    const rows = (...results: SpeechReport['candidate']['results'][number][]) => ({ candidate: { ...report().candidate, results } });
+    expect(with_({})).not.toThrow();
+    expect(with_({ corpus: { trials: 2, clips: report().corpus.clips } })).toThrow('TABLE_TRIALS_DIFFER');
+    expect(with_({ corpus: { trials: 1, clips: [{ id: 'c', sha256: 'b' }] } })).toThrow('TABLE_TRIALS_DIFFER');
+    expect(with_(rows())).toThrow('TABLE_TRIALS_INCOMPLETE: b, candidate: 1 of 1 trials missing');
+    expect(with_(rows({ clipId: 'c', trial: 0 }, { clipId: 'c', trial: 0 }))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(with_(rows({ clipId: 'c', trial: 0 }, { clipId: 'x', trial: 0 }))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(with_(rows({ clipId: 'c', trial: 0, inputSha256: 'b' }))).toThrow('TABLE_AUDIO_DIFFERS');
+  });
+  it('never puts a speed from outside Chrome in the same column as one from Chrome', () => {
+    const cells = (candidate: unknown) => speechTable([{ name: 'a', report: report({ adapterExecutionEvidence: { baseline: { browser: {} }, candidate } }) }])
+      .split('\n').filter((l) => l.includes('| voice:real |')).map((l) => l.split(' | ').slice(9, 11));
+    expect(cells({ execution: 'node-wasm' })).toEqual([['0.50', '–'], ['–', '0.50']]);
+    expect(cells({ execution: 'node-cpu' })).toEqual([['0.50', '–'], ['–', '0.50']]);
+    expect(cells(null)).toEqual([['0.50', '–'], ['not measured', 'not measured']]);
+  });
+  it('refuses a Focus Points table unless every model was given every sentence in every pass', () => {
+    const arm = (...rows: MeaningReport['baseline']['rows'][number][]) => ({ identity: { modelId: 'm' }, loadMs: 1, downloadBytes: 1, rows, summary: { groups: {}, changedBetweenTrials: 0, medianMsPerQuestion: null, slowestCheckMs: null } });
+    const passes = [0, 1].map((trial) => ({ itemId: 'x', read: 'script' as const, trial }));
+    const table = (candidate: MeaningReport['candidate'], baseline = arm(...passes)) => () => meaningTable([{ name: 'a', report: { mode: 'meaning', measurementVersion: 'v', corpusSha256: 's', corpus: { trials: 2, items: [{ id: 'x' }] },
+      source: { head: 'h', worktreeSha256: 'w' }, device: { label: 'd' }, speechReport: null, baseline, candidate } }]);
+    expect(table(arm(...passes))).not.toThrow();
+    expect(table(arm(passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(table(arm(...passes, passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(table(arm(passes[0]), arm(passes[0]))).toThrow('TABLE_TRIALS_INCOMPLETE');
+    expect(table(arm(...passes, { itemId: 'x', read: 'transcript', trial: 0 }))).toThrow('TABLE_TRIALS_INCOMPLETE');
   });
 });
 

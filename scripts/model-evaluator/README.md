@@ -28,6 +28,9 @@ the browser, on the exact version tested here, is the deciding test. `NOT MEASUR
 Words in brackets count as words the model wrote, on speech and on silence. Only the known markers listed in
 `tests/evidence/modelText.ts`, such as `[BLANK_AUDIO]`, are left out of scoring.
 
+**A table is refused unless every model was given the same recordings, the same number of times, with none missing.** Speeds from Chrome and from
+outside Chrome get separate rows, and "faster than today" reads `NOT COMPARABLE` when a model ran in the other place.
+
 Models are fetched, measured, closed and removed one at a time. To print the table again: `pnpm model:evaluate --screen <report> <report>`.
 
 # Add a model

@@ -13,6 +13,7 @@ import type { AssetTransfer } from './asset-transfer';
 import { countFillerWords } from '../../frontend/src/utils/fillerWordUtils';
 import { MEASUREMENT_VERSION, measureStages, speechFingerprint, validateLabels, type MeasuredClip } from './measure';
 import { meaningFingerprint, MEANING_VERSION, runMeaningArm, validateMeaningCorpus, type MeaningCorpus, type MeaningManifest } from './meaning';
+import { ranIn } from './screen';
 import { printScreen, printTable } from './table';
 import { isPlain, runStandard } from './standard';
 import { scoreCorpusUtterance } from '../../tests/evidence/benchmarkScore';
@@ -406,6 +407,8 @@ async function main({ serverUrl, floor, signal, files }: { serverUrl?: string; f
     workerAcquisition: { baseline: workerAcquisitions[0], candidate: workerAcquisitions[1] },
     deviceEvidence: { baseline: deviceEvidence[0], candidate: deviceEvidence[1] },
     adapterExecutionEvidence: { baseline: executionEvidence[0], candidate: executionEvidence[1] },
+    /** False when one model ran in Chrome and the other outside it, or when that isn't known: their times must not be set against each other. */
+    timingsComparable: ranIn(executionEvidence[0]) !== null && ranIn(executionEvidence[0]) === ranIn(executionEvidence[1]),
     baseline: scoredArm(baseline), candidate: scoredArm(candidate), comparison, pairedEvidence,
     declaredPopulation:pairedPlan,
     acceptance,

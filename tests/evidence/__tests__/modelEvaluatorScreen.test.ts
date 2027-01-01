@@ -83,6 +83,13 @@ describe('one entry adds a model', () => {
     const wrong = Object.entries(listedModels(process.cwd())).filter(([name, value]) => (typeof value === 'string' ? !existsSync(value) : !checkEntry(name, value)));
     expect(wrong).toEqual([]);
   });
+  it('offers each declared transducer with one guess and with 4 paths, from the same exact files', () => {
+    const list = JSON.parse(readFileSync('scripts/model-evaluator/models.json', 'utf8')) as Record<string, Record<string, unknown>>;
+    for (const [one, four] of [['parakeet-110m', 'parakeet-110m-4-paths'], ['streaming-zipformer', 'streaming-zipformer-4-paths'], ['peel-listen-71mb-one-guess', 'peel-listen-71mb']]) {
+      expect(list[one].decoding).toBe('greedy_search');
+      expect(list[four]).toEqual({ ...list[one], decoding: 'modified_beam_search', maxActivePaths: 4 });
+    }
+  });
   it('knows which manifests run in the app page', async () => {
     const where = async (name: string) => (await resolveModel(process.cwd(), name, { listed: { [name]: `tests/evidence/fixtures/model-evaluator/candidate-${name}.json` } })).browser;
     expect([await where('granite-turboctc'), await where('parakeet-tdt-110m-int8')]).toEqual([true, false]);
@@ -186,8 +193,8 @@ describe('the screen', () => {
     { id: 'person', sha256: 'a', reference: `um ${long}`, voice: 'real' }, { id: 'voice', sha256: 'b', reference: `uh ${long}`, voice: 'computer' },
     { id: 'joined', sha256: 'c', reference: long, voice: 'computer', slices: ['no_pauses'] }, { id: 'quiet', sha256: 'd', reference: 'silence', voice: 'computer', control: { kind: 'mute' } }];
   const arm = (modelId: string, texts: Record<string, string | null> = {}, ms = 1_000) => ({ manifest: { modelId, backend: 'wasm' },
-    results: clips.map(({ id, reference }) => ({ clipId: id, transcript: id in texts ? texts[id] : id === 'quiet' ? '' : reference, finalLatencyMs: ms, audioDurationMs: 10_000 })) });
-  const report = (candidate: ReturnType<typeof arm>, baseline = arm('app')): ScreenReport => ({ corpus: { clips }, baseline, candidate });
+    results: clips.map(({ id, reference }) => ({ clipId: id, trial: 0, transcript: id in texts ? texts[id] : id === 'quiet' ? '' : reference, finalLatencyMs: ms, audioDurationMs: 10_000 })) });
+  const report = (candidate: ReturnType<typeof arm>, baseline = arm('app')): ScreenReport => ({ corpus: { trials: 1, clips }, baseline, candidate, adapterExecutionEvidence: { baseline: { browser: {} }, candidate: { browser: {} } } });
   const against = (texts: Record<string, string | null>) => { const r = report(arm('new', texts)); return reasonsAgainst(measureArm(r, 'candidate'), measureArm(r, 'baseline')); };
 
   it('passes a model that is as good, and fails each agreed rule on its own', () => {
@@ -214,8 +221,8 @@ describe('the screen', () => {
     expect(table).toMatch(/- RELEASE BLOCKER, new \(.*modified_beam_search\):/);
   });
   it('says how many different fillers there are when recordings are run more than once', () => {
-    const twice = (a: ReturnType<typeof arm>) => ({ ...a, results: [...a.results, ...a.results] });
-    const table = screenTable([report(twice(arm('new')), twice(arm('app')))]);
+    const twice = (a: ReturnType<typeof arm>) => ({ ...a, results: [0, 1].flatMap((trial) => a.results.map((row) => ({ ...row, trial }))) });
+    const table = screenTable([{ ...report(twice(arm('new')), twice(arm('app'))), corpus: { trials: 2, clips } }]);
     expect(table).toContain('| Real voices: fillers found / named / added | 2 of 2 (1 fillers, 2 passes) / 2 / 0 |');
     expect(table).toContain('Repeats show whether a model is steady; they are not extra examples.');
     expect(table).toContain('Live streaming in the browser is the deciding test.');
@@ -255,8 +262,25 @@ describe('the screen', () => {
     // It skipped a recording, so its speed is not given.
     expect(rows.find((row) => row.includes('Seconds of work'))!.split('|')[4].trim()).toBe('NOT MEASURED');
   });
+  it('shows speeds from Chrome and from outside Chrome in separate rows, and never calls one faster than the other', () => {
+    const cells = (candidate: unknown, label: string) => screenTable([{ ...report(arm('new', {}, 100)), adapterExecutionEvidence: { baseline: { browser: {} }, candidate } }]).split('\n').find((line) => line.startsWith(`| ${label}`))!.split('|').slice(2, -1).map((cell) => cell.trim());
+    for (const execution of ['node-wasm', 'node-cpu']) {
+      expect(cells({ execution }, 'Ran in')).toEqual(['Chrome, processor', 'outside Chrome, processor']);
+      expect(cells({ execution }, 'Seconds of work per second of speech, in Chrome')).toEqual(['0.100', 'ran outside Chrome']);
+      expect(cells({ execution }, 'Seconds of work per second of speech, outside Chrome')).toEqual(['ran in Chrome', '0.010']);
+      expect(cells({ execution }, 'At least')).toEqual(['–', 'NOT COMPARABLE']);
+    }
+    expect(cells({ browser: {} }, 'At least')).toEqual(['–', 'yes, 10.0×']);
+    expect([cells(null, 'Ran in')[1], cells(null, 'Seconds of work per second of speech, in Chrome')[1], cells(null, 'At least')[1]]).toEqual(['NOT MEASURED', 'NOT MEASURED', 'NOT MEASURED']);
+  });
+  it('refuses a model that was not given every recording, and keeps one that gave no answer', () => {
+    const short = arm('new'); short.results.pop();
+    expect(() => screenTable([report(short)])).toThrow('TABLE_TRIALS_INCOMPLETE: report 1, candidate: 1 of 4 trials missing');
+    expect(() => screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 2, clips } }])).toThrow('TABLE_TRIALS_DIFFER');
+    expect(screenTable([report(arm('new', { voice: null }))])).toContain('- new: no result for 1 recordings');
+  });
   it('needs both kinds of voice', () => {
-    const only = report(arm('new')); only.corpus = { clips: clips.map((clip) => ({ ...clip, voice: 'computer' as const })) };
+    const only = report(arm('new')); only.corpus = { trials: 1, clips: clips.map((clip) => ({ ...clip, voice: 'computer' as const })) };
     expect(() => screenTable([only])).toThrow('SCREEN_NEEDS_BOTH_VOICES');
   });
 });

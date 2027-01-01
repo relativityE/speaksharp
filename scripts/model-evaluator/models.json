@@ -31,6 +31,13 @@
     "streaming": false,
     "decoding": "greedy_search"
   },
+  "parakeet-110m-4-paths": {
+    "address": "akm9191/sherpa-onnx-parakeet-tdt-110m-int8@c15c8bf5d4d9b189fb45b423b285a2dffae39064",
+    "type": "transducer",
+    "streaming": false,
+    "decoding": "modified_beam_search",
+    "maxActivePaths": 4
+  },
   "moonshine-streaming-medium": "tests/evidence/fixtures/model-evaluator/candidate-moonshine-streaming-medium.json",
   "granite-turboctc": "tests/evidence/fixtures/model-evaluator/candidate-granite-turboctc.json",
   "parakeet-tdt-v3": "tests/evidence/fixtures/model-evaluator/candidate-parakeet-tdt-v3.json"
