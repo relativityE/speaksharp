@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { EXACT_MIGRATION_ALLOWLIST } from './lib/exactMigrationGate.mjs';
 import { T2_VERSIONS, T2_INVENTORY, assertT2Sources, t2CatalogQuery,
   t2ExpectedCatalog, assertT2Catalog, t2DisabledQuery, assertT2Disabled, t2LedgerQuery, t2AdmissionQuery,
-  t2ReleaseLedgerQuery, t2ReleaseContract, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot, assertT2BeforeDeletionOff } from './lib/t2MigrationPostflight.mjs';
+  t2ReleaseLedgerQuery, t2ReleaseContract, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot,
+  t2BeforeDeletionOffQuery, assertT2BeforeDeletionOff } from './lib/t2MigrationPostflight.mjs';
 
 try {
   const [mode, version] = process.argv.slice(2);
@@ -64,8 +65,8 @@ try {
     }
     // An Edge release that switches account deletion off itself reads this first, so a problem is found while deletion is still on.
     // It proves everything `edge-release` proves except that deletion is off; `edge-release` proves that too, after the switch-off.
-    const verify = version === 'before-deletion-off' ? assertT2BeforeDeletionOff : assertT2ReleaseSnapshot;
-    const evidence = verify(contract, read(t2ReleaseSnapshotQuery(contract)));
+    const evidence = version === 'before-deletion-off' ? assertT2BeforeDeletionOff(contract, read(t2BeforeDeletionOffQuery(contract)))
+      : assertT2ReleaseSnapshot(contract, read(t2ReleaseSnapshotQuery(contract)));
     console.log(JSON.stringify({ mode, version, ...evidence, sourcePins: contract.pins,
       scope: 'read-only installed release catalog; no activation or customer-flow proof' }));
   } else {

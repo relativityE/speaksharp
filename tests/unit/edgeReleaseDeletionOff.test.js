@@ -67,17 +67,21 @@ describe('one approval switches account deletion off and then publishes the Edge
   });
 
   const unknown = 'Switching account deletion off was NOT confirmed: its state is unknown, so read it back before anything else. Deletion authority was not touched and NO function was published.';
+  const verified = 'Account deletion was switched off and read back as off';
+  /** What must be said when the command at this place in the order fails. */
+  const saidAt = (index, command) => {
+    const off = COMBINED.indexOf(OFF), revoke = COMBINED.indexOf(REVOKE);
+    if (index < off) return ['Stopped before any change'];
+    if (index === off) return [unknown];
+    if (index < revoke) return [`${verified}, and stays off. Deletion authority was not touched and NO function was published.`];
+    if (index === revoke) return [`${verified}. `, 'Revoking deletion authority was NOT confirmed', 'NO function was published'];
+    return command === PUBLISH ? [`${verified}. `, 'STOPPED partway', 'Account deletion stays off'] : [`${verified}. `, 'NO function was published. Account deletion stays off.'];
+  };
   it.each(COMBINED.map((command, index) => [index + 1, command, index]))('stops at step %i (%s) when it fails, and says what is true then', (_place, command, index) => {
     const { ok, commands, report } = run({ failAt: index });
     expect(ok).toBe(false);
     expect(commands).toEqual(COMBINED.slice(0, index + 1));
-    const off = COMBINED.indexOf(OFF), revoke = COMBINED.indexOf(REVOKE);
-    if (index < off) expect(report).toContain('Stopped before any change');
-    else if (index === off) expect(report).toContain(unknown);
-    else if (index < revoke) expect(report).toContain('switched off and read back as off, and stays off. Deletion authority was not touched and NO function was published.');
-    else expect(report).toContain('Account deletion was switched off and read back as off. ');
-    if (index === revoke) expect(report).toContain('Revoking deletion authority was NOT confirmed');
-    if (command === PUBLISH) expect(report).toContain('STOPPED partway');
+    for (const part of saidAt(index, command)) expect(report).toContain(part);
     expect(report.endsWith('Nothing was retried or switched back on.')).toBe(true);
   });
 
@@ -137,6 +141,31 @@ describe('the operation is explicit, exact and separate', () => {
     expect(confirm(OPERATION, `RELEASE ${OPERATION} AT ${SHA}`)).toBe(0);
     for (const text of [`RELEASE edge-functions AT ${SHA}`, `RELEASE disable-account-deletion AT ${SHA}`, `RELEASE ${OPERATION} AT ${'b'.repeat(40)}`, '']) expect(confirm(OPERATION, text)).not.toBe(0);
     expect(confirm('edge-functions', `RELEASE ${OPERATION} AT ${SHA}`)).not.toBe(0);
+  });
+
+  /** The gate step's real script, against a stand-in `gh` that answers with the given environment. */
+  const gate = step => (environment, branches) => {
+    const dir = mkdtempSync(join(tmpdir(), 'deletion-off-gate-'));
+    try {
+      const answer = value => (value === undefined ? 'exit 1' : `cat <<'JSON'\n${JSON.stringify(value)}\nJSON`);
+      writeFileSync(join(dir, 'gh'), `#!/bin/bash\ncase "$*" in\n*deployment-branch-policies) ${answer(branches)}\n;;\n*) ${answer(environment)}\n;;\nesac\n`, { mode: 0o755 });
+      return spawnSync('/bin/bash', ['-c', step.run], { env: { PATH: `${dir}:${process.env.PATH}`, REPOSITORY: 'o/r', GH_TOKEN: 'synthetic' } }).status;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  it('is refused before the protected job unless the existing environment is reviewed and allows main only', () => {
+    const [, step] = release.jobs['validate-release'].steps;
+    expect(release.jobs['release-edge'].needs).toContain('validate-release');
+    for (const operation of release.on.workflow_dispatch.inputs.operation.options) expect(evaluate(step.if, { inputs: { operation } })).toBe(operation === OPERATION);
+    // Word for word the check the separate deletion operations make.
+    const check = text => text.slice(text.indexOf('gh api "repos'), text.indexOf('== ["main"]')).replace(/\s+/g, ' ');
+    expect(check(step.run)).toBe(check(release.jobs['validate-account-deletion-operation'].steps[0].run));
+    const status = gate(step);
+    const reviewed = { deployment_branch_policy: { custom_branch_policies: true }, protection_rules: [{ type: 'required_reviewers', reviewers: [{}] }] };
+    const main = [{ branch_policies: [{ name: 'main' }] }];
+    expect(status(reviewed, main)).toBe(0);
+    for (const [environment, branches] of [[undefined, main], [reviewed, undefined], [{ ...reviewed, protection_rules: [] }, main], [{ ...reviewed, protection_rules: [{ type: 'required_reviewers', reviewers: [] }] }, main],
+      [{ ...reviewed, deployment_branch_policy: null }, main], [{ ...reviewed, deployment_branch_policy: { custom_branch_policies: false } }, main],
+      [reviewed, [{ branch_policies: [] }]], [reviewed, [{ branch_policies: [{ name: 'main' }, { name: 'release/*' }] }]], [reviewed, [{ branch_policies: [{ name: 'dev' }] }]]]) expect(status(environment, branches)).not.toBe(0);
   });
 
   const needs = { 'production-policy': { outputs: { allowed: 'true' } }, 'validate-release': { result: 'success' }, 'validate-account-deletion-operation': { result: 'success', outputs: {} },

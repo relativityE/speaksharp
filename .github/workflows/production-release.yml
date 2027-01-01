@@ -76,6 +76,20 @@ jobs:
           if [ "$OPERATION" = coaching-only ]; then
             [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
           fi
+      # The same read-only check the separate account-deletion operations make (validate-account-deletion-operation): the switch-off
+      # may run only behind the existing reviewed, main-only environment. A missing or changed environment stops the release here.
+      - name: Require the reviewed main-only gate before a release may switch account deletion off
+        if: ${{ inputs.operation == 'edge-functions-deletion-off' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/environments/production-db" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true
+              and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
+          gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
 
   # Source qualification is the read-only, exact-main CI receipt checked by production-policy.
   # The publishing routes also recheck before mutation. Human-readable docs are not release credentials.

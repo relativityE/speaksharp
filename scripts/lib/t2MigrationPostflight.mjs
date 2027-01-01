@@ -1193,30 +1193,36 @@ export function t2EdgeReleaseContract(root, installed) {
   return contract;
 }
 
-/**
- * The one state an Edge release may find before it switches account deletion off: the completion row exists and is either off or on.
- * Both reads of that row must agree. Billing authority must still be off. Returns the row's state and the same evidence with that
- * row read as off, so every other rule below is the strict one.
- */
-function deletionStateBeforeSwitchOff(contract, rows) {
-  const authority = JSON.parse(rows[2]), settlement = contract.settlement ? JSON.parse(rows[6]) : null;
-  const off = authority?.completion_disabled;
-  if (typeof off !== 'boolean') throw new Error('T2 account deletion state is unreadable');
-  if (settlement && JSON.stringify(settlement.completion) !== JSON.stringify({ rows: 1, disabledUnbound: off })) {
-    throw new Error('T2 account deletion state is unreadable');
-  }
-  const strict = [...rows];
-  strict[2] = JSON.stringify({ ...authority, completion_disabled: true });
-  if (settlement) strict[6] = JSON.stringify({ ...settlement, completion: { rows: 1, disabledUnbound: true } });
-  return { deletion: off ? 'off' : 'on', rows: strict };
+/** The strict snapshot plus one word for the completion row, read in the same transaction: `on`, `off` or `invalid`. Never its scope. */
+export function t2BeforeDeletionOffQuery(contract) {
+  const snapshot = t2ReleaseSnapshotQuery(contract);
+  if (!snapshot.endsWith('\nCOMMIT;')) throw new Error('invalid T2 release snapshot');
+  return `${snapshot.slice(0, -'COMMIT;'.length)}SELECT CASE
+    WHEN count(*)=1 AND bool_and(singleton AND enabled AND scope_digest IS NOT NULL) THEN 'on'
+    WHEN count(*)=1 AND bool_and(singleton AND NOT enabled AND scope_digest IS NULL) THEN 'off'
+    ELSE 'invalid' END FROM public.account_completion_configuration;
+COMMIT;`;
 }
 
-/** Everything the strict release check proves, for the moment just before account deletion is switched off. Never release evidence. */
+/**
+ * Everything the strict release check proves, for the moment just before an Edge release switches account deletion off: the one
+ * completion row is either on and bound, or off and unbound, and every read of it agrees. A missing, repeated or half-set row is
+ * refused, and billing authority must still be off. Never release evidence: the strict check follows the switch-off.
+ */
 export function assertT2BeforeDeletionOff(contract, rows) {
-  if (!Array.isArray(rows) || rows.length < (contract.settlement ? 7 : 6)) throw new Error('incomplete T2 release evidence');
-  const seen = deletionStateBeforeSwitchOff(contract, rows);
-  const { profile, catalogContext, catalog, c1Checks, passed } = assertT2ReleaseSnapshot(contract, seen.rows);
-  return { profile, catalogContext, catalog, disabled: { passed: true, checks: ['billing_disabled'] }, deletion: seen.deletion, c1Checks, passed };
+  if (!Array.isArray(rows) || rows.length < (contract.settlement ? 8 : 7)) throw new Error('incomplete T2 release evidence');
+  const deletion = rows.at(-1), strict = rows.slice(0, -1);
+  if (!['on', 'off'].includes(deletion)) throw new Error('T2 account deletion state is not one coherent on or off row');
+  const authority = JSON.parse(strict[2]), settlement = contract.settlement ? JSON.parse(strict[6]) : null;
+  if (authority?.completion_disabled !== (deletion === 'off')
+    || (settlement && JSON.stringify(settlement.completion) !== JSON.stringify({ rows: 1, disabledUnbound: deletion === 'off' }))) {
+    throw new Error('T2 account deletion state reads disagree');
+  }
+  // With the row's state established, every other rule is the strict one.
+  strict[2] = JSON.stringify({ ...authority, completion_disabled: true });
+  if (settlement) strict[6] = JSON.stringify({ ...settlement, completion: { rows: 1, disabledUnbound: true } });
+  const { profile, catalogContext, catalog, c1Checks, passed } = assertT2ReleaseSnapshot(contract, strict);
+  return { profile, catalogContext, catalog, disabled: { passed: true, checks: ['billing_disabled'] }, deletion, c1Checks, passed };
 }
 
 export function assertT2ReleaseSnapshot(contract, rows) {
