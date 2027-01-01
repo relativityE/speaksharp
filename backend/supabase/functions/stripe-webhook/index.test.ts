@@ -300,6 +300,23 @@ Deno.test("stripe-webhook — canonical snapshot flow", async (t) => {
         assertEquals([first.status >= 500, ids.length], [true, 0], outcome);
         bound = true;
         assertEquals([(await handler(invoiceEvent("invoice.payment_succeeded", settled), mkStripe(), early, "secret", withAnalytics)).status, ids.length], [200, 1], outcome);
+        // The member has since cancelled, fallen behind or moved to another price. Access follows today's subscription, and Stripe is
+        // told what it was always told; the money was still paid, so it is reported once per delivery, under the same id.
+        const later: [string, unknown, boolean, number][] = [["canceled", {}, false, 200], ["past_due", {}, false, 200], ["unpaid", {}, false, 200],
+          ["active", sub({ items: { data: [{ current_period_end: 1_900_000_000, price: { id: "price_other" } }] } }), false, 500]];
+        for (const [status, over, approved, told] of later) {
+          ids.length = 0; order.length = 0;
+          const seen: Record<string, unknown>[] = [];
+          const now = mkStripe({ retrieveSub: { ...sub(), ...over as object, status } });
+          const answer = await handler(invoiceEvent("invoice.payment_succeeded", settled), now, { ...database, rpc: (name: string, args: Record<string, unknown>) => {
+            seen.push(args); return database.rpc(name); } }, "secret", withAnalytics);
+          assertEquals([answer.status >= 500 ? 500 : answer.status, seen.map((args) => [args.p_status, args.p_has_approved_price]), order.at(-1), ids.length],
+            [told, [[status, approved]], "report", 1], `${outcome} ${status}`);
+          // NEGATIVE CONTROL: whatever the subscription says today, an invoice for something else is not a membership payment.
+          await handler(invoiceEvent("invoice.payment_succeeded", { ...settled, lines: { data: [{ amount: 1000, pricing: { price_details: { price: "price_other" } } }], has_more: false } }),
+            now, database, "secret", withAnalytics);
+          assertEquals(ids.length, 1, `${outcome} ${status}`);
+        }
         // NEGATIVE CONTROL: a failed payment, and a failed write of access, report nothing.
         ids.length = 0;
         await handler(invoiceEvent("invoice.payment_failed", settled), mkStripe(), database, "secret", withAnalytics);

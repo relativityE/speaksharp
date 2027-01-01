@@ -19,6 +19,7 @@ import { CheckpointReached, leaseGoneForCheckpoint, leftTakeSettledForCheckpoint
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { routeVercelBypass } from './helpers/deployedLiveTest';
 import { applyRwtIdentity, rwtIdentityFor, rwtPageReady } from './helpers/rwtBrowserIdentity';
+import { labelTestVisits } from './helpers/rwtTestVisit';
 import {
     AnalyticsTap, RWT_ACCOUNT_PREFIX, RwtReceipt, installMicAcquisitionCounter, loadRwtFixture, micAcquisitions, rwtLaunchArgs,
     signOutThroughProduct, suppressPageSnapshot, telemetryClassRows,
@@ -1366,6 +1367,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await parity.attach(otherDevice);
             await routeVercelBypass(otherDevice, baseURL);
             const deviceB = await otherDevice.newPage();
+            labelTestVisits(deviceB);
             // From here every long wait (sign-in, the cold press, the refusal, the take-over recording) runs on device B.
             watch.setPage(deviceB);
             // Sam, #1662 RETURN on f527a033 (item 7): the lease failure codes this phase expects are tab A's displacement only;
@@ -1572,6 +1574,7 @@ test.describe('RWT — leaving a recording, and two tabs @live', () => {
             await parity.attach(otherDevice);
             await routeVercelBypass(otherDevice, baseURL);
             const deviceB = await otherDevice.newPage();
+            labelTestVisits(deviceB);
             watch.setPage(deviceB);
             await applyRwtIdentity(otherDevice, deviceB, await rwtIdentityFor(browser));
             observe(deviceB, tap, generations, cloud);

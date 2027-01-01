@@ -6,11 +6,10 @@ import {
 const HOST = 'speaksharp-public.vercel.app';
 // The shared setup replaces window.location with a plain object, so the address is set on it directly.
 const visit = (search: string) => { window.location.search = search; };
-const webdriver = (value: boolean | undefined) => Object.defineProperty(window.navigator, 'webdriver', { value, configurable: true });
 
 describe('link 1: the channel a new customer came from', () => {
     beforeEach(() => { __resetAcquisitionForTests(); visit(''); });
-    afterEach(() => { webdriver(undefined); __resetAcquisitionForTests(); visit(''); });
+    afterEach(() => { __resetAcquisitionForTests(); visit(''); });
 
     it.each([
         ['?utm_source=LinkedIn&utm_campaign=pilot', '', 'linkedin'], ['?utm_source=newsletter', '', 'email'], ['?utm_source=google', '', 'search'],
@@ -53,11 +52,8 @@ describe('link 1: the channel a new customer came from', () => {
         for (const bad of [{ acquisition_channel: 'jane_doe' }, { acquisition_channel: ['email'] }, {}, null, 'email']) expect(channelOfAccount(bad)).toBe('unknown');
     });
 
-    it('a test link or an automated browser marks the visit, and never travels with a sign-up', () => {
+    it('only a test link marks the visit, and never travels with a sign-up', () => {
         expect(isTestVisit()).toBe(false);
-        webdriver(true);
-        expect(isTestVisit()).toBe(true);
-        webdriver(undefined);
         visit('?utm_source=ss_test');
         captureAcquisition();
         expect(isTestVisit()).toBe(true);

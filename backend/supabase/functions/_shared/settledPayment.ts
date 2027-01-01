@@ -46,7 +46,7 @@ export function settledMembership(invoice: Loose, priceId: string | undefined): 
 }
 
 export async function reportSettledPayment(
-  supabase: Loose, event: Loose, subscriptionId: string, mode: "live" | "test",
+  supabase: Loose, event: Loose, customerId: string, mode: "live" | "test",
   getEnv: (key: string) => string | undefined, send: typeof fetch = fetch, deadlineMs = REPORT_DEADLINE_MS,
 ): Promise<SettledPaymentReport> {
   const key = getEnv("POSTHOG_PROJECT_KEY")?.trim();
@@ -57,8 +57,9 @@ export async function reportSettledPayment(
 
   const stop = new AbortController();
   const report = async (): Promise<SettledPaymentReport> => {
-    // The account bound to this subscription in our own database, read after access was applied.
-    const owner = await supabase.from("user_profiles").select("id").eq("stripe_subscription_id", subscriptionId).limit(2);
+    // The account bound to this Stripe customer in our own database, read after access was applied. An ended subscription is taken
+    // off its account, and the customer stays, so a payment that arrives after a cancellation still finds who paid it.
+    const owner = await supabase.from("user_profiles").select("id").eq("stripe_customer_id", customerId).limit(2);
     const id = !owner?.error && Array.isArray(owner?.data) && owner.data.length === 1 ? owner.data[0]?.id : null;
     if (typeof id !== "string" || !UUID.test(id)) return "no_account";
     const found = await supabase.auth.admin.getUserById(id);

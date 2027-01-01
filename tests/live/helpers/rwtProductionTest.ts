@@ -1,6 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 import { routeVercelBypass } from './deployedLiveTest';
 import { applyRwtIdentity, rwtIdentityFor } from './rwtBrowserIdentity';
+import { labelTestVisits } from './rwtTestVisit';
 import { applyHumanReflex, resolveHumanReflexMs } from './rwtHumanReflex';
 
 /**
@@ -22,6 +23,7 @@ export const test = base.extend({
         // signal and is set at launch (RWT_BROWSER_IDENTITY_ARGS, supplied by every RWT spec's launch options).
         const identity = await rwtIdentityFor(browser);
         context.on('page', (page) => { void applyRwtIdentity(context, page, identity).catch(() => { /* closed page */ }); });
+        context.on('page', labelTestVisits);
         // #1258 PM 6132878919: the deployed-live config sets no action or navigation timeout, so an action whose target
         // never appears waited until the 35-minute test timeout (run 38304068207). Every action and navigation without its
         // own timeout is now bounded; waits that need longer already pass an explicit timeout.
@@ -32,6 +34,7 @@ export const test = base.extend({
     page: async ({ context, browser, page }, use) => {
         // The fixture page exists before `context.on('page')` could see it: apply here, and await it, before any navigation.
         await applyRwtIdentity(context, page, await rwtIdentityFor(browser));
+        labelTestVisits(page);
         // #1258 PO 2026-10-12: a person's think-time before every action (rwtHumanReflex.ts). Resolved here, so an invalid
         // dispatch value fails before the test body makes any write.
         const release = applyHumanReflex(page, resolveHumanReflexMs());

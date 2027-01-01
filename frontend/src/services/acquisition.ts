@@ -88,9 +88,8 @@ export function forgetAcquisition(): void {
     held = 'unknown';
 }
 
-/** A labelled test link or an automated browser. A fact about this visit only: it never decides what an account is. */
-export const isTestVisit = (): boolean => testVisit || stored(TEST_VISIT_KEY) === '1'
-    || (typeof navigator !== 'undefined' && navigator.webdriver === true);
+/** Only the labelled test link says so, never the browser. A fact about this visit only: it never decides what an account is. */
+export const isTestVisit = (): boolean => testVisit || stored(TEST_VISIT_KEY) === '1';
 
 export function __resetAcquisitionForTests(): void {
     forgetAcquisition();

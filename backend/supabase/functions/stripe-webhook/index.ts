@@ -349,18 +349,20 @@ export async function handler(
         'Checkout settlement unverified',responseHeaders);
     }
 
+    // Only after the snapshot is applied, within one short deadline, and never able to change the answer Stripe gets. What was paid
+    // is the invoice's own fact: a member who has since cancelled, fallen behind or changed price still paid it, so today's
+    // subscription is not asked; `settledMembership` checks the invoice. A payment that was not reported is an error in the log,
+    // and the reconciliation counts it as missing.
+    if (event.type === "invoice.payment_succeeded") {
+      const reported = await reportSettledPayment(supabase, event, customerId, keyMode, getEnv);
+      const unreported = reported === "failed" || reported === "late" || reported === "no_account";
+      console[unreported ? "error" : "log"](`[Stripe Webhook] settled payment ${unreported ? "NOT reported" : "report"}: ${reported} event=${verifiedEventId}`);
+    }
+
     // A definitive wrong-price snapshot must first revoke/refuse entitlement in the database, then remain
     // non-2xx so Stripe/operator evidence cannot mistake it for a valid paid subscription.
     if (grantingStatus && !hasApprovedPrice) {
       return createErrorResponse(ErrorCodes.CONFIG_INVALID_PRICE, "Subscription does not match the configured Pro price", responseHeaders);
-    }
-
-    // Only after access is applied, within one short deadline, and never able to change the answer Stripe gets. A payment that was
-    // not reported is an error in the log, and the reconciliation counts it as missing.
-    if (event.type === "invoice.payment_succeeded" && hasApprovedPrice) {
-      const reported = await reportSettledPayment(supabase, event, subscriptionId, keyMode, getEnv);
-      const unreported = reported === "failed" || reported === "late" || reported === "no_account";
-      console[unreported ? "error" : "log"](`[Stripe Webhook] settled payment ${unreported ? "NOT reported" : "report"}: ${reported} event=${verifiedEventId}`);
     }
 
     if (data?.skipped) {

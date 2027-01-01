@@ -290,7 +290,7 @@ export const EVENT_SCHEMAS = Object.freeze({
 
     // ── conversion outcomes (conversionOutcome.ts) ──────────────────────────
     // The paid outcome, `membership_payment_settled`, is sent by the Stripe webhook and never by a browser.
-    // `test_account` is a server-issued claim or a reserved address. `test_visit` is a labelled link or an automated browser,
+    // `test_account` is a server-issued claim or a reserved address. `test_visit` is a labelled test link,
     // and says nothing about the account.
     acquisition_landed: { acquisition_channel: enumOf(ACQUISITION_CHANNELS), test_visit: { kind: 'bool' } as FieldRule },
     signup_verified: {
@@ -318,7 +318,7 @@ export const EVENT_SCHEMAS = Object.freeze({
     },
     session_saved: {
         mode: enumOf(STT_MODES), user_tier: enumOf(TIERS),
-        // A labelled test link or an automated browser (acquisition.ts). Says nothing about the account.
+        // A labelled test link (acquisition.ts). Says nothing about the account.
         test_visit: { kind: 'bool' } as FieldRule,
         comparison_nonce: slug(),
         comparison_evidence_document_id: slug(),

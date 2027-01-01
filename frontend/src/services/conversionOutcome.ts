@@ -23,7 +23,7 @@ export const TEST_ADDRESS = /^rwt-journey-|^soak-test\d+@test\.com$|@(?:[^@]+\.)
 
 type Account = Pick<User, 'id' | 'email' | 'created_at' | 'email_confirmed_at' | 'confirmation_sent_at' | 'app_metadata' | 'user_metadata'>;
 
-/** Server-issued claims and addresses nobody can own. A test link or an automated browser never makes an account a test account. */
+/** Server-issued claims and addresses nobody can own. A test link never makes an account a test account. */
 export function isTestAccount(user: Account): boolean {
     const claims = (user.app_metadata ?? {}) as Record<string, unknown>;
     return TEST_ACCOUNT_CLAIMS.some((claim) => claims[claim] !== undefined && claims[claim] !== null && claims[claim] !== false)

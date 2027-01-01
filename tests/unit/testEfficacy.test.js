@@ -220,7 +220,11 @@ test('selects only affected registered contracts and follows transitive dependen
   const dependencies = dependencyPaths(root, contract.testFile);
   assert.ok(dependencies.has('frontend/src/contracts/fillerEvidence.ts'));
   assert.equal(selectContracts(root, ['README.md']).length, 0);
-  for (const file of [contract.sourceFile, contract.testFile, '.github/workflows/ci.yml']) {
+  // The coaching card tells the conversion count which take was shown, and that count reads the repeat's measures through this
+  // file. So a change to it can change coaching's own contract too, and both must run.
+  assert.ok(dependencyPaths(root, 'frontend/src/components/session/AISuggestions.tsx').has(contract.sourceFile));
+  assert.deepEqual(selectContracts(root, [contract.sourceFile]).map(item => item.id), ['analytics-truth', 'coaching-consent-boundary']);
+  for (const file of [contract.testFile, '.github/workflows/ci.yml']) {
     assert.deepEqual(selectContracts(root, [file]).map(item => item.id), ['analytics-truth']);
   }
   assert.ok(selectContracts(root, ['frontend/src/contracts/fillerEvidence.ts']).some(item=>item.id==='analytics-truth'));
