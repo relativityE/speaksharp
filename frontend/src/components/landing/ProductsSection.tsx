@@ -23,7 +23,7 @@ export const ProductsSection = ({
     const products = [
         {
             title: PRODUCT_NAMES.freeform,
-            description: 'Start a Private practice recording whenever you are ready. Practice any presentation or speech, then review your transcript and delivery feedback, with AI coaching if you opt in.',
+            description: 'Start a Private practice recording whenever you are ready. Practice any message, then review your transcript and delivery feedback, with AI coaching if you opt in.',
             Icon: Mic,
             signature: true,
             testid: 'practice-card-freeform',

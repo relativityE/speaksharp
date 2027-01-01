@@ -1,4 +1,5 @@
 import React, { useState, FormEvent, ChangeEvent } from 'react';
+import { APP_TAGLINE } from '@/config';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Link, useLocation } from 'react-router-dom';
@@ -169,7 +170,7 @@ export default function SignInPage() {
             <div className="mx-auto flex w-full max-w-md flex-col items-center space-y-8">
                 <div className="text-center space-y-2">
                     <h1 className="text-4xl font-extrabold tracking-tight text-foreground">SpeakSharp</h1>
-                    <p className="text-lg font-medium text-muted-foreground">Master your communication skills.</p>
+                    <p className="text-lg font-medium text-muted-foreground">{APP_TAGLINE}</p>
                 </div>
                 <Card className="w-full">
                     <CardHeader className="space-y-1 text-center pb-8">

@@ -72,8 +72,7 @@ describe('AuthenticatedHome — the page asks one question and offers two answer
     it('carries NO marketing copy — no tagline, no peach hero, no bullet pitch', () => {
         renderHome();
         const text = surface().textContent ?? '';
-        expect(text).not.toMatch(/Public Impact/i);
-        expect(text).not.toMatch(/Private Practice\./);
+        expect(text).not.toMatch(/Refine your message|Speak with confidence/i);
         expect(text).not.toMatch(/Ready for your next practice/i);
         expect(screen.queryByTestId('practice-support-heading')).not.toBeInTheDocument();
     });

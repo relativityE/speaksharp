@@ -67,7 +67,7 @@ describe('loadSavedSessionReview', () => {
         expect(r.evidence).toEqual(['6.2 filler words a minute, above your target.']);
         expect(calls.slice(0, 3)).toEqual([
             { op: 'from', args: ['sessions'] },
-            { op: 'select', args: ['id, ai_suggestions, transcript_state, next_action_signal, duration, product'] },
+            { op: 'select', args: ['id, ai_suggestions, transcript_state, next_action_signal, duration, wpm, pause_metrics, product'] },
             { op: 'eq', args: ['id', 's1'] },
         ]);
         expect(tablesRead(), 'a marked session needs no legacy source read').not.toContain('objective_source_recording');
@@ -149,8 +149,8 @@ describe('loadSavedSessionReview', () => {
         expect(r.coaching).toEqual({ kind: 'review', review: { whatWorked: PAIR.what_worked, whatToTryNext: PAIR.what_to_try_next } });
         expect(r.product).toBe('unknown');
         expect(calls.filter((c) => c.op === 'select' && c.args[0] !== 'session_id').map((c) => c.args[0])).toEqual([
-            'id, ai_suggestions, transcript_state, next_action_signal, duration, product',
-            'id, ai_suggestions, transcript_state, next_action_signal, duration',
+            'id, ai_suggestions, transcript_state, next_action_signal, duration, wpm, pause_metrics, product',
+            'id, ai_suggestions, transcript_state, next_action_signal, duration, wpm, pause_metrics',
         ]);
     });
 

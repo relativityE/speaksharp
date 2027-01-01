@@ -27,6 +27,7 @@ import { ThisRunRail } from './ThisRunRail';
 import { OnDeviceCountsContext } from './onDeviceCounts';
 import { ThisRunCard } from './ThisRunCard';
 import { AfterTakeImprovement } from '@/components/progress/AfterTakeImprovement';
+import { AfterTakeRepeat } from '@/components/progress/RepeatOriginSection';
 import { getNextPrompt, getNextSample } from '@/services/practice/practiceOnramp';
 import { TrackedFillerWordsCard } from './TrackedFillerWordsCard';
 import { SessionVerdict } from './SessionVerdict';
@@ -1360,7 +1361,10 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     />
                     : afterReview}
                 // Until the post questions are answered or skipped, nothing measured is shown (rail, highlights, counts).
-                rail={confidencePostPending ? null : <>{afterRail}{inAfter && improvementTake && <AfterTakeImprovement {...improvementTake} />}</>}
+                rail={confidencePostPending ? null : <>{afterRail}{inAfter && improvementTake && <>
+                    <AfterTakeImprovement {...improvementTake} />
+                    <AfterTakeRepeat sessionId={improvementTake.sessionId} ownerId={improvementTake.ownerId} />
+                </>}</>}
                 finalizing={isFinalizing}
                 // #1046 Focus Points: highlights mean coverage here, not fillers — the footer says so, and
                 // the filler breakdown is deferred to the delivery strip below (spec §4/§5).

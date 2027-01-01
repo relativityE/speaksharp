@@ -3,6 +3,8 @@ import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
+import { judgedSilencePercent } from '@/contracts/pausePractice';
+import { pauseInstruction } from '@/services/review/savedNextAction';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgress';
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
@@ -56,6 +58,8 @@ export type RepeatOriginView =
          * that the repeat met "the goal you were given".
          */
         originalPaceGoal?: 'decrease' | 'increase';
+        /** PO 2027-01-01: the original take's stored instruction was its pause step. `silencePercent` is this repeat's own, null when it can't be judged. */
+        pauseGoal?: { silencePercent: number | null };
     };
 
 /**
@@ -184,7 +188,7 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
     // Read the two exact, owner-scoped session rows together. No extra pause request on a repeat.
     const { data: sessionData, error: originalError } = await supabase
         .from('sessions')
-        .select('id, created_at, user_id, status, product, pause_metrics, filler_counts, next_action_signal')
+        .select('id, created_at, user_id, status, product, pause_metrics, filler_counts, next_action_signal, wpm, duration')
         .eq('user_id', userId).in('id', [originalSessionId, sessionId]);
     if (originalError || !Array.isArray(sessionData)) return failed;
     const sessionRows = sessionData as unknown as RepeatSessionRow[];
@@ -201,9 +205,13 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
         units: recommendation.target_units,
     };
     const originalPaceGoal = savedPaceGoal(original.next_action_signal);
+    const repeatRow = exactSession(sessionRows, userId, sessionId);
+    // Only the words stored when the original was saved prove the step was given; its row alone would credit takes from before the step existed.
+    const gavePauseGoal = target.metric === 'clear_delivery' && recommendation.shown_text === pauseInstruction(original);
     const base = {
         status: 'repeat' as const, sessionId, originalSessionId, originalCreatedAt, target,
         ...(originalPaceGoal ? { originalPaceGoal } : {}),
+        ...(gavePauseGoal ? { pauseGoal: { silencePercent: repeatRow ? judgedSilencePercent(repeatRow) : null } } : {}),
         outcome: attempt.outcome,
         tip: tipColumn ? practisedTip(attempt.practised_tip) : { status: 'unavailable' as const },
     };
@@ -313,7 +321,7 @@ const completeEvidence = (row: OriginEvalRow): boolean => hasCompleteEligiblePro
  */
 type RepeatSessionRow = {
     id: string; user_id: string; created_at: string | null;
-    status?: string | null; product?: string | null; pause_metrics?: unknown; filler_counts?: unknown; next_action_signal?: unknown;
+    status?: string | null; product?: string | null; pause_metrics?: unknown; filler_counts?: unknown; next_action_signal?: unknown; wpm?: unknown; duration?: unknown;
 };
 
 /** The pace goal a saved cue gave, read through the strict cue contract; anything else gave none. */

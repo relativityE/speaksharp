@@ -23,6 +23,8 @@ const PAIR = { what_worked: 'Clear opening.', what_to_try_next: 'Pause before th
 /** The take's saved pace cue: the app turns it into this take's one next step. */
 const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wpm', value: 172, comparator: 'above_target', templateVersion: 'rec_v1' };
 const STEP = { kind: 'saved_action', sessionId: ID, actionKind: 'pace', source: 'app', title: 'Slow toward 150 words per minute.', measure: 'This take: 172 words per minute.' };
+/** The take's other saved measures, read with its cue: silence on target, so they give no step of their own. */
+const MEASURED = { wpm: 140, duration: 60, pause_metrics: { silencePercentage: 12, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } };
 const SHOWN = { version: 'gemini_coaching_v1', what_worked: PAIR.what_worked, next_step: STEP, view: 'saved' };
 
 const row = (o: { signal?: unknown; id?: string; uid?: string; state?: 'available' | 'expired'; coaching?: unknown } = {}): SavedRead => ({
@@ -31,7 +33,7 @@ const row = (o: { signal?: unknown; id?: string; uid?: string; state?: 'availabl
         id: o.id ?? ID, user_id: o.uid ?? UID, status: 'completed', created_at: '2026-12-07T15:00:00Z',
         transcript_state: o.state ?? 'available', transcript: (o.state ?? 'available') === 'expired' ? null : TEXT,
         ai_suggestions: (o.state ?? 'available') === 'expired' ? null : (o.coaching === undefined ? PAIR : o.coaching),
-        ...((o.state ?? 'available') === 'expired' ? {} : { next_action_signal: o.signal === undefined ? FAST : o.signal }),
+        ...((o.state ?? 'available') === 'expired' ? {} : { ...MEASURED, next_action_signal: o.signal === undefined ? FAST : o.signal }),
     },
 });
 
@@ -417,7 +419,7 @@ describe('#2272 option B: on an expired take, only the take\'s OWN saved metrics
     const MEASURE = 'This take: 172 words per minute.';
     const expiredWith = (signal?: unknown): SavedRead => {
         const base = row({ state: 'expired' });
-        return base.ok ? { ok: true, row: { ...base.row, ...(signal === undefined ? {} : { next_action_signal: signal }) } } : base;
+        return base.ok ? { ok: true, row: { ...base.row, ...(signal === undefined ? {} : { ...MEASURED, next_action_signal: signal }) } } : base;
     };
     // Mirrors SavedNextActionBlock as the saved review renders it (no children): the fixed heading, the title, the measure.
     const actionHtml = (o: { session?: string | null; kind?: string; title?: string; measure?: string; heading?: string; before?: string; inside?: string; after?: string } = {}) =>

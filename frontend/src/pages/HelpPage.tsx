@@ -7,6 +7,7 @@ export default function HelpPage() {
         <div className="mx-auto max-w-3xl space-y-8 px-5 pb-16 pt-28" data-testid="public-help-page">
             <header className="space-y-2">
                 <h1 className="text-3xl font-bold tracking-tight text-foreground">Help with SpeakSharp</h1>
+                <p>SpeakSharp helps you refine your message, measure your progress from session to session, and speak with confidence.</p>
                 <p className="text-neutral-secondary">You can read this page without signing in.</p>
             </header>
             <section className="space-y-2" aria-labelledby="help-sign-in">

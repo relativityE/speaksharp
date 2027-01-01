@@ -69,14 +69,15 @@ export const sessionImprovementReason = (improvement: SessionImprovement | undef
 export const sessionImprovementScoreLabel = (improvement: SessionImprovement | undefined): string | null =>
     improvement?.status === 'comparison' || improvement?.status === 'baseline' ? `${improvement.score} / ${improvement.outOf}` : null;
 
-const points = (n: number) => `${n > 0 ? '+' : n < 0 ? '\u2212' : ''}${Math.abs(n)} ${Math.abs(n) === 1 ? 'pt' : 'pts'}`;
+/** "+25 pts", "−1 pt". */
+export const signedPoints = (n: number) => `${n > 0 ? '+' : n < 0 ? '\u2212' : ''}${Math.abs(n)} ${Math.abs(n) === 1 ? 'pt' : 'pts'}`;
 
 /** What the score is set against: "+15 pts vs. your first session (40)", "+2 pts vs. your recent average (48)", or the baseline line. */
 export const sessionImprovementChangeLabel = (improvement: SessionImprovement | undefined): string | null => {
     if (improvement?.status === 'baseline') return improvement.firstSession ? 'First session sets your baseline' : 'This session sets your new baseline';
     if (improvement?.status !== 'comparison') return null;
     const against = improvement.firstSession ? 'first session' : improvement.earlierTakes === 1 ? 'earlier session' : 'recent average';
-    return `${points(improvement.points)} vs. your ${against} (${improvement.average})`;
+    return `${signedPoints(improvement.points)} vs. your ${against} (${improvement.average})`;
 };
 
 const sessions = (n: number) => `${n} earlier matching ${n === 1 ? 'session' : 'sessions'}`;

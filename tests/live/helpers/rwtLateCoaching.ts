@@ -47,6 +47,7 @@
 import { createHash } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import type { Page } from '@playwright/test';
+import { OPEN_MIC_ACTION_COLUMNS } from '../../../frontend/src/services/review/savedNextAction';
 import { classifySavedCoaching } from './coachingExternal';
 
 export const LATE_COACHING_ROW = 'interrupted take coaching saved and shown in its saved review';
@@ -61,6 +62,8 @@ export interface TargetRow {
     id: unknown; user_id: unknown; status: unknown; transcript_state: unknown; transcript: unknown; created_at: unknown; ai_suggestions: unknown;
     /** #2272 option B: the take's saved metrics signal, read in the same owner read; absent means not read (unknown, never a value). */
     next_action_signal?: unknown;
+    /** The same take's saved pace, length and pauses, which its one action can also be read from; absent means not read. */
+    wpm?: unknown; duration?: unknown; pause_metrics?: unknown;
 }
 export type SavedRead = { ok: true; row: TargetRow } | { ok: false };
 export interface ReopenedReview {
@@ -452,11 +455,11 @@ export function ownerSessionReader(page: Pick<Page, 'evaluate'>, o: OwnerOpts & 
         const owner = await ownerClient(page, o);
         if (!owner) return { ok: false };
         const { data, error } = await owner.from('sessions')
-            .select('id, user_id, status, transcript_state, transcript, created_at, ai_suggestions, next_action_signal').eq('id', o.sessionId).maybeSingle();
+            .select('id, user_id, status, transcript_state, transcript, created_at, ai_suggestions, next_action_signal, wpm, duration, pause_metrics').eq('id', o.sessionId).maybeSingle();
         if (error || !data) return { ok: false };
         const r = data as Partial<TargetRow>;
         return { ok: true, row: { id: r.id, user_id: r.user_id, status: r.status, transcript_state: r.transcript_state, transcript: r.transcript, created_at: r.created_at, ai_suggestions: r.ai_suggestions ?? null,
-            ...('next_action_signal' in r ? { next_action_signal: r.next_action_signal } : {}) } };
+            ...Object.fromEntries(OPEN_MIC_ACTION_COLUMNS.filter(column => column in r).map(column => [column, r[column]])) } };
     };
 }
 

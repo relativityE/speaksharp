@@ -3,28 +3,14 @@ import { CloudOff } from 'lucide-react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ScoreBreakdown } from './ScoreBreakdown';
 import { loadSessionImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { readUntilSettled } from '@/services/progress/settledRead';
 import {
     BASELINE_ASSESSMENT_COPY, partialTotalNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel,
 } from '@/services/progress/sessionImprovementCopy';
 
-/** The take's evaluation is written just after its save, and a Focus Points take's points may land after that, so an early "unavailable" or "partial", or a read that failed, is read again before it is said. */
-const REREAD_MS = 2_000;
-const MAX_READS = 6;
-
-async function readSettledImprovement(sessionId: string, ownerId: string, signal: AbortSignal) {
-    for (let read = 1; ; read += 1) {
-        let result: SessionImprovement | null = null;
-        try {
-            result = await loadSessionImprovement(sessionId, ownerId);
-        } catch (cause) {
-            if (read >= MAX_READS || signal.aborted) throw cause;
-        }
-        if (result && ((result.status !== 'unavailable' && result.status !== 'partial') || (result.status === 'unavailable' && result.tooShort) || read >= MAX_READS)) return result;
-        await new Promise((resolve) => { setTimeout(resolve, REREAD_MS); });
-        // Another take or owner is on screen, or the user left: nobody reads this answer.
-        if (signal.aborted) return result ?? ({ status: 'failed' } as const);
-    }
-}
+/** A take too short for a score has its final answer already. */
+const settled = (result: SessionImprovement): boolean =>
+    (result.status !== 'unavailable' && result.status !== 'partial') || (result.status === 'unavailable' && Boolean(result.tooShort));
 
 /**
  * PO 2026-12-23 / 12-24 (#51): Session improvement on the after-recording screen. The SAME calculation, eligibility and wording
@@ -41,7 +27,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coa
     const query = useQuery({
         // Its own key: a take whose evaluation is still being written must never leave an "unavailable" in Progress's cache.
         queryKey: ['sessionImprovementV3', ownerId, sessionId, 'after-take'],
-        queryFn: ({ signal }) => readSettledImprovement(sessionId, ownerId, signal),
+        queryFn: ({ signal }) => readUntilSettled(() => loadSessionImprovement(sessionId, ownerId), settled, signal),
         staleTime: 60_000,
         retry: false,
     });

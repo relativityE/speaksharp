@@ -280,7 +280,7 @@ describe('ownerSessionReader — the account\'s OWN read, never admin (RETURN: o
         }) as typeof fetch;
         const read = await ownerSessionReader(pageWith(jwt(UID)), { url: 'https://abcdefghijklmnopqrst.supabase.co', anonKey: 'anon-public',
             expectedUid: UID, sessionId: A, fetch: capture })();
-        expect(selected.split(',').map((c) => c.trim())).toContain('next_action_signal');
+        expect(selected.split(',').map((c) => c.trim())).toEqual(expect.arrayContaining(['next_action_signal', 'wpm', 'duration', 'pause_metrics']));
         expect(read).toEqual({ ok: true, row: { ...rowOf(), next_action_signal: { metric: 'wpm' } } });
         expect(seen.auth).toBe(`Bearer ${jwt(UID)}`);
         const absent = await reader({})();

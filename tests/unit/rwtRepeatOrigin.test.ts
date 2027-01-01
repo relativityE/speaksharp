@@ -67,7 +67,7 @@ describe(`M6: ${REPEAT_ORIGIN_ROW}`, () => {
         expect(src).not.toContain(RETIRED_CLARITY_TESTID);
         expect(src).not.toMatch(/Progress clarity|detected words like/);
         expect(src).toContain('{result.measurement === \'counted_fillers\' ? COUNTED_FILLERS_LABEL : metric}: {before} → {after} {result.units} (original session → this repeat).');
-        expect(src).toContain('<p data-testid="repeat-origin-target" className="text-sm text-foreground/80">{practiceTargetSentence(view.target)}</p>');
+        expect(src).toMatch(/<p data-testid="repeat-origin-target" className="text-sm text-foreground\/80">\{view\.pauseGoal\s+\? `Practice target: Pauses, \$\{SILENCE_IDEAL\[0\]\}\\u2013\$\{SILENCE_IDEAL\[1\]\}% silence\.` : practiceTargetSentence\(view\.target\)\}<\/p>/);
     });
     it("FAILs v5's repeat page: legacy clarity as progress, and \"like\" as a detected filler", () => {
         expect(repeatOriginVerdict([NOT_REPEAT, obs(page([V5]))])).toMatchObject({ status: 'FAIL', reason: 'clarity_shown_as_progress' });
@@ -145,6 +145,17 @@ describe('readRepeatSavedInPage: the owner\'s saved attempt, read with the page\
         return { ok: body !== 'error', json: async () => body };
     }) as unknown as typeof fetch;
     const args = (f: typeof fetch) => ({ origin: 'https://db.example', anon: 'anon', id: 'take-c', tokenKey: '^sb-.*-auth-token$', f, storage });
+    it('an original at a good pace also has its saved measures read; unread measures leave the whole attempt unread', async () => {
+        const original = { product: 'open_mic', next_action_signal: null, wpm: 145, duration: 60, pause_metrics: null };
+        const reader = (sessions: unknown, seen: string[] = []) => readRepeatSavedInPage(args((async (url: string, init?: RequestInit) => url.includes('/sessions?')
+            ? (seen.push(url), { ok: sessions !== 'error', json: async () => sessions })
+            : fetchOf([{ recommendation_id: 'r1', practised_tip: TIP, practice_session_id: 'take-c', lifecycle: 'completed' }],
+                [{ id: 'r1', source_session_id: 'take-b', target_metric: 'clear_delivery', shown_text: 'Shorten your pauses' }])(url, init)) as unknown as typeof fetch));
+        const seen: string[] = [];
+        await expect(reader([original], seen)).resolves.toEqual({ ...SAVED, targetMetric: 'clear_delivery', shownText: 'Shorten your pauses', original });
+        expect(seen).toEqual(['https://db.example/rest/v1/sessions?select=product,next_action_signal,wpm,duration,pause_metrics&id=eq.take-b']);
+        for (const unread of ['error', []]) await expect(reader(unread)).resolves.toBeNull();
+    });
     it('returns the tip, target and original take, with the owner\'s bearer; none and failures are told apart', async () => {
         const seen: string[] = [];
         await expect(readRepeatSavedInPage(args(fetchOf([{ recommendation_id: 'r1', practised_tip: ` ${TIP} `, practice_session_id: 'take-c', lifecycle: 'completed' }],
@@ -213,6 +224,22 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
             ['a pace goal nobody was given', { ...ON_PACE, 'repeat-origin-target': 'Practice target: Pace, decrease toward 150 words per minute.' }, 'FAIL', 'target_not_saved'],
         ] as const)('NC: %s never passes', (_n, parts, status, reason) => {
             expect(v([OWN(page([parts]), saved)])).toMatchObject({ status, reason });
+        });
+        // PO 2027-01-01: on pace, a take with clearly too much or too little silence has its pauses as its one step.
+        const measures = (silencePercentage: number) => ({ product: 'open_mic', wpm: 145, duration: 60,
+            next_action_signal: { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' },
+            pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
+        const PAUSES: Parts = { ...ON_PACE, 'repeat-origin-target': 'Practice target: Pauses, 5–20% silence.' };
+        it('the original\'s saved silence decides which target the page must name', () => {
+            const judged = (parts: Parts, silence: number, shownText = 'Shorten your pauses') =>
+                v([OWN(page([parts]), { saved: { ...saved.saved, shownText, original: measures(silence) } })]);
+            expect(judged(PAUSES, 32)).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+            expect(judged(ON_PACE, 12)).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+            expect(judged(ON_PACE, 32)).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
+            // A repeat from before the step existed: the original was never given it, whatever its silence.
+            expect(judged(ON_PACE, 32, 'Hold this clear delivery next time')).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+            expect(judged(PAUSES, 32, 'Hold this clear delivery next time')).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
+            expect(judged(PAUSES, 12)).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
         });
         it('NC: a not-comparable attempt, or one linked to another original, never passes, whatever pace the page states', () => {
             for (const shown of [ON_PACE, { ...without('repeat-pace-comparison'), 'repeat-origin-pace': 'Pace: 145 → 141 words per minute' }]) {

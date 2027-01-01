@@ -1,4 +1,4 @@
-export const APP_TAGLINE = 'Private Practice. Public Impact!' as const;
+export const APP_TAGLINE = 'Refine your message. Measure your progress. Speak with confidence.' as const;
 export const SPEECH_RECOGNITION_LANG = 'en-US' as const;
 
 export const FILLER_WORD_KEYS = {

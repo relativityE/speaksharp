@@ -4,6 +4,7 @@ import { saveAs } from 'file-saver';
 import { PracticeSession as Session } from '../types/session';
 import { format, parseISO } from 'date-fns';
 import { validateNextActionSignal, renderNextActionCopy } from '@/contracts/nextActionSignal';
+import { openMicNextAction, savedNextActionCopy } from '@/services/review/savedNextAction';
 import logger from './logger';
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics } from '@/utils/sessionAnalysis';
@@ -272,7 +273,10 @@ export const generateSessionPdf = async (
         writePaginatedText(doc, noFocusActionReason(focusReview, undefined) ?? 'No verified Focus Points action is available for this take.', 14, contentY, 180);
       }
     } else if (naValidated?.ok) {
-      const copy = renderNextActionCopy(naValidated.value);
+      // The same pause step the review shows; its stored signal only says the pace was on track.
+      const pause = session.product === 'open_mic' ? openMicNextAction(session) : null;
+      const pauseCopy = pause?.kind === 'pause' ? savedNextActionCopy(pause) : null;
+      const copy = pauseCopy ? { title: pauseCopy.title, body: pauseCopy.measure } : renderNextActionCopy(naValidated.value);
       contentY = startSection('Your Next Action', 28);
       doc.setFontSize(12);
       contentY = writePaginatedText(doc, copy.title, 14, contentY, 180) + 3;

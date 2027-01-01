@@ -39,7 +39,7 @@ function chain(table: string) {
             if (unhintedSessionsEmbed(select)) return { data: null, error: AMBIGUOUS };
             if (evaluationError) return { data: null, error: evaluationError };
             if (!evaluation) return { data: null, error: null };
-            return { data: select.includes('sessions!session_id(next_action_signal)') ? { ...evaluation, sessions: sessionRow } : evaluation, error: null };
+            return { data: select.includes('sessions!session_id(product, next_action_signal, wpm, duration, pause_metrics)') ? { ...evaluation, sessions: sessionRow } : evaluation, error: null };
         }
         throw new Error(`unexpected read of ${table}: settling a recommendation reads no other table`);
     };
@@ -109,12 +109,34 @@ describe('the repeat is recorded on the pace goal the person was shown', () => {
         expect(recorded()[0]).toMatchObject({ p_target_metric: 'clear_delivery', p_target_direction: 'maintain' });
     });
 
+    describe('PO 2027-01-01: on pace, the pause step is stored in the words it was shown in', () => {
+        const row = (silencePercentage: number, over: Record<string, unknown> = {}) => ({ product: 'open_mic', next_action_signal: cueAt(140), wpm: 140, duration: 120,
+            pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 }, ...over });
+        const stored = async (sessions: Record<string, unknown>) => {
+            evaluation = evaluationAt(140);
+            sessionRow = sessions as typeof sessionRow;
+            await reconcileProgressRecommendationDetailed('take-A');
+            return recorded()[0];
+        };
+        it.each([['too much silence', 32, 'Shorten your pauses'], ['too little silence', 1, 'Pause between your ideas']])('%s', async (_label, silence, words) => {
+            expect(await stored(row(silence))).toMatchObject({ p_target_metric: 'clear_delivery', p_shown_text: words });
+        });
+        it.each<[string, Record<string, unknown>]>([
+            ['silence on target', row(12)], ['a Focus Points take', row(32, { product: 'focus_points' })], ['no pause measurement', row(32, { pause_metrics: null })],
+        ])('CONTROL: %s keeps the usual words', async (_label, sessions) => {
+            expect(await stored(sessions)).toMatchObject({ p_shown_text: 'Hold this clear delivery next time' });
+        });
+        it('CONTROL: a pace goal keeps its own words whatever the silence', async () => {
+            expect(await stored(row(32, { next_action_signal: cueAt(170), wpm: 170 }))).toMatchObject({ p_target_metric: 'pace', p_shown_text: 'Slow toward 150 words per minute' });
+        });
+    });
+
     it('the cue is read on the evaluation read itself: no extra request, and the embed is hinted', async () => {
         evaluation = evaluationAt(149);
         sessionRow = { next_action_signal: cueAt(157) };
         await reconcileProgressRecommendationDetailed('take-A');
         expect(reads.map((r) => r.table)).toEqual(['progress_recommendations', 'session_progress_evaluations', 'progress_recommendations']);
-        expect(reads[1].select).toContain('sessions!session_id(next_action_signal)');
+        expect(reads[1].select).toContain('sessions!session_id(product, next_action_signal, wpm, duration, pause_metrics)');
         expect(recorded()[0]).toMatchObject({ p_target_metric: 'pace', p_target_direction: 'decrease' });
     });
 });

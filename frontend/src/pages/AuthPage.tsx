@@ -1,4 +1,5 @@
 import React, { useState, FormEvent, ChangeEvent } from 'react';
+import { APP_TAGLINE } from '@/config';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useAuthProvider } from '@/contexts/AuthProvider';
 import { Link, useLocation } from 'react-router-dom';
@@ -202,7 +203,7 @@ export default function AuthPage() {
   return (
     <div className="min-h-screen bg-background px-4 pb-16 pt-28">
       <div className="mx-auto flex w-full max-w-md flex-col items-center space-y-6">
-        <h2 className="text-center text-2xl font-semibold text-foreground">Master your communication skills</h2>
+        <h2 className="text-center text-2xl font-semibold text-foreground">{APP_TAGLINE}</h2>
 
         <Card className="w-full">
           <CardHeader className="space-y-1 text-center pb-8">

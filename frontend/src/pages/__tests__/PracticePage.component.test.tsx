@@ -82,7 +82,7 @@ describe('PracticePage — one canonical auth-aware page (#1061)', () => {
       // No anonymous marketing support section, hero or tagline after login.
       expect(screen.queryByTestId('practice-support-heading')).not.toBeInTheDocument();
       expect(screen.queryByTestId('practice-hero-start-free')).not.toBeInTheDocument();
-      expect(root().textContent ?? '').not.toMatch(/Public Impact/i);
+      expect(root().textContent ?? '').not.toMatch(/Refine your message|Speak with confidence/i);
       // Product cards own their actions.
       expect(screen.getByTestId('practice-card-freeform')).toHaveAccessibleName(/start your session/i);
       expect(screen.getByTestId('practice-card-objective')).toHaveAccessibleName('Set your focus points');

@@ -134,7 +134,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'open-floor-vs-focus-points',
                 question: 'What is the difference between Open Mic and Focus Points?',
                 answer: [
-                    'Open Mic — practice any presentation or speech, up to 10 minutes per recording. Good for warming up or thinking out loud.',
+                    'Open Mic — practice any message, up to 10 minutes per recording. Good for warming up or thinking out loud.',
                     'Focus Points — list the points you want to cover, then speak. Afterwards each point shows whether it was detected in your transcript.',
                 ],
             },
