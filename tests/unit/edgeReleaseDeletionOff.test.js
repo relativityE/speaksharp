@@ -105,6 +105,8 @@ describe('one approval switches account deletion off and then publishes the Edge
       writeFileSync(join(dir, 'state'), start);
       for (const file of ['summary', 'calls']) writeFileSync(join(dir, file), '');
       writeFileSync(join(dir, 't2-pooler.env'), 'PGHOST=synthetic\n');
+      // The stand-in below uses require; say so, because a temporary folder inside this repository would make it an ES module.
+      writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
       writeFileSync(join(dir, 'psql'), `#!${process.execPath}
 const fs = require('node:fs'), dir = ${JSON.stringify(dir)}, text = fs.readFileSync(0, 'utf8');
 const writes = text.includes('deactivate_account_completion_v1'), call = writes ? 'write' : 'read';
