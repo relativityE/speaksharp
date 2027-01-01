@@ -23,6 +23,11 @@ on:
         type: string
         required: false
         default: ''
+      switch_deletion_off:
+        description: 'Edge-only release: switch account deletion off first, inside the same approval'
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       deploy_production:
@@ -90,6 +95,7 @@ jobs:
           CALLED_DEPLOY_EDGE: ${{ inputs.deploy_edge_functions }}
           OPERATION: ${{ inputs.operation }}
           CONFIRM_INPUT: ${{ inputs.confirm }}
+          SWITCH_DELETION_OFF: ${{ inputs.switch_deletion_off }}
           EVENT_NAME: ${{ github.event_name }}
           BEFORE_SHA: ${{ github.event.before }}
           HEAD_SHA: ${{ github.sha }}
@@ -102,6 +108,10 @@ jobs:
               [ "$confirmation" = 'DEPLOY' ] || { echo '::error::backend mutation confirmation missing BEFORE invalidation'; exit 1; }
               ;;
             *) echo "::error::unsupported deployment operation: $OPERATION"; exit 1 ;;
+          esac
+          case "${SWITCH_DELETION_OFF:-false}:$OPERATION" in
+            false:* | true:edge-functions) ;;
+            *) echo '::error::only an Edge-only release may switch account deletion off'; exit 1 ;;
           esac
           deploy_edge="$CALLED_DEPLOY_EDGE"
           if [ "$EVENT_NAME" = 'workflow_dispatch' ]; then
@@ -231,6 +241,45 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/production-release-policy.mjs authorize
 
+      # `edge-functions-deletion-off` only (production-release.yml): the three steps below switch account deletion off inside this
+      # one approval. Reads come first, so a problem that can be foreseen stops the release with deletion still on. The switch-off
+      # counts only once the database reads back as off; anything else stops the job before any function changes. The strict
+      # database check after it then proves OFF again, and the revocation further down is still its own separate step.
+      - name: Check the database before switching account deletion off (read-only)
+        if: ${{ inputs.switch_deletion_off == true }}
+        env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y -qq postgresql-client
+          bash scripts/supabase-pooler-connection.sh "$RUNNER_TEMP/t2-pooler.env"
+          set -a; . "$RUNNER_TEMP/t2-pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL
+          bash scripts/assert-db-connectivity-tls.sh
+          node scripts/t2-migration-postflight.mjs verify before-deletion-off
+      - name: Recheck exact green main immediately before switching account deletion off
+        if: ${{ inputs.switch_deletion_off == true }}
+        env:
+          DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/production-release-policy.mjs authorize
+      - name: Switch account deletion off and read it back
+        id: deletion_off
+        if: ${{ inputs.switch_deletion_off == true }}
+        timeout-minutes: 5
+        env:
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set -a; . "$RUNNER_TEMP/t2-pooler.env"; set +a
+          export PGPASSWORD="${SUPABASE_DB_PASSWORD}"
+          unset DB_URL SUPABASE_ACCESS_TOKEN
+          export SUPABASE_URL="https://$SUPABASE_PROJECT_ID.supabase.co"
+          export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          node scripts/account-completion-activation.mjs disable | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Recheck T2 database immediately before Edge publication
         env:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
@@ -343,6 +392,7 @@ jobs:
         env:
           AUTHORITY_OUTCOME: ${{ needs.invalidate-account-closure-authority.result == 'success' && 'success' || steps.invalidate_authority.outcome }}
           DEPLOY_OUTCOME: ${{ steps.deploy_edge.outcome }}
+          DELETION_OFF_OUTCOME: ${{ steps.deletion_off.outcome }}
         run: |
           case "$AUTHORITY_OUTCOME:$DEPLOY_OUTCOME" in
             success:success) reached='Deletion authority was revoked, then the publish step succeeded. The version checks decide the release.' ;;
@@ -350,6 +400,12 @@ jobs:
             success:*) reached='Deletion authority was revoked. Publication STOPPED partway: the version reconciliation lists what is live. Account deletion stays off.' ;;
             skipped:* | :*) reached='Stopped before any change: deletion authority was not touched and NO function was published.' ;;
             *) reached='Revoking deletion authority was NOT confirmed: read its state back before any new release. NO function was published.' ;;
+          esac
+          case "$DELETION_OFF_OUTCOME:$AUTHORITY_OUTCOME" in
+            skipped:* | :*) ;;
+            success:skipped | success:) reached='Account deletion was switched off and read back as off, and stays off. Deletion authority was not touched and NO function was published.' ;;
+            success:*) reached="Account deletion was switched off and read back as off. $reached" ;;
+            *) reached='Switching account deletion off was NOT confirmed: its state is unknown, so read it back before anything else. Deletion authority was not touched and NO function was published.' ;;
           esac
           echo "$reached Nothing was retried or switched back on." | tee -a "$GITHUB_STEP_SUMMARY"
 

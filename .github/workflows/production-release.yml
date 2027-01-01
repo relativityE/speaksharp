@@ -14,7 +14,7 @@ on:
       operation:
         description: 'One separately authorized release operation'
         type: choice
-        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, retire-obsolete-edge, enable-account-deletion, disable-account-deletion]
+        options: [frontend, edge-functions, edge-functions-deletion-off, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, retire-obsolete-edge, enable-account-deletion, disable-account-deletion]
         required: true
       authorize_coaching_drain_invalidation:
         description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
@@ -71,7 +71,7 @@ jobs:
           AUTHORIZE_COACHING_DRAIN: ${{ inputs.authorize_coaching_drain_invalidation }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|retire-obsolete-edge|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
+          case "$OPERATION" in frontend|edge-functions|edge-functions-deletion-off|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|retire-obsolete-edge|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
           if [ "$OPERATION" = coaching-only ]; then
             [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
@@ -79,15 +79,19 @@ jobs:
 
   # Source qualification is the read-only, exact-main CI receipt checked by production-policy.
   # The publishing routes also recheck before mutation. Human-readable docs are not release credentials.
+  # `edge-functions-deletion-off` is the same Edge release with account deletion switched off first, inside its one approval. It is
+  # its own operation with its own typed confirmation: `edge-functions` never touches the switch, and `disable-account-deletion`
+  # stays the separate emergency path. Turning deletion back on is always its own operation.
   release-edge:
     needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'edge-functions' }}
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'edge-functions' || inputs.operation == 'edge-functions-deletion-off') }}
     uses: ./.github/workflows/deploy-supabase-migrations.yml
     with:
       deploy_production: true
       expected_head_sha: ${{ inputs.expected_head_sha }}
       deploy_edge_functions: true
       operation: edge-functions
+      switch_deletion_off: ${{ inputs.operation == 'edge-functions-deletion-off' }}
     secrets: inherit
 
   # Deletion rollout step 5 (plan #1952): exactly the account-closure bundle; no other function and no authority

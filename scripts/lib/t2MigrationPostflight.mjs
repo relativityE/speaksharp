@@ -1193,6 +1193,32 @@ export function t2EdgeReleaseContract(root, installed) {
   return contract;
 }
 
+/**
+ * The one state an Edge release may find before it switches account deletion off: the completion row exists and is either off or on.
+ * Both reads of that row must agree. Billing authority must still be off. Returns the row's state and the same evidence with that
+ * row read as off, so every other rule below is the strict one.
+ */
+function deletionStateBeforeSwitchOff(contract, rows) {
+  const authority = JSON.parse(rows[2]), settlement = contract.settlement ? JSON.parse(rows[6]) : null;
+  const off = authority?.completion_disabled;
+  if (typeof off !== 'boolean') throw new Error('T2 account deletion state is unreadable');
+  if (settlement && JSON.stringify(settlement.completion) !== JSON.stringify({ rows: 1, disabledUnbound: off })) {
+    throw new Error('T2 account deletion state is unreadable');
+  }
+  const strict = [...rows];
+  strict[2] = JSON.stringify({ ...authority, completion_disabled: true });
+  if (settlement) strict[6] = JSON.stringify({ ...settlement, completion: { rows: 1, disabledUnbound: true } });
+  return { deletion: off ? 'off' : 'on', rows: strict };
+}
+
+/** Everything the strict release check proves, for the moment just before account deletion is switched off. Never release evidence. */
+export function assertT2BeforeDeletionOff(contract, rows) {
+  if (!Array.isArray(rows) || rows.length < (contract.settlement ? 7 : 6)) throw new Error('incomplete T2 release evidence');
+  const seen = deletionStateBeforeSwitchOff(contract, rows);
+  const { profile, catalogContext, catalog, c1Checks, passed } = assertT2ReleaseSnapshot(contract, seen.rows);
+  return { profile, catalogContext, catalog, disabled: { passed: true, checks: ['billing_disabled'] }, deletion: seen.deletion, c1Checks, passed };
+}
+
 export function assertT2ReleaseSnapshot(contract, rows) {
   if (!Array.isArray(rows) || rows.length < 1) throw new Error('incomplete T2 release evidence');
   // The ledger row is judged first, so another stage's rows (post-129 adds a settlement row) read as a ledger change.
