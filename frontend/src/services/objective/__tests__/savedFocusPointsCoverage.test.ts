@@ -57,10 +57,10 @@ describe('loadSavedFocusPointsCoverage', () => {
             total: 4,
             verifiedDetected: null, verifiedCovered: null,
             points: [
-                { label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: false },
-                { label: POINTS[1].label, status: 'detected', detectedAtSeconds: 14, partial: false, meaningVerified: false },
-                { label: POINTS[2].label, status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: false },
-                { label: POINTS[3].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false },
+                { id: POINTS[0].id, label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial: false, meaningVerified: false },
+                { id: POINTS[1].id, label: POINTS[1].label, status: 'detected', detectedAtSeconds: 14, partial: false, meaningVerified: false },
+                { id: POINTS[2].id, label: POINTS[2].label, status: 'not_detected', detectedAtSeconds: null, partial: false, meaningVerified: false },
+                { id: POINTS[3].id, label: POINTS[3].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false },
             ],
             // The saved set, so "Practice this again" rebinds exactly these points.
             brief: { briefId: 'b1', projectId: 'proj1', topic: 'A better weekly team handoff' },
@@ -114,7 +114,7 @@ describe('loadSavedFocusPointsCoverage', () => {
     it('never shows an unknown verdict as detected', async () => {
         tables.objective_evidence = { data: [{ brief_point_id: 'p1', verdict: 'maybe', detected_at_seconds: 3 }], error: null };
         const result = await loadSavedFocusPointsCoverage('s1');
-        expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false });
+        expect(result.kind === 'coverage' && result.points[0]).toEqual({ id: POINTS[0].id, label: POINTS[0].label, status: 'unavailable', detectedAtSeconds: null, partial: false, meaningVerified: false });
         expect(result.kind === 'coverage' && result.detected).toBe(0);
     });
 
@@ -143,7 +143,7 @@ describe('loadSavedFocusPointsCoverage', () => {
         try {
             const result = await loadSavedFocusPointsCoverage('s1');
             expect(result.kind).toBe('coverage');
-            expect(result.kind === 'coverage' && result.points[0]).toEqual({ label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial, meaningVerified: false });
+            expect(result.kind === 'coverage' && result.points[0]).toEqual({ id: POINTS[0].id, label: POINTS[0].label, status: 'detected', detectedAtSeconds: 5, partial, meaningVerified: false });
             expect(calls.filter((c) => c.table === 'objective_evidence' && c.op === 'select').map((c) => c.args[0])).toEqual(columns.slice(0, refusals + 1));
         } finally { delete (tables as Record<string, unknown>).objective_evidence; }
     });

@@ -8,6 +8,7 @@ import { loadRepeatOrigin } from '@/services/progress/loadRepeatOrigin';
 import { openAttemptSnapshot, subscribeOpenAttempt } from '@/services/progress/openAttempt';
 import { COUNTED_FILLERS_LABEL, formatOriginalSessionLabel, formatRepeatValues, LEGACY_FILLER_TARGET_COPY, practiceTargetSentence, reviewOwnedOutcome, TARGET_METRIC_LABELS } from './repeatOutcomeCopy';
 import { repeatPaceSentence } from './repeatPaceCopy';
+import { RepeatTakeComparison } from './RepeatTakeComparison';
 import { repeatGoalCopy, repeatGoalVerdict } from '@/services/progress/repeatGoalVerdict';
 
 /**
@@ -87,6 +88,9 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                     {label ? `Repeat of your ${label} session` : 'Repeat of your earlier session'}
                 </Link>
             </p>
+            {/* `comparisons` exists only for a pair the loader proved comparable. */}
+            <RepeatTakeComparison sessionId={sessionId} originalSessionId={view.originalSessionId} ownerId={userId}
+                compareDelivery={Boolean(view.comparisons) && !view.comparisons?.fillerMethodDiffers} />
             {view.tip.status === 'saved' && (
                 <>
                     <p data-testid="repeat-origin-tip" className="text-sm text-foreground/80">

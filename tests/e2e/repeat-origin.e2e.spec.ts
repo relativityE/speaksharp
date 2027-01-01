@@ -132,3 +132,89 @@ test.describe('outcome 4: the repeat shows what it repeated', () => {
     await expect(page.getByTestId('repeat-origin-scope')).toHaveCount(0);
   });
 });
+
+/** The saved Focus Points results, in the store the mocked backend reads them from (setupE2EManifest). */
+const OBJECTIVE_STATE_KEY = '__e2e_objective_state_1258';
+const POINTS = ['Open with the customer problem', 'Show the cost of waiting', 'Explain the two-week pilot', 'Ask for the decision today'];
+type Verdict = 'covered' | 'partial' | 'missed' | 'unverified';
+
+async function seedFocusRepeat(page: Page, take: { before: Verdict[]; after: Verdict[]; repeatBrief?: string; repeatFillers?: number }): Promise<void> {
+  const progress = eligibleProgressTruth(ORIGINAL_ID, REFERENCE_ID);
+  Object.assign(progress.recommendations[0], { user_id: TEST_USER_ID, source_metric_value: (7 / 150) * 100 });
+  const base = { ...progress.evaluations[0], user_id: TEST_USER_ID, duration_seconds: 64, word_count: 150, wpm: 141 };
+  progress.evaluations = [
+    { ...base, session_id: ORIGINAL_ID, filler_count: 7, baseline_session_id: null, previous_comparable_session_id: null },
+    { ...base, session_id: REPEAT_ID, filler_count: take.repeatFillers ?? 0, baseline_session_id: ORIGINAL_ID, previous_comparable_session_id: ORIGINAL_ID },
+  ];
+  progress.attempts = [{
+    id: 'attempt-focus', recommendation_id: 'recommendation-u3', user_id: TEST_USER_ID, lifecycle: 'completed', outcome: 'moved',
+    accepted_at: '2025-01-17T14:01:00.000Z', practice_session_id: REPEAT_ID, next_comparable_session_id: REPEAT_ID,
+  }];
+  const points = (brief: string) => POINTS.map((label, i) => ({ id: `${brief}-point-${i}`, brief_id: brief, label, cue: null, sort_order: i }));
+  const evidence = (session: string, brief: string, verdicts: Verdict[]) => verdicts.map((verdict, i) => ({
+    session_id: session, brief_point_id: `${brief}-point-${i}`, verdict: verdict === 'missed' ? 'not_detected' : 'detected',
+    detected_at_seconds: verdict === 'missed' ? null : 60, coverage: verdict === 'missed' ? null : verdict === 'partial' ? 'partial' : 'covered',
+    decided_by: verdict === 'unverified' ? null : 'nli',
+  }));
+  const repeatBrief = take.repeatBrief ?? 'brief-1';
+  await page.addInitScript(([key, state]) => { if (!window.sessionStorage.getItem(key)) window.sessionStorage.setItem(key, state); }, [OBJECTIVE_STATE_KEY, JSON.stringify({
+    seq: 9, points: [...new Set(['brief-1', repeatBrief])].map(brief => [brief, points(brief)]),
+    briefs: Object.fromEntries([...new Set(['brief-1', repeatBrief])].map(brief => [brief, { id: brief, project_id: 'project-1', event_goal: 'Pilot decision' }])),
+    sessions: [
+      { id: 'objective-a', brief_id: 'brief-1', source_session_id: ORIGINAL_ID, created_at: '2025-01-17T14:00:00.000Z' },
+      { id: 'objective-b', brief_id: repeatBrief, source_session_id: REPEAT_ID, created_at: '2025-01-17T15:00:00.000Z' },
+    ],
+    evidence: [...evidence('objective-a', 'brief-1', take.before), ...evidence('objective-b', repeatBrief, take.after)],
+  })] as const);
+  const session = (id: string, createdAt: string, fillers: number) => ({
+    ...savedSession(id, createdAt, 150, fillers), duration: 64, wpm: 141, product: 'focus_points',
+    // A finished count saves every counted word, zeros included; an empty map is not a proven zero.
+    filler_counts: { um: fillers, uh: 0, ah: 0, you_know: 0 },
+    pause_metrics: { silencePercentage: 12, transitionPauses: 6, extendedPauses: 1, longestPause: 1.8 },
+  });
+  await programmaticLoginWithRoutes(page, {
+    userType: 'free', progressFixtures: progress,
+    sessions: [session(ORIGINAL_ID, '2025-01-17T14:00:00.000Z', 7), session(REPEAT_ID, '2025-01-17T15:00:00.000Z', take.repeatFillers ?? 0)],
+  });
+}
+
+test.describe('PO 2027-01-01: a repeat shows what changed from the take it repeats', () => {
+  test('a point missed before and made this time, with the score, still there after a reload', async ({ page }, testInfo) => {
+    await seedFocusRepeat(page, { before: ['covered', 'covered', 'covered', 'missed'], after: ['covered', 'covered', 'covered', 'covered'] });
+    await navigateToRoute(page, `/progress/${REPEAT_ID}`);
+    for (const reopening of [false, true]) {
+      if (reopening) await page.reload();
+      await expect(page.getByTestId('repeat-points-comparison')).toHaveText('Points made: 3 of 4 → 4 of 4');
+      await expect(page.getByTestId('repeat-point-change')).toHaveText(`Missed before, made this time: “${POINTS[3]}”`);
+      // The score beside it is each take's own: this page's score and the change shown must add up.
+      await expect(page.getByTestId('repeat-score-comparison')).toHaveText(/^Score: \d+ → \d+ out of 100 \(\+\d+ pts\)$/);
+      const [before, after, change] = (await page.getByTestId('repeat-score-comparison').innerText()).match(/\d+(?= →)|(?<=→ )\d+|(?<=\+)\d+/g)?.map(Number) ?? [];
+      expect(after - before).toBe(change);
+      await expect(page.getByTestId('session-improvement-value')).toHaveText(`${after} / 100`);
+    }
+    await page.getByTestId('repeat-origin').screenshot({ path: testInfo.outputPath('repeat-what-changed.png') });
+  });
+
+  test('a worse repeat is shown as worse', async ({ page }) => {
+    await seedFocusRepeat(page, { before: ['covered', 'covered', 'missed', 'covered'], after: ['missed', 'partial', 'missed', 'covered'], repeatFillers: 9 });
+    await navigateToRoute(page, `/progress/${REPEAT_ID}`);
+    await expect(page.getByTestId('repeat-points-comparison')).toHaveText('Points made: 3 of 4 → 1 of 4');
+    await expect(page.getByTestId('repeat-point-change')).toHaveText([
+      `Made before, missed this time: “${POINTS[0]}”`, `Made before, partly made this time: “${POINTS[1]}”`, `Still missing: “${POINTS[2]}”`]);
+    await expect(page.getByTestId('repeat-score-comparison')).toHaveText(/\(−\d+ pts\)$/);
+  });
+
+  test('an unchecked point is never turned into a change', async ({ page }) => {
+    await seedFocusRepeat(page, { before: ['covered', 'covered', 'covered', 'missed'], after: ['covered', 'covered', 'covered', 'unverified'] });
+    await navigateToRoute(page, `/progress/${REPEAT_ID}`);
+    await expect(page.getByTestId('repeat-points-comparison')).toHaveText('Points: not compared, because they weren’t all checked in both takes.');
+    await expect(page.getByTestId('repeat-point-change')).toHaveCount(0);
+  });
+
+  test('a repeat with a different point set compares no points', async ({ page }) => {
+    await seedFocusRepeat(page, { before: ['covered', 'covered', 'covered', 'missed'], after: ['covered', 'covered', 'covered', 'covered'], repeatBrief: 'brief-2' });
+    await navigateToRoute(page, `/progress/${REPEAT_ID}`);
+    await expect(page.getByTestId('repeat-score-comparison')).toBeVisible();
+    await expect(page.getByTestId('repeat-points-comparison')).toHaveCount(0);
+  });
+});

@@ -14,6 +14,8 @@ import logger from '@/lib/logger';
 export type SavedPointStatus = 'detected' | 'not_detected' | 'unavailable';
 
 export interface SavedFocusPoint {
+    /** The saved point's own id: the same point in every take of one set. */
+    id?: string;
     label: string;
     status: SavedPointStatus;
     /** Actual completed semantic verdict for this exact saved point. Missing/false is unverified. */
@@ -138,7 +140,7 @@ export async function loadSavedFocusPointsCoverage(sourceSessionId: string): Pro
             // Only a point the saved row says the meaning check decided is verified. A raw verdict, predicate version, coverage or
             // timestamp cannot certify meaning, and a keyword result, an unknown value or an older row stays unverified.
             const meaningVerified = status !== 'unavailable' && row?.decided_by === 'nli';
-            return { label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial', meaningVerified };
+            return { id: point.id, label: point.label, status, detectedAtSeconds: at, partial: status === 'detected' && row?.coverage === 'partial', meaningVerified };
         });
         if (rows.length === 0) return { kind: 'error' }; // a saved Focus Points session always has its points
         const briefRow = brief as { project_id?: unknown; event_goal?: unknown } | null;
