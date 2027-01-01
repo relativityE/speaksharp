@@ -181,6 +181,19 @@ describe('Session improvement on the normal saved review', () => {
         expect(await screen.findByTestId('score-sum')).toHaveTextContent('= 74 / 100');
     });
 
+    // An Open Mic take whose transcript was not judged is out of 80; a restarted comparison must not turn that into 100.
+    it('keeps a score out of 80 as 80 when the comparison restarted', async () => {
+        loadSessionProgress.mockResolvedValue({ ...VIEW, comparison: 'restarted' });
+        loadSessionImprovement.mockResolvedValue({ status: 'baseline', score: 59, outOf: 80, firstSession: true, current: { filler: 70, pace: 80, pause: 72 } });
+        renderPanel(true);
+        expect((await screen.findByTestId('session-improvement-value')).textContent).toBe('59 / 80');
+        expect(screen.getByTestId('session-improvement')).not.toHaveTextContent('/ 100');
+        expect(screen.getByTestId('session-improvement-change').textContent).toBe('Comparison restarted for this recording setup.');
+        expect(screen.getByTestId('score-partial-total')).toBeInTheDocument();
+        fireEvent.click(screen.getByTestId('score-breakdown-trigger'));
+        expect(await screen.findByTestId('score-sum')).toHaveTextContent('= 59 / 80');
+    });
+
     it.each([
         [{ status: 'unavailable' }],
         [{ status: 'partial', trends: [{ metric: 'pace', before: 60, after: 70 }] }],
