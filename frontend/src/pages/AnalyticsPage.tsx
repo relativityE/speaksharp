@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { APP_TAGLINE } from '@/config';
 import { NavLink, useParams } from 'react-router-dom';
 import { PRODUCT_LABEL, shortDate } from '@/lib/displayFormat';
 import { useQueryClient } from '@tanstack/react-query';
@@ -67,7 +68,7 @@ const PageHeader: React.FC<{ isPro: boolean; sessionId?: string; upgradeLoading:
                     <h1 className="text-3xl font-bold text-foreground mb-2" data-testid="dashboard-heading">Session Analysis</h1>
                     {/* Solid role, not foreground/70: this copy sits on the surface-session ground, where the blended
                         value measures 3.93:1 (CI run 35033614218). surface-session-text measures 7.11:1 there. */}
-                    <p className="mb-4 text-sm font-medium text-muted-foreground sm:text-base">A detailed breakdown of your recent practice session.</p>
+                    <p className="mb-4 text-sm font-medium text-muted-foreground sm:text-base">Refine your message and measure your progress, session by session.</p>
                 </>
             )}
 
@@ -105,7 +106,7 @@ const PageHeader: React.FC<{ isPro: boolean; sessionId?: string; upgradeLoading:
 };
 
 /** The app's default tab title — the one `frontend/index.html` ships (AnalyticsPage tests hold the two equal). */
-const APP_DOCUMENT_TITLE = 'SpeakSharp - Private Practice. Public Impact!';
+const APP_DOCUMENT_TITLE = `SpeakSharp - ${APP_TAGLINE}`;
 
 const AuthenticatedAnalyticsView: React.FC = () => {
     const { sessionId } = useParams<{ sessionId: string }>();

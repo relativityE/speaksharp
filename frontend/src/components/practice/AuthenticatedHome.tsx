@@ -374,7 +374,7 @@ export function AuthenticatedHome({
             <div className="ss-home-grid mt-8">
                 <ProductCard
                     identity="open-mic"
-                    eyebrow="Practice any presentation or speech"
+                    eyebrow="Practice any message"
                     title={PRODUCT_NAMES.freeform}
                     sentence="Just speak. Your transcript, fillers and pace, live."
                     ctaLabel="Start your session"

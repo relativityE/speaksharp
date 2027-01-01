@@ -78,7 +78,7 @@ describe('#1475 G12 Rev 2 — hero', () => {
     it('states the tagline, hero line and a real Start your session link to signup — and no badge (G17 L1)', () => {
         render(<PracticePage />);
         const hero = region(/^hero$/i);
-        expect(norm(screen.getByRole('heading', { level: 1 }))).toBe('Private Practice. Public Impact!');
+        expect(norm(screen.getByRole('heading', { level: 1 }))).toBe('Refine your message. Measure your progress. Speak with confidence.');
         expect(norm(hero)).not.toContain('Complete product free for 30 days');
         expect(norm(hero)).toContain('Speak. See what to fix. Say it again. Your audio never leaves the browser.');
         const cta = within(hero).getByRole('link', { name: 'Start your session' });

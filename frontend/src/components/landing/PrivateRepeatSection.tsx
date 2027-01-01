@@ -35,7 +35,7 @@ export const PrivateRepeatSection = () => (
                     The Practice Loop
                 </h3>
                 <p className="mb-[18px] text-[17px] font-medium leading-[1.6] text-ink-text">
-                    When there is enough evidence, choose one thing to improve, then practice again. Same loop in Open Mic and Focus Points.
+                    When there is enough evidence, choose one thing to improve, practice again, and see how your next matching session compares. Same loop in Open Mic and Focus Points.
                 </p>
                 <ol className="flex flex-wrap items-center gap-[10px]">
                     {LOOP_STEPS.map((step, index) => (

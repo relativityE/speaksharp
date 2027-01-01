@@ -48,7 +48,7 @@ const HELP_STEPS: readonly { action: string; detail: string }[] = [
     },
     {
         action: 'Speak for up to ten minutes',
-        detail: "Practice any presentation or speech. Stop whenever you're done.",
+        detail: "Practice any message. Stop whenever you're done.",
     },
     {
         action: 'Take one thing to improve',

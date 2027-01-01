@@ -12,6 +12,10 @@ import { enablePaymentsForTest } from '../../../tests/support/payments';
 import { AnalyticsDashboard } from '../../components/AnalyticsDashboard';
 
 // Mock modules
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('../../hooks/useAnalytics');
 vi.mock('../../contexts/AuthProvider');
 vi.mock('@/hooks/useUserProfile');
@@ -240,7 +244,7 @@ describe('AnalyticsPage', () => {
 
             renderAnalyticsPage('/analytics/session-1');
             expect(screen.getByTestId('dashboard-heading')).toHaveTextContent('Session Analysis');
-            expect(screen.getByText('A detailed breakdown of your recent practice session.')).toBeInTheDocument();
+            expect(screen.getByText('Refine your message and measure your progress, session by session.')).toBeInTheDocument();
         });
 
         it('should render "Session Not Found" when session ID does not exist in history', () => {

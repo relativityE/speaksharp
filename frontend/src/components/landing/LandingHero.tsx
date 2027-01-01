@@ -6,10 +6,8 @@ import { trackConversionCtaClicked, trackConversionCtaViewed } from '@/services/
 import { HeroWaveform } from './HeroWaveformBars';
 import { HERO_LINE, HERO_TERMS, LANDING_SIGNUP_ROUTE, LANDING_TRIAL_CTA } from './landingOffer';
 
-// The repository tagline is the source of truth; its second sentence takes the signature colour.
-const TAGLINE_SPLIT = APP_TAGLINE.indexOf('. ') + 1;
-const TAGLINE_LEAD = APP_TAGLINE.slice(0, TAGLINE_SPLIT);
-const TAGLINE_ACCENT = APP_TAGLINE.slice(TAGLINE_SPLIT).trim();
+// The repository tagline is the source of truth: one line per sentence, and the last takes the signature colour.
+const TAGLINE_LINES = APP_TAGLINE.split(/(?<=\.) /);
 
 /**
  * #1475 G12 Rev 2 hero — full-bleed ink, ONE column (no empty grid cell left where the sample dashboard used to sit),
@@ -29,9 +27,9 @@ export const LandingHero = () => {
         >
             <div className="max-w-[760px]" data-signup-decision>
                 <h1 className="mb-[22px] text-4xl font-extrabold leading-[1.08] tracking-[-0.042em] text-white [text-wrap:balance] md:text-[46px] md:leading-[1.03] lg:text-[62px]">
-                    {TAGLINE_LEAD}{' '}
-                    <br />
-                    <span className="text-signature">{TAGLINE_ACCENT}</span>
+                    {TAGLINE_LINES.map((line, i) => (
+                        <span key={line} className={i === TAGLINE_LINES.length - 1 ? 'block text-signature' : 'block'}>{line}{' '}</span>
+                    ))}
                 </h1>
                 <p className="mb-8 max-w-[540px] text-lg font-medium leading-normal text-ink-text md:text-[21px]">
                     {HERO_LINE}
