@@ -4,7 +4,7 @@ import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 import { paceGoalForCue, type StructuredTarget } from './progressPresentation';
 import { judgedSilencePercent } from '@/contracts/pausePractice';
-import { openMicNextAction } from '@/services/review/savedNextAction';
+import { pauseInstruction } from '@/services/review/savedNextAction';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgress';
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
@@ -58,7 +58,7 @@ export type RepeatOriginView =
          * that the repeat met "the goal you were given".
          */
         originalPaceGoal?: 'decrease' | 'increase';
-        /** PO 2027-01-01: the original take's one action was a pause step. `silencePercent` is this repeat's own, null when it can't be judged. */
+        /** PO 2027-01-01: the original take's stored instruction was its pause step. `silencePercent` is this repeat's own, null when it can't be judged. */
         pauseGoal?: { silencePercent: number | null };
     };
 
@@ -206,7 +206,8 @@ export async function loadRepeatOrigin(sessionId: string, userId: string): Promi
     };
     const originalPaceGoal = savedPaceGoal(original.next_action_signal);
     const repeatRow = exactSession(sessionRows, userId, sessionId);
-    const gavePauseGoal = original.product === 'open_mic' && openMicNextAction(original)?.kind === 'pause';
+    // Only the words stored when the original was saved prove the step was given; its row alone would credit takes from before the step existed.
+    const gavePauseGoal = target.metric === 'clear_delivery' && recommendation.shown_text === pauseInstruction(original);
     const base = {
         status: 'repeat' as const, sessionId, originalSessionId, originalCreatedAt, target,
         ...(originalPaceGoal ? { originalPaceGoal } : {}),

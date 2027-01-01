@@ -13,9 +13,9 @@
  *  - Anything else (no valid saved value, no saved results, every point detected): no action, never an invented one.
  * Pure. The Focus action carries the person's own point text for display on their screen only; it is never sent or saved.
  */
-import { validateNextActionSignal } from '../../contracts/nextActionSignal';
+import { validateNextActionSignal, type NextActionSignal } from '../../contracts/nextActionSignal';
 import { PACE_PRACTICE, paceOnTrack } from '../../contracts/pacePractice';
-import { judgedSilencePercent, pauseDirectionFor, SILENCE_IDEAL, type PauseDirection } from '../../contracts/pausePractice';
+import { judgedSilencePercent, PAUSE_PRACTICE_COPY, pauseDirectionFor, SILENCE_IDEAL, type PauseDirection } from '../../contracts/pausePractice';
 import type { SavedFocusPoint } from '@/services/objective/savedFocusPointsCoverage';
 
 export type SavedNextAction =
@@ -35,7 +35,7 @@ export const OPEN_MIC_ACTION_COLUMNS = ['next_action_signal', 'wpm', 'duration',
 export function openMicNextAction(take: SavedOpenMicTake): SavedNextAction | null {
     const checked = validateNextActionSignal(take.next_action_signal);
     if (!checked.ok) return null;
-    if (checked.value.reasonCode === 'ON_TRACK') return pauseAction(take);
+    if (checked.value.reasonCode === 'ON_TRACK') return isOnTrackCue(checked.value) ? pauseAction(take) : null;
     if (checked.value.metric !== 'wpm' || !(checked.value.value > 0)) return null;
     const { reasonCode, actionCode, comparator, value } = checked.value;
     const pace = reasonCode === 'PACE_TOO_FAST' && actionCode === 'SLOW_DOWN' && comparator === 'above_target' ? PACE_PRACTICE.fast
@@ -43,6 +43,16 @@ export function openMicNextAction(take: SavedOpenMicTake): SavedNextAction | nul
             : null;
     if (!pace) return null;
     return { kind: 'pace', reasonCode: pace.reasonCode, measuredWpm: Math.round(value), targetWpm: pace.target.targetValue, copy: pace.copy };
+}
+
+/** The whole on-track cue as it is saved (`nextAction.ts`), not its reason alone: a cue that contradicts itself gives no step. */
+const isOnTrackCue = ({ actionCode, metric, value, comparator }: NextActionSignal): boolean =>
+    actionCode === 'MAINTAIN' && metric === 'none' && value === 0 && comparator === 'within_target';
+
+/** The pause step an Open Mic take gives, in the words its recommendation stores; null when it gives another step or none. */
+export function pauseInstruction(take: SavedOpenMicTake & { product?: unknown }): string | null {
+    const action = take.product === 'open_mic' ? openMicNextAction(take) : null;
+    return action?.kind === 'pause' ? PAUSE_PRACTICE_COPY[action.direction] : null;
 }
 
 /** Pace comes first, so a pause action needs a saved pace that is itself on target, never one that is only missing. */
@@ -80,7 +90,7 @@ export function savedNextActionCopy(action: SavedNextAction): { title: string; m
     }
     if (action.kind === 'pause') {
         return {
-            title: action.direction === 'less_silence' ? 'Shorten your pauses.' : 'Pause between your ideas.',
+            title: `${PAUSE_PRACTICE_COPY[action.direction]}.`,
             measure: `This take: ${Math.round(action.silencePercent)}% silence. Aim for ${SILENCE_IDEAL[0]}\u2013${SILENCE_IDEAL[1]}%.`,
         };
     }

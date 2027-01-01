@@ -1,6 +1,6 @@
 /** A take's evaluation is written just after its save, and a Focus Points take's points may land after that, so an early "unavailable" or "partial", or a read that failed, is read again before it is said. */
-const REREAD_MS = 2_000;
-const MAX_READS = 6;
+export const REREAD_MS = 2_000;
+export const MAX_READS = 6;
 
 /** Reads until `settled` says the answer is final, or the reads run out: then the last answer stands, and a last failed read rejects. */
 export async function readUntilSettled<T>(read: () => Promise<T>, settled: (value: T) => boolean, signal: AbortSignal): Promise<T> {

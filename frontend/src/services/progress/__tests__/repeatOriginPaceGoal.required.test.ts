@@ -95,8 +95,11 @@ describe('controls: no pace goal the original did not give', () => {
 describe('PO 2027-01-01: the repeat knows the pause goal the original take gave', () => {
     const measured = (silencePercentage: number) => ({ product: 'open_mic', wpm: 140, duration: 60,
         pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
-    const pair = (original: Row, repeat: Row) => {
+    /** The recommendation of an on-pace take, with the words stored when it was saved. */
+    const pair = (original: Row, repeat: Row, recommendation: Row = {}) => {
         seed(cueAt(140));
+        tables.progress_recommendations = tables.progress_recommendations.map((row) => ({ ...row, target_metric: 'clear_delivery', target_direction: 'maintain',
+            target_value: 88, target_units: 'points', shown_text: 'Shorten your pauses', source_metric_value: 88, ...recommendation }));
         tables.sessions = tables.sessions.map((row) => ({ ...row, ...(row.id === 'A' ? original : repeat) }));
     };
     it.each([
@@ -116,6 +119,18 @@ describe('PO 2027-01-01: the repeat knows the pause goal the original take gave'
     });
     it('a repeat that is not complete is not judged', () => {
         expect(repeatPauseGoalCopy({ lifecycle: 'not_comparable', pauseGoal: { silencePercent: 12 } })).toBeNull();
+    });
+    // Sam, 2027-01-01: the original's row reads the same today, but only the words stored when it was saved prove the step was given.
+    it.each<[string, Row]>([
+        ['a repeat from before the pause step existed', { shown_text: 'Hold this clear delivery next time' }],
+        ['a stored instruction for the other direction', { shown_text: 'Pause between your ideas' }],
+        ['a stored filler target', { target_metric: 'filler_rate', target_direction: 'decrease', target_value: 2, target_units: '%' }],
+        ['a stored pace target', { target_metric: 'pace', target_direction: 'decrease', target_value: 150, target_units: 'words per minute' }],
+    ])('CONTROL: %s names no pause goal and keeps its stored target', async (_label, recommendation) => {
+        pair(measured(32), measured(12), recommendation);
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).toMatchObject({ status: 'repeat', target: { metric: recommendation.target_metric ?? 'clear_delivery' } });
+        expect(view).not.toHaveProperty('pauseGoal');
     });
     it.each<[string, Row]>([
         ['silence on target', measured(12)],

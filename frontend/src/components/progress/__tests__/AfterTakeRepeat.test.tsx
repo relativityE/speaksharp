@@ -92,6 +92,48 @@ describe('what changed, right after recording a repeat', () => {
         expect(screen.getByTestId('repeat-take-not-compared').textContent).toBe('The two takes couldn’t be compared.');
     });
 
+    // Sam, 2027-01-01: the link can land before the evaluation that proves the two takes comparable.
+    const UNPAIRED = { ...ORIGIN, comparisons: undefined };
+    it('a link that lands before the takes can be paired is read again, and the score then shows', async () => {
+        loadRepeatOrigin.mockResolvedValueOnce(UNPAIRED).mockResolvedValueOnce({ status: 'error', sessionId: 'two' });
+        load.mockResolvedValue(compared(99));
+        show();
+        await settle();
+        expect(screen.getByTestId('repeat-origin-link')).toBeVisible();
+        expect(card()).not.toHaveTextContent(/compared/);
+        await settle(2_100);
+        // The failed re-read keeps the link.
+        expect(screen.getByTestId('repeat-origin-link')).toBeVisible();
+        expect(load).not.toHaveBeenCalled();
+        await settle(2_100);
+        await settle();
+        expect(screen.getByTestId('repeat-score-comparison')).toHaveTextContent('74 → 99');
+        expect(load.mock.calls).toEqual([[expect.objectContaining({ compareDelivery: true })]]);
+        await settle(60_000);
+        expect(loadRepeatOrigin).toHaveBeenCalledTimes(3);
+    });
+
+    it('a pair that never becomes comparable shows no score, says so, and stops reading', async () => {
+        loadRepeatOrigin.mockResolvedValue(UNPAIRED);
+        load.mockResolvedValue({ score: null, points: null });
+        show();
+        await settle(60_000);
+        await settle();
+        expect(loadRepeatOrigin).toHaveBeenCalledTimes(6);
+        expect(load.mock.calls).toEqual([[expect.objectContaining({ compareDelivery: false })]]);
+        expect(screen.getByTestId('repeat-take-not-compared').textContent).toBe('The two takes couldn’t be compared.');
+    });
+
+    it('different Focus Points on a pair settled late still give no score', async () => {
+        loadRepeatOrigin.mockResolvedValueOnce(UNPAIRED);
+        load.mockResolvedValue({ score: null, points: { status: 'different_set' } });
+        show();
+        await settle(2_100);
+        await settle(60_000);
+        expect(screen.getByTestId('repeat-points-comparison')).toHaveTextContent('Score and points: not compared');
+        expect(card()).not.toHaveTextContent(/\d+ → \d+/);
+    });
+
     it('a score that changes with the review is read again', async () => {
         load.mockResolvedValueOnce({ score: { status: 'different_total' }, points: null }).mockResolvedValue(compared(96));
         show();

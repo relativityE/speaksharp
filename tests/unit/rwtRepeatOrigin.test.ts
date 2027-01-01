@@ -150,9 +150,9 @@ describe('readRepeatSavedInPage: the owner\'s saved attempt, read with the page\
         const reader = (sessions: unknown, seen: string[] = []) => readRepeatSavedInPage(args((async (url: string, init?: RequestInit) => url.includes('/sessions?')
             ? (seen.push(url), { ok: sessions !== 'error', json: async () => sessions })
             : fetchOf([{ recommendation_id: 'r1', practised_tip: TIP, practice_session_id: 'take-c', lifecycle: 'completed' }],
-                [{ id: 'r1', source_session_id: 'take-b', target_metric: 'clear_delivery' }])(url, init)) as unknown as typeof fetch));
+                [{ id: 'r1', source_session_id: 'take-b', target_metric: 'clear_delivery', shown_text: 'Shorten your pauses' }])(url, init)) as unknown as typeof fetch));
         const seen: string[] = [];
-        await expect(reader([original], seen)).resolves.toEqual({ ...SAVED, targetMetric: 'clear_delivery', original });
+        await expect(reader([original], seen)).resolves.toEqual({ ...SAVED, targetMetric: 'clear_delivery', shownText: 'Shorten your pauses', original });
         expect(seen).toEqual(['https://db.example/rest/v1/sessions?select=product,next_action_signal,wpm,duration,pause_metrics&id=eq.take-b']);
         for (const unread of ['error', []]) await expect(reader(unread)).resolves.toBeNull();
     });
@@ -231,10 +231,14 @@ describe('ownRepeat: J1.d requires its linked repeat\'s own resolved, stored com
             pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
         const PAUSES: Parts = { ...ON_PACE, 'repeat-origin-target': 'Practice target: Pauses, 5–20% silence.' };
         it('the original\'s saved silence decides which target the page must name', () => {
-            const judged = (parts: Parts, silence: number) => v([OWN(page([parts]), { saved: { ...saved.saved, original: measures(silence) } })]);
+            const judged = (parts: Parts, silence: number, shownText = 'Shorten your pauses') =>
+                v([OWN(page([parts]), { saved: { ...saved.saved, shownText, original: measures(silence) } })]);
             expect(judged(PAUSES, 32)).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
             expect(judged(ON_PACE, 12)).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
             expect(judged(ON_PACE, 32)).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
+            // A repeat from before the step existed: the original was never given it, whatever its silence.
+            expect(judged(ON_PACE, 32, 'Hold this clear delivery next time')).toMatchObject({ status: 'PASS', reason: 'saved_target_and_evidence' });
+            expect(judged(PAUSES, 32, 'Hold this clear delivery next time')).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
             expect(judged(PAUSES, 12)).toMatchObject({ status: 'FAIL', reason: 'target_not_saved' });
         });
         it('NC: a not-comparable attempt, or one linked to another original, never passes, whatever pace the page states', () => {

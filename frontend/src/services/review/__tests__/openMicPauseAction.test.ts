@@ -48,6 +48,8 @@ describe('the pause step of an on-pace Open Mic take', () => {
         ['a cue that could not be read', { next_action_signal: { reasonCode: 'ON_TRACK' } }],
         ['a cue that only set a baseline', { next_action_signal: { reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: 'rec_v1' } }],
         ['a legacy filler cue', { next_action_signal: { reasonCode: 'HIGH_FILLER_RATE', actionCode: 'REDUCE_FILLERS', metric: 'filler_rate', value: 10, comparator: 'above_target', templateVersion: 'rec_v1' } }],
+        ...([['actionCode', 'TIGHTEN_PAUSES'], ['metric', 'wpm'], ['value', 7], ['comparator', 'below_target']] as const).map(([field, value]): [string, Partial<SavedOpenMicTake>] =>
+            [`an on-track cue whose ${field} contradicts it`, { next_action_signal: { ...cue(140), [field]: value } }]),
         ['no saved pace', { wpm: null }],
         ['a saved pace off target', { wpm: 190 }],
         ['a take under 30 seconds', { duration: 29 }],

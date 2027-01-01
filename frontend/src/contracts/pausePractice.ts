@@ -32,6 +32,8 @@ export const judgedSilencePercent = ({ duration, pause_metrics }: SavedPauseEvid
     finiteIn(duration, MIN_SECONDS, Number.MAX_SAFE_INTEGER) ? measuredSilencePercent(pause_metrics, duration) : null;
 
 export type PauseDirection = 'less_silence' | 'more_silence';
+/** The step in words, without its full stop. A take's recommendation stores exactly this, which is the proof the step was given. */
+export const PAUSE_PRACTICE_COPY: Record<PauseDirection, string> = { less_silence: 'Shorten your pauses', more_silence: 'Pause between your ideas' };
 /** Which way to go, only when the silence is clearly outside the target; null is on track or close to it. */
 export const pauseDirectionFor = (silencePercent: number): PauseDirection | null =>
     silencePercent > SILENCE_CLEARLY_HIGH ? 'less_silence' : silencePercent < SILENCE_CLEARLY_LOW ? 'more_silence' : null;

@@ -10,6 +10,7 @@
  * `ineligible / no_clarity_evidence` row that could never be corrected. `wireProgressEvaluationOnSave`
  * below is the single, deliberate seam; it is a no-op unless the save reached that state.
  */
+import { pauseInstruction, type SavedOpenMicTake } from '@/services/review/savedNextAction';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import logger from '@/lib/logger';
 import { useSessionStore } from '@/stores/useSessionStore';
@@ -316,7 +317,7 @@ export async function reconcileProgressRecommendationDetailed(sessionId: string)
             .from('session_progress_evaluations')
             // #1265 / #1458: the take's saved cue rides on this one read (a many-to-one embed hinted by `session_id`, since the
             // evaluation has three keys to `sessions`), so settling a recommendation costs no extra request.
-            .select('eligible, word_count, filler_count, error_marker_count, wpm, clarity_raw, cohort_key, engine, engine_version, model_name, attribution_status, sessions!session_id(next_action_signal)')
+            .select('eligible, word_count, filler_count, error_marker_count, wpm, clarity_raw, cohort_key, engine, engine_version, model_name, attribution_status, sessions!session_id(product, next_action_signal, wpm, duration, pause_metrics)')
             .eq('session_id', sessionId)
             .eq('formula_version', PROGRESS_FORMULA_VERSION)
             .maybeSingle();
@@ -350,16 +351,18 @@ export async function reconcileProgressRecommendationDetailed(sessionId: string)
 
         // #1265 / #1458: the repeat's pace goal is the one the person was shown, so use the take's saved cue rather than
         // re-deriving it from the evaluation's own pace. A take with no valid saved cue keeps the existing rule.
-        const savedSession = (data as { sessions?: { next_action_signal?: unknown } | null }).sessions;
+        const savedSession = (data as { sessions?: SavedOpenMicTake & { product?: unknown } | null }).sessions;
         const storedCue = validateNextActionSignal(savedSession?.next_action_signal);
         const { target, practiceThisNext } = buildTakeaways(current, null, storedCue.ok ? { cue: storedCue.value } : {});
+        // PO 2027-01-01: on pace, the step shown can be the take's pauses. Its words are stored, so a repeat can only name a goal that was given.
+        const pauseStep = target.metric === 'clear_delivery' && savedSession ? pauseInstruction(savedSession) : null;
         await recordProgressRecommendation({
             sourceSessionId: sessionId,
             targetMetric: target.metric,
             targetDirection: target.direction,
             targetValue: target.targetValue,
             targetUnits: target.units,
-            shownText: practiceThisNext,
+            shownText: pauseStep ?? practiceThisNext,
         });
         const after = await readExisting();
         return after.ok && after.id ? { kind: 'recorded', id: after.id } : { kind: 'failed' };

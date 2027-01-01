@@ -29,7 +29,7 @@
  */
 import { COUNTED_FILLERS_LABEL, LEGACY_CLEAR_DELIVERY_LABEL, TARGET_METRIC_LABELS } from '../../../frontend/src/components/progress/repeatOutcomeCopy';
 import { SILENCE_IDEAL } from '../../../frontend/src/contracts/pausePractice';
-import { openMicNextAction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
+import { pauseInstruction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
 import type { SavedSignal } from './rwtDeliveryMarkers';
 
 export const REPEAT_ORIGIN_ROW = 'repeat-page-shows-saved-target-no-clarity';
@@ -94,6 +94,8 @@ export interface RepeatSaved {
     tip: string | null; targetMetric: string; originalId: string; lifecycle: 'completed' | 'not_comparable';
     /** Read only for an original already at a good pace (no pace goal): its saved measures, which say whether its one step was its pauses. */
     original?: SavedOpenMicTake & { product?: unknown };
+    /** The instruction stored when the original was saved: the only proof that its pause step was given. Read with `original`. */
+    shownText?: string;
 }
 
 /**
@@ -123,15 +125,16 @@ export async function readRepeatSavedInPage(a: { origin: string; anon: string; i
     if (attempts.length > 1) return null;
     const at = attempts[0] as { recommendation_id?: unknown; practised_tip?: unknown; practice_session_id?: unknown; lifecycle?: unknown };
     if (at.practice_session_id !== a.id || typeof at.recommendation_id !== 'string' || (at.lifecycle !== 'completed' && at.lifecycle !== 'not_comparable')) return null;
-    const recs = await read(`progress_recommendations?select=id,source_session_id,target_metric&id=eq.${encodeURIComponent(at.recommendation_id)}`);
+    const recs = await read(`progress_recommendations?select=id,source_session_id,target_metric,shown_text&id=eq.${encodeURIComponent(at.recommendation_id)}`);
     if (!recs || recs.length !== 1) return null;
-    const rec = recs[0] as { id?: unknown; source_session_id?: unknown; target_metric?: unknown };
+    const rec = recs[0] as { id?: unknown; source_session_id?: unknown; target_metric?: unknown; shown_text?: unknown };
     if (rec.id !== at.recommendation_id || typeof rec.source_session_id !== 'string' || typeof rec.target_metric !== 'string') return null;
     const tip = typeof at.practised_tip === 'string' && at.practised_tip.trim() !== '' ? at.practised_tip.trim() : null;
     const saved = { tip, targetMetric: rec.target_metric, originalId: rec.source_session_id, lifecycle: at.lifecycle as RepeatSaved['lifecycle'] };
     if (rec.target_metric !== 'clear_delivery') return saved;
+    if (typeof rec.shown_text !== 'string') return null;
     const originals = await read(`sessions?select=product,next_action_signal,wpm,duration,pause_metrics&id=eq.${encodeURIComponent(rec.source_session_id)}`);
-    return originals?.length === 1 ? { ...saved, original: originals[0] as NonNullable<RepeatSaved['original']> } : null;
+    return originals?.length === 1 ? { ...saved, shownText: rec.shown_text, original: originals[0] as NonNullable<RepeatSaved['original']> } : null;
 }
 
 /** One reopened take: what the page showed, what was saved (undefined: unread), and whether each take measured pace and pauses. */
@@ -187,7 +190,8 @@ function oneRepeat(o: RepeatObservation): RepeatOriginVerdict | null {
     if (r.target !== null) {
         const original = o.saved.original;
         // PO 2027-01-01: an on-pace original whose step was its pauses names that goal instead of the retired clarity one.
-        const pauseStep = o.saved.targetMetric === 'clear_delivery' && original?.product === 'open_mic' && openMicNextAction(original)?.kind === 'pause';
+        const pauseStep = o.saved.targetMetric === 'clear_delivery' && original !== undefined
+            && o.saved.shownText !== undefined && o.saved.shownText === pauseInstruction(original);
         const want = pauseStep ? PAUSE_TARGET : o.saved.targetMetric === 'clear_delivery' ? `Practice target: ${LEGACY_CLEAR_DELIVERY_LABEL}.`
             : TARGET_METRIC_LABELS[o.saved.targetMetric as keyof typeof TARGET_METRIC_LABELS] ? `Practice target: ${TARGET_METRIC_LABELS[o.saved.targetMetric as keyof typeof TARGET_METRIC_LABELS]}, ` : null;
         if (want === null || !r.target.startsWith(want)) {

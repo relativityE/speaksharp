@@ -52,7 +52,7 @@ const RepeatOriginLink: React.FC<{ view: RepeatView }> = ({ view }) => {
  * Nothing for any other take, or until that link is stored. The saved session page holds the rest of the repeat's detail.
  */
 export const AfterTakeRepeat: React.FC<{ sessionId: string; ownerId: string }> = ({ sessionId, ownerId }) => {
-    const query = useRepeatOrigin(sessionId, ownerId);
+    const query = useRepeatOrigin(sessionId, ownerId, { justRecorded: true });
     if (query.isPending) return null;
     const view = query.data;
     const failed = query.isError || !view || view.status === 'error';
@@ -61,8 +61,8 @@ export const AfterTakeRepeat: React.FC<{ sessionId: string; ownerId: string }> =
         <section data-testid="after-take-repeat" aria-label="Repeat of an earlier session" aria-live="polite" className="mt-3.5 space-y-1 rounded-[14px] border border-neutral-border-strong bg-white px-5 py-[18px]">
             {failed || view.status !== 'repeat' ? <RepeatOriginError onRetry={() => { void query.refetch(); }} /> : <>
                 <RepeatOriginLink view={view} />
-                <RepeatTakeComparison sessionId={sessionId} originalSessionId={view.originalSessionId} ownerId={ownerId}
-                    compareDelivery={comparesDelivery(view)} justRecorded />
+                {!query.pairing && <RepeatTakeComparison sessionId={sessionId} originalSessionId={view.originalSessionId} ownerId={ownerId}
+                    compareDelivery={comparesDelivery(view)} justRecorded />}
             </>}
         </section>
     );

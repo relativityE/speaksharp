@@ -590,7 +590,7 @@ export const READS: Readonly<Record<string, readonly string[]>> = {
             + `&user_id=eq.<id>&session_id=eq.<id>&${FORMULA}`,
         `select=session_id,user_id,eligible,exclusion_reasons,duration_seconds,wpm,cohort_key&${FORMULA}&user_id=eq.<id>&session_id=in.(<ids>)`,
         `select=session_id,user_id,eligible,clarity_raw,duration_seconds,filler_count,error_marker_count,wpm,word_count,cohort_key&${FORMULA}&user_id=eq.<id>&session_id=in.(<ids>)`,
-        'select=eligible,word_count,filler_count,error_marker_count,wpm,clarity_raw,cohort_key,engine,engine_version,model_name,attribution_status,sessions!session_id(next_action_signal)'
+        'select=eligible,word_count,filler_count,error_marker_count,wpm,clarity_raw,cohort_key,engine,engine_version,model_name,attribution_status,sessions!session_id(product,next_action_signal,wpm,duration,pause_metrics)'
             + `&session_id=eq.<id>&${FORMULA}`,
     ],
     progress_recommendations: [`select=id,${TIP}&source_session_id=eq.<id>&${FORMULA}`, `select=id,user_id,source_session_id,${TIP}&id=eq.<id>&${FORMULA}`, `select=id&source_session_id=eq.<id>&${FORMULA}`],
