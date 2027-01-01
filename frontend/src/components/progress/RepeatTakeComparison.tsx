@@ -1,8 +1,8 @@
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
-import { loadRepeatTakeComparison, type PointChange, type PointLevel } from '@/services/progress/repeatTakeComparison';
-import { signedPoints } from '@/services/progress/sessionImprovementCopy';
+import { loadRepeatTakeComparison, type PartChange, type PointChange, type PointLevel } from '@/services/progress/repeatTakeComparison';
+import { SCORE_PART_COPY, signedPoints } from '@/services/progress/sessionImprovementCopy';
 
 const RANK: Record<PointLevel, number> = { missed: 0, partly: 1, made: 2 };
 const BEFORE: Record<PointLevel, string> = { missed: 'Missed before', partly: 'Partly made before', made: 'Made before' };
@@ -10,7 +10,22 @@ const AFTER: Record<PointLevel, string> = { missed: 'missed this time', partly: 
 const changeCopy = ({ before, after }: PointChange): string =>
     before === after ? (after === 'missed' ? 'Still missing' : 'Still partly made') : `${BEFORE[before]}, ${AFTER[after]}`;
 
-/** PO 2027-01-01: on a repeat, what changed from the take it repeats: the score, and which Focus Points were made. */
+const moved = ({ before, after }: { before: number; after: number }): string => after === before ? 'no change' : signedPoints(after - before);
+function Direction({ better }: { better: boolean }) {
+    const Icon = better ? CheckCircle2 : AlertTriangle;
+    return <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${better ? 'text-status' : 'text-state-error'}`} aria-hidden="true" />;
+}
+function Part({ part }: { part: PartChange }) {
+    const changed = part.after !== part.before && !part.rounding;
+    return (
+        <li data-testid="repeat-score-part" data-part={part.metric} className="flex items-start gap-1.5">
+            {changed ? <Direction better={part.after > part.before} /> : <span className="w-4 shrink-0" aria-hidden="true" />}
+            <span>{SCORE_PART_COPY[part.metric].name}: {part.before} → {part.after} of {part.max} ({part.rounding ? 'rounding' : moved(part)})</span>
+        </li>
+    );
+}
+
+/** PO 2027-01-01: on a repeat, what changed from the take it repeats: the score, each part of it, and which Focus Points were made. */
 export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, compareDelivery }: {
     sessionId: string; originalSessionId: string; ownerId: string; compareDelivery: boolean;
 }) {
@@ -33,21 +48,21 @@ export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, co
         <div data-testid="repeat-take-comparison" className="space-y-1 border-b border-primary/20 pb-2 text-sm text-foreground">
             <h3 className="font-semibold">What changed</h3>
             {score && <p data-testid="repeat-score-comparison">{
-                score.status === 'compared' ? <>Score: {score.before} → <strong>{score.after}</strong> out of {score.outOf} ({
-                    score.after === score.before ? 'no change' : signedPoints(score.after - score.before)})</>
+                score.status === 'compared' ? <>Score: {score.before} → <strong>{score.after}</strong> out of {score.outOf} ({moved(score)})</>
                     : score.status === 'different_total' ? 'Score: not compared, because the two takes have different totals.'
                         : 'Score: not available for both takes.'
             }</p>}
+            {score?.status === 'compared' && <ul className="space-y-1">{score.parts.map(part => <Part key={part.metric} part={part} />)}</ul>}
             {points && <p data-testid="repeat-points-comparison">{
                 points.status === 'compared' ? <>Points made: {points.before} of {points.total} → <strong>{points.after} of {points.total}</strong></>
-                    : 'Points: not compared, because they weren’t all checked in both takes.'
+                    : points.status === 'different_set' ? 'Score and points: not compared, because we couldn’t confirm both takes used the same Focus Points.'
+                        : 'Points: not compared, because they weren’t all checked in both takes.'
             }</p>}
             {points?.status === 'compared' && points.changes.length > 0 && <ul className="space-y-1">{points.changes.map(change => {
                 const better = RANK[change.after] > RANK[change.before];
-                const Icon = better ? CheckCircle2 : AlertTriangle;
                 return (
                     <li key={`${change.before}-${change.after}`} data-testid="repeat-point-change" data-better={better} className="flex items-start gap-1.5">
-                        <Icon className={`mt-0.5 h-4 w-4 shrink-0 ${better ? 'text-status' : 'text-state-error'}`} aria-hidden="true" />
+                        <Direction better={better} />
                         <span>{changeCopy(change)}: {change.labels.map(label => `“${label}”`).join(', ')}</span>
                     </li>
                 );

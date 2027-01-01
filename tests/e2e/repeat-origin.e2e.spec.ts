@@ -191,6 +191,11 @@ test.describe('PO 2027-01-01: a repeat shows what changed from the take it repea
       const [before, after, change] = (await page.getByTestId('repeat-score-comparison').innerText()).match(/\d+(?= →)|(?<=→ )\d+|(?<=\+)\d+/g)?.map(Number) ?? [];
       expect(after - before).toBe(change);
       await expect(page.getByTestId('session-improvement-value')).toHaveText(`${after} / 100`);
+      // Each scored part, before and after, adding up to the same two scores.
+      const parts = (await page.getByTestId('repeat-score-part').allInnerTexts()).map(text => text.match(/: (\d+) → (\d+) of \d+/)?.slice(1).map(Number) ?? []);
+      expect([parts.reduce((sum, [was]) => sum + was, 0), parts.reduce((sum, [, is]) => sum + is, 0)]).toEqual([before, after]);
+      await expect(page.getByTestId('repeat-score-part').filter({ hasText: 'Transcript' })).toHaveText('Transcript: 15 → 20 of 20 (+5 pts)');
+      await expect(page.getByTestId('repeat-score-part').filter({ hasText: 'Pace' })).toHaveText(/\(no change\)$/);
     }
     await page.getByTestId('repeat-origin').screenshot({ path: testInfo.outputPath('repeat-what-changed.png') });
   });
@@ -211,10 +216,14 @@ test.describe('PO 2027-01-01: a repeat shows what changed from the take it repea
     await expect(page.getByTestId('repeat-point-change')).toHaveCount(0);
   });
 
-  test('a repeat with a different point set compares no points', async ({ page }) => {
+  test('a repeat with a different point set is not the same talk: neither score nor points are compared', async ({ page }) => {
     await seedFocusRepeat(page, { before: ['covered', 'covered', 'covered', 'missed'], after: ['covered', 'covered', 'covered', 'covered'], repeatBrief: 'brief-2' });
     await navigateToRoute(page, `/progress/${REPEAT_ID}`);
-    await expect(page.getByTestId('repeat-score-comparison')).toBeVisible();
-    await expect(page.getByTestId('repeat-points-comparison')).toHaveCount(0);
+    await expect(page.getByTestId('repeat-points-comparison'))
+      .toHaveText('Score and points: not compared, because we couldn’t confirm both takes used the same Focus Points.');
+    await expect(page.getByTestId('repeat-score-comparison')).toHaveCount(0);
+    await expect(page.getByTestId('repeat-score-part')).toHaveCount(0);
+    // The session's own score and the general comparison are untouched.
+    await expect(page.getByTestId('session-improvement-value')).toHaveText(/^\d+ \/ 100$/);
   });
 });
