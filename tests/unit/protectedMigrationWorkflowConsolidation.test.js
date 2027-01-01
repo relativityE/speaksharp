@@ -46,8 +46,9 @@ describe('one protected migration carrier: manual only and no fallback authority
         expect(inputs.operation).toMatchObject({required:true, default:'select-explicit-operation'});
         expect(inputs.deploy_production).toMatchObject({type:'boolean',default:false});
         expect(carrier.env).toBeUndefined();
-        expect(carrier.permissions).toEqual(oldWebhook.permissions);
-        expect(carrier.permissions).toEqual(oldPostflight.permissions);
+        // Since archived, one more read: every production change first checks that no earlier frontend upload is unproven.
+        expect(carrier.permissions).toEqual({...oldWebhook.permissions, deployments:'read'});
+        expect(carrier.permissions).toEqual({...oldPostflight.permissions, deployments:'read'});
         for (const wf of [oldWebhook, oldPostflight, oldRetention, read(active+'deploy-supabase-migrations.yml')]) {
             expect(carrier.concurrency).toEqual(wf.concurrency);
         }

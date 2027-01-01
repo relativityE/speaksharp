@@ -14,14 +14,14 @@ on:
       operation:
         description: 'One separately authorized release operation'
         type: choice
-        options: [frontend, edge-functions, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, retire-obsolete-edge, enable-account-deletion, disable-account-deletion]
+        options: [frontend, edge-functions, edge-functions-deletion-off, full-release, settle-frontend-upload, account-closure-only, enable-coaching-readiness, claude-test-grant, coaching-only, retire-obsolete-edge, enable-account-deletion, disable-account-deletion]
         required: true
       authorize_coaching_drain_invalidation:
         description: 'Separately authorize invalidating account-deletion drain authority (coaching-only)'
         type: boolean
         default: false
       approved_price_sha256:
-        description: 'enable-account-deletion only: SHA-256 of the approved LIVE Stripe price id'
+        description: 'enable-account-deletion and full-release only: SHA-256 of the approved LIVE Stripe price id'
         type: string
         default: ''
       confirm:
@@ -32,6 +32,7 @@ on:
 permissions:
   contents: read
   actions: read
+  deployments: read
 
 concurrency:
   group: deliberate-production-release
@@ -39,7 +40,7 @@ concurrency:
 
 jobs:
   production-policy:
-    if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
+    if: ${{ inputs.deploy_production == true && inputs.operation != 'settle-frontend-upload' && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     outputs:
       allowed: ${{ steps.policy.outputs.allowed }}
@@ -69,25 +70,55 @@ jobs:
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           CONFIRM: ${{ inputs.confirm }}
           AUTHORIZE_COACHING_DRAIN: ${{ inputs.authorize_coaching_drain_invalidation }}
+          APPROVED_PRICE_SHA256: ${{ inputs.approved_price_sha256 }}
         run: |
           set -euo pipefail
-          case "$OPERATION" in frontend|edge-functions|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|retire-obsolete-edge|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
+          case "$OPERATION" in frontend|edge-functions|edge-functions-deletion-off|full-release|account-closure-only|enable-coaching-readiness|claude-test-grant|coaching-only|retire-obsolete-edge|enable-account-deletion|disable-account-deletion) ;; *) exit 1 ;; esac
           [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
           if [ "$OPERATION" = coaching-only ]; then
             [ "$AUTHORIZE_COACHING_DRAIN" = true ] || { echo '::error::Coaching publication requires separately authorized drain invalidation'; exit 1; }
           fi
+          if [ "$OPERATION" = full-release ]; then
+            [[ "$APPROVED_PRICE_SHA256" =~ ^[a-f0-9]{64}$ ]] || { echo '::error::full-release ends by switching account deletion on, which needs approved_price_sha256'; exit 1; }
+          fi
+      # The same read-only check the separate account-deletion operations make (validate-account-deletion-operation): the switch-off
+      # may run only behind the existing reviewed, main-only environment. A missing or changed environment stops the release here.
+      - name: Require the reviewed main-only gate before a release may switch account deletion off
+        if: ${{ inputs.operation == 'edge-functions-deletion-off' || inputs.operation == 'full-release' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPOSITORY/environments/production-db" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true
+              and any(.protection_rules[]; .type == "required_reviewers" and (.reviewers | length) > 0)' >/dev/null
+          gh api --paginate --slurp "repos/$REPOSITORY/environments/production-db/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[].name] == ["main"]' >/dev/null
 
   # Source qualification is the read-only, exact-main CI receipt checked by production-policy.
   # The publishing routes also recheck before mutation. Human-readable docs are not release credentials.
+  # `edge-functions-deletion-off` is the same Edge release with account deletion switched off first, inside its one approval. It is
+  # its own operation with its own typed confirmation: `edge-functions` never touches the switch, and `disable-account-deletion`
+  # stays the separate emergency path.
+  #
+  # `full-release` is the whole release under that one approval: deletion off, Edge Functions, frontend, deletion back on. It is two
+  # jobs of this one run, each in its own environment with its own credentials: this one holds the release from the first change to the
+  # last, and `release-frontend` builds first, then uploads only between this job's go-ahead and its end. Each reads GitHub's own record
+  # of this run; neither starts a second one. Any failure, cancellation or timeout stops it and leaves deletion off. It always ends
+  # with deletion on, so it is not for a release that must leave deletion off. Migrations keep their own operation and approval.
   release-edge:
     needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'edge-functions' }}
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'edge-functions' || inputs.operation == 'edge-functions-deletion-off' || inputs.operation == 'full-release') }}
     uses: ./.github/workflows/deploy-supabase-migrations.yml
     with:
       deploy_production: true
       expected_head_sha: ${{ inputs.expected_head_sha }}
       deploy_edge_functions: true
       operation: edge-functions
+      switch_deletion_off: ${{ inputs.operation == 'edge-functions-deletion-off' || inputs.operation == 'full-release' }}
+      full_release: ${{ inputs.operation == 'full-release' }}
+      approved_price_sha256: ${{ inputs.operation == 'full-release' && inputs.approved_price_sha256 || '' }}
     secrets: inherit
 
   # Deletion rollout step 5 (plan #1952): exactly the account-closure bundle; no other function and no authority
@@ -607,13 +638,70 @@ jobs:
           export RELEASE_REF="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           node scripts/account-completion-activation.mjs disable | tee -a "$GITHUB_STEP_SUMMARY"
 
+  # The way out when the end of an upload was never confirmed (a lost runner, or a failed upload whose job details are gone). It asks the
+  # provider about every such upload and changes nothing; no typed acceptance counts. An upload the provider does not list stays refused:
+  # that needs the provider's own evidence and a reviewed entry for that one upload in REVIEWED_ENDS (lib/fullRelease.mjs). Its own success, in the frontend environment's
+  # lasting deployment history, is the proof later releases read. Like the emergency disable it does not depend on production-policy,
+  # which keeps refusing until this has passed.
+  validate-frontend-upload-settlement:
+    if: ${{ inputs.deploy_production == true && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.operation == 'settle-frontend-upload' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require the exact confirmation for the current main head and the main-only frontend environment
+        env:
+          OPERATION: ${{ inputs.operation }}
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          CONFIRM: ${{ inputs.confirm }}
+          CURRENT_SHA: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$EXPECTED_HEAD_SHA" | grep -Eq '^[a-f0-9]{40}$'
+          [ "$EXPECTED_HEAD_SHA" = "$CURRENT_SHA" ]
+          [ "$CONFIRM" = "RELEASE $OPERATION AT $EXPECTED_HEAD_SHA" ]
+          gh api "repos/$REPOSITORY/environments/production-frontend" |
+            jq -e '.deployment_branch_policy.custom_branch_policies == true' >/dev/null
+          gh api --paginate --slurp "repos/$REPOSITORY/environments/production-frontend/deployment-branch-policies" |
+            jq -e '[.[].branch_policies[] | [.name, .type]] == [["main", "branch"]]' >/dev/null
+
+  settle-frontend-upload:
+    needs: [validate-frontend-upload-settlement]
+    if: ${{ inputs.deploy_production == true && inputs.operation == 'settle-frontend-upload' && needs.validate-frontend-upload-settlement.result == 'success' }}
+    environment:
+      name: production-frontend
+      url: ${{ steps.settled.outputs.proof || (steps.settled.outcome && format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id)) || '' }}
+    concurrency:
+      group: production-database-migrations
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+      - name: Ask the provider how every unproven upload ended (read-only)
+        id: settled
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_JOB: ${{ job.check_run_id }}
+          VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: node scripts/frontend-upload-settled.mjs earlier
+
   # PO 2026-11-29 ("I do not want any clicks"): frontend-only releases run in their own `production-frontend` environment
-  # with no required reviewer. It may ONLY ever run from main and only this job uses it, so it can never run an Edge or
-  # migration operation (those stay on the reviewed `production-db`). This read-only check fails closed before any upload if
+  # with no required reviewer. It may ONLY ever run from main and only this job and the read-only settle-frontend-upload use it,
+  # so it can never run an Edge or migration operation (those stay on the reviewed `production-db`). This read-only check fails closed before any upload if
   # the environment is missing or allows any branch other than main. A machine-checkable approval record is the follow-up.
   verify-frontend-release-environment:
     needs: [production-policy, validate-release]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'frontend' || inputs.operation == 'full-release') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -630,13 +718,18 @@ jobs:
 
   release-frontend:
     needs: [production-policy, validate-release, verify-frontend-release-environment]
-    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && inputs.operation == 'frontend' }}
-    environment: production-frontend
+    if: ${{ inputs.deploy_production == true && needs.production-policy.outputs.allowed == 'true' && (inputs.operation == 'frontend' || inputs.operation == 'full-release') }}
+    # The link is not a page to open: it is this upload's proof, kept in GitHub's lasting record after the run's details are gone.
+    environment:
+      name: production-frontend
+      url: ${{ steps.settled.outputs.proof || (steps.upload.outcome == 'skipped' && format('https://speaksharp-public.vercel.app/?releaseProof={0}-{1}-{2}-{3}-none', github.run_id, github.run_attempt, github.sha, job.check_run_id)) || '' }}
+    # In a full release the Edge job of this run holds the production lock, and this job uploads only while that job is running.
     concurrency:
-      group: production-database-migrations
+      group: ${{ inputs.operation == 'full-release' && format('full-release-frontend-{0}', github.run_id) || 'production-database-migrations' }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # A full release builds first and then waits here for the one approval. Past this limit it stops with nothing uploaded.
+    timeout-minutes: ${{ inputs.operation == 'full-release' && 355 || 30 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -651,25 +744,42 @@ jobs:
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
           VERCEL_GIT_COMMIT_SHA: ${{ inputs.expected_head_sha }}
+          RELEASE_JOB: ${{ job.check_run_id }}
         run: |
           set -euo pipefail
+          # The upload and its proof are tied to this exact job, so without its id nothing may start.
+          [[ "$RELEASE_JOB" =~ ^[1-9][0-9]*$ ]] || { echo '::error::GitHub gave no job id'; exit 1; }
           [ -n "$VERCEL_ACCESS_TOKEN" ] && [ -n "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ]
           npx --yes vercel@48.2.0 pull --yes --environment=production --token "$VERCEL_ACCESS_TOKEN"
           npx --yes vercel@48.2.0 build --prod --token "$VERCEL_ACCESS_TOKEN"
+      - name: Wait until the Edge job of this run has published and is still holding the release
+        if: ${{ inputs.operation == 'full-release' }}
+        env:
+          EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/full-release-handshake.mjs go-ahead
       - name: Recheck exact green main immediately before upload
         env:
           DEPLOY_PRODUCTION: ${{ inputs.deploy_production }}
           EXPECTED_HEAD_SHA: ${{ inputs.expected_head_sha }}
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/production-release-policy.mjs authorize
+          FULL_RELEASE: ${{ inputs.operation == 'full-release' }}
+        run: |
+          set -euo pipefail
+          node scripts/production-release-policy.mjs authorize
+          # The Edge job may have ended since its go-ahead. This is the last thing asked before the upload.
+          if [ "$FULL_RELEASE" = true ]; then node scripts/full-release-handshake.mjs still-held; fi
       - name: Upload one prebuilt production release
+        id: upload
+        timeout-minutes: 10
         env:
+          RELEASE_JOB: ${{ job.check_run_id }}
           VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
           VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
           VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
         run: |
           set -euo pipefail
-          npx --yes vercel@48.2.0 deploy --prebuilt --prod --yes --token "$VERCEL_ACCESS_TOKEN"
+          npx --yes vercel@48.2.0 deploy --prebuilt --prod --yes --meta "releaseRun=$GITHUB_RUN_ID" --meta "releaseAttempt=$GITHUB_RUN_ATTEMPT" --meta "releaseJob=$RELEASE_JOB" --meta "releaseSha=$GITHUB_SHA" --token "$VERCEL_ACCESS_TOKEN"
       - name: Verify the canonical served identity
         env:
           EXPECTED_RELEASE_SHA: ${{ inputs.expected_head_sha }}
@@ -686,6 +796,27 @@ jobs:
           done
           echo '::error::HOLD — production upload attempted but served identity is unverified; do not repeat deployment blindly.'
           exit 1
+      # Runs after a failed or cancelled upload too. Until this has passed for an upload, every later release and migration is refused.
+      - name: Confirm the provider finished this exact upload
+        id: settled
+        if: ${{ always() && (steps.upload.outcome == 'success' || steps.upload.outcome == 'failure' || steps.upload.outcome == 'cancelled') }}
+        timeout-minutes: 4
+        env:
+          RELEASE_JOB: ${{ job.check_run_id }}
+          VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: node scripts/frontend-upload-settled.mjs own
+      # Finished is not published: the provider may have refused it, and the served commit could be an older upload of the same commit.
+      - name: Verify production points at this exact upload
+        id: live
+        timeout-minutes: 4
+        env:
+          RELEASE_JOB: ${{ job.check_run_id }}
+          VERCEL_ACCESS_TOKEN: ${{ secrets.VERCEL_ACCESS_TOKEN }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_TEAM_ID || vars.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID }}
+        run: node scripts/frontend-upload-settled.mjs live
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

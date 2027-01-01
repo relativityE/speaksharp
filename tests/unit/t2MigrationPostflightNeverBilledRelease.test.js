@@ -4,11 +4,13 @@
 // nothing replayed the release snapshot over this migration, and the C1 source checker kept two superseded bodies after the apply.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
-import { appendFileSync, cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, chmodSync, cpSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot } from '../../scripts/lib/t2MigrationPostflight.mjs';
+import { T2_VERSIONS, t2EdgeReleaseContract, t2ReleaseSnapshotQuery, assertT2ReleaseSnapshot,
+  t2BeforeDeletionOffQuery, assertT2BeforeDeletionOff } from '../../scripts/lib/t2MigrationPostflight.mjs';
 import { C1_VERSIONS, functionDefinitions } from '../../scripts/lib/c1MigrationPostflight.mjs';
 import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFICATION_MIGRATION, APP_INSTANCE_RELOAD_HANDOFF_MIGRATION,
   AT_CAP_FIRST_COMPLETION_MIGRATION, AT_CAP_LEASE_MIGRATION, CANARY_READINESS_OBSERVER_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION,
@@ -528,5 +530,80 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     }
     await pg.exec(chargeAfter);
     expect((await verify()).passed).toBe(true);
+
+    // An Edge release that switches deletion off itself reads the same ledger while deletion may still be on. Every other rule holds.
+    const current = contract(ledger);
+    const earlyRows = async () => (await pg.exec(t2BeforeDeletionOffQuery(current))).filter(result => result.rows?.length).map(result => String(Object.values(result.rows[0])[0]));
+    const early = async () => assertT2BeforeDeletionOff(current, await earlyRows());
+    const deletion = (enabled, scopeDigest) => pg.query('UPDATE public.account_completion_configuration SET enabled=$1, scope_digest=$2', [enabled, scopeDigest]);
+    const strictOff = await snapshot(current), earlyOff = await earlyRows();
+    expect(earlyOff).toEqual([...strictOff, 'off']);
+    expect(await early()).toMatchObject({ deletion: 'off', passed: true });
+    await deletion(true, 'd'.repeat(64));
+    const on = await earlyRows();
+    expect(on.at(-1)).toBe('on');
+    expect(JSON.stringify(on)).not.toContain('d'.repeat(64));
+    expect(await early()).toEqual({ ...assertT2ReleaseSnapshot(current, strictOff), deletion: 'on', disabled: { passed: true, checks: ['billing_disabled'] } });
+    await expect(verify()).rejects.toThrow('completion is not OFF and unbound');
+    // The real command, as the release job starts it: the earlier check passes with deletion on, the strict one never does.
+    const dir = mkdtempSync(join(tmpdir(), 'before-deletion-off-'));
+    try {
+      // The stand-in below uses require; say so, because a temporary folder inside this repository would make it an ES module.
+      writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
+      writeFileSync(join(dir, 'psql'), `#!${process.execPath}
+const fs=require('node:fs'),rows=JSON.parse(fs.readFileSync(process.env.T2_TEST_ROWS,'utf8')),query=process.argv.at(-1);
+if(!query.includes('READ ONLY')||!process.env.PGOPTIONS.includes('default_transaction_read_only=on'))process.exit(9);
+console.log(query.includes('objects AS')?rows.join('\\n'):rows[0]);
+`);
+      chmodSync(join(dir, 'psql'), 0o700);
+      const command = (version, rows) => {
+        writeFileSync(join(dir, 'rows.json'), JSON.stringify(rows));
+        const { status, stdout, stderr } = spawnSync(process.execPath, ['scripts/t2-migration-postflight.mjs', 'verify', version], { encoding: 'utf8', timeout: 20_000,
+          env: { PATH: `${dir}:${process.env.PATH}`, REQUIRE_COACHING_CHECKS: '1', T2_TEST_ROWS: join(dir, 'rows.json') } });
+        return { status, stdout, stderr };
+      };
+      expect(JSON.parse(command('before-deletion-off', on).stdout)).toMatchObject({ version: 'before-deletion-off', deletion: 'on', passed: true });
+      expect(JSON.parse(command('before-deletion-off', earlyOff).stdout)).toMatchObject({ deletion: 'off', passed: true });
+      expect(command('edge-release', strictOff).status).toBe(0);
+      expect(command('edge-release', on.slice(0, -1))).toMatchObject({ status: 1, stdout: '' });
+      const changed = (rows, index, value) => rows.map((row, at) => (at === index ? value : row));
+      const both = JSON.parse(on[6]);
+      for (const broken of [
+        changed(on, 1, '{}'), changed(on, 3, 'false'), changed(on, 5, 'false'), on.slice(0, 6), on.slice(0, -1), on.slice(0, 7), [], changed(on, 0, '[]'),
+        changed(on, on.length - 1, 'off'), changed(on, on.length - 1, 'invalid'), changed(on, on.length - 1, ''), changed(earlyOff, earlyOff.length - 1, 'on'), strictOff,
+        changed(on, 2, JSON.stringify({ billing_disabled: false, completion_disabled: false })),
+        changed(on, 2, JSON.stringify({ billing_disabled: true, completion_disabled: null })),
+        changed(on, 2, JSON.stringify({ billing_disabled: true })), changed(on, 2, 'null'),
+        // The two reads of the one row disagree, or the row is missing or repeated.
+        changed(on, 2, strictOff[2]), changed(on, 6, strictOff[6]),
+        changed(on, 6, JSON.stringify({ ...both, completion: { rows: 0, disabledUnbound: false } })),
+        changed(on, 6, JSON.stringify({ ...both, completion: { rows: 2, disabledUnbound: false } })),
+      ]) expect(command('before-deletion-off', broken)).toMatchObject({ status: 1, stdout: '' });
+    // Half-set rows are neither on nor off: bound without being enabled, or enabled without a scope.
+    for (const [enabled, scopeDigest] of [[false, 'd'.repeat(64)], [true, null]]) {
+      await deletion(enabled, scopeDigest);
+      const half = await earlyRows();
+      expect(half.at(-1)).toBe('invalid');
+      await expect(early()).rejects.toThrow('not one coherent on or off row');
+      expect(command('before-deletion-off', half)).toMatchObject({ status: 1, stdout: '', stderr: expect.stringContaining('not one coherent on or off row') });
+      await expect(verify()).rejects.toThrow('completion is not OFF and unbound');
+    }
+    await deletion(true, 'd'.repeat(64));
+    // With deletion on, a changed database object is still found before the switch-off.
+    await pg.exec(`GRANT EXECUTE ON FUNCTION ${once} TO service_role`);
+    await expect(early()).rejects.toThrow(/T2 catalog mismatch/);
+    await pg.exec(`REVOKE EXECUTE ON FUNCTION ${once} FROM service_role`);
+    await pg.query('DELETE FROM public.account_completion_configuration');
+    await expect(early()).rejects.toThrow('not one coherent on or off row');
+    // The table allows one row only, so a second one is shown to the same query through a stand-in table.
+    const state = t2BeforeDeletionOffQuery(current).split('\n').slice(-5, -1).join('\n').replace('public.account_completion_configuration', 'two_rows');
+    expect(state.startsWith('SELECT CASE')).toBe(true);
+    for (const [rows, word] of [["(true,true,'x')", 'on'], ['(true,false,NULL)', 'off'], ["(true,true,'x'),(true,true,'x')", 'invalid'], ['(true,false,NULL),(true,false,NULL)', 'invalid']]) {
+      const seen = await pg.query(`WITH two_rows(singleton,enabled,scope_digest) AS (VALUES ${rows}) ${state.replace(';', '')}`);
+      expect(Object.values(seen.rows[0])).toEqual([word]);
+    }
+    await pg.query('INSERT INTO public.account_completion_configuration(singleton) VALUES(true)');
+    expect((await verify()).passed).toBe(true);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 120_000);
 });

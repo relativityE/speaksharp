@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { PROVEN_THROUGH } from '../../scripts/lib/fullRelease.mjs';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,6 +22,7 @@ function fixture({ main = SHA, finalMain = main, conclusion = 'success', status 
     let mainReads = 0;
     return vi.fn(async (path) => {
         if (path.endsWith('/git/ref/heads/main')) return { object: { sha: mainReads++ ? finalMain : main } };
+        if (path.includes('/deployments?environment=production-frontend')) return [{ id: PROVEN_THROUGH }];
         if (path.includes('/workflows/ci.yml/runs?')) return { workflow_runs: runs ?? [
             { id: 123, run_attempt: 2, head_sha: SHA, head_branch: 'main', event: 'push', status, conclusion },
         ] };
@@ -52,8 +54,8 @@ describe('actual production gate: default off and exact completed qualification'
     it('qualifies only the exact current main and latest complete CI attempt', async () => {
         const reader = fixture();
         expect(await authorizeProductionRelease(intent, reader)).toEqual({ allowed: true, state: 'QUALIFIED', releaseSha: SHA, ciRunId: 123, ciAttempt: 2 });
-        expect(reader.mock.calls[1][0]).toContain(`event=push&head_sha=${SHA}`);
-        expect(reader.mock.calls[2][0]).toContain('/attempts/2/jobs');
+        expect(reader.mock.calls[2][0]).toContain(`event=push&head_sha=${SHA}`);
+        expect(reader.mock.calls[3][0]).toContain('/attempts/2/jobs');
     });
     it.each(['failure', 'cancelled', 'skipped', null])('non-success CI %s cannot authorize', async (conclusion) => {
         expect((await authorizeProductionRelease(intent, fixture({ conclusion }))).allowed).toBe(false);
@@ -74,7 +76,7 @@ describe('actual production gate: default off and exact completed qualification'
     });
     it('read failure stays bounded without leaking response/error content', async () => {
         expect(await authorizeProductionRelease(intent, async () => { throw new Error('private-value'); }))
-            .toEqual({ allowed: false, state: 'HOLD' });
+            .toEqual({ allowed: false, state: 'HOLD', reason: 'earlier_releases_unreadable' });
     });
     it.each(['failure', 'skipped', null])('even one non-success shard %s prevents release', async (conclusion) => {
         const jobs = requiredJobs.map((name) => ({ name, status: 'completed', conclusion: name === 'e2e-shard-4' ? conclusion : 'success' }));
@@ -150,8 +152,11 @@ describe('production workflow admission before production environments and secre
     });
     it('deliberate frontend upload serializes with direct backend/migration workflows', () => {
         const release = workflow('production-release');
-        expect(release.jobs['release-frontend'].concurrency).toEqual(workflow('deploy-supabase-migrations').concurrency);
-        expect(release.jobs['release-frontend'].concurrency).toEqual(workflow('apply-exact-allowlisted-migration').concurrency);
+        // A full release's own frontend job is the one exception: that run's Edge job holds this lock for it (fullRelease.test.js).
+        const { group, ...rest } = release.jobs['release-frontend'].concurrency;
+        const own = { ...rest, group: runInNewContext(group.replace(/^\$\{\{|\}\}$/g, ''), { inputs: { operation: 'frontend' }, github: {}, format: () => 'other' }) };
+        expect(own).toEqual(workflow('deploy-supabase-migrations').concurrency);
+        expect(own).toEqual(workflow('apply-exact-allowlisted-migration').concurrency);
     });
     it.each(['Prepare the exact production build (no upload)', 'Upload one prebuilt production release'])('%s: resolves configured Vercel variables, keeping only the token secret', (name) => {
         const step = workflow('production-release').jobs['release-frontend'].steps.find((value) => value.name === name);
@@ -274,9 +279,9 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
     const envOf = (job) => (typeof job.environment === 'string' ? job.environment : job.environment?.name);
     const release = all.find(({ file }) => file === 'production-release.yml').wf.jobs;
 
-    it('only release-frontend uses production-frontend; every other production mutation stays on production-db', () => {
+    it('only release-frontend and the read-only settle-frontend-upload use production-frontend; every other production mutation stays on production-db', () => {
         const users = all.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
-        expect(users).toEqual(['production-release.yml:release-frontend']);
+        expect(users).toEqual(['production-release.yml:settle-frontend-upload', 'production-release.yml:release-frontend']);
         // Direct mutation jobs keep the reviewed environment; the Edge/migration releases call reusable workflows whose own jobs
         // are on production-db (and the rule above proves no job anywhere else uses production-frontend).
         expect(envOf(release['enable-coaching-readiness'])).toBe('production-db');
@@ -335,7 +340,7 @@ describe('PO 2026-11-29: frontend-only releases run in their own main-only envir
         const mutated = all.map(({ file, wf }) => ({ file, wf: structuredClone(wf) }));
         mutated.find(({ file }) => file === 'production-release.yml').wf.jobs['release-edge'].environment = 'production-frontend';
         const users = mutated.flatMap(({ file, wf }) => Object.entries(wf.jobs ?? {}).filter(([, job]) => envOf(job) === 'production-frontend').map(([name]) => `${file}:${name}`));
-        expect(users).not.toEqual(['production-release.yml:release-frontend']);
+        expect(users).not.toEqual(['production-release.yml:settle-frontend-upload', 'production-release.yml:release-frontend']);
     });
 
     it('the environment check fails closed unless production-frontend allows exactly the main branch', () => {

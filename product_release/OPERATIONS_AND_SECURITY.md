@@ -250,7 +250,13 @@ saved the manifest, or after any secret was saved, `enable-account-deletion` ref
 1. run `disable-account-deletion` if deletion is on;
 2. save every setting that must change;
 3. run a full `edge-functions` release of the current exact green `main` commit (a coaching-only or deletion-only release is not enough);
+   when no setting has to change, `edge-functions-deletion-off` does steps 1 and 3 under one approval, and `full-release` does
+   steps 1, 3 and 4 and the frontend release under one approval;
 4. after at least 15 minutes, run `enable-account-deletion`, with no Edge secret saved in between.
+
+If a release or migration is refused with `earlier_frontend_upload_unsettled`, the provider never confirmed how an earlier frontend
+upload ended. Run `settle-frontend-upload` within two days. An upload the provider does not list stays refused until a reviewed change
+names it in `REVIEWED_ENDS` with the provider's own evidence. `disable-account-deletion` is never blocked by this.
 
 The 15 minutes is a minimum wait, not proof that nothing is running. Checkout, billing portal and deletion exclude each other
 per account in the database, and an uncertain Stripe result keeps the account closed to new billing until it is reconciled. A
