@@ -548,6 +548,8 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
     // The real command, as the release job starts it: the earlier check passes with deletion on, the strict one never does.
     const dir = mkdtempSync(join(tmpdir(), 'before-deletion-off-'));
     try {
+      // The stand-in below uses require; say so, because a temporary folder inside this repository would make it an ES module.
+      writeFileSync(join(dir, 'package.json'), '{"type":"commonjs"}');
       writeFileSync(join(dir, 'psql'), `#!${process.execPath}
 const fs=require('node:fs'),rows=JSON.parse(fs.readFileSync(process.env.T2_TEST_ROWS,'utf8')),query=process.argv.at(-1);
 if(!query.includes('READ ONLY')||!process.env.PGOPTIONS.includes('default_transaction_read_only=on'))process.exit(9);
