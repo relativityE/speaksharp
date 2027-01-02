@@ -48,6 +48,7 @@ const GRANTS = '20261229210000'; // service-only routine grants: requires every 
 const FINISHED_ZERO = '20261231140000'; // a finished zero filler count is Progress evidence: requires every earlier migration
 const CHARGE_ONCE = '20261231213500'; // one coaching operation costs one daily unit: requires every earlier migration
 const ONE_PACE = '20270102140000'; // the all-session pace averages saved paces measured one way: requires every earlier migration
+const REMOVE_TRANSCRIPT = '20270102150000'; // one saved transcript removed by its owner: requires every earlier migration
 const matched = ' 20260810120000 | 20260810120000 | 2026-08-10 12:00:00';
 const workflowPath = '.github/workflows/apply-exact-allowlisted-migration.yml';
 const FUNCTION = 'repin_run_owned_start_recovery_j7c_v1';
@@ -87,7 +88,8 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         expect(order.indexOf(FINISHED_ZERO)).toBe(order.indexOf(GRANTS) + 1);
         expect(order.indexOf(CHARGE_ONCE)).toBe(order.indexOf(FINISHED_ZERO) + 1);
         expect(order.indexOf(ONE_PACE)).toBe(order.indexOf(CHARGE_ONCE) + 1);
-        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(ONE_PACE) + 1);
+        expect(order.indexOf(REMOVE_TRANSCRIPT)).toBe(order.indexOf(ONE_PACE) + 1);
+        expect(order.indexOf(ACTIVATION)).toBe(order.indexOf(REMOVE_TRANSCRIPT) + 1);
         expect(config).toMatchObject({ targetVersion: REPIN, targetFile: REPIN_FILE, classification: 'staged', requiresIncludeAll: false });
     });
 
@@ -101,9 +103,9 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
         for (const extra of [[], [QUALIFICATION], [QUALIFICATION, RETENTION]]) {
             const before = ledger(new Set([...productionInstalled(), ...extra]));
             const left = [QUALIFICATION, RETENTION].filter(version => !extra.includes(version));
-            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, FINISHED_ZERO, CHARGE_ONCE, ONE_PACE, REFUND]);
+            expect(assertBeforeApply(before, config).pending).toEqual([...left, REPIN, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, FINISHED_ZERO, CHARGE_ONCE, ONE_PACE, REMOVE_TRANSCRIPT, REFUND]);
             const after = applied(before, REPIN);
-            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, FINISHED_ZERO, CHARGE_ONCE, ONE_PACE, REFUND], appliedDelta: `${REPIN}:pending->applied` });
+            expect(assertAfterApply(before, after, config)).toEqual({ pending: [...left, TYPED, CANARY_REFRESH, J1E_RECOVERY, REFUSED_SAVE, NEVER_BILLED, DELETION_ADMISSION, GOAL_SYNC, TRIAL_RETRY_SAVE, ONE_GENERATION, CHARGED_DAY, DECIDED_BY, TRANSCRIPT_POINTS, FEEDBACK_REPLY, PAID_DELETION, GRANTS, FINISHED_ZERO, CHARGE_ONCE, ONE_PACE, REMOVE_TRANSCRIPT, REFUND], appliedDelta: `${REPIN}:pending->applied` });
             expect(() => assertAfterApply(before, before, config)).toThrow();
         }
         expect(assertExactDryRun(`Would push these migrations:\n • ${REPIN_FILE}`, config)).toEqual({ files: [REPIN_FILE] });
@@ -123,7 +125,7 @@ describe('J7.c recovery-pin repair migration in the exact allowlist', () => {
     });
 
     it('no other target but its own lint fix requires it, and none holds it pending', () => {
-        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND && row.version !== GRANTS && row.version !== FINISHED_ZERO && row.version !== CHARGE_ONCE && row.version !== ONE_PACE)) {
+        for (const target of EXACT_MIGRATION_ALLOWLIST.filter(row => row.version !== REPIN && row.version !== TYPED && row.version !== CANARY_REFRESH && row.version !== J1E_RECOVERY && row.version !== REFUSED_SAVE && row.version !== NEVER_BILLED && row.version !== DELETION_ADMISSION && row.version !== PAID_DELETION && row.version !== REFUND && row.version !== GRANTS && row.version !== FINISHED_ZERO && row.version !== CHARGE_ONCE && row.version !== ONE_PACE && row.version !== REMOVE_TRANSCRIPT)) {
             const other = resolveExactMigrationConfig({ SELECTED_TARGET_VERSION: target.version });
             expect(other.requiredAppliedVersions.includes(REPIN)).toBe(target.version === TRIAL_RETRY_SAVE);
             expect(other.excludedMigrations.filter(row => row.version === REPIN && row.mustRemainPending === true)).toEqual([]);

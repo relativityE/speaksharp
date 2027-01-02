@@ -26,6 +26,7 @@ import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
 import { pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
+import { RemoveTranscript } from './analytics/RemoveTranscript';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
@@ -884,6 +885,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         };
     }, [sessionHistory]);
     // PO 2026-12-27: the newest session that has a score, read the way its saved review reads it. A short newest take says why it has none.
+    /** Counts removals, so the saved review is read again and never keeps showing text written from a removed transcript. */
+    const [transcriptsRemoved, setTranscriptsRemoved] = useState(0);
     const newestSessionId = sessionHistory?.[0]?.id ?? null;
     const improvementOwnerId = profile?.id ?? null;
     const improvementQuery = useQuery({
@@ -1051,7 +1054,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 /* Session Detail View */
                 <div className="space-y-6">
                     {/* #1258 G20 (Where A): the session's saved review is the FIRST block, and owns the ONE next action. */}
-                    <SavedPracticeLoopReview sessionId={targetSession.id} sessionLabel={targetSessionLabel}
+                    <SavedPracticeLoopReview key={`${targetSession.id}:${transcriptsRemoved}`} sessionId={targetSession.id} sessionLabel={targetSessionLabel}
                         firstPartOnly={coachingReadsFirstPartOnly(resolveTranscriptView(targetSession))} />
                     {/* #1045: the Progress loop keeps its metrics and evidence; its competing "Practice this next"
                         sentence and button give way to the review's single action (PM 2026-09-25). */}
@@ -1113,7 +1116,10 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     <Mic className="h-5 w-5 text-signature-text" />
                                     Transcript
                                 </CardTitle>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                    {resolveTranscriptView(targetSession).kind === 'available' && targetSession.status === 'completed' && (
+                                        <RemoveTranscript sessionId={targetSession.id} onRemoved={() => setTranscriptsRemoved((n) => n + 1)} />
+                                    )}
                                     <Button
                                         variant="outline"
                                         size="sm"

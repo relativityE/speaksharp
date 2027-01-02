@@ -1,0 +1,88 @@
+import React from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
+
+const rpc = vi.hoisted(() => vi.fn());
+vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ rpc }) }));
+const toast = vi.hoisted(() => ({ success: vi.fn() }));
+vi.mock('@/lib/toast', () => ({ toast }));
+import { RemoveTranscript } from '../RemoveTranscript';
+
+const setup = (client = new QueryClient()) => {
+    const invalidate = vi.spyOn(client, 'invalidateQueries');
+    const onRemoved = vi.fn();
+    render(<QueryClientProvider client={client}><RemoveTranscript sessionId="take-1" onRemoved={onRemoved} /></QueryClientProvider>);
+    fireEvent.click(screen.getByTestId('remove-transcript'));
+    return { invalidate, onRemoved };
+};
+beforeEach(() => { rpc.mockReset(); toast.success.mockReset(); });
+
+describe('Remove transcript', () => {
+    it('asks first, saying what goes, what stays and what can\u2019t be taken back; Keep it removes nothing', () => {
+        const { onRemoved } = setup();
+        const dialog = screen.getByTestId('remove-transcript-dialog');
+        for (const words of ['the AI review written from them', 'can\u2019t be undone', 'score and Focus Points results stay', 'doesn\u2019t take back what was sent']) expect(dialog).toHaveTextContent(words);
+        fireEvent.click(screen.getByText('Keep it'));
+        expect(screen.queryByTestId('remove-transcript-dialog')).toBeNull();
+        expect(rpc).not.toHaveBeenCalled();
+        expect(onRemoved).not.toHaveBeenCalled();
+    });
+    it('removes this session only, then drops every cached copy', async () => {
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
+        const { invalidate, onRemoved } = setup();
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        expect(rpc.mock.calls).toEqual([['remove_saved_transcript_v1', { p_session_id: 'take-1' }]]);
+        expect(invalidate.mock.calls.map(([q]) => (q as { queryKey: string[] }).queryKey[0])).toEqual(expect.arrayContaining(['session', 'sessionHistory', 'olderSessionHistory']));
+        expect(toast.success).toHaveBeenCalledWith('Transcript removed.');
+    });
+    it.each([
+        ['a refusal', () => Promise.resolve({ data: null, error: { code: '42501' } })],
+        ['no answer', () => Promise.reject(new Error('offline'))],
+        ['an answer about another session', () => Promise.resolve({ data: { session_id: 'take-2', removed: true }, error: null })],
+    ])('%s is never shown as removed, and it can be tried again', async (_name, answer) => {
+        rpc.mockImplementationOnce(answer);
+        const { onRemoved } = setup();
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        expect(await screen.findByRole('alert')).toHaveTextContent('couldn\u2019t confirm');
+        expect(onRemoved).not.toHaveBeenCalled();
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: false }, error: null });
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        // The first try may have worked without saying so: this answer says there was nothing left, never that it removed it now.
+        expect(toast.success.mock.calls).toEqual([['This transcript was already removed.']]);
+    });
+    it('every cached copy is gone at once, even when the refresh fails or an older read is still under way', async () => {
+        const WORDS = 'the words I said';
+        const row = (id: string) => ({ id, transcript: WORDS, transcript_state: 'available', ai_suggestions: { tip: WORDS }, wpm: 140 });
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const offline = vi.fn(() => Promise.reject(new Error('offline')));
+        let finishOldRead!: (value: unknown) => void;
+        const rows: [unknown[], unknown][] = [[['session', 'take-1'], row('take-1')], [['sessionHistory', 'u', {}], [row('take-1'), row('take-2')]],
+            [['olderSessionHistory', 'u', 'take-9', 20], { pages: [[row('take-1')]], pageParams: [0] }]];
+        for (const [key, data] of rows) client.setQueryData(key, data);
+        for (const key of ['sessionProgress', 'recentPracticeSummary']) client.setQueryData([key, 'take-1'], { tip: WORDS });
+        const observers = [
+            new QueryObserver(client, { queryKey: ['session', 'take-1'], queryFn: offline, staleTime: Infinity }),
+            new QueryObserver(client, { queryKey: ['sessionHistory', 'u', {}], staleTime: 0,
+                queryFn: vi.fn(offline).mockImplementationOnce(() => new Promise((resolve) => { finishOldRead = resolve; }) as never) }),
+            new QueryObserver(client, { queryKey: ['sessionProgress', 'take-1'], queryFn: offline, staleTime: Infinity }),
+        ].map((observer) => observer.subscribe(() => undefined));
+        expect(finishOldRead).toBeTypeOf('function');
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
+        const { onRemoved } = setup(client);
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        finishOldRead([row('take-1'), row('take-2')]);
+        await waitFor(() => expect(offline).toHaveBeenCalled());
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        const gone = { id: 'take-1', transcript: null, transcript_state: 'expired', ai_suggestions: null, wpm: 140 };
+        expect(client.getQueryData(['session', 'take-1'])).toEqual(gone);
+        // Another session keeps its own.
+        expect(client.getQueryData(['sessionHistory', 'u', {}])).toEqual([gone, row('take-2')]);
+        expect(client.getQueryData(['olderSessionHistory', 'u', 'take-9', 20])).toEqual({ pages: [[gone]], pageParams: [0] });
+        for (const key of ['sessionProgress', 'recentPracticeSummary']) expect(client.getQueryData([key, 'take-1'])).toBeUndefined();
+        observers.forEach((stop) => stop());
+    });
+});

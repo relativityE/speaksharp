@@ -1606,6 +1606,8 @@ describe.each(MODES)('J5.c: a take whose tab closed mid-recording is recovered, 
                 'register_run_owned_start_recovery_pin_v1(p_target text, p_owner_digest text)',
                 'release_app_instance(p_instance_id uuid)',
                 'release_unstarted_account_completion_v2(p_execution_id uuid, p_scope_digest text)',
+                // A person removes one saved transcript (20270102150000): it clears text, never a recording or save.
+                'remove_saved_transcript_v1(p_session_id uuid)',
                 // The one J7.c recovery-pin repair: one more service-role-only function.
                 'repin_run_owned_start_recovery_j7c_v1(p_from text)',
                 'resume_interrupted_account_completion_v2(p_execution_id uuid, p_scope_digest text)',

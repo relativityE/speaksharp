@@ -92,6 +92,7 @@ const SIGNED_IN_DEFINERS = [
   'register_practice_again_take_v1(uuid,uuid)',
   'release_app_instance(uuid)',
   'release_recording_lease(uuid)',
+  'remove_saved_transcript_v1(uuid)',
   'renew_app_instance(uuid)',
   'retention_content_free_compatible()',
   'set_user_timezone(text)',

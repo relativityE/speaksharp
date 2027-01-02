@@ -285,13 +285,15 @@ Settled by the 17 November policy as implemented in #1835:
 - coaching depends on saving;
 - the choices are account-wide, with a recorded consent version and revision;
 - the switches govern future use only and never delete already-saved data (`PrivacySettingsCard`).
+- one saved transcript can be removed by its owner from its session page (`RemoveTranscript`,
+  `remove_saved_transcript_v1`, migration `20270102150000`, which must be applied before the button ships). It removes
+  the text, its AI review and practised tip; measurements, score and Focus Points verdicts stay. There is no recovery,
+  and nothing already sent to the AI provider is recalled.
 
 Still to be resolved before this boundary is complete:
 
 - derived-metric and history retention when saving is declined;
 - revocation semantics for pending requests;
-- self-serve deletion of already-stored transcripts and derived coaching, short of closing the account, with its
-  scope, retention and recovery;
 - verified provider handling.
 
 This requirements text does not silently decide these. Changing production behavior requires the corresponding

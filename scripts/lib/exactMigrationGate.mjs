@@ -342,6 +342,14 @@ export const ONE_PACE_METHOD_MIGRATION = Object.freeze({
     classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
 });
 
+// One session's saved transcript can be removed by its owner (criterion 20): one new function, and no existing object changes, so an older app
+// keeps working. It is the newest update, so it requires the whole reviewed baseline before it.
+export const REMOVE_SAVED_TRANSCRIPT_MIGRATION = Object.freeze({
+    version: '20270102150000', file: '20270102150000_remove_saved_transcript.sql',
+    sha256: '3e25faf5b7a6741a26da7752f0c07f9ffa551f1684abd16470652f4d05230dd9',
+    classification: 'staged', afterRuntimeReadinessContract: true, outsideCanaryPrerequisites: true,
+});
+
 export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     Object.freeze({
         version: '20260811143000',
@@ -702,6 +710,7 @@ export const EXACT_MIGRATION_ALLOWLIST = Object.freeze([
     FINISHED_ZERO_FILLER_MIGRATION,
     COACHING_CHARGE_ONCE_MIGRATION,
     ONE_PACE_METHOD_MIGRATION,
+    REMOVE_SAVED_TRANSCRIPT_MIGRATION,
     Object.freeze({
         version: '20260812042000',
         file: '20260812042000_trial_activation_stamp_1282.sql',
@@ -824,7 +833,8 @@ export function resolveExactMigrationConfig(env = process.env) {
             };
         }
         if (target === SERVICE_ONLY_RPC_GRANTS_MIGRATION || target === FINISHED_ZERO_FILLER_MIGRATION || target === COACHING_CHARGE_ONCE_MIGRATION
-            || target === ONE_PACE_METHOD_MIGRATION) {
+            || target === ONE_PACE_METHOD_MIGRATION
+            || target === REMOVE_SAVED_TRANSCRIPT_MIGRATION) {
             // Apply only to the reviewed current full staged baseline; preserve unrelated ledger state.
             const requiredAppliedVersions = [APPLIED_WEBHOOK_PREREQUISITE, ...EXACT_MIGRATION_ALLOWLIST.slice(0, targetIndex)
                 .filter(m => m.version !== APPLIED_WEBHOOK_PREREQUISITE).map(m => m.version)];
@@ -929,7 +939,8 @@ export function resolveExactMigrationConfig(env = process.env) {
                             && version !== FEEDBACK_REPLY_EMAIL_MIGRATION.version && version !== PAID_ACCOUNT_DELETION_MIGRATION.version
                             && version !== STRIPE_REFUND_FOLLOWUPS_MIGRATION.version && version !== SERVICE_ONLY_RPC_GRANTS_MIGRATION.version
                             && version !== FINISHED_ZERO_FILLER_MIGRATION.version && version !== COACHING_CHARGE_ONCE_MIGRATION.version
-                            && version !== ONE_PACE_METHOD_MIGRATION.version)
+                            && version !== ONE_PACE_METHOD_MIGRATION.version
+                            && version !== REMOVE_SAVED_TRANSCRIPT_MIGRATION.version)
                             || target.classification !== 'commercial-activation')),
             ],
             excludedMigrations: uniqueExclusions([
@@ -953,7 +964,7 @@ export function resolveExactMigrationConfig(env = process.env) {
                         APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATION, RUN_OWNED_START_RECOVERY_MIGRATION,
                         RUN_OWNED_START_RECOVERY_REPIN_MIGRATION, RUN_OWNED_START_RECOVERY_REPIN_TYPED_MIGRATION, CANARY_READINESS_REFRESH_MIGRATION, J1E_COMPLETED_TAKE_RECOVERY_MIGRATION, REFUSED_SAVE_MIGRATION,
                         NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
-                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, ONE_PACE_METHOD_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
+                        FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, ONE_PACE_METHOD_MIGRATION, REMOVE_SAVED_TRANSCRIPT_MIGRATION].map(({ version, file }) => ({ version, file })) : []),
             ]),
             allowlisted: true,
         };
@@ -1401,6 +1412,7 @@ export const TARGET_POSTFLIGHT_GATES = Object.freeze([
     Object.freeze({ id: 'postflight_20261231140000', targetFile: '20261231140000_finished_zero_filler_count_is_evidence_1472' }),
     Object.freeze({ id: 'postflight_20261231213500', targetFile: '20261231213500_coaching_charge_once_per_operation' }),
     Object.freeze({ id: 'postflight_20270102140000', targetFile: '20270102140000_analytics_summary_one_pace_method' }),
+    Object.freeze({ id: 'postflight_20270102150000', targetFile: '20270102150000_remove_saved_transcript' }),
 ]);
 
 /**
