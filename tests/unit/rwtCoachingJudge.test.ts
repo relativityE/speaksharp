@@ -879,9 +879,9 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
         filler_words: null, next_action_signal: null, duration: 60, pause_metrics: { silencePercentage: 12, transitionPauses: 2, extendedPauses: 1, longestPause: 2.3 } };
     const POINTS = [{ id: 'p1', label: 'Launch Atlas in spring', sort_order: 0 }];
     /** The saved rows as the nightly reads them; records which take and owner were asked for. */
-    const database = (session: Record<string, unknown> | null = SAVED, asked: unknown[] = []) => ({ from: (table: string) => {
+    const database = (session: Record<string, unknown> | null = SAVED, asked: unknown[] = [], decided_by = 'nli') => ({ from: (table: string) => {
         const rows: Record<string, unknown> = { sessions: session, objective_session: { id: 'o1', brief_id: 'b1' }, objective_brief: { event_goal: 'Clearing the backlog' }, objective_brief_point: POINTS,
-            objective_evidence: [{ brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 32, coverage: null, decided_by: 'matcher' }] };
+            objective_evidence: [{ brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 32, coverage: null, decided_by }] };
         const query = { select: () => query, eq: (key: string, value: unknown) => { if (table === 'sessions') asked.push([key, value]); return query; }, order: () => query, limit: () => query,
             maybeSingle: () => Promise.resolve({ data: rows[table], error: null }), then: (done: (v: unknown) => unknown) => Promise.resolve({ data: rows[table], error: null }).then(done) };
         return query;
@@ -897,6 +897,9 @@ describe('PO 2026-12-26: coaching that states a name, number or quote the take d
         expect(sources!.given).toContain('12% measured silence; 1 extended pauses; longest 2.3s');
         const focus = await read({ ...SAVED, product: 'focus_points' }, 'focus_points');
         expect(focus!.given).toContain('"Launch Atlas in spring": detected');
+        // A point only keywords matched was given to the coach as not checked, as the Edge function gives it.
+        const undecided = await readDetailSources(database({ ...SAVED, product: 'focus_points' }, [], 'keyword') as never, { ...TAKE, product: 'focus_points' });
+        expect(undecided!.given).toContain('"Launch Atlas in spring": not checked');
         // The chosen point was given to the coach. A time was not (2026-12-27), so any time it states is made up.
         expect(inventedDetailVerdict({ well: 'Your Atlas point was easy to follow.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'PASS' });
         expect(inventedDetailVerdict({ well: 'The point at 0:32 landed well.', next: NEXT, sources: focus })).toMatchObject({ verdict: 'FAIL' });

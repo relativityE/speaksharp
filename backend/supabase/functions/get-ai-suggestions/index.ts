@@ -576,11 +576,11 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
   const [brief, points, evidence] = await Promise.all([
     ask(together, (signal) => boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), signal).maybeSingle()),
     ask(together, (signal) => boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), signal)),
-    ask(together, (signal) => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), signal)),
+    ask(together, (signal) => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage, decided_by').eq('session_id', objectiveId), signal)),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
+  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null; decided_by?: string | null }>;
   // A linked Focus take with no points or no evidence yet has no result: it is pending, never an Open Mic take.
   if (pointRows.length === 0 || evidenceRows.length === 0) return { kind: 'pending' };
   const byPoint = new Map(evidenceRows.map((row) => [row.brief_point_id, row]));
@@ -592,7 +592,9 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
     topic,
     points: pointRows.map((point) => {
       const row = byPoint.get(point.id);
-      const saved = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
+      // Only the meaning check decides a point. When it could not finish, the saved row holds a keyword match, which the app
+      // shows as unverified: the coach is told it was not checked, never that it was detected or not detected.
+      const saved = row?.decided_by === 'nli' && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
       // The saved coverage refines a detection: `partial` was shown to the person as partly made, so it is told as such.
       const verdict: FocusPointEvidence['verdict'] = saved === 'detected' && row?.coverage === 'partial' ? 'partial' : saved;
       const at = (verdict === 'detected' || verdict === 'partial') && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
@@ -736,6 +738,7 @@ export function buildFocusCoachingText(context: FocusContext): string {
   });
   const allDetected = context.points.every((point) => point.verdict === 'detected');
   const anyPartial = context.points.some((point) => point.verdict === 'partial');
+  const anyUnchecked = context.points.some((point) => point.verdict === 'unavailable');
   return `
       Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. The app's point checker checked the transcript for each:
 ${lines.join('\n')}
@@ -743,7 +746,7 @@ ${lines.join('\n')}
       Focus Points coaching rules:
       - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.
       - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
-${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${anyUnchecked ? '      - "Not checked" means the app could not confirm whether the point was made. Never say or imply that it was made, and never call it missing; suggest how to make it clear next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
 }
 
 export function buildCoachingPrompt(transcriptForPrompt: string, metricsText: string): string {

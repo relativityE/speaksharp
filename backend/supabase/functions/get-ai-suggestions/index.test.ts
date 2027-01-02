@@ -571,7 +571,8 @@ function mockSupabase(options: MockOptions = {}) {
           if (table === 'objective_session') return { data: f?.objective ?? null, error: f?.objectiveError ?? null };
           if (table === 'objective_brief') return { data: f?.brief ?? null, error: null };
           if (table === 'objective_brief_point') return { data: f?.points ?? [], error: f?.pointsError ?? null };
-          if (table === 'objective_evidence') return { data: f?.evidence ?? [], error: null };
+          // A saved point was decided by the meaning check unless the fixture says otherwise.
+          if (table === 'objective_evidence') return { data: (f?.evidence ?? []).map((row) => ({ decided_by: 'nli', ...(row as Record<string, unknown>) })), error: null };
           // PO 2026-11-29: the serving pin. Absent by default (no row): the reviewed default serves, exactly as before.
           if (table === 'coaching_model_pin') return options.pin ?? { data: null, error: null };
           return { data: null, error: null };
@@ -2742,6 +2743,31 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
     // missing (not detected) is unchanged
     assertStringIncludes(lastPrompt, '3. "Pilot the board with one team for two weeks.": not yet clearly detected');
     assertEquals(lastPrompt.includes('Every point was detected.'), false);
+  });
+
+  await t.step('U15: points the meaning check did not decide reach the coach as not checked, never as detected or not detected', async () => {
+    for (const decided_by of ['keyword', null]) {
+      resetProvider();
+      const undecided = { ...FOCUS, evidence: [
+        { brief_point_id: 'p1', verdict: 'detected', detected_at_seconds: 5, coverage: 'covered', decided_by },
+        { brief_point_id: 'p2', verdict: 'detected', detected_at_seconds: 64, coverage: 'partial', decided_by },
+        { brief_point_id: 'p3', verdict: 'not_detected', detected_at_seconds: null, coverage: null, decided_by },
+      ] };
+      const mock = mockSupabase({ session: focusSession(), focus: undecided });
+      assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
+      FOCUS.points.forEach((point, i) => assertStringIncludes(lastPrompt, `${i + 1}. "${point.label}": not checked`));
+      assertStringIncludes(lastPrompt, '"Not checked" means the app could not confirm whether the point was made. Never say or imply that it was made, and never call it missing');
+      assertEquals(lastPrompt.includes('": detected'), false);
+      assertEquals(lastPrompt.includes('": partly made'), false);
+      assertEquals(lastPrompt.includes('": not yet clearly detected'), false);
+      assertEquals(lastPrompt.includes('Every point was detected.'), false);
+    }
+    // Control: the same take decided by the meaning check is unchanged, without the extra rule.
+    resetProvider();
+    const mock = mockSupabase({ session: focusSession(), focus: FOCUS });
+    assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
+    assertStringIncludes(lastPrompt, '1. "Updates get lost across scattered tools.": detected');
+    assertEquals(lastPrompt.includes('Not checked'), false);
   });
 
   await t.step('Nat F1 CONTROL: old rows (no coverage) and covered rows stay "detected"; no partial rule without a partial point', async () => {
