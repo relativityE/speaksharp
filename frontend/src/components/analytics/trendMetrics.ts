@@ -4,7 +4,7 @@
  */
 import type { SessionProduct } from '@/types/session';
 
-export type TrendMetric = 'wpm' | 'clarity' | 'fillers' | 'pauses';
+export type TrendMetric = 'wpm' | 'clarity' | 'fillers' | 'pauses' | 'score' | 'points';
 
 export interface TrendDataPoint {
     /** Position on the x-axis (oldest first). The axis is keyed by index so two sessions on one day stay two points. */
@@ -29,6 +29,10 @@ export interface TrendDataPoint {
     fillers: number | null;
     /** #1258 D8: `null` = no valid pause evidence (`hasValidPauseEvidence`). Left out, never plotted as 0. */
     pauses: number | null;
+    /** The session's own score, only among sessions scored the same way. Absent outside the score trend. */
+    score?: number;
+    /** The share of a Focus Points take's own points made, out of 100. Absent outside the points trend. */
+    points?: number;
 }
 
 /** #1480 metric palette: a metric keeps one colour everywhere. Pause rhythm is a pace signal, so it shares pace. */
@@ -37,6 +41,8 @@ export const metricConfig = {
     clarity: { color: 'var(--brand-metric-clarity)', unit: '%' },
     fillers: { color: 'var(--brand-signature)', unit: '' },
     pauses: { color: 'var(--brand-ink-hairline)', unit: '/min' },
+    score: { color: 'var(--brand-signature)', unit: '' },
+    points: { color: 'var(--brand-metric-clarity)', unit: '%' },
 } as const;
 
 /** #1258 D8: a trend needs three measured sessions before it is drawn. */

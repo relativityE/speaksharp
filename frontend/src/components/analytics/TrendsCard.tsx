@@ -5,11 +5,12 @@
  */
 import React, { useMemo, useState } from 'react';
 import { useAnalytics } from '@/hooks/useAnalytics';
-import { plural } from '@/lib/displayFormat';
+import { plural, shortDate } from '@/lib/displayFormat';
 import type { PracticeSession } from '@/types/session';
 import { TrendChart } from './TrendChart';
 import { metricConfig, type TrendDataPoint } from './trendMetrics';
-import { trendSummary } from './trendSummary';
+import { fromToSummary, trendSummary } from './trendSummary';
+import type { AssessmentTrend } from '@/services/progress/sessionImprovement';
 import { FillerWordsBreakdown } from './FillerWordsBreakdown';
 import { fillerBreakdownModel, fillerSummary } from './fillerBreakdown';
 import { WeeklyActivityChart } from './WeeklyActivityChart';
@@ -27,23 +28,74 @@ const WeeklySummary: React.FC = () => {
     return <>{plural(n, 'session', 'sessions')} this week</>;
 };
 
+/** `loading` and `failed` are said as such: neither ever reads as too few sessions. */
+export type AssessmentTrendView = { status: 'loading' } | { status: 'failed' } | { status: 'ready'; trend: AssessmentTrend };
+
+/** The listed sessions as chart points, oldest first, with one date label per day. */
+function assessmentPoints(metric: 'score' | 'points', values: { sessionId: string; value: number }[], sessions: PracticeSession[]): TrendDataPoint[] {
+    let previousDay = '';
+    return values.flatMap(({ sessionId, value }) => {
+        const session = sessions.find((s) => s.id === sessionId);
+        return session ? [{ session, value }] : [];
+    }).map(({ session, value }, i) => {
+        const day = shortDate(session.created_at);
+        const dayLabel = day !== previousDay ? day : '';
+        previousDay = day;
+        return { i, dayLabel, createdAt: session.created_at, product: session.product ?? null, wpm: null, clarity: null, fillers: null, pauses: null, [metric]: value };
+    });
+}
+
+/** The two rows every focus shows first: the score, and the points made once there is a Focus Points take. */
+function assessmentRows(view: AssessmentTrendView, sessions: PracticeSession[]): TrendRow[] {
+    const score = { id: 'score_trend', title: 'Overall score', color: metricConfig.score.color };
+    if (view.status !== 'ready') {
+        const copy = view.status === 'loading' ? 'Loading…' : 'Can’t load right now';
+        return [{ ...score, summary: copy, body: <p className="text-[14px] font-semibold text-neutral-secondary">{view.status === 'loading' ? copy : 'Your scores can’t load right now. Reload to try again.'}</p> }];
+    }
+    const { scores, outOf, scoresLeftOut, points, hasFocusPoints } = view.trend;
+    const scoreData = assessmentPoints('score', scores.map((s) => ({ sessionId: s.sessionId, value: s.score })), sessions);
+    const pointsData = assessmentPoints('points', points.map((p) => ({ sessionId: p.sessionId, value: p.share })), sessions);
+    return [
+        { ...score, summary: fromToSummary('score', scoreData, outOf === null ? '' : ` / ${outOf}`), body: (
+            <>
+                <TrendChart metric="score" data={scoreData} bare outOf={outOf ?? undefined} />
+                {scoresLeftOut > 0 && (
+                    <p data-testid="score-left-out-note" className="mt-2 text-[14px] font-semibold text-neutral-secondary">
+                        Left out: {plural(scoresLeftOut, 'session', 'sessions')} scored a different way from your newest one.
+                    </p>
+                )}
+            </>
+        ) },
+        ...(hasFocusPoints ? [{ id: 'points_trend', title: 'Focus Points made', color: metricConfig.points.color, summary: fromToSummary('points', pointsData, '%'), body: (
+            <>
+                <TrendChart metric="points" data={pointsData} bare />
+                <p data-testid="points-trend-note" className="mt-2 text-[14px] font-semibold text-neutral-secondary">
+                    Each take is measured against its own points. A point partly made counts half.
+                </p>
+            </>
+        ) }] : []),
+    ];
+}
+
 interface TrendsCardProps {
     /** The selected focus's analysis tools, in order (`displayedAnalysisSlides`). */
     slideIds: string[];
     trendData: TrendDataPoint[];
     /** Newest first. */
     sessions: PracticeSession[];
+    /** The score and points made across sessions; absent = not shown. */
+    assessment?: AssessmentTrendView;
     /** Custom focus only: the existing analysis-tool picker, kept beside the heading. */
     headerAction?: React.ReactNode;
 }
 
-export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, sessions, headerAction }) => {
+export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, sessions, assessment, headerAction }) => {
     const [open, setOpen] = useState<Record<string, boolean>>({});
     const toggle = (id: string) => setOpen((prev) => ({ ...prev, [id]: !prev[id] }));
     // The counting tier's default (true fillers), the same reading the session page shows.
     const fillerModel = useMemo(() => fillerBreakdownModel(sessions), [sessions]);
 
-    const rows = slideIds.flatMap((id): TrendRow[] => {
+    const rows = [...(assessment ? assessmentRows(assessment, sessions) : []), ...slideIds.flatMap((id): TrendRow[] => {
         switch (id) {
             case 'pace_trend':
                 return [{ id, title: 'Speaking pace', color: metricConfig.wpm.color, summary: trendSummary('wpm', trendData), body: <TrendChart metric="wpm" data={trendData} bare /> }];
@@ -65,7 +117,7 @@ export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, ses
             default:
                 return [];
         }
-    });
+    })];
 
     return (
         <section aria-labelledby="trends-h" className="space-y-3" data-testid="trends-card">

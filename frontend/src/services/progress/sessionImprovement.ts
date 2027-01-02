@@ -263,8 +263,8 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
     return readSessionImprovement(sessionId, ownerId, databasePorts(ownerId));
 }
 
-/** Two reads for a whole list of sessions, then each one is worked out from those rows. */
-async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: string) => Promise<SessionImprovement>> {
+/** Two reads for a whole list of sessions. */
+async function readKnown(ids: string[], ownerId: string): Promise<{ evaluations: ImprovementEvaluation[]; sessions: ImprovementSession[] }> {
     const supabase = getSupabaseClient();
     const [evaluations, sessions] = await Promise.all([
         supabase.from('session_progress_evaluations').select(EVALUATION_COLUMNS)
@@ -272,8 +272,74 @@ async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: str
         supabase.from('sessions').select(SESSION_COLUMNS).eq('user_id', ownerId).in('id', ids),
     ]);
     if (evaluations.error || sessions.error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
-    const ports = databasePorts(ownerId, { evaluations: (evaluations.data ?? []) as ImprovementEvaluation[], sessions: (sessions.data ?? []) as ImprovementSession[] });
+    return { evaluations: (evaluations.data ?? []) as ImprovementEvaluation[], sessions: (sessions.data ?? []) as ImprovementSession[] };
+}
+
+/** Each session of a list, worked out from rows read in one go. */
+async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: string) => Promise<SessionImprovement>> {
+    const ports = databasePorts(ownerId, await readKnown(ids, ownerId));
     return id => readSessionImprovement(id, ownerId, ports);
+}
+
+/** How many of the newest sessions the Trends rows look at; the other trends use the same number. */
+export const TREND_SESSIONS = 10;
+/** Oldest first. Only measured sessions are listed: one without a value is left out, never a zero. */
+export type AssessmentTrend = {
+    scores: { sessionId: string; score: number }[];
+    /** What every listed score is out of, 100 or 80; null when there is no score. */
+    outOf: number | null;
+    /** Scored sessions left out because their score can't fairly be set beside the newest one's. */
+    scoresLeftOut: number;
+    /** Each Focus Points take's share of its own points made, out of 100, read the way the score reads it. */
+    points: { sessionId: string; share: number }[];
+    /** Whether any of these sessions is a Focus Points take. */
+    hasFocusPoints: boolean;
+};
+
+/**
+ * The score and the points made across the newest sessions. Every score is the one its own review shows (`readSessionImprovement`), and
+ * only scores made the way the newest one was are listed: the same mode and recording setup, the same total and the same filler count.
+ */
+export async function readAssessmentTrend(newestFirst: readonly string[], ownerId: string,
+    known: { evaluations: ImprovementEvaluation[]; sessions: ImprovementSession[] }, ports: Ports): Promise<AssessmentTrend> {
+    const ids = newestFirst.slice(0, TREND_SESSIONS);
+    // One take is also an earlier take of the next ones: its points are read once.
+    const reads = new Map<string, Promise<number | null>>();
+    const once: Ports = { ...ports, pointsMade: id => {
+        const read = reads.get(id) ?? ports.pointsMade(id);
+        reads.set(id, read);
+        return read;
+    } };
+    const sessionOf = (id: string) => known.sessions.find(row => row.id === id && row.user_id === ownerId);
+    const cohortOf = (id: string) => known.evaluations.find(row => row.session_id === id)?.cohort_key ?? null;
+    const focus = ids.filter(id => sessionOf(id)?.product === 'focus_points' && sessionOf(id)?.status === 'completed');
+    const [results, shares] = await Promise.all([
+        Promise.all(ids.map(id => readSessionImprovement(id, ownerId, once))),
+        Promise.all(focus.map(id => once.pointsMade(id))),
+    ]);
+    const scored = ids.flatMap((sessionId, i) => {
+        const result = results[i];
+        return hasScore(result) ? [{ sessionId, score: result.score, outOf: result.outOf }] : [];
+    });
+    const newest = scored[0];
+    const comparable = scored.filter(take => take.outOf === newest.outOf
+        && cohortOf(take.sessionId) === cohortOf(newest.sessionId)
+        && sessionOf(take.sessionId)?.product === sessionOf(newest.sessionId)?.product
+        && sameFillerMethod(sessionOf(newest.sessionId)?.pause_metrics, sessionOf(take.sessionId)?.pause_metrics));
+    return {
+        scores: comparable.map(({ sessionId, score }) => ({ sessionId, score })).reverse(),
+        outOf: newest?.outOf ?? null,
+        scoresLeftOut: scored.length - comparable.length,
+        points: focus.flatMap((sessionId, i) => { const share = shares[i]; return share === null ? [] : [{ sessionId, share }]; }).reverse(),
+        hasFocusPoints: focus.length > 0,
+    };
+}
+
+/** Rejects when a read fails, so a failure is never shown as too few sessions. */
+export async function loadAssessmentTrend(newestFirst: readonly { id: string }[], ownerId: string): Promise<AssessmentTrend> {
+    const ids = newestFirst.map(s => s.id);
+    const known = await readKnown(ids, ownerId);
+    return readAssessmentTrend(ids, ownerId, known, databasePorts(ownerId, known));
 }
 
 export type LatestImprovement = {

@@ -218,3 +218,43 @@ describe('#1258 D7 TrendsCard', () => {
         weeklyState.value = COMPLETE_WEEK;
     });
 });
+
+describe('overall score and Focus Points rows (acceptance criterion 27)', () => {
+    const takes = [session(3, { um: 1 }), session(2, { um: 1 }), session(1, { um: 1 })];
+    const ids = [...takes].reverse().map((s) => s.id);
+    const ready = (patch: object = {}) => ({ status: 'ready' as const, trend: {
+        scores: ids.map((sessionId, i) => ({ sessionId, score: [61, 70, 78][i] })), outOf: 100, scoresLeftOut: 0,
+        points: ids.map((sessionId, i) => ({ sessionId, share: [25, 50, 100][i] })), hasFocusPoints: true, ...patch } });
+    const show = (assessment: React.ComponentProps<typeof TrendsCard>['assessment']) =>
+        render(<TrendsCard slideIds={['pace_trend']} trendData={[]} sessions={takes} assessment={assessment} />);
+
+    it('come first, and say where each started and is now', () => {
+        show(ready());
+        const rows = screen.getAllByRole('button');
+        expect(rows[0]).toHaveTextContent('Overall score');
+        expect(rows[0]).toHaveTextContent('From 61 to 78 / 100');
+        expect(rows[1]).toHaveTextContent('Focus Points made');
+        expect(rows[1]).toHaveTextContent('From 25 to 100%');
+        fireEvent.click(rows[0]);
+        expect(screen.getByTestId('score-trend-chart')).toBeInTheDocument();
+        fireEvent.click(rows[1]);
+        expect(screen.getByTestId('points-trend-note')).toBeInTheDocument();
+    });
+    it('say a drop plainly, and name sessions left out', () => {
+        show(ready({ scores: ids.map((sessionId, i) => ({ sessionId, score: [70, 66, 52][i] })), outOf: 80, scoresLeftOut: 2, hasFocusPoints: false, points: [] }));
+        expect(screen.getByTestId('trend-row-score_trend')).toHaveTextContent('From 70 to 52 / 80');
+        expect(screen.queryByTestId('trend-row-points_trend')).toBeNull();
+        fireEvent.click(screen.getByTestId('trend-row-score_trend'));
+        expect(screen.getByTestId('score-left-out-note')).toHaveTextContent('Left out: 2 sessions scored a different way');
+    });
+    it('too few, loading and failed are three different answers', () => {
+        const { unmount } = show(ready({ scores: [{ sessionId: ids[0], score: 61 }] }));
+        expect(screen.getByTestId('trend-row-score_trend')).toHaveTextContent('After 2 more sessions');
+        unmount();
+        const loading = show({ status: 'loading' });
+        expect(screen.getByTestId('trend-row-score_trend')).toHaveTextContent('Loading');
+        loading.unmount();
+        show({ status: 'failed' });
+        expect(screen.getByTestId('trend-row-score_trend')).toHaveTextContent('load right now');
+    });
+});

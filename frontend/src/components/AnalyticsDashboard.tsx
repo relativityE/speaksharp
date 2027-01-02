@@ -58,7 +58,7 @@ import { TEST_IDS } from '@/constants/testIds';
 import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { useQuery } from '@tanstack/react-query';
-import { loadLatestImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { loadAssessmentTrend, loadLatestImprovement, TREND_SESSIONS, type SessionImprovement } from '@/services/progress/sessionImprovement';
 import { DEFAULT_CUSTOM_PICKS, readCustomPicks, writeCustomPicks, type CustomAnalysisSlideId, type CustomPicks, type CustomStatCardId } from '@/lib/progressCustomPicks';
 import { readProgressFocus, writeProgressFocus, type ProgressFocusId } from '@/lib/progressFocusPreference';
 import { latestScoredNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
@@ -813,7 +813,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         let previousDay = '';
         const scorable = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>) =>
             metrics.isClarityScorable && typeof s.clarity_score === 'number' && metrics.fillerCount !== null;
-        const charted = sessionHistory.slice(0, 10);
+        const charted = sessionHistory.slice(0, TREND_SESSIONS);
         // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
         const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
         return charted.reverse().map((s, i) => {
@@ -879,6 +879,13 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         queryKey: ['sessionImprovementV3', improvementOwnerId, newestSessionId, 'latest-scored'],
         queryFn: () => loadLatestImprovement(sessionHistory ?? [], improvementOwnerId ?? ''),
         enabled: Boolean(improvementOwnerId && newestSessionId),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const assessmentTrendQuery = useQuery({
+        queryKey: ['assessmentTrend', improvementOwnerId, newestSessionId],
+        queryFn: () => loadAssessmentTrend(sessionHistory ?? [], improvementOwnerId ?? ''),
+        enabled: Boolean(!sessionId && improvementOwnerId && newestSessionId),
         staleTime: 60_000,
         retry: false,
     });
@@ -1284,6 +1291,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             slideIds={displayedAnalysisSlides.map(option => option.id)}
                             trendData={trendData}
                             sessions={sessionHistory ?? []}
+                            assessment={!improvementOwnerId ? undefined : assessmentTrendQuery.data ? { status: 'ready', trend: assessmentTrendQuery.data }
+                                : { status: assessmentTrendQuery.isError ? 'failed' : 'loading' }}
                             headerAction={isCustomFocus ? (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger asChild>
