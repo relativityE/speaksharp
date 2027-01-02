@@ -46,6 +46,7 @@ type Row = { duration?: number; metrics?: { totalWords?: number; wpm?: number; c
 
 describe('A6 — the acknowledged save publishes its own numbers', () => {
     let controller: SpeechRuntimeController;
+    const spoke = (speechSpanSeconds: number, speechStartSeconds = 0) => useSessionStore.setState((s) => ({ pauseMetrics: { ...s.pauseMetrics, speechSpanSeconds, speechStartSeconds } }));
     const lastRow = (): Row => {
         const calls = vi.mocked(completeSession).mock.calls;
         expect(calls.length).toBeGreaterThan(0);
@@ -95,6 +96,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
 
     it('RED: a confirmed first-pass save publishes exactly the numbers the row was sent, bound to its session', async () => {
         (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING);
+        spoke(28);
         await controller.stopRecording();
         const row = lastRow();
         const snap = useSessionStore.getState().savedTakeSnapshot;
@@ -111,6 +113,25 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
         expect(snap?.metrics.fillerCount, 'the headline the user sees: 3 um').toBe(3);
         expect(snap?.metrics.fillerCounts, 'the per-word map the row was sent').toEqual(row.metrics?.fillerCounts);
         expect(Object.isFrozen(snap?.metrics.fillerCounts)).toBe(true);
+    });
+
+    it('RED (criterion 6): pace is saved over the speech, the length over the whole take, and the saved numbers say so', async () => {
+        (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING);
+        spoke(20, 6);
+        await controller.stopRecording();
+        const row = lastRow();
+        expect(row.duration).toBe(30);
+        expect(row.metrics?.wpm).toBe(Math.round((row.metrics!.totalWords! / 20) * 60));
+        expect(row.metrics?.pauseMetrics).toMatchObject({ speechSpanSeconds: 20 });
+        expect(row.metrics?.pauseMetrics).not.toHaveProperty('speechStartSeconds');
+        expect(useSessionStore.getState().savedTakeSnapshot?.metrics.wpm).toBe(row.metrics?.wpm);
+    });
+    it('a take whose speech was not measured saves no pace, and its review works none out', async () => {
+        (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING);
+        await controller.stopRecording();
+        expect(lastRow().metrics).not.toHaveProperty('wpm');
+        expect(lastRow().metrics?.totalWords).toBeGreaterThan(0);
+        expect(useSessionStore.getState().savedTakeSnapshot?.metrics.wpm).toBeNull();
     });
 
     describe('#1818: the save says how its fillers were found', () => {
@@ -282,6 +303,7 @@ describe('A6 — the acknowledged save publishes its own numbers', () => {
     it('RED: Retry Save publishes the ORIGINAL take\'s frozen numbers once the retry is confirmed', async () => {
         vi.mocked(completeSession).mockResolvedValueOnce({ success: false, completionNotSent: true } as never);
         (controller as unknown as { service: unknown }).service = engine(DECODED_DURING_FINALIZING);
+        spoke(28);
         await controller.stopRecording().catch(() => undefined);
         expect(useSessionStore.getState().savedTakeSnapshot, 'nothing before the retry lands').toBeNull();
         const firstPayload = lastRow();

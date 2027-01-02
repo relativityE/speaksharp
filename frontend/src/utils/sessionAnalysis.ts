@@ -31,6 +31,8 @@ export type SessionReadMetrics = Omit<CoreSessionMetrics, 'fillerCount'> & { fil
 interface CoreSessionMetricsInput {
     transcript: string;
     durationSeconds: number;
+    /** What pace is divided by when that is not the whole duration (`contracts/paceMethod.ts`); null = pace was not measured, and `wpm` is 0. */
+    paceSeconds?: number | null;
     fillerData?: FillerCounts | Record<string, number> | null;
     userWords?: string[];
     // #1231 slice 2: count discourse markers toward the headline too (the user's opt-in preference).
@@ -389,6 +391,7 @@ export const getFillerExplanation = (fillerCount: number | null, wordCount: numb
 export const calculateCoreSessionMetrics = ({
     transcript,
     durationSeconds,
+    paceSeconds = durationSeconds,
     fillerData,
     userWords = [],
     includeDiscourseMarkers = false,
@@ -402,7 +405,7 @@ export const calculateCoreSessionMetrics = ({
         (hasSuppliedFillerData ? normalizedFillerData : countFillerWords(transcript, userWords)) as FillerCounts,
     );
     const wordCount = countTranscriptWords(transcript);
-    const wpm = calculateWpm(wordCount, durationSeconds);
+    const wpm = calculateWpm(wordCount, paceSeconds ?? 0);
     // #1231 slice 2: the headline is the TRUE-filler tier (um/uh/ah + user words, + discourse when opted in),
     // DERIVED from per-key data uniformly across all history. The `?? getFillerTotal` fallback covers the
     // rare total-only snapshot with no per-key breakdown (legacy comprehensive total) so the number is never
@@ -480,7 +483,8 @@ export const getSessionAnalysisMetrics = (
     });
     const fillerHeadline = fillerCountClaimable(headlineEvidence) ? metrics.fillerCount : null;
     const wordCount = Math.max(metrics.wordCount, session.total_words ?? 0);
-    const wpm = session.wpm ?? calculateWpm(wordCount, session.duration || 0);
+    // A take saved without a pace has none: working one out from its whole length would count its quiet ends as slow speaking.
+    const wpm = session.wpm ?? 0;
     // #1131 (preserved): the PERSISTED clarity score is authoritative when present — an expired session
     // (transcript nulled) can no longer be recomputed, so its stored clarity must survive. Only recompute
     // when there is no stored score. Note (#1231): the filler HEADLINE is re-tiered to true fillers, which

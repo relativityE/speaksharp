@@ -61,6 +61,7 @@ import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore, type FinalTakeMetrics, type SavedTakeSnapshot } from '@/stores/useSessionStore';
 import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/contracts/pauseEvidence';
 import { isSpeechSpan, SPEECH_SPAN_KEY } from '@/contracts/pauseMethod';
+import { paceSecondsFor } from '@/contracts/paceMethod';
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -6745,9 +6746,13 @@ export class SpeechRuntimeController {
                             // that is saved and shown; the live snapshot is used only when no finalized text exists.
                             // (Supersedes the 2026-07-09 live-canonical rule, #944, for the SAVED value.)
                             const finalizedFillers = this.finalizedFillerData(finalTranscript);
+                            // Criterion 6: pace is measured over the speech, not its quiet ends; null = not measured, and no pace is saved.
+                            const clockSeconds = startTime ? (recordingStoppedAt - startTime) / 1000 : duration;
+                            const paceSeconds = paceSecondsFor(store.pauseMetrics, duration, duration - clockSeconds);
                             const sessionMetrics = calculateCoreSessionMetrics({
                                 transcript: finalTranscript,
                                 durationSeconds: duration,
+                                paceSeconds,
                                 // The finalized filler data → filler count/data + clarity.
                                 fillerData: finalizedFillers ?? undefined,
                                 userWords: this.userWords,
@@ -6766,7 +6771,7 @@ export class SpeechRuntimeController {
                              */
                             const headlineFillerCount = sessionMetrics.fillerCount;
                             const wordCount = sessionMetrics.wordCount;
-                            const wpm = sessionMetrics.wpm;
+                            const wpm = paceSeconds === null ? null : sessionMetrics.wpm;
                             const accuracy = result.stats.accuracy;
                             const clarityScore = sessionMetrics.clarityScore;
                             const currentStoreTranscript = useSessionStore.getState().transcript.transcript.trim();
@@ -6866,7 +6871,7 @@ export class SpeechRuntimeController {
                             const finalMetrics = {
                                 totalWords: wordCount,
                                 clarityScore,
-                                wpm,
+                                ...(wpm === null ? {} : { wpm }),
                                 fillerCounts: finalFillerCounts,
                                 pauseMetrics: finalPauseMetrics,
                             };
@@ -6911,7 +6916,7 @@ export class SpeechRuntimeController {
                                 words: wordCount,
                                 countRan: fillerCountRan(savedFillerMap),
                             });
-                            const finite = (n: number) => (Number.isFinite(n) ? n : null);
+                            const finite = (n: number | null) => (Number.isFinite(n) ? n : null);
                             // The account this take was recorded by and the one saving it must agree where both are known.
                             const savedTakeOwner = stopOwnerId && userId && stopOwnerId !== userId ? null : stopOwnerId ?? userId ?? null;
                             const savedTake: Readonly<{ ownerId: string; epoch: number; metrics: Readonly<FinalTakeMetrics> }> | null = savedTakeOwner
@@ -6952,7 +6957,7 @@ export class SpeechRuntimeController {
                                 total_words: wordCount,
                                 filler_counts: finalFillerCounts,
                                 pause_metrics: finalPauseMetrics,
-                                wpm,
+                                ...(wpm === null ? {} : { wpm }),
                                 clarity_score: clarityScore,
                                 next_action_signal: finalNextAction,
                             };

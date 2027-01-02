@@ -13,8 +13,10 @@ export interface PauseMetrics {
     extendedPauses: number;   // > 1.5s
     /** Criterion 6: seconds from the first speech to the last, which everything above is measured over. Absent when no speech was found. */
     speechSpanSeconds?: number;
+    /** Seconds from the start of recording to the first speech. Used only while recording; never saved. */
+    speechStartSeconds?: number;
     /** The same numbers over the whole recording, as every take was measured before. Only a closed-tab checkpoint saves these. */
-    wholeRecording?: Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'>;
+    wholeRecording?: Omit<PauseMetrics, 'speechSpanSeconds' | 'speechStartSeconds' | 'wholeRecording'>;
 }
 
 /** Sound between two pauses. `loudMs` leaves out the short gaps inside it; `peak` is its loudest frame. */
@@ -163,10 +165,10 @@ export class PauseDetector {
         if (!span) return { ...this.summarize([], 0), wholeRecording };
         const seconds = (span.end - span.start) / 1000;
         const inside = this.pauses.filter((pause) => pause.start >= span.start && pause.end <= span.end);
-        return { ...this.summarize(inside, seconds), speechSpanSeconds: seconds, wholeRecording };
+        return { ...this.summarize(inside, seconds), speechSpanSeconds: seconds, speechStartSeconds: (span.start - this.sessionStartTime) / 1000, wholeRecording };
     }
 
-    private wholeRecordingMetrics(now: number): Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'> {
+    private wholeRecordingMetrics(now: number): NonNullable<PauseMetrics['wholeRecording']> {
         const pauses = [...this.pauses];
 
         if (this.isSilent && this.currentPauseStart !== null) {
@@ -181,7 +183,7 @@ export class PauseDetector {
         return this.summarize(pauses, (now - this.sessionStartTime) / 1000);
     }
 
-    private summarize(pauses: ReadonlyArray<{ start: number; end: number }>, seconds: number): Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'> {
+    private summarize(pauses: ReadonlyArray<{ start: number; end: number }>, seconds: number): NonNullable<PauseMetrics['wholeRecording']> {
         if (pauses.length === 0) {
             return {
                 totalPauses: 0,

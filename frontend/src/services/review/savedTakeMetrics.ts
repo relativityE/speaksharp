@@ -123,6 +123,8 @@ export function resolveReviewPace(input: {
 }): ReviewPace {
     const fromSnapshot = savedTakeDisplayedWpm(input.snapshotMetrics);
     if (fromSnapshot !== null) return { kind: 'saved', wpm: fromSnapshot };
+    // This take was saved without a pace; the page must not work one out from its timer.
+    if (input.snapshotMetrics) return { kind: 'unavailable' };
     if (!input.saveConfirmed) return { kind: 'live' };
     const row = input.savedRow;
     if (row && input.reviewSessionId && input.authUserId && row.id === input.reviewSessionId
