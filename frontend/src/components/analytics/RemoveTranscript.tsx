@@ -7,29 +7,28 @@ import {
 } from '@/components/ui/alert-dialog';
 import { removeSavedTranscript } from '@/services/removeTranscript';
 
-/** Cached reads of session rows: the transcript and its AI review are cut out of them. */
-const SESSION_ROWS = ['session', 'sessionHistory', 'olderSessionHistory'] as const;
-/** Cached reads that can hold a tip or summary made from the transcript: dropped and read again. */
-const MADE_FROM_IT = ['recentPracticeSummary', 'sessionProgress'] as const;
+/** Every cached read that holds the transcript, its AI review, or the coaching tip a repeat kept from that review. */
+const HOLDS_IT = ['session', 'sessionHistory', 'olderSessionHistory', 'recentPracticeSummary', 'repeatOrigin'] as const;
 
-/** The same cached value with this session's transcript and AI review gone, the way the server now answers. */
+/** The same cached value with this session's transcript, AI review and repeated tip gone, the way the server now answers. All else stays. */
 function withoutTranscript(value: unknown, sessionId: string): unknown {
     if (Array.isArray(value)) return value.map((item) => withoutTranscript(item, sessionId));
     if (!value || typeof value !== 'object') return value;
     const row = value as Record<string, unknown>;
     if (row.id === sessionId) return { ...row, transcript: null, transcript_state: 'expired', ai_suggestions: null };
+    // A repeat of this session (`RepeatOriginView`): only the tip came from the removed words, so the link and its measurements stay.
+    if (row.status === 'repeat' && row.originalSessionId === sessionId && (row.tip as { status?: unknown } | undefined)?.status === 'saved') return { ...row, tip: { status: 'not_saved' } };
     return Array.isArray(row.pages) ? { ...row, pages: withoutTranscript(row.pages, sessionId) } : value;
 }
 
 /** Takes the removed words off the page from what the server confirmed, so a refresh that fails can't leave them showing. */
 async function forgetTranscript(queryClient: QueryClient, sessionId: string): Promise<void> {
     // First stop reads already under way: one that began before the removal could put the words back.
-    await Promise.all([...SESSION_ROWS, ...MADE_FROM_IT].map((key) => queryClient.cancelQueries({ queryKey: [key] })));
-    for (const key of SESSION_ROWS) {
+    await Promise.all(HOLDS_IT.map((key) => queryClient.cancelQueries({ queryKey: [key] })));
+    for (const key of HOLDS_IT) {
         queryClient.setQueriesData({ queryKey: [key] }, (cached: unknown) => withoutTranscript(cached, sessionId));
         void queryClient.invalidateQueries({ queryKey: [key] });
     }
-    for (const key of MADE_FROM_IT) void queryClient.resetQueries({ queryKey: [key] });
 }
 
 /** Acceptance criterion 20: remove the saved transcript of this one session. Asks first, because it can't be undone. */

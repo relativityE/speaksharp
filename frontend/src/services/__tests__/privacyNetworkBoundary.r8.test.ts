@@ -491,7 +491,7 @@ describe('R8 (#2172): Private never sends audio, and the transcript leaves only 
         })}`);
         const fillerRead = (owner: string, takes: string, columns = 'id,filler_counts') => get(`${AT.supabase}/rest/v1/sessions?${new URLSearchParams({ select: columns, user_id: `eq.${owner}`, id: takes })}`);
         const historyRead = (owner: string, takes: string) => fillerRead(owner, `in.(${takes})`, 'id,user_id,created_at,status,product,pause_metrics,filler_counts');
-        const METHOD = 'id,filler_counts,pause_metrics';
+        const METHOD = 'id,filler_counts,pause_metrics,duration';
         const countedReads: Array<[string, ObservedRequest, string]> = [
             ['one take\'s counted words, for this account', fillerRead(OWNER, `eq.${TAKE}`), 'ok: ok'],
             ['the newest take before this one (the Session page card)', fillerRead(OWNER, `eq.${EARLIER}`), 'ok: ok'],

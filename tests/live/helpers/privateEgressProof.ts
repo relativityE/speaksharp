@@ -558,7 +558,7 @@ const SAVED = 'or=(status.is.null,status.eq.completed)', FORMULA = 'formula_vers
 const GRADES = 'session_id,eligible,exclusion_reasons,clarity_raw,filler_count,error_marker_count,wpm,word_count,cohort_key,baseline_session_id,previous_comparable_session_id';
 const TIP = 'target_metric,target_direction,target_value,target_units,shown_text,source_metric_value';
 const ATTEMPT = 'id,user_id,recommendation_id,lifecycle,outcome,practice_session_id,next_comparable_session_id';
-const PAIR_COLUMNS = 'id,filler_counts,pause_metrics';
+const PAIR_COLUMNS = 'id,filler_counts,pause_metrics,duration';
 export const READS: Readonly<Record<string, readonly string[]>> = {
     sessions: [
         ...[ROW, OLDER(ROW)].flatMap((c) => [`select=${c}&user_id=eq.<id>&${SAVED}&order=created_at.desc&offset=0&limit=<size>`, `select=${c},transcript&id=eq.<id>`]),
@@ -570,11 +570,11 @@ export const READS: Readonly<Record<string, readonly string[]>> = {
         'select=id,session_progress_evaluations!session_id!inner(cohort_key)&or=(created_at.lt.<time>,and(created_at.eq.<time>,id.lt.<id>))'
             + `&session_progress_evaluations.${FORMULA}&session_progress_evaluations.eligible=eq.true&session_progress_evaluations.cohort_key=neq.<group>&limit=1`,
         'select=product,next_action_signal,wpm,duration,pause_metrics&id=eq.<id>&user_id=eq.<id>', 'select=id,user_id,created_at,status,product,pause_metrics,filler_counts&user_id=eq.<id>&id=in.(<ids>)',
-        'select=id,created_at,user_id,status,product,pause_metrics,filler_counts,next_action_signal,wpm,duration&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product&user_id=eq.<id>&id=in.(<ids>)',
+        'select=id,created_at,user_id,status,product,pause_metrics,filler_counts,next_action_signal,wpm,duration&user_id=eq.<id>&id=in.(<ids>)', 'select=id,user_id,product,pause_metrics&user_id=eq.<id>&id=in.(<ids>)',
         ...['', ',product'].map((more) => `select=id,ai_suggestions,transcript_state,next_action_signal,duration,wpm,pause_metrics${more}&id=eq.<id>`),
         // #38 (PO 2026-12-23): one take's counted words, and the two takes of one repeat. Bound to this account by `boundToOwner`.
         'select=id,filler_counts&user_id=eq.<id>&id=eq.<id>', 'select=id,filler_counts&user_id=eq.<id>&id=in.(<pair>)',
-        // #1818: the same two takes with the measurements that say how each one's fillers were counted.
+        // #1818: the same two takes with the measurements that say how each one's fillers were counted and its pace measured.
         `select=${PAIR_COLUMNS}&user_id=eq.<id>&id=in.(<pair>)`,
     ],
     user_profiles: ['select=*&id=eq.<id>'],

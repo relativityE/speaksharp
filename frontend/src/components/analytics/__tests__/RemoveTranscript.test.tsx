@@ -1,12 +1,15 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 
 const rpc = vi.hoisted(() => vi.fn());
 vi.mock('@/lib/supabaseClient', () => ({ getSupabaseClient: () => ({ rpc }) }));
 const toast = vi.hoisted(() => ({ success: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast }));
+const loadRepeatOrigin = vi.hoisted(() => vi.fn());
+vi.mock('@/services/progress/loadRepeatOrigin', () => ({ loadRepeatOrigin }));
+import { useRepeatOrigin } from '@/components/progress/useRepeatOrigin';
 import { RemoveTranscript } from '../RemoveTranscript';
 
 const setup = (client = new QueryClient()) => {
@@ -62,12 +65,11 @@ describe('Remove transcript', () => {
         const rows: [unknown[], unknown][] = [[['session', 'take-1'], row('take-1')], [['sessionHistory', 'u', {}], [row('take-1'), row('take-2')]],
             [['olderSessionHistory', 'u', 'take-9', 20], { pages: [[row('take-1')]], pageParams: [0] }]];
         for (const [key, data] of rows) client.setQueryData(key, data);
-        for (const key of ['sessionProgress', 'recentPracticeSummary']) client.setQueryData([key, 'take-1'], { tip: WORDS });
+        client.setQueryData(['recentPracticeSummary', 'u'], [row('take-1')]);
         const observers = [
             new QueryObserver(client, { queryKey: ['session', 'take-1'], queryFn: offline, staleTime: Infinity }),
             new QueryObserver(client, { queryKey: ['sessionHistory', 'u', {}], staleTime: 0,
                 queryFn: vi.fn(offline).mockImplementationOnce(() => new Promise((resolve) => { finishOldRead = resolve; }) as never) }),
-            new QueryObserver(client, { queryKey: ['sessionProgress', 'take-1'], queryFn: offline, staleTime: Infinity }),
         ].map((observer) => observer.subscribe(() => undefined));
         expect(finishOldRead).toBeTypeOf('function');
         rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
@@ -82,7 +84,34 @@ describe('Remove transcript', () => {
         // Another session keeps its own.
         expect(client.getQueryData(['sessionHistory', 'u', {}])).toEqual([gone, row('take-2')]);
         expect(client.getQueryData(['olderSessionHistory', 'u', 'take-9', 20])).toEqual({ pages: [[gone]], pageParams: [0] });
-        for (const key of ['sessionProgress', 'recentPracticeSummary']) expect(client.getQueryData([key, 'take-1'])).toBeUndefined();
+        expect(client.getQueryData(['recentPracticeSummary', 'u'])).toEqual([gone]);
         observers.forEach((stop) => stop());
+    });
+
+    it('a repeat of this session loses only the tip it kept, offline too; its link, its measurements and every other repeat stay', async () => {
+        const TIP = { status: 'saved', text: 'a tip written from the words I said' };
+        const repeat = (originalSessionId: string, tip: unknown = TIP) => ({ status: 'repeat', originalSessionId, lifecycle: 'completed', outcome: 'met', tip,
+            target: { metric: 'pace', direction: 'increase', targetValue: 130, units: 'wpm' }, comparisons: { pace: { before: 110, after: 135 } } });
+        loadRepeatOrigin.mockImplementation((id: string) => Promise.resolve({ sessionId: id, ...repeat(id === 'take-2' ? 'take-1' : 'take-7') }));
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+        const mine = renderHook(() => useRepeatOrigin('take-2', 'u'), { wrapper });
+        const other = renderHook(() => useRepeatOrigin('take-8', 'u'), { wrapper });
+        await waitFor(() => expect(mine.result.current.data).toMatchObject({ tip: TIP }));
+        await waitFor(() => expect(other.result.current.data).toMatchObject({ tip: TIP }));
+        // A re-read that began before the removal is still under way, and every later one fails.
+        let finishOldRead!: (value: unknown) => void;
+        loadRepeatOrigin.mockReset().mockImplementationOnce(() => new Promise((resolve) => { finishOldRead = resolve; }))
+            .mockImplementation((id: string) => Promise.resolve({ status: 'error', sessionId: id }));
+        act(() => { void mine.result.current.refetch(); });
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
+        const { onRemoved } = setup(client);
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        await act(async () => { finishOldRead({ sessionId: 'take-2', ...repeat('take-1') }); await Promise.resolve(); });
+        await waitFor(() => expect(loadRepeatOrigin.mock.calls.length).toBeGreaterThan(2));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(mine.result.current.data).toEqual({ sessionId: 'take-2', ...repeat('take-1', { status: 'not_saved' }) });
+        expect(other.result.current.data).toEqual({ sessionId: 'take-8', ...repeat('take-7') });
     });
 });
