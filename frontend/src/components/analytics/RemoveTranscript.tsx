@@ -7,15 +7,20 @@ import {
 } from '@/components/ui/alert-dialog';
 import { removeSavedTranscript } from '@/services/removeTranscript';
 
-/** Every cached read that holds the transcript, its AI review, or the coaching tip a repeat kept from that review. */
+/** Every cached read that holds the transcript, its AI review, or a coaching step or tip taken from that review. */
 const HOLDS_IT = ['session', 'sessionHistory', 'olderSessionHistory', 'recentPracticeSummary', 'repeatOrigin'] as const;
 
-/** The same cached value with this session's transcript, AI review and repeated tip gone, the way the server now answers. All else stays. */
+/** The same cached value with this session's transcript, AI review and every step or tip taken from it gone, the way the server now answers. All else stays. */
 function withoutTranscript(value: unknown, sessionId: string): unknown {
     if (Array.isArray(value)) return value.map((item) => withoutTranscript(item, sessionId));
     if (!value || typeof value !== 'object') return value;
     const row = value as Record<string, unknown>;
-    if (row.id === sessionId) return { ...row, transcript: null, transcript_state: 'expired', ai_suggestions: null };
+    if (row.id === sessionId) {
+        // The newest-session summary (`getRecentReviewable`) holds no transcript, only the step taken from its AI review (`fix`), or why there
+        // was none (`noFix`). With that review gone it has neither.
+        if ('fix' in row) return { ...row, fix: null, noFix: undefined };
+        return { ...row, transcript: null, transcript_state: 'expired', ai_suggestions: null };
+    }
     // A repeat of this session (`RepeatOriginView`): only the tip came from the removed words, so the link and its measurements stay.
     if (row.status === 'repeat' && row.originalSessionId === sessionId && (row.tip as { status?: unknown } | undefined)?.status === 'saved') return { ...row, tip: { status: 'not_saved' } };
     return Array.isArray(row.pages) ? { ...row, pages: withoutTranscript(row.pages, sessionId) } : value;

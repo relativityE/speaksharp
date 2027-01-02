@@ -9,6 +9,11 @@ const toast = vi.hoisted(() => ({ success: vi.fn() }));
 vi.mock('@/lib/toast', () => ({ toast }));
 const loadRepeatOrigin = vi.hoisted(() => vi.fn());
 vi.mock('@/services/progress/loadRepeatOrigin', () => ({ loadRepeatOrigin }));
+const getRecentReviewable = vi.hoisted(() => vi.fn());
+vi.mock('@/services/domainServices', () => ({ sessionService: { getRecentReviewable } }));
+vi.mock('@/contexts/AuthProvider', () => ({ useAuthProvider: () => ({ user: { id: 'u' } }) }));
+import { writeProgressGoals } from '@/lib/progressGoals';
+import { GoalsSection } from '../GoalsSection';
 import { useRepeatOrigin } from '@/components/progress/useRepeatOrigin';
 import { RemoveTranscript } from '../RemoveTranscript';
 
@@ -65,7 +70,6 @@ describe('Remove transcript', () => {
         const rows: [unknown[], unknown][] = [[['session', 'take-1'], row('take-1')], [['sessionHistory', 'u', {}], [row('take-1'), row('take-2')]],
             [['olderSessionHistory', 'u', 'take-9', 20], { pages: [[row('take-1')]], pageParams: [0] }]];
         for (const [key, data] of rows) client.setQueryData(key, data);
-        client.setQueryData(['recentPracticeSummary', 'u'], [row('take-1')]);
         const observers = [
             new QueryObserver(client, { queryKey: ['session', 'take-1'], queryFn: offline, staleTime: Infinity }),
             new QueryObserver(client, { queryKey: ['sessionHistory', 'u', {}], staleTime: 0,
@@ -84,7 +88,6 @@ describe('Remove transcript', () => {
         // Another session keeps its own.
         expect(client.getQueryData(['sessionHistory', 'u', {}])).toEqual([gone, row('take-2')]);
         expect(client.getQueryData(['olderSessionHistory', 'u', 'take-9', 20])).toEqual({ pages: [[gone]], pageParams: [0] });
-        expect(client.getQueryData(['recentPracticeSummary', 'u'])).toEqual([gone]);
         observers.forEach((stop) => stop());
     });
 
@@ -113,5 +116,37 @@ describe('Remove transcript', () => {
         await waitFor(() => expect(client.isFetching()).toBe(0));
         expect(mine.result.current.data).toEqual({ sessionId: 'take-2', ...repeat('take-1', { status: 'not_saved' }) });
         expect(other.result.current.data).toEqual({ sessionId: 'take-8', ...repeat('take-7') });
+    });
+
+    it('Progress stops showing the coaching step taken from this session, while the refresh is under way and after it fails', async () => {
+        const STEP = 'Say the budget figure first';
+        const summary = (more: object) => ({ id: 'take-1', created_at: '2027-01-02T10:00:00Z', duration: 60, status: 'completed', ...more });
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        getRecentReviewable.mockReset().mockResolvedValueOnce([summary({ fix: STEP })]);
+        writeProgressGoals('u', ['ai_feedback']);
+        render(<QueryClientProvider client={client}><GoalsSection ownerId="u" takes={[]} /></QueryClientProvider>);
+        expect(await screen.findByText(STEP)).toBeInTheDocument();
+        let failRefresh!: (error: Error) => void;
+        getRecentReviewable.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
+        const { onRemoved } = setup(client);
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(getRecentReviewable).toHaveBeenCalledTimes(2));
+        expect(screen.queryByText(STEP)).toBeNull();
+        await act(async () => { failRefresh(new Error('offline')); await Promise.resolve(); });
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(screen.queryByText(STEP)).toBeNull();
+        expect(client.getQueryData(['recentPracticeSummary', 'u'])).toEqual([summary({ fix: null })]);
+    });
+    it('the newest-session summary ends as the server now answers it: no step, and no claim that AI feedback is there; another session keeps its step', async () => {
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const cached = [{ id: 'take-1', status: 'completed', fix: null, noFix: 'no_step' }, { id: 'take-2', status: 'completed', fix: 'Slow down' }];
+        client.setQueryData(['recentPracticeSummary', 'u'], cached);
+        rpc.mockResolvedValue({ data: { session_id: 'take-1', removed: true }, error: null });
+        const { onRemoved } = setup(client);
+        fireEvent.click(screen.getByTestId('remove-transcript-confirm'));
+        await waitFor(() => expect(onRemoved).toHaveBeenCalledTimes(1));
+        expect(client.getQueryData(['recentPracticeSummary', 'u'])).toEqual([{ id: 'take-1', status: 'completed', fix: null }, cached[1]]);
     });
 });
