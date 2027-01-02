@@ -5,8 +5,8 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useVocalAnalysis } from '../useVocalAnalysis';
 
 const speech = () => new Float32Array(160).fill(0.2);
-/** Half a second of talk: a single frame is as short as a click, which is not speech. */
-const talk = (play: (frame: Float32Array) => void) => { for (let i = 0; i < 5; i += 1) { play(speech()); vi.advanceTimersByTime(100); } };
+/** Half a second of talk: a single frame is as short as a click, which is not speech, and a level that never dips is a hum. */
+const talk = (play: (frame: Float32Array) => void) => { for (let i = 0; i < 5; i += 1) { play(i % 2 ? new Float32Array(160).fill(0.005) : speech()); vi.advanceTimersByTime(100); } };
 
 describe('pause witness from the page detector', () => {
     beforeEach(() => { vi.useFakeTimers(); useSessionStore.getState().beginPauseTake(); });
