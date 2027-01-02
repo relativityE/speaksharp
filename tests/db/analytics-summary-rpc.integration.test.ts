@@ -27,6 +27,9 @@ const REPOINT = M('20260817140000_repoint_analytics_summary_flat_1306.sql');
 // #1472 increment 3: the current get_analytics_summary — the filler RATE counts OBSERVED evidence only.
 const OBSERVED_RATE = M('20261018090000_analytics_summary_observed_filler_rate_1472.sql');
 
+// Criterion 6 (PO 2027-01-02): average pace uses only saved, readable paces measured one way.
+const ONE_PACE_METHOD = M('20270102140000_analytics_summary_one_pace_method.sql');
+
 const U = '11111111-1111-4111-8111-111111111111';
 const OTHER = '22222222-2222-4222-8222-222222222222';
 
@@ -303,5 +306,83 @@ describe('#1306 get_analytics_summary — authorization preserved by the redefin
     expect(grantees).toContain('service_role');
     expect(grantees).not.toContain('anon');
     expect(grantees).not.toContain('PUBLIC');
+  });
+});
+
+describe('criterion 6: the all-session average pace, on both sides of the 20/21-session switch', () => {
+  type Row = { words: number | null; wpm: number | null; seconds?: number; marks?: unknown };
+  const PAUSES = { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2 };
+  const speech = (speechSpanSeconds: unknown) => ({ ...PAUSES, speechSpanSeconds });
+  /** 120 words in 60 s of speech inside a 90 s recording: 120 words a minute, not 80. */
+  const fresh: Row = { words: 120, wpm: 120, seconds: 90, marks: speech(60) };
+  const old: Row = { words: 120, wpm: 80, seconds: 90, marks: PAUSES };
+  const noPace: Row = { words: 120, wpm: null, seconds: 90, marks: null };
+  const times = (n: number, row: Row) => Array.from({ length: n }, () => row);
+
+  /** As installed since the payment wall: the summary body under its private name, called by its wrapper. One database each way, emptied between cases. */
+  const databases = new Map<boolean, Promise<PGlite>>();
+  async function installed(migrated = true): Promise<PGlite> {
+    const db = await (databases.get(migrated) ?? databases.set(migrated, install(migrated)).get(migrated)!);
+    await db.exec('DELETE FROM public.sessions');
+    return db;
+  }
+  async function install(migrated: boolean): Promise<PGlite> {
+    const db = await freshDb();
+    await db.exec(`ALTER FUNCTION public.get_analytics_summary(uuid) RENAME TO get_analytics_summary__unguarded;
+      REVOKE ALL ON FUNCTION public.get_analytics_summary__unguarded(uuid) FROM PUBLIC, anon, authenticated, service_role;
+      CREATE FUNCTION public.get_analytics_summary(p_user_id uuid) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp
+        AS $w$ BEGIN RETURN public.get_analytics_summary__unguarded(p_user_id); END $w$;`);
+    if (migrated) await db.exec(ONE_PACE_METHOD);
+    return db;
+  }
+  /** Rows newest first: the same takes through the database summary and through the app's own average. */
+  async function both(rows: Row[], migrated = true) {
+    const db = await installed(migrated);
+    const at = (i: number) => new Date(Date.UTC(2026, 0, 40 - i)).toISOString();
+    for (const [i, r] of rows.entries()) {
+      await db.query(`INSERT INTO public.sessions (id,user_id,status,duration,total_words,wpm,pause_metrics,created_at) VALUES ($1,$2,'completed',$3,$4,$5,$6,$7)`,
+        [sid(), U, r.seconds ?? 60, r.words, r.wpm, r.marks === undefined ? null : JSON.stringify(r.marks), at(i)]);
+    }
+    // Another person's takes never count.
+    await db.query(`INSERT INTO public.sessions (id,user_id,status,duration,total_words,wpm,created_at) VALUES ($1,$2,'completed',60,300,300,now())`, [sid(), OTHER]);
+    const { overallStats } = await summaryFor(db, U);
+    const client = calculateOverallStats(rows.map((r, i) => clientSession({ duration: r.seconds ?? 60, total_words: r.words, wpm: r.wpm, pause_metrics: r.marks, created_at: at(i) } as never)));
+    return { server: { pace: overallStats.avgWpm, sessions: overallStats.wpmContributorCount, method: overallStats.paceMethod }, client: { pace: client.averageWPM, sessions: client.paceSessionCount }, overallStats };
+  }
+
+  it.each([20, 21])('%i sessions: 120 words in 60 s of speech inside 90 s is 120 words a minute on both sides', async (n) => {
+    const { server, client } = await both(times(n, fresh));
+    expect(server).toEqual({ pace: 120, sessions: n, method: 'speech_span' });
+    expect(client).toEqual({ pace: 120, sessions: n });
+  });
+  it('CASUALTY: without this migration the same 21 sessions average 80', async () => {
+    const { server } = await both(times(21, fresh), false);
+    expect(server).toEqual({ pace: 80, sessions: 21, method: undefined });
+  });
+  it.each<[string, Row[], number | null, number, string | null]>([
+    ['a take with words and no pace does not count', [noPace, ...times(20, fresh)], 120, 20, 'speech_span'],
+    ['newest measured the new way: older takes are left out', [...times(3, fresh), ...times(18, old)], 120, 3, 'speech_span'],
+    ['newest measured the old way: newer-style takes are left out', [old, ...times(20, fresh)], 80, 1, 'whole_recording'],
+    ['only older takes: unchanged', times(21, old), 80, 21, 'whole_recording'],
+    ['a speech length the take cannot have, or one that is not a number, is not readable', [{ ...fresh, marks: speech(96) }, { ...fresh, marks: speech('60') }, { ...fresh, marks: speech(0) }, { ...fresh, marks: speech(null) }, { ...fresh, marks: [1] }, ...times(16, old)], 80, 16, 'whole_recording'],
+    ['a speech length exactly 5 s over is still readable', times(21, { ...fresh, marks: speech(95) }), 120, 21, 'speech_span'],
+    ['no readable pace at all: no number', times(21, noPace), null, 0, null],
+    ['a short take does not outweigh a long one', [{ words: 40, wpm: 240, seconds: 10 }, { words: 110, wpm: 60, seconds: 110 }], 75, 2, 'whole_recording'],
+    ['zero words or a zero pace never counts', [{ ...fresh, words: 0 }, { ...fresh, wpm: 0 }, { ...fresh, words: null }, fresh], 120, 1, 'speech_span'],
+  ])('%s', async (_name, rows, pace, sessions, method) => {
+    const { server, client } = await both(rows);
+    expect(server).toEqual({ pace, sessions, method });
+    expect(client).toEqual({ pace, sessions });
+  });
+  it('changes nothing else in the summary, and keeps the body closed to every API role', async () => {
+    const rows = [...times(2, fresh), ...times(19, old)];
+    const [before, after] = [await both(rows, false), await both(rows)];
+    const kept = Object.fromEntries(Object.entries(before.overallStats).filter(([key]) => !['avgWpm', 'wpmContributorCount'].includes(key)));
+    expect(after.overallStats).toMatchObject(kept);
+    expect(Object.keys(after.overallStats).filter((key) => !(key in before.overallStats))).toEqual(['paceMethod']);
+    const db = await installed();
+    const { rows: [acl] } = await db.query(`SELECT bool_or(has_function_privilege(r, 'public.get_analytics_summary__unguarded(uuid)', 'EXECUTE')) AS open FROM unnest(ARRAY['anon','authenticated','service_role']) r`);
+    expect(acl).toEqual({ open: false });
+    await expect(summaryFor(db, OTHER)).rejects.toThrow(/Unauthorized/);
   });
 });

@@ -33,8 +33,8 @@ export interface OverallStats {
   averageSessionLength: number | null;
   averageSessionLengthSeconds: number | null;
   averageWPM: number | null;
-  /** Criterion 6: some sessions are left out of `averageWPM`, because their pace was measured over another part of the take. */
-  paceMethodsMixed?: boolean;
+  /** Criterion 6: how many sessions `averageWPM` covers: those with a readable saved pace, measured the way the newest one was. */
+  paceSessionCount?: number;
   avgFillerWordsPerMin: string | number | null;
   avgClarity: string | number | null;
   avgPausesPerMin: string | number | null;

@@ -474,6 +474,12 @@ describe('supplemental linked-repeat comparisons', () => {
                 comparisons: { pace: null, paceMethodDiffers: true, countedFillers: COMPARED.countedFillers, extendedPausesPerMinute: null },
             });
         });
+    it('CONTROL: a Focus Points repeat, both measured over speech, keeps its link and compares', async () => {
+        pair();
+        for (const row of tables.sessions) Object.assign(row, { product: 'focus_points', pause_metrics: { ...(row.pause_metrics as Row), speechSpanSeconds: 50 } });
+        expect(await loadRepeatOrigin('B', USER)).toMatchObject({ status: 'repeat', lifecycle: 'completed', originalSessionId: 'A',
+            comparisons: { pace: COMPARED.pace, extendedPausesPerMinute: { before: 60 * 4 / 50, after: 60 * 1 / 50 } } });
+    });
     it('CONTROL: two takes both measured over speech still compare pace', async () => {
         pair();
         for (const row of tables.sessions) row.pause_metrics = { ...(row.pause_metrics as Row), speechSpanSeconds: 50 };

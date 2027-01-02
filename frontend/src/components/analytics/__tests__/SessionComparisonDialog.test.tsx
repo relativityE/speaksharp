@@ -25,8 +25,11 @@ interface SessionMetrics {
     pauses_per_min: number | null;
     fillers_per_min: number | null;
     duration_seconds: number;
+    measurements?: unknown;
 }
 
+// Both takes' pauses were measured, over the whole recording.
+const MEASURED = { transitionPauses: 6, extendedPauses: 2, longestPause: 2, silencePercentage: 20 };
 const mockSessions: [SessionMetrics, SessionMetrics] = [
     {
         id: '1',
@@ -35,6 +38,7 @@ const mockSessions: [SessionMetrics, SessionMetrics] = [
         pauses_per_min: 8.5,
         fillers_per_min: 10,
         duration_seconds: 60,
+        measurements: MEASURED,
     },
     {
         id: '2',
@@ -43,6 +47,7 @@ const mockSessions: [SessionMetrics, SessionMetrics] = [
         pauses_per_min: 9.5,
         fillers_per_min: 5,
         duration_seconds: 60,
+        measurements: MEASURED,
     },
 ];
 
@@ -84,6 +89,16 @@ describe('SessionComparisonDialog', () => {
         for (const el of [pace, pauses]) { expect(el).toHaveClass('text-muted-foreground'); expect(el).not.toHaveClass('text-status'); }
         expect(fillers).toHaveClass('text-status');
     });
+
+    it.each([['missing', undefined], ['incomplete', { silencePercentage: 10 }], ['an unheard take’s', { transitionPauses: 0, extendedPauses: 0, longestPause: 0, silencePercentage: 0 }]])(
+        'criterion 6: a pause rate beside %s pause measurements shows no pause change, and pace still compares', (_name, measurements) => {
+            const valid = { transitionPauses: 2, extendedPauses: 1, longestPause: 2, silencePercentage: 10 };
+            render(<SessionComparisonDialog open onOpenChange={() => { }} sessions={[{ ...mockSessions[0], measurements: valid }, { ...mockSessions[1], measurements }]} />);
+            const [pace, pauses] = screen.getAllByTestId('improvement-indicator');
+            expect(pauses).toHaveTextContent('Not measured');
+            expect(pace).not.toHaveTextContent('Not measured');
+            expect(screen.queryByTestId('pause-method-differs')).toBeNull();
+        });
 
     it('criterion 6: pace and pauses measured another way show both values and no change', () => {
         const pauses = { transitionPauses: 2, extendedPauses: 1, longestPause: 2, silencePercentage: 10 };

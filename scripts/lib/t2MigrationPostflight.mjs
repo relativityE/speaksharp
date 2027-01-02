@@ -11,7 +11,7 @@ import { APP_INSTANCE_RELOAD_HANDOFF_MIGRATION, FEEDBACK_FENCE_OPEN_LOCK_MIGRATI
   REFUSED_SAVE_MIGRATION, NEVER_BILLED_DELETION_MIGRATION, DELETION_ADMISSION_MIGRATION, GOAL_SYNC_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION,
   ONE_COACHING_GENERATION_MIGRATION, COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
   FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION, SERVICE_ONLY_RPC_GRANTS_MIGRATION,
-  FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION } from './exactMigrationGate.mjs';
+  FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, ONE_PACE_METHOD_MIGRATION } from './exactMigrationGate.mjs';
 import { CLOSED_TAB_FUNCTIONS, closedTabSourceFunctions } from './closedTabTakeCheckpointMigrationPostflight.mjs';
 import { completionSettlementContract, completionSettlementSnapshotQuery } from './completionSettlementMigrationPostflight.mjs';
 import { C1_VERSIONS, c1Contract, c1CatalogQuery, functionDefinitions } from './c1MigrationPostflight.mjs';
@@ -723,6 +723,11 @@ const COACHING_CHARGE_ONCE_SUCCESSOR = [COACHING_CHARGE_ONCE_MIGRATION, {
   'function:public.consume_ai_suggestion_quota_once_v1(uuid, uuid, integer)': 'd1e9531e08afae83dccb72bfaf3af7cd',
   'table:public.account_coaching_operations': '790e44cf3590946ae989d638e7a6827e',
 }];
+// The one-method average pace replaces only the body behind the payment-wall wrapper, so that body joins the catalog here. Admitted only as
+// the ledger's last row, directly after the one-operation coaching charge. Its fingerprint comes from the same PGlite replay.
+const ONE_PACE_METHOD_SUCCESSOR = [ONE_PACE_METHOD_MIGRATION, {
+  'function:public.get_analytics_summary__unguarded(uuid)': 'e91634d34afb3c1d83aa2e1d5fae5fcf',
+}];
 const RETAINED_PRODUCTION_FINISHED_ZERO = Object.freeze({
   'function:public.record_progress_evaluation(uuid)': '804032a3923a99c212a7550eefc15511',
 });
@@ -765,8 +770,10 @@ export function t2ReleaseContract(root, installed, options = {}) {
   const canaryReadinessObserver = observerIndex !== -1;
   const observerMessage = 'T2 canary readiness observer migration source or predecessor mismatch';
   const observedAfter = canaryReadinessObserver ? ledgerWithObserver.slice(observerIndex + 1) : [];
-  const coachingChargeOnce = observedAfter.at(-1) === COACHING_CHARGE_ONCE_MIGRATION.version;
-  const beforeChargeOnce = coachingChargeOnce ? observedAfter.slice(0, -1) : observedAfter;
+  const onePaceMethod = observedAfter.at(-1) === ONE_PACE_METHOD_MIGRATION.version;
+  const beforeOnePace = onePaceMethod ? observedAfter.slice(0, -1) : observedAfter;
+  const coachingChargeOnce = beforeOnePace.at(-1) === COACHING_CHARGE_ONCE_MIGRATION.version;
+  const beforeChargeOnce = coachingChargeOnce ? beforeOnePace.slice(0, -1) : beforeOnePace;
   const finishedZeroFiller = beforeChargeOnce.at(-1) === FINISHED_ZERO_FILLER_MIGRATION.version;
   const beforeFinishedZero = finishedZeroFiller ? beforeChargeOnce.slice(0, -1) : beforeChargeOnce;
   const serviceOnlyGrants = beforeFinishedZero.at(-1) === SERVICE_ONLY_RPC_GRANTS_MIGRATION.version;
@@ -800,6 +807,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
   if (canaryReadinessObserver && (observerIndex === 0
     || ledgerWithObserver[observerIndex - 1] !== CLOSED_TAB_CHECKPOINT_MIGRATION.version
     || (retryInstalled && observedSuccessors.includes(DELETION_ADMISSION_MIGRATION.version) && !observedSuccessors.includes(NEVER_BILLED_DELETION_MIGRATION.version))
+    || (onePaceMethod && !coachingChargeOnce)
     || (coachingChargeOnce && !finishedZeroFiller)
     || (finishedZeroFiller && !serviceOnlyGrants)
     || (serviceOnlyGrants && !paidDeletion)
@@ -817,6 +825,7 @@ export function t2ReleaseContract(root, installed, options = {}) {
     ...(serviceOnlyGrants ? [SERVICE_ONLY_RPC_GRANTS_SUCCESSOR] : []),
     ...(finishedZeroFiller ? [FINISHED_ZERO_FILLER_SUCCESSOR] : []),
     ...(coachingChargeOnce ? [COACHING_CHARGE_ONCE_SUCCESSOR] : []),
+    ...(onePaceMethod ? [ONE_PACE_METHOD_SUCCESSOR] : []),
     ...(refundFollowups ? [STRIPE_REFUND_FOLLOWUPS_SUCCESSOR] : [])];
   // #2255's exact-apply allowlist approves the recovery only together with its refused-save correction, in one dispatch, so
   // release qualification refuses a ledger that ends between them.

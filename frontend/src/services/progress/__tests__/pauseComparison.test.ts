@@ -68,11 +68,11 @@ describe('criterion 6: pauses and whole scores are compared only between takes m
     it('the average pace never mixes the two ways, and an unmeasured pace is never worked out again', () => {
         const session = ([pause_metrics, wpm]: [unknown, number | null]) => ({ id: 's', user_id: 'u', created_at: '2026-12-01T00:00:00Z', duration: 60, total_words: 120, wpm, pause_metrics }) as PracticeSession;
         const stats = (...takes: [unknown, number | null][]) => calculateOverallStats(takes.map(session));
-        expect(stats([fresh, 144], [old, 120])).toMatchObject({ averageWPM: 144, paceMethodsMixed: true });
-        expect(stats([old, 120], [fresh, 144])).toMatchObject({ averageWPM: 120, paceMethodsMixed: true });
-        expect(stats([fresh, 144], [fresh, 144])).toMatchObject({ averageWPM: 144, paceMethodsMixed: false });
-        expect(stats([null, null], [old, 120])).toMatchObject({ averageWPM: 120, paceMethodsMixed: false });
-        expect(stats([null, null])).toMatchObject({ averageWPM: null });
+        expect(stats([fresh, 144], [old, 120])).toMatchObject({ averageWPM: 144, paceSessionCount: 1 });
+        expect(stats([old, 120], [fresh, 144])).toMatchObject({ averageWPM: 120, paceSessionCount: 1 });
+        expect(stats([fresh, 144], [fresh, 144])).toMatchObject({ averageWPM: 144, paceSessionCount: 2 });
+        expect(stats([null, null], [old, 120])).toMatchObject({ averageWPM: 120, paceSessionCount: 1 });
+        expect(stats([null, null])).toMatchObject({ averageWPM: null, paceSessionCount: 0 });
         expect(signalsFromSession(session([null, null])).wpm).toBeNull();
     });
     it('the average pause rate never mixes the two ways', () => {

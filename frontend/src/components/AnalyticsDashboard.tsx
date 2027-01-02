@@ -244,8 +244,9 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         id: 'speaking_pace',
         label: 'Speaking Pace',
         // PO human test 2026-12-27: the cards beside it cover the last few sessions, so this one says it covers them all.
-        // Criterion 6: once some were measured another way, it covers only those measured like the newest one, and says so.
-        getLabel: (_recent, stats) => stats?.paceMethodsMixed ? 'Speaking pace \u00b7 sessions measured the same way' : 'Speaking pace \u00b7 all sessions',
+        // Criterion 6: a session without a pace, or with one measured another way than the newest, is left out, and the card says how many count.
+        getLabel: (_recent, stats) => stats?.paceSessionCount && stats.paceSessionCount < Number(stats.totalSessions)
+            ? `Speaking pace \u00b7 all sessions \u00b7 ${stats.paceSessionCount} with comparable pace` : 'Speaking pace \u00b7 all sessions',
         icon: <Gauge size={24} className="text-foreground/70" />,
         getValue: (stats) => stats?.averageWPM ?? null,
         unit: 'WPM',

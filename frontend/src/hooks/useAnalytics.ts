@@ -226,13 +226,13 @@ export const useAnalytics = () => {
                     // contract instead of migrating it: the RPC gives `totalPracticeTime` in ROUNDED
                     // MINUTES and `totalSessions`, which is enough to derive both fields.
                     ...adaptRpcDurations(rpcOverallStats),
-                    // Criterion 6: the RPC divides every take's words by its whole recording, so once a loaded take's pace was measured
-                    // over its speech, the average comes from the loaded takes measured the newest way.
-                    averageWPM: timedOverSpeech ? recentStats.averageWPM : rpcAggregateWithEvidence(
+                    // Criterion 6: a database without 20270102140000 (no `paceMethod`) still averages every take over its whole
+                    // recording. Once a loaded take was measured over its speech that number is wrong, so it is not shown.
+                    averageWPM: timedOverSpeech && !('paceMethod' in rpcOverallStats) ? null : rpcAggregateWithEvidence(
                         rpcOverallStats.wpmContributorCount,
                         rpcOverallStats.avgWpm,
                     ),
-                    paceMethodsMixed: timedOverSpeech,
+                    paceSessionCount: firstFiniteOrNull(rpcOverallStats.wpmContributorCount) ?? 0,
                     // The RPC's legacy `avgAccuracy` key holds clarity, not STT accuracy — v4 adds an
                     // explicit `avgClarity` and keeps `avgAccuracy` as a compatibility alias, so read
                     // the explicit key first. Both are gated on `clarityContributorCount` because v3

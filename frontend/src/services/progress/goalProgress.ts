@@ -2,6 +2,7 @@ import type { ProgressGoal } from '@/lib/progressGoals';
 import { PACE_IDEAL, SILENCE_IDEAL } from '@/utils/aggregateProgress';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { samePauseMethod } from '@/contracts/pauseMethod';
+import { hasValidPauseEvidence } from '@/contracts/pauseEvidence';
 
 /** One saved take's own measures; null = not measured, or saved in a way that can't be read. */
 export interface GoalTake {
@@ -16,6 +17,8 @@ export interface GoalProgress { now: string; before: string | null; earlier: num
 const MAX_EARLIER = 4;
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const measured = (goal: MeasuredGoal, t: GoalTake): number[] | null => {
+    // A pause number without valid measurements behind it is not one.
+    if (goal === 'pauses' && !hasValidPauseEvidence(t.measurements)) return null;
     const values = goal === 'pace' ? [t.wpm] : goal === 'fillers' ? [t.fillersPerMin] : [t.silencePercent, t.pausesPerMin];
     return values.every((v): v is number => typeof v === 'number' && Number.isFinite(v)) ? values : null;
 };

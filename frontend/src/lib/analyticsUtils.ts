@@ -103,7 +103,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
             averageSessionLength: null,
             averageSessionLengthSeconds: null,
             averageWPM: null,
-            paceMethodsMixed: false,
+            paceSessionCount: 0,
             avgFillerWordsPerMin: null,
             avgClarity: null,
             avgPausesPerMin: null,
@@ -137,7 +137,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     let pauseDurationSeconds = 0;
     // Criterion 6: nor does one average mix paces measured over different parts of a take. The newest measured pace says which way counts.
     const newestPace = sessionHistory.find(paceMeasured);
-    let paceMethodsMixed = false;
+    let paceSessionCount = 0;
     // Criterion 6: one average never mixes pauses measured in two ways. The newest measured take says which way counts.
     const newestPauses = sessionHistory.find((s) => pausesShareMethod(s, s));
 
@@ -150,12 +150,11 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // this row's state. A not_captured row contributes nothing; an expired row contributes a metric only
         // if that specific measurement was persisted.
         const sessionMetrics = getSessionAnalysisMetrics(s);
-        if (newestPace && paceMeasured(s)) {
-            if (pacesShareMethod(newestPace, s)) {
-                // The same seconds the take's own pace was divided by.
-                wpmDurationSeconds += pauseDenominatorSeconds(s.pause_metrics, duration) ?? 0;
-                totalWords += sessionMetrics.wordCount;
-            } else paceMethodsMixed = true;
+        if (newestPace && paceMeasured(s) && pacesShareMethod(newestPace, s)) {
+            // The time the take's own saved pace was measured over. `get_analytics_summary` does the same past 20 sessions.
+            wpmDurationSeconds += 60 * (s.total_words ?? 0) / (s.wpm ?? 1);
+            totalWords += s.total_words ?? 0;
+            paceSessionCount += 1;
         }
         // #1472 increment 3: only OBSERVED counted-word evidence enters the filler rate (see observedFillerRateTotal).
         const observedFillers = observedFillerRateTotal(s);
@@ -257,7 +256,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         averageSessionLength,
         averageSessionLengthSeconds,
         averageWPM,
-        paceMethodsMixed,
+        paceSessionCount,
         avgFillerWordsPerMin,
         avgClarity,
         avgPausesPerMin,
