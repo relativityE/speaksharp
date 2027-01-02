@@ -49,6 +49,7 @@ import { endAtCheckpoint, leaseGoneForCheckpoint, stopAtCheckpoint } from './rwt
 import { J1C_LEG, J1C_ROW, type SessionRow, sessionRowsReader, shortStopRow, shortStopTakeOf } from './rwtShortStop';
 import { J1D_LEG, J1D_ROWS, J1D_SUITE, j1dCaseAssertions, j1dKnownTakes, j1dVerdicts, readSavedTakeFacts } from './rwtJ1dJourney';
 import { runJ1dLeg } from './rwtJ1dLeg';
+import { REPEAT_CHANGE_ROOT, readRepeatChange, type RepeatChangeRead } from './rwtRepeatChange';
 import { type AfterRecordingImprovement, readAfterRecordingImprovement } from './rwtSessionImprovementShown';
 import { REPEAT_HOLD_MAX_MS } from './rwtSaveHold';
 
@@ -433,6 +434,8 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
         let takeB: string | null = null;
         let takeC: string | null = null;
         let improvement: AfterRecordingImprovement | null = null;
+        let changeB: RepeatChangeRead | null = null;
+        let changeC: RepeatChangeRead | null = null;
         if (takeA) {
             j.takes.push(takeA);
             // The second normal take D, right after A (a fresh session page, the comparable window), so the account holds the four
@@ -444,7 +447,9 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             try {
                 // The same shared runner J1.b uses: Analytics → Practice again (save take B) → the review's repeat C, both comparison-eligible.
                 again = await practiceAgainEvidence(page, `${J1D_OWN_SUITE}-again`, takeA, 'open_mic', [], undefined,
-                    j1dPracticeAgainOptions(() => gate.confirm(), (ms) => page.waitForTimeout(ms)));
+                    { ...j1dPracticeAgainOptions(() => gate.confirm(), (ms) => page.waitForTimeout(ms)),
+                        // Still on B's own review, before its button starts C.
+                        beforeRepeatPress: async () => { changeB = await readRepeatChange(page as never, REPEAT_CHANGE_ROOT.after); } });
             } catch (error) {
                 if (isConsentStop(error)) throw error;
                 again = null;
@@ -462,6 +467,7 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
                 j.takes.push(takeC);
                 // Finding 51: still on C's own review, one bounded read of its after-recording Session improvement (judged by the leg).
                 improvement = await readAfterRecordingImprovement(page as never, { admin: admin as never, takeId: takeC, ownerUid: j.owner.uid }).catch(() => null);
+                changeC = await readRepeatChange(page as never, REPEAT_CHANGE_ROOT.after);
             }
         }
         j.receipt.forbid(...j.takes);
@@ -481,7 +487,10 @@ export async function runJ1dOwnAccount(page: Page, testInfo: TestInfo): Promise<
             const savedTakes = await readSavedTakeFacts(admin as never, j.owner.uid, known.takeIds);
             const obs = await runJ1dLeg({ page, backendOrigin: origin, ownerUid: j.owner.uid, takeIds: known.takeIds, knownTakesHold,
                 signInOnShownForm: j.owner.signInOnShownForm, savedTakes, linkedRepeatTakeId: takeB, linkedRepeatOriginalId: takeA, improvementTakeId: takeC, afterRecordingImprovement: improvement,
-                improvementAdmin: admin as never });
+                improvementAdmin: admin as never,
+                // B repeats A from the saved review; C repeats B from the button under B's own review.
+                repeats: takeA && takeB && takeC ? [{ takeId: takeB, originalId: takeA, name: 'from the saved review', afterRecording: changeB },
+                    { takeId: takeC, originalId: takeB, name: 'from the review after recording', afterRecording: changeC }] : [] });
             // Last, on the same account: the leg above ends signed out, so sign in again, then one take too short to score and what Progress shows.
             const signIn = j.owner.signInOnShownForm;
             obs.latestScored = await latestScoredAfterShortTake({

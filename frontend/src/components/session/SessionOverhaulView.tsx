@@ -178,6 +178,10 @@ export interface SessionOverhaulViewProps {
     aiSuggestions?: TwoTakeaways | null;
     /** Completed-session Practice Loop review. SessionPage owns its persistence-ready/session-id gate. */
     practiceLoopReview?: React.ReactNode;
+    /** A press on either repeat button is linking the next take to this one; it reads `Starting…` like a start. */
+    repeatLinking?: boolean;
+    /** The link failed, so nothing was recorded: said beside the button. */
+    repeatError?: string | null;
     onSeeAllSessions?: () => void;
     /** #1231 R1 — live-updating tail (rendered muted/settling) + post-Stop finalizing banner. */
     interimTranscript?: string;
@@ -295,6 +299,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     startBlockedNotice = null,
     focusStartHeld = false,
     focusStartNotice = null,
+    repeatLinking = false,
+    repeatError = null,
     draftAtStop,
     objectivePoints,
     objectiveTopic,
@@ -1119,7 +1125,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const objectiveAfterRail = coverage
         ? <FocusPointsRail rows={coverage.rows} topic={effObjectiveTopic ?? null} sessionState="after" onRetry={chooseRetryPoints} onNewSet={onNewSet ? chooseNewSet : undefined}
             detection={objectiveCoverageDetection ?? undefined}
-            retryDisabled={repeatActionDisabled} retryStarting={startupWaiting} retryDescribedBy={gateBlocksStart || focusStartNotice ? 'run-shape-blocked-reason' : undefined} />
+            retryDisabled={repeatActionDisabled} retryStarting={startupWaiting || repeatLinking} retryError={repeatError} retryDescribedBy={gateBlocksStart || focusStartNotice ? 'run-shape-blocked-reason' : undefined} />
         : isObjective
             ? <FocusPointsRail
                 rows={pendingObjectiveRows}
@@ -1131,7 +1137,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 checkUnavailable={coverageTerminallyUnavailable}
                 onRetry={chooseRetryPoints}
                 retryDisabled={repeatActionDisabled}
-                retryStarting={startupWaiting}
+                retryStarting={startupWaiting || repeatLinking}
+                retryError={repeatError}
                 retryDescribedBy={gateBlocksStart || focusStartNotice ? 'run-shape-blocked-reason' : undefined}
                 onNewSet={onNewSet ? chooseNewSet : undefined}
             />
@@ -1275,7 +1282,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                 <div className={practiceLoopReview ? 'mt-4' : undefined}>
                     <SessionVerdict verdictLine={null} fix={null} onPracticeAgain={choosePracticeAgain} onSeeAllSessions={chooseSeeAllSessions}
                         practiceAgainDisabled={repeatActionDisabled} practiceAgainDescribedBy={gateBlocksStart ? 'run-shape-blocked-reason' : undefined}
-                        practiceAgainStarting={startupWaiting} />
+                        practiceAgainStarting={startupWaiting || repeatLinking} practiceAgainError={repeatError} />
                 </div>
             )}
         </>

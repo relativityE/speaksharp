@@ -31,12 +31,13 @@ import logger from '@/lib/logger';
  *     the person closes it with Progress's "Close pending repeat", whose refetch of this shared query restores `linked`.
  */
 export type LinkState = 'pending' | 'error' | 'blocked' | 'linked' | 'direct';
-export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: boolean } = {}) {
+export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: boolean; /** false: not the saved review, so its telemetry says nothing. */ report?: boolean } = {}) {
     const { user, signedOutByUser } = useAuthProvider();
     const userId = user?.id ?? null;
     const [accepting, setAccepting] = useState(false);
     const [actionError, setActionError] = useState<string | null>(null);
     const [retryBlocked, setRetryBlocked] = useState(false);
+    const track: typeof trackSavedReviewLinkedAttempt = (...args) => { if (options.report !== false) trackSavedReviewLinkedAttempt(...args); };
     const query = useQuery({
         queryKey: ['sessionProgress', sessionId, userId],
         queryFn: () => loadSessionProgress(sessionId, userId),
@@ -67,7 +68,7 @@ export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: b
     const accept = async (afterLinked: () => void, actionSeq = 1, intendedRoute: PracticeIntendedRoute = 'none', target?: DisplayedRepeatTarget): Promise<void> => {
         const startedAt = performance.now();
         if (!recommendationId || !userId || accepting || acceptingRef.current || pendingPreviousAttempt) {
-            trackSavedReviewLinkedAttempt('not_started', 0, actionSeq, intendedRoute);
+            track('not_started', 0, actionSeq, intendedRoute);
             return;
         }
         // #1258 Codex P1 r4273670998: the acceptance moment is the PRESS. Captured before either server call, so a slow
@@ -152,7 +153,7 @@ export function useLinkedRepeat(sessionId: string, options: { refreshOnEntry?: b
             if (generation.current === startedGeneration) acceptingRef.current = false;
             if (authEpoch() === startedEpoch && generation.current === startedGeneration && (!target || isCurrentTargetOwner(target.ownerId, target.epoch))) {
                 setAccepting(false);
-                trackSavedReviewLinkedAttempt(outcome, performance.now() - startedAt, actionSeq, intendedRoute);
+                track(outcome, performance.now() - startedAt, actionSeq, intendedRoute);
             }
         }
     };

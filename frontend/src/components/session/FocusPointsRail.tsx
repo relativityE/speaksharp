@@ -49,6 +49,8 @@ export interface FocusPointsRailProps {
     retryDisabled?: boolean;
     /** #1258 C10 (Codex r4291014872): a Start from this retry is in progress — `Starting…`, disabled, like every start control. */
     retryStarting?: boolean;
+    /** Why the last press recorded nothing. */
+    retryError?: string | null;
     /** The id of the visible reason for the hold, announced with the disabled action. */
     retryDescribedBy?: string;
     onNewSet?: () => void;
@@ -138,6 +140,7 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
     onRetry,
     retryDisabled = false,
     retryStarting = false,
+    retryError = null,
     retryDescribedBy,
     onNewSet,
     detection,
@@ -321,6 +324,7 @@ export const FocusPointsRail: React.FC<FocusPointsRailProps> = ({
                             {retryStarting ? 'Starting…' : 'Retry this set'}
                         </button>
                         <p id={retryHintId} className="mt-1 text-[12px] text-neutral-secondary">Starts another recording with the same points when ready.</p>
+                        {retryError && <p role="alert" data-testid="focus-points-retry-error" className="mt-2 text-[13px] font-semibold text-neutral-secondary">🟡 {retryError}</p>}
                         </>
                     )}
                     {onNewSet && (

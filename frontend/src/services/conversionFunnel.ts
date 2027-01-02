@@ -1,6 +1,7 @@
 import { analyticsBuffer } from './AnalyticsBuffer';
 import type { ConversionSource } from './conversionVocabulary';
 import { getSessionCoachingExperimentProperties } from './sessionCoachingExperiment';
+import { isTestVisit } from './acquisition';
 
 export type BillingPlan = 'free' | 'pro';
 export type CheckoutPlan = 'pro';
@@ -74,6 +75,7 @@ function getConversionProperties(context: ConversionContext): Record<string, unk
     route: normalizeRoute(context.route) ?? getCurrentRoute(),
     tier: context.tier ?? null,
     trial_state: context.trialState ?? 'unknown',
+    test_visit: isTestVisit(),
     ...getSessionCoachingExperimentProperties(),
   };
 }

@@ -54,6 +54,8 @@ export interface SessionVerdictProps {
     practiceAgainDescribedBy?: string;
     /** #1258 C10 — a Start from this action is in progress: the button reads `Starting…`, disabled, same size. */
     practiceAgainStarting?: boolean;
+    /** Why the last press recorded nothing. */
+    practiceAgainError?: string | null;
 }
 
 /** Shared focus treatment: visible on the dark surface, and never removed without a replacement. */
@@ -61,6 +63,7 @@ const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 
 export const SessionVerdict: React.FC<SessionVerdictProps> = ({
     verdictLine, fix, excerpts, onPracticeAgain, onSeeAllSessions, practiceAgainDisabled = false, practiceAgainDescribedBy,
+    practiceAgainError = null,
     practiceAgainStarting = false,
 }) => {
     const line = verdictLine?.trim() || null;
@@ -125,6 +128,7 @@ export const SessionVerdict: React.FC<SessionVerdictProps> = ({
                     See recent sessions
                 </button>
             </div>
+            {practiceAgainError && <p role="alert" data-testid="verdict-practice-again-error" className="mt-3 text-[13px] font-semibold text-ink-text">🟡 {practiceAgainError}</p>}
         </div>
     );
 };

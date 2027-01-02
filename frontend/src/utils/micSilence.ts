@@ -9,6 +9,14 @@ export const MIC_SILENT_AFTER_SPEECH_SEC = 25;
 
 export const MIC_SILENT_NOTICE = 'We can’t hear anything. Check that your microphone is on and not muted. If you’re just pausing, carry on when you’re ready.';
 
+/**
+ * Before recording begins: the page is receiving no sound at all (only digital zeros, or nothing). A live microphone in a
+ * quiet room always carries some noise, so this is never ordinary silence; the page can't tell why, so it only says what to check.
+ */
+export const MIC_NO_SOUND_AFTER_MS = 3000;
+export const MIC_NO_SOUND_YET = 'We can’t hear your microphone yet.';
+export const MIC_NO_SOUND_YET_DETAIL = 'Check that it’s on and not muted. Recording starts by itself once we can hear it.';
+
 /** Still no words this long into a take that has heard something: long enough for a slow computer's first words. */
 export const NO_WORDS_YET_SEC = 20;
 

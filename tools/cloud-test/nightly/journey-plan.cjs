@@ -228,6 +228,8 @@ const NATIVE_LEG_ROWS = Object.freeze({
         'repeat-page-shows-saved-target-no-clarity',
         // PO human test 2026-12-27: a take too short to score never takes the last score off Progress.
         'progress-keeps-latest-score-after-short-take',
+        // PO 2027-01-01: what changed from the take it repeats, for both ways of repeating.
+        'repeat-shows-what-changed',
         'signout-no-unauthorized-read', 'signout-no-stale-request']),
 });
 /** Retired legacy cases: their catalog rows stay below as the archival migration record only, routed to no leg. */

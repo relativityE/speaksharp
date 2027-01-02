@@ -383,6 +383,10 @@ export const HELPER_CONTRACTS = Object.freeze([{
   helperFile:'tests/live/helpers/rwtLatestScored.ts',testFile:'tests/unit/rwtHumanTestReturn.test.ts',
   callables:["readLatestScoredInPage","latestScoredVerdict"],
 }, {
+  // PO 2027-01-01: J1.d's "What changed" on each repeat, right after recording and reopened.
+  helperFile:'tests/live/helpers/rwtRepeatChange.ts',testFile:'tests/unit/rwtRepeatChange.test.ts',
+  callables:["readRepeatChangeInPage","readRepeatChange","repeatChangeVerdict"],
+}, {
   helperFile:'tests/live/helpers/rwtFocusToOpenMic.ts',testFile:'tests/unit/rwtHumanTestReturn.test.ts',
   callables:["readProductScreenInPage","openMicAfterFocus","focusToOpenMicVerdict"],
 }, {
@@ -499,7 +503,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
   callables:["legDiagnostic","lastSend2xxAt","legBindingValid","j8TelemetryDiagnostic"],
 }, {
   helperFile:'tests/live/helpers/rwtJ3Evidence.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
-  callables:["focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","averagePerPointVerdict","fullyCoveredCountExpected","paceAvailabilityVerdict","paceBasisOf","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
+  callables:["focusRepeatChangeVerdict","focusAcceptancePrivacyVerdict","focusSavedTimingVerdict","averagePerPointVerdict","fullyCoveredCountExpected","paceAvailabilityVerdict","paceBasisOf","j3bRepeatReopenVerdict","repeatReviewCard","j3bUpstreamStatus","armJ3bFailureObserver","readJ3bFailureObserver","j3bFallbackStatus","readJ3bSavedPanel"],
 }, {
   helperFile:'tests/live/helpers/rwtSavedFocusIdentity.ts',testFile:'tests/unit/rwtJ3Evidence.test.ts',
   callables:["savedFocusIdentityVerdict"],
@@ -531,7 +535,7 @@ export const HELPER_CONTRACTS = Object.freeze([{
 }, {
   // #1835 (J5.b/c, J6): the lease press reads consent back at the click; its verdicts and that press run offline.
   helperFile:'tests/live/helpers/rwtAbandonTakeover.ts',testFile:'tests/unit/rwtAbandonTakeover1258.test.ts',
-  callables:["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict","toldAtOnceVerdict","mutedMicVerdict","setMicMutedInPage"],
+  callables:["pressPrivateStartForLease","releasedVerdict","answerLeaveDialog","leavePromptVerdict","returnStartVerdict","classifyRecoveryClaim","newRowsSince","priorTakeSaved","leftTakeSavedOnce","leftTakeSavedVerdict","recoveryNoticeVerdict","nextTakeOnlyItselfVerdict","modelWorkBeforeRefusal","secondTabBlockedVerdict","leaseRefusalWindowVerdict","takeOverVerdict","noCloudVerdict","takeOverRowsVerdict","toldAtOnceVerdict","mutedMicVerdict","setMicMutedInPage","silentStartSeenInPage","silentStartVerdict","cancelledRepeatVerdict","silenceMicInPage","endSilentMicInPage"],
 }, {
   helperFile:'tests/live/helpers/servedReleaseBinding.ts', testFile:'tests/unit/servedReleaseBinding.test.ts',
   callables:['servedReleaseVerdict','requiresReleaseBinding'],
@@ -621,6 +625,11 @@ export const HELPER_CONTRACTS = Object.freeze([{
   // PO human test 24 Dec: the download bars against the bytes received (J1.a row 3, J3.a/J3.b rows 9–10).
   helperFile:'tests/live/helpers/rwtDownloadBar.ts',testFile:'tests/unit/rwtPracticeConsent1882.test.ts',
   callables:["familyBytes","judgeDownloadBar","installBarRecorderInPage","stopBarRecorderInPage","startBarRecorder"],
+}, {
+  // The test label a live run puts on the public pages it opens by address, through its own unit consumer. The live fixtures that
+  // attach it are source contracts only.
+  helperFile:'tests/live/helpers/rwtTestVisit.ts',testFile:'tests/unit/rwtTestVisit.test.ts',
+  callables:["labelledTestUrl","labelTestVisits"],
 }]);
 export const HELPER_CONFIG = 'scripts/efficacy-helper-vitest.config.mjs';
 

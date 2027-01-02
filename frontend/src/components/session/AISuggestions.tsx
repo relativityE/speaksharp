@@ -23,6 +23,7 @@ import { COACHING_ERROR_SESSION_ASSURANCE, COACHING_UNAVAILABLE_MESSAGE, UNAVAIL
 import { CoachingDisclosure } from './CoachingDisclosure';
 import { createCoachingDiagnosticId, rememberCoachingDiagnostic } from '@/services/coachingDiagnosticLink';
 import { savedTakeAttempt } from '@/services/telemetry/savedTakeTarget';
+import { noteCoachingShown } from '@/services/conversionOutcome';
 import {
   snapshotCoachingOrigin, trackAiCoachingDiagnostic, trackAiCoachingLifecycle,
   type CoachingLifecycleEndReason, type CoachingLifecycleOrigin, type CoachingLifecycleStage,
@@ -560,6 +561,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         || visibleReviewRef.current.suggestions !== suggestions || renderedReceiptRef.current === sessionId) return;
       renderedReceiptRef.current = sessionId;
       trackPracticeLoopReviewRendered();
+      noteCoachingShown(sessionId);
       const shown = shownLifecycleRef.current;
       if (shown && shown.sessionId === sessionId && shown.lifecycle.sessionId === sessionId) {
         // The visible card and this lifecycle name the same saved session, checked at the callback,

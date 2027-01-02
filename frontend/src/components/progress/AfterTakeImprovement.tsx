@@ -7,6 +7,8 @@ import { readUntilSettled } from '@/services/progress/settledRead';
 import {
     BASELINE_ASSESSMENT_COPY, partialTotalNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementScoreLabel,
 } from '@/services/progress/sessionImprovementCopy';
+import { noteScoreShown } from '@/services/conversionOutcome';
+import { whenOnScreen } from '@/utils/whenOnScreen';
 
 /** A take too short for a score has its final answer already. */
 const settled = (result: SessionImprovement): boolean =>
@@ -39,6 +41,13 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coa
         void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
     }, [reviewed, sessionId, ownerId, client]);
     const score = sessionImprovementScoreLabel(query.data);
+    // Counted once the number itself is on screen, like the coaching card: a score still below the fold has not been shown.
+    const valueRef = useRef<HTMLSpanElement>(null);
+    const result = query.data;
+    useEffect(() => {
+        if (score === null || !valueRef.current) return;
+        return whenOnScreen(valueRef.current, () => noteScoreShown(sessionId, result));
+    }, [sessionId, result, score]);
     const note = partialTotalNote(query.data, coachingUnavailable);
     return (
         <section
@@ -48,7 +57,7 @@ export function AfterTakeImprovement({ sessionId, ownerId, reviewed = false, coa
         >
             <div className="flex items-baseline justify-between gap-4">
                 <h3 className="text-[14px] font-bold text-neutral-secondary">Session improvement</h3>
-                <ScoreBreakdown improvement={query.data}><span className="text-[24px] font-extrabold tracking-[-0.02em] text-neutral-heading [font-variant-numeric:tabular-nums]" data-testid="after-take-improvement-value">{score ?? '—'}</span></ScoreBreakdown>
+                <ScoreBreakdown improvement={query.data}><span ref={valueRef} className="text-[24px] font-extrabold tracking-[-0.02em] text-neutral-heading [font-variant-numeric:tabular-nums]" data-testid="after-take-improvement-value">{score ?? '—'}</span></ScoreBreakdown>
             </div>
             <p className="mt-1 text-[13px] text-neutral-secondary" data-testid="after-take-improvement-detail">
                 {query.isError && score === null ? 'Session improvement couldn’t load. You can see it in Progress.'

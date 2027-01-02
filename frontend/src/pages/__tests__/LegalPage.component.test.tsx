@@ -45,4 +45,11 @@ describe('PrivacyPage provider detail (#1820)', () => {
     expect(section?.textContent).not.toMatch(/Gemini|Claude|Google|Anthropic/);
     expect(legalSectionId('Service Providers')).toBe(PROVIDER_DETAIL_HREF.split('#')[1]);
   });
+
+  it('says that the channel a visitor came from is recorded and kept with a new account, and what is not kept', () => {
+    render(<PrivacyPage />);
+    const section = document.getElementById(legalSectionId('How Data Is Used'));
+    expect(section?.textContent).toContain('we record the general kind of place you came from, such as search, LinkedIn, or email, and keep it with your account if you sign up');
+    expect(section?.textContent).toContain('We do not keep the page address or search words.');
+  });
 });

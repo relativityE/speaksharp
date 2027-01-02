@@ -1,4 +1,5 @@
 import { test as base, expect, type BrowserContext } from '@playwright/test';
+import { labelTestVisits } from './rwtTestVisit';
 
 /**
  * Deployed-live test base with a HOST-SCOPED Vercel Protection Bypass (#964).
@@ -59,6 +60,7 @@ export const test = base.extend({
       (window as unknown as { __E2E_CONTEXT__?: boolean }).__E2E_CONTEXT__ = true;
     });
     await routeVercelBypass(context, baseURL);
+    context.on('page', labelTestVisits);
     await use(context);
   },
 });

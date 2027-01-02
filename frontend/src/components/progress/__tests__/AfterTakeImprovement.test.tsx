@@ -12,6 +12,9 @@ vi.mock('@/services/progress/sessionImprovement', async (original) => ({
     ...await original<typeof import('@/services/progress/sessionImprovement')>(), loadSessionImprovement: load,
 }));
 
+const noteScoreShown = vi.hoisted(() => vi.fn());
+vi.mock('@/services/conversionOutcome', () => ({ noteScoreShown }));
+
 const COMPARISON = {
     status: 'comparison', score: 52, outOf: 100, average: 50, points: 2, earlierTakes: 2, skipped: 0, firstSession: false,
     reference: { filler: 50, pace: 50, pause: 50 }, current: { filler: 52, pace: 52, pause: 52 },
@@ -35,6 +38,89 @@ describe('#51 — Session improvement right after recording', () => {
         expect(value()).toHaveTextContent('52 / 100');
         expect(detail()).toHaveTextContent(/^\+2 pts vs\. your recent average \(50\)$/);
         expect(load.mock.calls).toEqual([['take-1', 'owner-1']]);
+    });
+
+    describe('the conversion count hears a score only once it is on screen', () => {
+        type Seen = { element: Element; scroll: (isIntersecting: boolean) => void; live: boolean };
+        let watched: Seen[];
+        const original = globalThis.IntersectionObserver;
+        beforeEach(() => {
+            noteScoreShown.mockReset(); watched = [];
+            globalThis.IntersectionObserver = class {
+                own: Seen[] = [];
+                constructor(readonly callback: IntersectionObserverCallback) {}
+                observe(element: Element) {
+                    // Deliberately still callable after disconnect: a callback the browser had already queued.
+                    const seen: Seen = { element, live: true, scroll: (isIntersecting) => this.callback([{ target: element, isIntersecting, intersectionRatio: isIntersecting ? 1 : 0 } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver) };
+                    this.own.push(seen); watched.push(seen);
+                }
+                disconnect() { for (const seen of this.own) seen.live = false; }
+                unobserve() {} takeRecords() { return []; }
+            } as unknown as typeof IntersectionObserver;
+        });
+        afterEach(() => { globalThis.IntersectionObserver = original; });
+        const loaded = async (view: Parameters<typeof render>[0]) => { const shown = render(view); await act(async () => { await vi.advanceTimersByTimeAsync(10); }); return shown; };
+
+        it('below the fold it says nothing; scrolled to, it says this take and this result, once', async () => {
+            load.mockResolvedValue(COMPARISON);
+            await loaded(show());
+            expect(value()).toHaveTextContent('52 / 100');
+            expect(watched.map(({ element }) => element)).toEqual([value()]);
+            watched[0].scroll(false);
+            expect(noteScoreShown).not.toHaveBeenCalled();
+            watched[0].scroll(true); watched[0].scroll(true);
+            expect(noteScoreShown.mock.calls).toEqual([['take-1', COMPARISON]]);
+            expect(watched[0].live).toBe(false);
+        });
+
+        it('NEGATIVE CONTROL: without a score there is nothing to see, on screen or not', async () => {
+            load.mockResolvedValue({ status: 'unavailable', tooShort: true });
+            await loaded(show());
+            expect(watched).toEqual([]);
+            expect(noteScoreShown).not.toHaveBeenCalled();
+        });
+
+        it('a score that changes while on screen is said again, so 80 becoming 100 after coaching still counts', async () => {
+            const partial = { ...COMPARISON, outOf: 80 };
+            load.mockResolvedValueOnce(partial).mockResolvedValue(COMPARISON);
+            const { rerender } = await loaded(show());
+            watched[0].scroll(true);
+            rerender(show('take-1', 'owner-1', true));
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            watched[watched.length - 1].scroll(true);
+            expect(noteScoreShown.mock.calls).toEqual([['take-1', partial], ['take-1', COMPARISON]]);
+        });
+
+        it('NEGATIVE CONTROL: after the card leaves, or shows the next take, the old score can no longer be counted', async () => {
+            load.mockImplementation(async (sessionId: string) => ({ ...COMPARISON, score: sessionId === 'take-1' ? 52 : 61 }));
+            const { rerender, unmount } = await loaded(show());
+            rerender(show('take-2'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            watched[0].scroll(true);
+            expect(noteScoreShown).not.toHaveBeenCalled();
+            watched[watched.length - 1].scroll(true);
+            expect(noteScoreShown.mock.calls.map(([take, result]) => [take, result.score])).toEqual([['take-2', 61]]);
+            noteScoreShown.mockClear(); watched = [];
+            rerender(show('take-3'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+            unmount();
+            for (const seen of watched) seen.scroll(true);
+            expect([watched.length > 0, noteScoreShown.mock.calls]).toEqual([true, []]);
+        });
+
+        it('a browser without the observer goes by where the number is', async () => {
+            load.mockResolvedValue(COMPARISON);
+            globalThis.IntersectionObserver = undefined as unknown as typeof IntersectionObserver;
+            const at = (top: number) => vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({ top, bottom: top + 20 } as DOMRect);
+            const below = at(window.innerHeight + 10);
+            (await loaded(show())).unmount();
+            expect(noteScoreShown).not.toHaveBeenCalled();
+            below.mockRestore();
+            const inside = at(10);
+            await loaded(show('take-2'));
+            inside.mockRestore();
+            expect(noteScoreShown.mock.calls).toEqual([['take-2', COMPARISON]]);
+        });
     });
 
     it('stays neutral while the evaluation is still being written, then shows the number', async () => {

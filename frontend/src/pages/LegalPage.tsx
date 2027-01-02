@@ -78,7 +78,7 @@ export const TermsPage = () => {
 export const PrivacyPage = () => (
   <LegalPage
     title="Privacy Policy"
-    updated="December 28, 2026"
+    updated="January 1, 2027"
     sections={[
       {
         heading: 'What We Process',
@@ -90,7 +90,7 @@ export const PrivacyPage = () => (
       },
       {
         heading: 'How Data Is Used',
-        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When a session is saved, its measurements are stored with the session in your account. Transcript text is saved only if you opt in to transcript saving. AI coaching is a separate opt-in and requires transcript saving; coaching results are stored when produced. Only the most recent saved transcript remains available in your session history. After a newer transcript is successfully saved, the current retention process clears older transcript text and its recovery copy from the app database. Text from before this rule may remain in a restricted recovery copy, not accessible in the app, until processed or your account is deleted. Deleting your account also removes its restricted recovery copies from the app database. A fixed retention and deletion timeline for other retained records has not been published; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress after a transcript and its coaching are removed. For Open Mic sessions with AI coaching, these include whether your main idea, support, and ending were rated clear, partly clear, or missing. They are deleted with the session.',
+        body: 'Session data is used to provide transcripts, coaching, progress, reports, reliability monitoring, and support. When you visit, we record the general kind of place you came from, such as search, LinkedIn, or email, and keep it with your account if you sign up, so we can see how people find SpeakSharp. We do not keep the page address or search words. When a session is saved, its measurements are stored with the session in your account. Transcript text is saved only if you opt in to transcript saving. AI coaching is a separate opt-in and requires transcript saving; coaching results are stored when produced. Only the most recent saved transcript remains available in your session history. After a newer transcript is successfully saved, the current retention process clears older transcript text and its recovery copy from the app database. Text from before this rule may remain in a restricted recovery copy, not accessible in the app, until processed or your account is deleted. Deleting your account also removes its restricted recovery copies from the app database. A fixed retention and deletion timeline for other retained records has not been published; use Share Feedback for a data-retention request. Non-content session metrics may remain for progress after a transcript and its coaching are removed. For Open Mic sessions with AI coaching, these include whether your main idea, support, and ending were rated clear, partly clear, or missing. They are deleted with the session.',
       },
       {
         heading: 'Service Providers',

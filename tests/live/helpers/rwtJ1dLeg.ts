@@ -23,6 +23,7 @@ import { type AfterRecordingImprovement, expectedSessionImprovement, type Improv
     SAVED_IMPROVEMENT } from './rwtSessionImprovementShown';
 import { CLOSE_APP_INSTANCE_PATH, routeOf, SignOutRecorder } from './rwtSignOutRecorder';
 import { chooseTrackProgress, type ControlsPage, exerciseProgressControls, type OverviewPage, type ProgressOverviewRead, readOverviewWhenReady } from './rwtProgressOverview';
+import { REPEAT_CHANGE_ROOT, type RepeatChangeObservation, type RepeatChangeRead, readRepeatChange } from './rwtRepeatChange';
 import { fillerMapSaved, readRepeatSavedInPage, REPEAT_SIGNAL_TESTIDS, type RepeatObservation, repeatOriginInPage } from './rwtRepeatOrigin';
 
 export interface J1dLegContext {
@@ -45,12 +46,14 @@ export interface J1dLegContext {
      */
     improvementTakeId?: string | null;
     /**
-     * The journey's linked repeat: the take started from the saved review's own practice action (J1.d: B), the only one the
-     * app links and compares (useLinkedRepeat). C starts from the after-recording review's button, which links nothing.
+     * The journey's linked repeat: the take started from the saved review's own practice action (J1.d: B), whose saved target
+     * and tip the repeat row is judged on. C, started from the button under the review, repeats B the same way (`repeats`).
      */
     linkedRepeatTakeId?: string | null;
     /** The original the journey selected before that press (J1.d: A); the linked repeat must be saved against exactly it. */
     linkedRepeatOriginalId?: string | null;
+    /** PO 2027-01-01: each repeat the journey made, the take it repeats, and what its own review showed right after recording. */
+    repeats?: readonly { takeId: string; originalId: string; name: string; afterRecording: RepeatChangeRead | null }[];
     afterRecordingImprovement?: AfterRecordingImprovement | null;
     improvementAdmin?: ImprovementAdmin | null;
 }
@@ -361,7 +364,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         improvementTakeDigest: ctx.improvementTakeId && known.includes(ctx.improvementTakeId) ? digestOf(ctx.improvementTakeId) : null,
         afterRecordingImprovement: ctx.afterRecordingImprovement ?? null, savedImprovement: null, expectedImprovement: null,
         ruleMethod: null, compare: null, goals: null, practiceSpelling: null,
-        progressOverview: null, defaultOverview: null, chosenOverview: null, progressControls: null, repeatOrigins: null,
+        progressOverview: null, defaultOverview: null, chosenOverview: null, progressControls: null, repeatOrigins: null, repeatChanges: null,
     };
     try {
         // Owner and the paired control (before): the signed-in owner reads the exact take.
@@ -490,6 +493,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         const reopened: Record<string, boolean> = {};
         const transcripts: Record<string, ShownTranscript> = {};
         const repeats: RepeatObservation[] = [];
+        const changes: RepeatChangeObservation[] = [];
         for (const id of known) {
             await page.goto(`/progress/${id}`);
             reopened[digestOf(id)] = (await loadedReviewSessionId(page)) === id;
@@ -498,6 +502,18 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
             // Nightly audit Dec 24 (M6, Sam's ruling): a reopened repeat states its saved target, the original tip and only measured
             // signals, with no clarity and no "like" counted. Every loaded take is read; only J1.b's repeat renders the block.
             if (reopened[digestOf(id)]) repeats.push(await repeatObservationOf(page, backendOrigin, anonKey, id, ctx.savedTakes ?? null, isLinkedRepeat(ctx, id), ctx.linkedRepeatOriginalId ?? null));
+            // PO 2027-01-01: the same "What changed" a repeat showed right after recording, and the two takes' own saved scores.
+            const made = ctx.repeats?.find((r) => r.takeId === id);
+            if (made) {
+                const [before, after] = await Promise.all([made.originalId, id].map(async (take) => {
+                    const e = await expectedSessionImprovement(ctx.improvementAdmin ?? null, take, ownerUid);
+                    return e === 'unread' ? e : e.scoreLabel;
+                }));
+                const shown = reopened[digestOf(id)] ? await readRepeatChange(page as never, REPEAT_CHANGE_ROOT.saved) : null;
+                for (const [screen, read] of [['right after recording', made.afterRecording], ['reopened', shown]] as const) {
+                    changes.push({ name: `${made.name}, ${screen}`, read, originalId: made.originalId, before, after });
+                }
+            }
             // Finding 51: on C's own loaded detail, its Session improvement (bounded; returns once settled) and the calculation.
             if (reopened[digestOf(id)] && id === ctx.improvementTakeId) {
                 obs.savedImprovement = await readImprovementScreen(page as never, SAVED_IMPROVEMENT, await pageUid(page), { boundTakeId: id })
@@ -509,6 +525,7 @@ export async function runJ1dLeg(ctx: J1dLegContext): Promise<J1dObservations> {
         obs.reopened = reopened;
         obs.shownTranscripts = transcripts;
         obs.repeatOrigins = repeats.length === known.length ? repeats : null;
+        obs.repeatChanges = ctx.repeats?.length && changes.length === 2 * ctx.repeats.length ? changes : null;
         // The caller named its linked repeat (take B; null when it did not save): the row rests on that take's own comparison.
         obs.ownRepeatExpected = ctx.linkedRepeatTakeId !== undefined;
 

@@ -185,6 +185,12 @@ export const SOURCE_CONTRACTS=Object.freeze([
   // with the turn-key STT browser proof. Wiring only: this consumer records nothing and never runs either file.
   'tests/local/ten-minute-take.spec.ts',
   'tests/e2e/helpers/isolatedRealWorkerApp.ts',
+  // The test label on live runs' public pages: where each live test base attaches it, and the dispatch-only three-session proof's
+  // label before it opens sign-up. Wiring only: no browser opens here and no live run is claimed. What the label does to an
+  // address runs in tests/unit/rwtTestVisit.test.ts; a popup's own first navigation is not covered by either.
+  'tests/live/helpers/deployedLiveTest.ts',
+  'tests/live/helpers/rwtProductionTest.ts',
+  'tests/live/three-session-retention-proof.live.spec.ts',
   // What every browser test's page fails on. Wiring only: the browser tests that use it run in their own CI jobs.
   'tests/e2e/fixtures.ts',
   ...WORKFLOW_CONSOLIDATION_INPUTS,
@@ -330,6 +336,9 @@ const REQUIRED_IMPORTS=Object.freeze({
   'tests/live/rwt-j1-own-account.live.spec.ts':{module:'./helpers/rwtJ1OwnAccount',names:['finalizer','fixture','runJ1cOwnAccount','runJ1dOwnAccount']},
   'tests/live/nightly-leg-recovery.live.spec.ts':{module:'./helpers/rwtNightlyLegRecovery',names:['j7cRepairInput','legCredentialVerdict','legRecoveryReportLine','legRecoveryVerdict','readNightlyClaim','recoverNightlyLeg']},
   'tests/live/nightly-run-inventory.live.spec.ts':{module:'./helpers/rwtNightlyRunInventory',names:['inventoryNightlyRun','readRunInventoryClaim','runInventoryCredentialVerdict','runInventoryReportLine','runInventoryTokenVerdict','runInventoryVerdict']},
+  'tests/live/helpers/deployedLiveTest.ts':{module:'./rwtTestVisit',names:['labelTestVisits']},
+  'tests/live/helpers/rwtProductionTest.ts':{module:'./rwtTestVisit',names:['labelTestVisits']},
+  'tests/live/three-session-retention-proof.live.spec.ts':{module:'./helpers/rwtTestVisit',names:['labelTestVisits']},
   'tests/live/practice-loop-journey.live.spec.ts':{module:'./helpers/practiceLoopJourney',names:['practiceLoopJourneyFailures']},
   [TRIAL_EXPIRY_SPEC]:{module:'./helpers/rwtTrialRefusalBrowser',names:['admittedInstance','observeOwnedExpiryRefusals']},
   [SOURCE_CONTRACTS[0]]:{module:'./canaryStopSaveOracle',names:['collectCanaryStopSave','isOwnedStopSettledInPage','startOwnerId']},
@@ -732,6 +741,22 @@ const wiring={
     "await expect(stop, 'stops by itself at the limit').toBeHidden({ timeout: 60_000 });",
     "expect(found.filter((m) => m.word < 0).map((m) => m.says), 'every part of the talk was saved').toEqual([]);",
     "expect(blocked, 'nothing left this computer').toEqual([]);",
+  ],
+  // Each wire holds its neighbours too, so a label that is removed, or attached after the page is handed over, is refused.
+  'tests/live/helpers/deployedLiveTest.ts':[
+    "if (bypassSecret && baseHost) {",
+    "(url) => { try { return url.host === baseHost; } catch { return false; } },",
+    "await routeVercelBypass(context, baseURL);\n    context.on('page', labelTestVisits);\n    await use(context);",
+  ],
+  'tests/live/helpers/rwtProductionTest.ts':[
+    'await routeVercelBypass(context, baseURL);',
+    "context.on('page', labelTestVisits);\n        context.setDefaultTimeout(RWT_ACTION_TIMEOUT_MS);\n        context.setDefaultNavigationTimeout(RWT_ACTION_TIMEOUT_MS);\n        await use(context);",
+    'await applyRwtIdentity(context, page, await rwtIdentityFor(browser));\n        labelTestVisits(page);\n        const release = applyHumanReflex(page, resolveHumanReflexMs());\n        try {\n            await use(page);',
+  ],
+  'tests/live/three-session-retention-proof.live.spec.ts':[
+    "labelTestVisits(page);\n            await page.goto('/auth/signup');",
+    "expect(surface.release, `deployed __APP_RELEASE__ must equal EXPECT_RELEASE_SHA (${EXPECT_RELEASE_SHA})`).toBe(EXPECT_RELEASE_SHA);",
+    "expect(surface.injected, 'no test/mock injection surfaces on production').toBe(false);",
   ],
   'tests/e2e/fixtures.ts':[
     "if (upperText.includes('CONTENT SECURITY POLICY')) throw new Error(`[E2E_CONTENT_SECURITY_POLICY] ${text}`);",

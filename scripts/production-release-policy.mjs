@@ -230,7 +230,7 @@ export async function readGithub(path) {
     return JSON.parse(await boundedBody(response));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main() {
     const command = process.argv[2];
     const result = command === 'authorize'
         ? await authorizeProductionRelease(inputFromEnvironment(process.env), readGithub)
@@ -244,4 +244,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     console.log(JSON.stringify(result));
     // OFF is an explicit no-op, never qualification. HOLD must remain distinguishable from PASS.
     process.exitCode = result.allowed || result.state === 'OFF' ? 0 : 1;
+}
+
+// Never awaited at the top level: a module loaded above imports this file back, and each would wait for the other for good.
+// Refused until main() has decided: a read that never answers, or an error, must never end as a pass.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    process.exitCode = 1;
+    main().catch(() => { process.exitCode = 1; console.error('The release check could not finish.'); });
 }

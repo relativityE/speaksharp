@@ -2,12 +2,15 @@
 // Main may carry a merged pull request's own green CI only on its first push run and only for identical content.
 // Every other case must run in full, and nothing downstream may mistake a carried job for an executed one.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 import { acceptEngineeringAudit } from '../../scripts/lib/ciBaseOnlyEvidence.mjs';
 import { FULL_RUN_PATTERNS, MERGED_KIND, MERGED_SOURCE_JOBS, acceptMergedAudit, carriedWitness, verifyMergedEngineering } from '../../scripts/lib/ciMergedEvidence.mjs';
+import { PROVEN_THROUGH } from '../../scripts/lib/fullRelease.mjs';
 import { acquireManualSquashTrust } from '../../scripts/lib/releaseSquashTrust.mjs';
 import { generateReleaseRecord, markdownReleaseRecord } from '../../scripts/lib/releaseDocumentationRecord.mjs';
 import { validateReleaseRecordFile } from '../../scripts/lib/releaseRecordFile.mjs';
@@ -265,6 +268,10 @@ describe('the receipt counts only for the first attempt that wrote it', () => {
 });
 
 describe('release qualification, records and history squash keep carried apart from executed', () => {
+    const ranEverything = f => {
+        f.mainRun.run_attempt = 2;
+        f.mainJobs = REQUIRED_RELEASE_JOBS.map(name => ({ name, status: 'completed', conclusion: 'success' }));
+    };
     it('qualifies a carried main by reading the source run again, without any artifact', async () => {
         const f = github();
         expect(await qualifyExactMain(MERGED, f.read)).toEqual({ allowed: true, state: 'QUALIFIED', releaseSha: MERGED, ciRunId: 90, ciAttempt: 1, carriedFrom });
@@ -301,6 +308,42 @@ describe('release qualification, records and history squash keep carried apart f
     ])('holds %s', async (_, change) => {
         const f = github(); change(f);
         expect(await qualifyExactMain(MERGED, f.read)).toEqual({ allowed: false, state: 'HOLD' });
+    });
+    const releaseCommand = (stub, extra = {}) => {
+        const dir = mkdtempSync(join(tmpdir(), 'carried-release-'));
+        try {
+            const preload = join(dir, 'github.mjs');
+            writeFileSync(preload, stub);
+            return spawnSync(process.execPath, ['--import', preload, 'scripts/production-release-policy.mjs', 'authorize'], { encoding: 'utf8', timeout: 20_000,
+                env: { DEPLOY_PRODUCTION: 'true', GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_REPOSITORY: REPO,
+                    EXPECTED_HEAD_SHA: MERGED, GITHUB_SHA: MERGED, GITHUB_RUN_ID: '91', GITHUB_RUN_ATTEMPT: '1', GH_TOKEN: 'x', ...extra } });
+        } finally { rmSync(dir, { recursive: true, force: true }); }
+    };
+    // The release workflow starts this script as its own process. Called as a function it cannot show a hang on its own imports.
+    it.each([
+        ['qualifies a carried main', () => {}, 0, { allowed: true, state: 'QUALIFIED', releaseSha: MERGED, ciRunId: 90, ciAttempt: 1, carriedFrom }],
+        ['holds a carried main whose witness is missing', f => { f.mainJobs.find(j => j.name === 'report').steps = []; }, 1, { allowed: false, state: 'HOLD' }],
+        ['qualifies a main that ran every test itself', ranEverything, 0, { allowed: true, state: 'QUALIFIED', releaseSha: MERGED, ciRunId: 90, ciAttempt: 2 }],
+        ['holds a main whose own test failed', f => { ranEverything(f); f.mainJobs.find(j => j.name === 'e2e-shard-4').conclusion = 'failure'; }, 1, { allowed: false, state: 'HOLD' }],
+    ])('the release command itself %s', async (_, change, status, answer) => {
+        const f = github(); change(f);
+        const answers = { [`/repos/${REPO}/deployments?environment=production-frontend&per_page=100&page=1`]: [{ id: PROVEN_THROUGH }] };
+        await qualifyExactMain(MERGED, async path => (answers[path] = await f.read(path)));
+        const result = releaseCommand(`const answers = ${JSON.stringify(answers)};
+globalThis.fetch = async url => { const body = answers[String(url).replace('https://api.github.com', '')];
+  return new Response(JSON.stringify(body ?? {}), { status: body ? 200 : 404 }); };`);
+        expect(result.stderr).toBe('');
+        expect(JSON.parse(result.stdout)).toEqual(answer);
+        expect(result.status).toBe(status);
+    });
+    it('the release command never ends as a pass when a read never answers', () => {
+        const result = releaseCommand('globalThis.fetch = () => new Promise(() => {});');
+        expect(result).toMatchObject({ signal: null, stdout: '' });
+        expect(result.status).toBe(1);
+    });
+    it('the release command refuses, and names no cause, when it cannot write its decision', () => {
+        const result = releaseCommand('globalThis.fetch = async () => { throw new Error("private-value"); };', { GITHUB_OUTPUT: '/private-value/missing/output' });
+        expect(result).toMatchObject({ status: 1, stdout: '', stderr: 'The release check could not finish.\n' });
     });
     it('a full second attempt qualifies as executed, although the first attempt carried', async () => {
         const f = github(); f.mainRun.run_attempt = 2;

@@ -21,6 +21,8 @@ export const useVocalAnalysis = () => {
     // A6 pause witness: the take these numbers were measured in, or null when no usable audio reached the detector.
     const [pauseMeasuredTake, setPauseMeasuredTake] = useState<number | null>(null);
     const detectorTakeRef = useRef<number | null>(null);
+    /** This take waited on a microphone that sent no sound; measuring starts again when recording really begins. */
+    const waitedForSoundRef = useRef(false);
     const [micWarning, setMicWarning] = useState<string | null>(null);
 
     const clippingFramesRef = useRef(0);
@@ -38,6 +40,7 @@ export const useVocalAnalysis = () => {
         if (isActive && !pauseDetectorRef.current) {
             pauseDetectorRef.current = new PauseDetector();
             detectorTakeRef.current = useSessionStore.getState().pauseTake;
+            waitedForSoundRef.current = false;
             lowVolumeStartRef.current = Date.now();
         }
 
@@ -88,6 +91,13 @@ export const useVocalAnalysis = () => {
     const processAudioFrame = (audioData: Float32Array) => {
         if (!isActive) return;
         
+        const { micNoSound, captureLive } = useSessionStore.getState();
+        if (micNoSound) waitedForSoundRef.current = true;
+        else if (waitedForSoundRef.current && captureLive) {
+            waitedForSoundRef.current = false;
+            pauseDetectorRef.current = new PauseDetector();
+        }
+
         // Feed frame to pause detector
         pauseDetectorRef.current?.processAudioFrame(audioData);
 

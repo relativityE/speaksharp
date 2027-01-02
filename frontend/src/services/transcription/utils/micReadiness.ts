@@ -29,7 +29,7 @@ export interface MicReadinessParams {
   minConsecutiveCleanFrames: number;
   /** Safety floor: never release before this (ms from the first delivered frame). */
   minWarmupMs: number;
-  /** Fallback ceiling: always release by this even if RMS never settles (ms from first frame). */
+  /** Fallback ceiling: once sound arrives, release by this even if RMS never settles (ms from first frame). */
   maxWarmupMs: number;
   /** How many recent clean-frame RMS values define "settled". */
   stabilityWindowFrames: number;
@@ -64,6 +64,7 @@ export function isCleanAudioFrame(frame: Float32Array | null | undefined): boole
  */
 export class MicReadinessGate {
   private consecutiveClean = 0;
+  private _heardSound = false;
   private firstObservedAtMs: number | null = null;
   private rmsRing: number[] = [];
   private fired = false;
@@ -82,6 +83,7 @@ export class MicReadinessGate {
 
     const { clean, rms } = frameStats(frame);
     if (clean) {
+      this._heardSound = true;
       this.consecutiveClean++;
       this.rmsRing.push(rms);
       if (this.rmsRing.length > this.p.stabilityWindowFrames) this.rmsRing.shift();
@@ -121,6 +123,10 @@ export class MicReadinessGate {
   get isReady(): boolean {
     return this.fired;
   }
+  /** False while every frame so far was digital silence: the gate never releases on those, so the caller must say so. */
+  get heardSound(): boolean {
+    return this._heardSound;
+  }
   /** Why the gate released (telemetry/tuning). Null until fired. */
   get fireReason(): MicReadyReason | null {
     return this._fireReason;
@@ -136,6 +142,7 @@ export class MicReadinessGate {
 
   reset(): void {
     this.consecutiveClean = 0;
+    this._heardSound = false;
     this.firstObservedAtMs = null;
     this.rmsRing = [];
     this.fired = false;

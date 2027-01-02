@@ -28,6 +28,25 @@ describe('pause witness from the page detector', () => {
         expect(result.current.pauseMeasuredTake).toBeNull();
     });
 
+    it('the wait on a microphone that sent no sound is not the speaker’s silence', () => {
+        const take = (waitSeconds: number) => {
+            const { result } = renderHook(() => useVocalAnalysis());
+            act(() => { useSessionStore.setState({ micNoSound: waitSeconds > 0, captureLive: waitSeconds === 0 }); result.current.setIsActive(true); });
+            const play = (seconds: number, frame: () => Float32Array) => {
+                for (let s = 0; s < seconds; s += 1) act(() => { result.current.processAudioFrame(frame()); vi.advanceTimersByTime(1000); });
+            };
+            play(waitSeconds, () => new Float32Array(160));
+            act(() => { useSessionStore.setState({ micNoSound: false, captureLive: true }); });
+            play(6, speech); play(3, () => new Float32Array(160)); play(6, speech);
+            act(() => { result.current.setIsActive(false); });
+            useSessionStore.setState({ captureLive: false });
+            return result.current.pauseMetrics;
+        };
+        const plain = take(0);
+        expect(plain.totalPauses).toBeGreaterThan(0);
+        expect(take(20)).toEqual(plain);
+    });
+
     it('CASUALTY: a detector left over from an earlier take cannot vouch for the next one', () => {
         const { result } = renderHook(() => useVocalAnalysis());
         act(() => { result.current.setIsActive(true); });

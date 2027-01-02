@@ -24,9 +24,9 @@ const J1_LEGS = ['J1.a', 'J1.b'];
 const j1 = (change) => P.dispatchChecks({ dispatchId: 'J1', suites: scored(J1, J1_LEGS, change) });
 const at = (leg, checks, row) => checks[leg][rowsForLeg(leg).indexOf(row)];
 
-test('the module lists all 23 legs and all 305 of their planned rows: 101 of J1.a, J1.b, J3.a and J3.b mapped to receipt steps, 37 scored by J8 own mapping, 134 their own receipt rows, 33 on facts of the trial and local-stack receipts', () => {
+test('the module lists all 23 legs and all 308 of their planned rows: 101 of J1.a, J1.b, J3.a and J3.b mapped to receipt steps, 37 scored by J8 own mapping, 137 their own receipt rows, 33 on facts of the trial and local-stack receipts', () => {
     assert.deepEqual(P.LEGS, ['J1.a', 'J1.b', 'J1.c', 'J1.d', 'J1.e', 'J1.f', 'J2', 'J3.a', 'J3.b', 'J4.a', 'J4.b', 'J5.a', 'J5.b', 'J5.c', 'J6', 'J7.a', 'J7.b', 'J7.c', 'J7.d', 'J8.a', 'J8.b', 'J8.c', 'J9.a']);
-    assert.deepEqual(P.LEGS.map((l) => rowsForLeg(l).length), [17, 15, 8, 28, 7, 5, 8, 36, 33, 14, 16, 8, 11, 15, 14, 7, 7, 6, 5, 13, 19, 5, 8]);
+    assert.deepEqual(P.LEGS.map((l) => rowsForLeg(l).length), [17, 15, 8, 29, 7, 5, 8, 36, 33, 14, 16, 8, 13, 15, 14, 7, 7, 6, 5, 13, 19, 5, 8]);
     assert.ok(P.MAPPED_LEGS.every((leg) => rowsForLeg(leg).every((row) => P.sourcesOf(leg, row).length > 0 || P.unavailableReason(leg, row))));
     assert.deepEqual(P.UNAVAILABLE, {
         'J1.f': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' }, 'J7.d': { 'start-press-budget': 'leg-never-records', 'no-cloud-stt': 'leg-never-records' },
@@ -205,7 +205,7 @@ test('the report lists every planned row once, from this run\'s own files, and n
     const write = async (artifact, file, body) => { await fs.mkdir(path.join(root, artifact), { recursive: true }); await fs.writeFile(path.join(root, artifact, file), JSON.stringify(body)); };
     const report = () => reportFromHostedArtifacts({ root, binding });
     const empty = (await report()).supplemental.plannedChecks;
-    assert.deepEqual(empty.tally, { planned: 305, PASS: 0, FAIL: 0, NOT_PROVEN: 305 });
+    assert.deepEqual(empty.tally, { planned: 308, PASS: 0, FAIL: 0, NOT_PROVEN: 308 });
     assert.ok(Object.values(empty.legs).flatMap(Object.values).every((r) => r.reason === 'leg-not-executed'));
     const j1Disposition = { admitted: true, executed: true, qualification: 'nightly-only', stop: false, executedLegs: J1_LEGS, legs: { 'J1.a': 'FAIL', 'J1.b': 'HOLD' }, binding };
     const plannedChecks = P.publishedChecks(j1({ 'session PDF': 'FAIL' }));
@@ -213,14 +213,14 @@ test('the report lists every planned row once, from this run\'s own files, and n
     const j4a = { ...ORDINARY('J4.a', { [rowsForLeg('J4.a')[3]]: 'HOLD' }), identity: { runId: '126', attempt: 1, orchestrationSha, servedSha, dispatchId: 'J4.a' } };
     await write('nightly-disposition-J4.a-126-1', 'nightly-disposition.json', j4a);
     const full = await report(), { legs, tally } = full.supplemental.plannedChecks;
-    assert.equal(tally.planned, 305);
+    assert.equal(tally.planned, 308);
     assert.equal(full.journeys.find((j) => j.journey === 'J4').subtests[0].executed, true);
     assert.deepEqual(Object.values(legs['J4.a']).map((r) => r.reason ?? r.result), rowsForLeg('J4.a').map((_, i) => (i === 3 ? 'check-held' : 'PASS')));
     assert.ok(Object.values(legs['J6']).every((r) => r.reason === 'leg-not-executed'));
     assert.equal(tally.FAIL, 1);
     assert.equal(legs['J1.a'][rowsForLeg('J1.a').find((r) => r.endsWith(':pdf-owner-take'))].from, 'session-pdf');
     const summary = renderHostedNightlySummary(full);
-    assert.match(summary, new RegExp(`${tally.PASS} of 305 passed on their own checks, 1 failed, ${tally.NOT_PROVEN} not proven`));
+    assert.match(summary, new RegExp(`${tally.PASS} of 308 passed on their own checks, 1 failed, ${tally.NOT_PROVEN} not proven`));
     assert.match(summary, /pdf-owner-take FAIL \(check-failed: session-pdf\)/);
     // Without the results, every verdict and count is the same.
     await write('nightly-coaching-J1-126-1', 'nightly-coaching-disposition.json', j1Disposition);
@@ -343,7 +343,7 @@ test('missing, duplicate or malformed row results never stop the report and neve
         await write(artifact, file, text);
         const report = await reportFromHostedArtifacts({ root, binding, planDigest: plan.digest }).catch((e) => assert.fail(`${why}: ${e.message}`));
         assert.ok(renderHostedNightlySummary(report).includes('### Planned checks, one by one'), why);
-        assert.equal(report.supplemental.plannedChecks.tally.planned, 305, why);
+        assert.equal(report.supplemental.plannedChecks.tally.planned, 308, why);
         return report.selection.parents;
     };
     const held = rowDiagnostics([{ suite: J1, assertions: [{ assertion: 'session PDF', verdict: 'HOLD' }] }], { dispatchSuites: DISPATCHES.find((d) => d.id === 'J1').suites });

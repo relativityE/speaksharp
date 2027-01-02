@@ -54,6 +54,7 @@ const LEGS: Record<string, Leg> = {
         asks: ["watch.setFaultPhase(false);\n        // A selected nightly may end here (J5.a)", "if (cancelled.status === 'PASS' && noUnexpectedResume && await leaseGoneForCheckpoint(admin as never, uid, 0)) stopAtCheckpoint("] },
     'J5.b': { suite: 'abandon-and-two-tabs-navigate-away', spec: 'rwt-abandon-and-two-tabs.live.spec', from: 'async function abandonAndReturn(', to: 'test.describe(', guard: ['leaving saved the left take', 'return does not resume the abandoned take'], final: ['no Cloud STT request'],
         stops: [{ before: 'the next take starts', rows: ['cold first press keeps the mic disabled while the model loads', 'take is recording before leaving',
+            'no sound before recording is said on screen, and recording starts when sound arrives',
             'a muted microphone is said on screen and clears when sound returns', 'leave prompt answered Leave', 'leaving mid-recording releases the microphone',
             'return does not resume the abandoned take', 'leaving saved the left take', 'recovery notice is truthful'] }],
         next: "creations.arm('B');",
@@ -219,7 +220,7 @@ describe('J1.c, J1.d, J4.b, J5.a, J5.b, J6 and J7.a stopped once their picked ch
         const written = (r: string) => (NAMED[r] ? `receipt.row(${NAMED[r]}` : `receipt.row('${r.replaceAll("'", "\\'")}'`);
         const at = (text: string) => { const i = source.indexOf(text); if (i < 1) throw new Error(`not in the journey: ${text}`); return i; };
         expect(source.split(/stopAtCheckpoint\((?:j\.)?receipt,/)).toHaveLength(stops.length + 1);
-        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !r.startsWith('cold first press')).map((r) => at(written(r)))), at(`receipt, '${s.before}');`)]);
+        const order = stops.flatMap((s) => [Math.max(...s.rows.filter((r) => !/^(cold first press|no sound before recording)/.test(r)).map((r) => at(written(r)))), at(`receipt, '${s.before}');`)]);
         expect([...order, at(next)]).toEqual([...order, at(next)].sort((a, b) => a - b));
         for (const text of asks) expect(source).toContain(text);
         expect(source).toMatch(/if \(error instanceof CheckpointReached\) (?:return;|\{ watch\.setFaultPhase\(false\); return; \})\n *receipt\.row\('scenario execution', 'FAIL'[\s\S]{0,140}?\} finally \{\n *await finish\(\);|\} catch \(error\) \{\n *endAtCheckpoint\(error\);\n *\} finally \{\n *await finish\(\);/);

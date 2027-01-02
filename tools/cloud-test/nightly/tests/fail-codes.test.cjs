@@ -109,6 +109,18 @@ test('nightly 51804393186: J1.d\'s repeat page publishes why it failed or held, 
     assert.equal(publishedFailCodes(id, ['focus_not_default']), null);
 });
 
+test('J1.d\'s "What changed" row publishes why it failed or held, from its own verdict\'s reasons only', () => {
+    const { REPEAT_CHANGE_REASONS } = require('../fail-codes.cjs');
+    const helper = src('tests/live/helpers/rwtRepeatChange.ts');
+    const written = new Set([...helper.matchAll(/(?:(?:hold|fail)\(|status: 'HOLD', reason: )'([a-z_]+)'/g)].map((m) => m[1]));
+    assert.deepEqual([...REPEAT_CHANGE_REASONS].sort(), [...written].sort());
+    const step = 'J1.d:repeat-shows-what-changed';
+    const seen = (reason, suite = 'returning-signout-j1d') => observedFailCodes({ step, verdict: 'FAIL' }, [{ step, verdict: 'FAIL', evidence: { reason } }], suite);
+    assert.deepEqual(seen('score_wrong'), ['score_wrong']);
+    assert.deepEqual(seen('Score: 51 to 73'), [UNLISTED]);
+    assert.equal(seen('score_wrong', 'one-instance-strict'), null, 'another suite');
+});
+
 test('nightly 52581830652: the rows that named no cause publish exactly their producer\'s reasons', () => {
     const codes = require('../fail-codes.cjs');
     const union = (file, name) => new Set([...new RegExp(`export type ${name} = ([\\s\\S]*?);`).exec(src(file))[1].matchAll(/'([a-z_]+)'/g)].map((m) => m[1]));
