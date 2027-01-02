@@ -48,7 +48,7 @@ describe('pauses are measured from the first speech to the last (criterion 6)', 
     it('no speech, or only a hum, measures no pauses and says so', () => {
         for (const parts of [[[0.001, 30_000]], [[0.02, 30_000]], [[0.3, 50], [0.001, 10_000]]] as Part[][]) {
             const none = measure(parts);
-            expect(none.heard, JSON.stringify(parts)).toBe(false);
+            expect(none.heard).toBe(false);
             expect(none).toMatchObject({ totalPauses: 0, silencePercentage: 0 });
             expect(none.speechSpanSeconds).toBeUndefined();
         }
