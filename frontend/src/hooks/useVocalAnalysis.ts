@@ -18,7 +18,7 @@ export const useVocalAnalysis = () => {
         transitionPauses: 0,
         extendedPauses: 0,
     });
-    // A6 pause witness: the take these numbers were measured in, or null when no usable audio reached the detector.
+    // A6 pause witness: the take these numbers were measured in, or null when the detector heard no speech.
     const [pauseMeasuredTake, setPauseMeasuredTake] = useState<number | null>(null);
     const detectorTakeRef = useRef<number | null>(null);
     /** This take waited on a microphone that sent no sound; measuring starts again when recording really begins. */
@@ -48,7 +48,7 @@ export const useVocalAnalysis = () => {
             // Get final metrics before resetting
             const finalMetrics = pauseDetectorRef.current.getMetrics();
             setPauseMetrics(finalMetrics);
-            setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredAudio() ? detectorTakeRef.current : null);
+            setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredSpeech() ? detectorTakeRef.current : null);
             pauseDetectorRef.current = null;
             resetWarnings();
             setMicLevel(0);
@@ -67,7 +67,7 @@ export const useVocalAnalysis = () => {
         const interval = setInterval(() => {
             if (pauseDetectorRef.current) {
                 setPauseMetrics(pauseDetectorRef.current.getMetrics());
-                setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredAudio() ? detectorTakeRef.current : null);
+                setPauseMeasuredTake(pauseDetectorRef.current.hasMeasuredSpeech() ? detectorTakeRef.current : null);
             }
         }, 1000);
 

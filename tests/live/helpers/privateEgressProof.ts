@@ -245,7 +245,8 @@ const PAUSES = counts('totalPauses averagePauseDuration longestPause pausesPerMi
 /** #1818: a finished save may also carry one constant saying a complete filler pass was used. Exactly 1, and never in a checkpoint. */
 /** #1818: the listed ways a take's fillers were counted (frontend/src/contracts/fillerMethod.ts). 1 is only ever a draft kept from before an update. */
 const FILLER_MARK_VALUES: readonly number[] = [1, 2, 3, 4, 5];
-const SAVED_PAUSES: Type = { ...(PAUSES as Record<string, Type>), 'fillerPass?': 'fillerPass' };
+/** `speechSpanSeconds`: a finished save's pauses were measured over this many seconds of speech (frontend/src/contracts/pauseMethod.ts). Never in a checkpoint. */
+const SAVED_PAUSES: Type = { ...(PAUSES as Record<string, Type>), 'fillerPass?': 'fillerPass', 'speechSpanSeconds?': 'num' };
 const ID = { p_instance_id: 'pageId' } as const;
 const LEASE = { p_lease_id: 'leaseId' } as const;
 

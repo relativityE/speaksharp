@@ -60,6 +60,7 @@ import { flattenToFillerCounts, deriveNextActionSignal } from '@/utils/nextActio
 import { PRIV_STT } from './transcription/sttConstants';
 import { useSessionStore, type FinalTakeMetrics, type SavedTakeSnapshot } from '@/stores/useSessionStore';
 import { hasValidPauseEvidence, PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/contracts/pauseEvidence';
+import { isSpeechSpan, SPEECH_SPAN_KEY } from '@/contracts/pauseMethod';
 import { countedFillerTotal } from '@/utils/fillerTiers';
 import { fillerCountClaimable, fillerCountRan, fillerEvidenceKind } from '@/contracts/fillerEvidence';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -6857,6 +6858,9 @@ export class SpeechRuntimeController {
                             // Zeros this take's own detector measured are marked, so the saved row can be told from "nothing was heard".
                             const pausesMeasured = store.pauseMeasuredTake !== null && store.pauseMeasuredTake === store.pauseTake;
                             if (!hasValidPauseEvidence(finalPauseMetrics) && hasValidPauseEvidence(finalPauseMetrics, pausesMeasured)) finalPauseMetrics[PAUSES_MEASURED_KEY] = PAUSES_MEASURED;
+                            // Criterion 6: these pauses were measured from the first speech to the last, for this many seconds.
+                            const speechSpan = store.pauseMetrics?.speechSpanSeconds;
+                            if (isSpeechSpan(speechSpan)) finalPauseMetrics[SPEECH_SPAN_KEY] = speechSpan;
                             // #1818: `finalFillerCounts` was counted on `finalTranscript`; say which way that text was decoded.
                             if (result.countedTranscript && savedFromFinalDecode(finalTranscript, result.countedTranscript.text)) finalPauseMetrics[FILLER_PASS_KEY] = result.countedTranscript.mark;
                             const finalMetrics = {

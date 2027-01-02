@@ -18,7 +18,7 @@ vi.mock('@/services/audio/pauseDetector', () => {
                 extendedPauses: 2,
             }),
             reset: vi.fn(),
-            hasMeasuredAudio: vi.fn(() => true),
+            hasMeasuredSpeech: vi.fn(() => true),
             isMeaningfullySilent: vi.fn().mockReturnValue(false),
         })),
     };

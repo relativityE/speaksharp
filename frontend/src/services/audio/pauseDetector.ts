@@ -11,7 +11,16 @@ export interface PauseMetrics {
     silencePercentage: number;
     transitionPauses: number; // 0.5s - 1.5s
     extendedPauses: number;   // > 1.5s
+    /** Criterion 6: seconds from the first speech to the last, which everything above is measured over. Absent when no speech was found. */
+    speechSpanSeconds?: number;
+    /** The same numbers over the whole recording, as every take was measured before. Only a closed-tab checkpoint saves these. */
+    wholeRecording?: Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'>;
 }
+
+/** Sound between two pauses. `loudMs` leaves out the short gaps inside it; `peak` is its loudest frame. */
+interface Sound { start: number; end: number; loudMs: number; peak: number }
+/** A mouse click, a key or a knock is over sooner than this. */
+const MIN_SPEECH_MS = 200;
 
 export class PauseDetector {
     private baseThreshold: number;
@@ -20,6 +29,8 @@ export class PauseDetector {
     private pauses: { start: number; end: number }[] = [];
     private currentPauseStart: number | null = null;
     private isSilent: boolean = false;
+    private sounds: Sound[] = [];
+    private loudSince: number | null = null;
     private sessionStartTime: number;
     private noiseFloor: number = 0.001; // Initial floor
     private rollingRMS: number[] = [];
@@ -57,6 +68,7 @@ export class PauseDetector {
                 // Silence just started
                 this.isSilent = true;
                 this.currentPauseStart = now;
+                this.endLoud(now);
             }
         } else {
             // Audio is not silent (person is speaking)
@@ -72,7 +84,35 @@ export class PauseDetector {
                 this.isSilent = false;
                 this.currentPauseStart = null;
             }
+            this.hearLoud(rms, now);
         }
+    }
+
+    private hearLoud(rms: number, now: number): void {
+        if (!Number.isFinite(rms)) return;
+        const last = this.sounds[this.sounds.length - 1];
+        if (this.loudSince !== null && last) { last.end = now; last.peak = Math.max(last.peak, rms); return; }
+        this.loudSince = now;
+        // A gap too short to be a pause is inside speech, not between two sounds.
+        if (last && now - last.end < this.minPauseDuration) { last.end = now; last.peak = Math.max(last.peak, rms); return; }
+        this.sounds.push({ start: now, end: now, loudMs: 0, peak: rms });
+    }
+
+    private endLoud(now: number): void {
+        const last = this.sounds[this.sounds.length - 1];
+        if (this.loudSince !== null && last) { last.loudMs += now - this.loudSince; last.end = now; }
+        this.loudSince = null;
+    }
+
+    /**
+     * From the first speech to the last. A click is too short to be speech. A steady hum is loud only until the threshold has learned it,
+     * so a sound that never rose above the level learned since is not speech either.
+     */
+    private speechSpan(now: number): { start: number; end: number } | null {
+        const speech = this.sounds.map((sound, i) => (this.loudSince !== null && i === this.sounds.length - 1
+            ? { ...sound, end: now, loudMs: sound.loudMs + now - this.loudSince } : sound))
+            .filter((sound) => sound.loudMs >= MIN_SPEECH_MS && sound.peak >= this.silenceThreshold);
+        return speech.length > 0 ? { start: speech[0].start, end: speech[speech.length - 1].end } : null;
     }
 
     /**
@@ -110,12 +150,23 @@ export class PauseDetector {
         return this.measuredFrames > 0;
     }
 
-    /**
-     * Get pause metrics
-     */
+    /** Whether any speech was heard. Without it there is nothing to measure pauses inside. */
+    public hasMeasuredSpeech(nowMs?: number): boolean {
+        return this.speechSpan(nowMs ?? Date.now()) !== null;
+    }
+
+    /** The take's pauses, from its first speech to its last. Quiet before and after is not a pause in the talk. */
     public getMetrics(nowMs?: number): PauseMetrics {
         const now = nowMs ?? Date.now();
-        const sessionDurationSeconds = (now - this.sessionStartTime) / 1000;
+        const wholeRecording = this.wholeRecordingMetrics(now);
+        const span = this.speechSpan(now);
+        if (!span) return { ...this.summarize([], 0), wholeRecording };
+        const seconds = (span.end - span.start) / 1000;
+        const inside = this.pauses.filter((pause) => pause.start >= span.start && pause.end <= span.end);
+        return { ...this.summarize(inside, seconds), speechSpanSeconds: seconds, wholeRecording };
+    }
+
+    private wholeRecordingMetrics(now: number): Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'> {
         const pauses = [...this.pauses];
 
         if (this.isSilent && this.currentPauseStart !== null) {
@@ -127,7 +178,10 @@ export class PauseDetector {
                 });
             }
         }
+        return this.summarize(pauses, (now - this.sessionStartTime) / 1000);
+    }
 
+    private summarize(pauses: ReadonlyArray<{ start: number; end: number }>, seconds: number): Omit<PauseMetrics, 'speechSpanSeconds' | 'wholeRecording'> {
         if (pauses.length === 0) {
             return {
                 totalPauses: 0,
@@ -146,15 +200,15 @@ export class PauseDetector {
         const transitionPauses = pauseDurations.filter(d => d >= 0.5 && d <= 1.5).length;
         const extendedPauses = pauseDurations.filter(d => d > 1.5).length;
 
-        const silencePercentage = sessionDurationSeconds > 0
-            ? Math.min(100, (totalPauseDuration / sessionDurationSeconds) * 100)
+        const silencePercentage = seconds > 0
+            ? Math.min(100, (totalPauseDuration / seconds) * 100)
             : 0;
 
         return {
             totalPauses: pauses.length,
             averagePauseDuration: totalPauseDuration / pauses.length,
             longestPause: Math.max(...pauseDurations),
-            pausesPerMinute: (sessionDurationSeconds / 60) > 0 ? pauses.length / (sessionDurationSeconds / 60) : 0,
+            pausesPerMinute: seconds > 0 ? pauses.length / (seconds / 60) : 0,
             silencePercentage,
             transitionPauses,
             extendedPauses,
@@ -185,6 +239,8 @@ export class PauseDetector {
     public reset(startTime?: number): void {
         this.measuredFrames = 0;
         this.pauses = [];
+        this.sounds = [];
+        this.loudSince = null;
         this.currentPauseStart = null;
         this.isSilent = false;
         this.sessionStartTime = startTime ?? Date.now();

@@ -113,8 +113,8 @@ describe('#5.7 Risk 4 — pause timing anchored to session start, not the first 
     // And it must NOT match a first-frame-anchored detector, which would shrink the window and inflate rates.
     const firstFrameAnchored = new PauseDetector(undefined, undefined, firstFrameDelay);
     for (const [amp, t] of stream) firstFrameAnchored.processAudioFrame(frame(amp), t);
-    expect(anchored.getSnapshot().delivery!.pauseMetrics!.pausesPerMinute)
-      .toBeLessThan(firstFrameAnchored.getMetrics(lastT).pausesPerMinute);
+    expect(anchored.getSnapshot().delivery!.pauseMetrics!.wholeRecording!.pausesPerMinute)
+      .toBeLessThan(firstFrameAnchored.getMetrics(lastT).wholeRecording!.pausesPerMinute);
   });
 });
 

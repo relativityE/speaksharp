@@ -67,7 +67,9 @@ export function buildTakeCheckpoint(input: TakeCheckpointInput): TakeCheckpoint 
         userWords,
     });
     if (!(metrics.wordCount >= 1)) return null;
-    const pauses = (input.pauseMetrics ?? null) as Record<string, unknown> | null;
+    // The server accepts only the older pause fields here, with no way to say how they were measured, so a checkpoint keeps the older way.
+    const given = (input.pauseMetrics ?? null) as (Record<string, unknown> & { wholeRecording?: Record<string, unknown> }) | null;
+    const pauses = given?.wholeRecording ?? given;
     const pause_metrics = pauses
         ? PAUSE_KEYS.reduce<Record<string, number>>((acc, k) => {
             const v = pauses[k];

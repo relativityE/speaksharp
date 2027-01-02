@@ -147,12 +147,10 @@ describe('Private pause metrics → saved take (real page Stop, real vocal analy
         await framesUntil(6_100, speech);
         expect(useSessionStore.getState().pauseMetrics?.totalPauses, 'pause 1 reached the live metrics').toBe(1);
 
-        // Pause 2 (700 ms) starts and ends after the 6 s sample; Stop is pressed before the 7 s sample.
-        await framesUntil(6_800, silence);
-        // Speech closes the interval at 6.8 s; Stop does not require advancing the sampler clock again.
-        await act(async () => {
-            (controller as unknown as Priv).serviceCallbacks.onAudioData?.(speech(Date.now() - T0));
-        });
+        // Pause 2 (550 ms) starts and ends after the 6 s sample; Stop is pressed before the 7 s sample.
+        await framesUntil(6_650, silence);
+        // Speech closes the interval at 6.65 s and goes on long enough to be speech, not a click; Stop does not require advancing the sampler clock again.
+        await framesUntil(6_950, speech);
         expect(Date.now() - T0).toBeLessThan(7_000);
         expect(useSessionStore.getState().pauseMetrics?.totalPauses, 'control: the live metrics have not shown pause 2').toBe(1);
 

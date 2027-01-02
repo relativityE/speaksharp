@@ -48,9 +48,10 @@ describe('Phase 5.6 — each event type published flows to a correct live snapsh
     publishTelemetry({ type: 'transcript.partial', mode: 'private', t: 0, text: 'um so', sequence: 0 });
     publishTelemetry({ type: 'transcript.final', mode: 'private', t: 5, text: transcript, sequence: 1, replacesRollingTranscript: true });
     publishTelemetry({ type: 'audio.frame', mode: 'private', t: 0, sampleRate: 16000, frame: frame(0.1) });   // speaking
-    publishTelemetry({ type: 'audio.frame', mode: 'private', t: 100, sampleRate: 16000, frame: frame(0) });   // silence begins
-    publishTelemetry({ type: 'audio.frame', mode: 'private', t: 800, sampleRate: 16000, frame: frame(0.1) }); // 700ms gap → 1 pause
-    publishTelemetry({ type: 'session.tick', mode: 'private', t: 1000, elapsedSeconds: elapsed });
+    publishTelemetry({ type: 'audio.frame', mode: 'private', t: 300, sampleRate: 16000, frame: frame(0) });   // silence begins
+    publishTelemetry({ type: 'audio.frame', mode: 'private', t: 1000, sampleRate: 16000, frame: frame(0.1) }); // 700ms gap → 1 pause
+    publishTelemetry({ type: 'audio.frame', mode: 'private', t: 1300, sampleRate: 16000, frame: frame(0.1) }); // longer than a click
+    publishTelemetry({ type: 'session.tick', mode: 'private', t: 1400, elapsedSeconds: elapsed });
 
     const snap = engine.getSnapshot();
     const core = calculateCoreSessionMetrics({ transcript, durationSeconds: elapsed, fillerData: undefined });

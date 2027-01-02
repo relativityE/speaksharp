@@ -51,6 +51,7 @@ import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
 import { liveTipFromMetrics, type TwoTakeaways } from '@/utils/liveCoaching';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
 import { calculateRatePerMinute, selectReviewFillerSnapshot } from '@/utils/sessionAnalysis';
 import { FillerBreakdown } from './FillerBreakdown';
 import { isCountedFillerText } from '@/utils/fillerTiers';
@@ -697,7 +698,9 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // PO 2026-12-23: pace, pauses and fillers per minute after recording, each over the SAVED length, exactly as Progress shows.
     const perMinute = (count: number | null) => count !== null && reviewSeconds !== null && reviewSeconds > 0
         ? calculateRatePerMinute(count, reviewSeconds, 1) : null;
-    const reviewPauseRate = inAfter && reviewPauses.kind === 'measured' ? perMinute(reviewPauses.count) : null;
+    // Criterion 6: pauses are measured from the first speech to the last, so their rate is over that; older takes stay over the whole length.
+    const pauseSeconds = inAfter && reviewPauses.kind === 'measured' ? pauseDenominatorSeconds(reviewPauses.measurements, reviewSeconds) : null;
+    const reviewPauseRate = reviewPauses.kind === 'measured' && pauseSeconds !== null ? calculateRatePerMinute(reviewPauses.count, pauseSeconds, 1) : null;
     const reviewPauseReason = inAfter && reviewPauses.kind === 'unavailable' ? reviewPauses.reason : null;
     const reviewFillerRate = perMinute(reviewFillerCount);
     // Every "—" in the Focus delivery strip states its own reason, so a missing filler rate is never left unexplained.
