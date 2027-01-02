@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pauseDenominatorSeconds, pauseMethodOf, samePauseMethod } from '../pauseMethod';
+import { pauseDenominatorSeconds, pauseMethodOf, pausesComparable, samePauseMethod } from '../pauseMethod';
 import { judgedSilencePercent } from '../pausePractice';
 
 const old = { silencePercentage: 26, transitionPauses: 8, extendedPauses: 2, longestPause: 3.4 };
@@ -17,6 +17,14 @@ describe('how a take\u2019s pauses were measured (criterion 6)', () => {
             expect(samePauseMethod(unreadable, unreadable), String(bad)).toBe(false);
             expect(pauseDenominatorSeconds(unreadable, 56), String(bad)).toBeNull();
         }
+    });
+    it('compares pauses only between takes that have real ones, measured the same way', () => {
+        const full = { totalPauses: 8, averagePauseDuration: 1.1, longestPause: 1.3, pausesPerMinute: 9, silencePercentage: 18, transitionPauses: 8, extendedPauses: 0 };
+        const unheard = Object.fromEntries(Object.keys(full).map((k) => [k, 0]));
+        expect(pausesComparable(full, full)).toBe(true);
+        expect(pausesComparable({ ...full, speechSpanSeconds: 50 }, { ...full, speechSpanSeconds: 60 })).toBe(true);
+        expect(pausesComparable(full, { ...full, speechSpanSeconds: 50 })).toBe(false);
+        for (const none of [unheard, {}, null, undefined]) expect(pausesComparable(full, none), 'no mark and nothing heard is not an older measurement').toBe(false);
     });
     it('divides a new take\u2019s rate by its speech and an old one\u2019s by its whole length', () => {
         expect(pauseDenominatorSeconds(now, 56)).toBe(50);

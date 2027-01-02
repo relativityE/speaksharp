@@ -1,3 +1,5 @@
+import { hasValidPauseEvidence } from './pauseEvidence';
+
 /**
  * Criterion 6: which part of a take its pauses were measured over. Until 2027-01 that was the whole recording, so the quiet before the
  * first word and before Stop counted as pauses. Now it is from the first speech to the last. The same recording gives a different
@@ -26,11 +28,15 @@ export function pauseMethodOf(savedMeasurements: unknown): PauseMethod | null {
     return isSpeechSpan((savedMeasurements as Record<string, unknown>)[SPEECH_SPAN_KEY]) ? 'speech_span' : null;
 }
 
-/** Both takes' pauses were measured the same known way. */
+/** Both takes' measurements were made the same known way. It does not say that either take has pauses to compare. */
 export function samePauseMethod(a: unknown, b: unknown): boolean {
     const method = pauseMethodOf(a);
     return method !== null && method === pauseMethodOf(b);
 }
+
+/** Both takes have real pause measurements, made the same way. A take nobody was heard in has none, whatever its zeros say. */
+export const pausesComparable = (a: unknown, b: unknown): boolean =>
+    hasValidPauseEvidence(a) && hasValidPauseEvidence(b) && samePauseMethod(a, b);
 
 /** The seconds a take's pause rate is divided by: its speech when that was measured, else its whole length. Null when neither is known. */
 export function pauseDenominatorSeconds(savedMeasurements: unknown, durationSeconds: unknown): number | null {
