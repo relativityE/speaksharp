@@ -11,6 +11,7 @@ import {
     calculateFillerWordTrends,
     calculateTopFillerWords,
 } from '../lib/analyticsUtils';
+import { pauseMethodOf } from '../contracts/pauseMethod';
 import type { PracticeSession } from '../types/session';
 import type { AllTimeAggregate, AnalyticsSummary, OverallStats, WeeklyActivityDay, WeeklyAggregate } from '../types/analytics';
 import { DASHBOARD_PAGINATION_LIMIT } from '../config/env';
@@ -213,6 +214,7 @@ export const useAnalytics = () => {
             logger.debug('[useAnalytics] Using summary data from RPC');
             const rpcOverallStats = summaryData.overallStats as unknown as Record<string, unknown>;
             const recentStats = calculateOverallStats(sessionHistory);
+            const timedOverSpeech = sessionHistory.some((s) => pauseMethodOf(s.pause_metrics) === 'speech_span');
             return {
                 ...summaryData,
                 overallStats: {
@@ -224,10 +226,13 @@ export const useAnalytics = () => {
                     // contract instead of migrating it: the RPC gives `totalPracticeTime` in ROUNDED
                     // MINUTES and `totalSessions`, which is enough to derive both fields.
                     ...adaptRpcDurations(rpcOverallStats),
-                    averageWPM: rpcAggregateWithEvidence(
+                    // Criterion 6: the RPC divides every take's words by its whole recording, so once a loaded take's pace was measured
+                    // over its speech, the average comes from the loaded takes measured the newest way.
+                    averageWPM: timedOverSpeech ? recentStats.averageWPM : rpcAggregateWithEvidence(
                         rpcOverallStats.wpmContributorCount,
                         rpcOverallStats.avgWpm,
                     ),
+                    paceMethodsMixed: timedOverSpeech,
                     // The RPC's legacy `avgAccuracy` key holds clarity, not STT accuracy — v4 adds an
                     // explicit `avgClarity` and keeps `avgAccuracy` as a compatibility alias, so read
                     // the explicit key first. Both are gated on `clarityContributorCount` because v3

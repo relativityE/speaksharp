@@ -27,6 +27,7 @@ export function repeatPaceSentence(pace: RepeatPaceComparison, opts: { valuesSho
             case 'not_eligible': return `Pace is not compared: ${NOT_ELIGIBLE[pace.exclusionReason ?? 'unknown']}.`;
             case 'different_setup': return 'Pace is not compared: the two takes used different recording setups.';
             case 'no_pace': return 'Pace is not compared: pace was not measured for one of the takes.';
+            case 'different_measurement': return 'Pace is not compared: pace was measured in a different way in the two takes.';
             case 'different_length': return 'Pace is not compared: the two takes are very different lengths.';
         }
     }

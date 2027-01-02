@@ -16,6 +16,7 @@ import { fillerBreakdownModel, fillerSummary } from './fillerBreakdown';
 import { WeeklyActivityChart } from './WeeklyActivityChart';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from '@/components/progress/repeatOutcomeCopy';
 import { CLARITY_METHOD_LEFT_OUT_COPY } from '@/contracts/fillerMethod';
+import { PACE_PAUSE_LEFT_OUT_COPY } from '@/services/progress/pauseComparison';
 
 interface TrendRow { id: string; title: string; color: string; summary: React.ReactNode; body: React.ReactNode }
 
@@ -77,6 +78,16 @@ function assessmentRows(view: AssessmentTrendView, sessions: PracticeSession[]):
     ];
 }
 
+/** Pace and pauses share one rule: sessions measured another way than the newest one are left out, and the row says so. */
+const PacePauseChart: React.FC<{ metric: 'wpm' | 'pauses'; data: TrendDataPoint[] }> = ({ metric, data }) => (
+    <>
+        <TrendChart metric={metric} data={data} bare />
+        {data.some((p) => p.pacePausesMeasuredDifferently) && (
+            <p data-testid={`${metric}-method-note`} className="mt-2 text-[14px] font-semibold text-neutral-secondary">{PACE_PAUSE_LEFT_OUT_COPY}</p>
+        )}
+    </>
+);
+
 interface TrendsCardProps {
     /** The selected focus's analysis tools, in order (`displayedAnalysisSlides`). */
     slideIds: string[];
@@ -98,9 +109,9 @@ export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, ses
     const rows = [...(assessment ? assessmentRows(assessment, sessions) : []), ...slideIds.flatMap((id): TrendRow[] => {
         switch (id) {
             case 'pace_trend':
-                return [{ id, title: 'Speaking pace', color: metricConfig.wpm.color, summary: trendSummary('wpm', trendData), body: <TrendChart metric="wpm" data={trendData} bare /> }];
+                return [{ id, title: 'Speaking pace', color: metricConfig.wpm.color, summary: trendSummary('wpm', trendData), body: <PacePauseChart metric="wpm" data={trendData} /> }];
             case 'pause_trend':
-                return [{ id, title: 'Pause rhythm', color: metricConfig.pauses.color, summary: trendSummary('pauses', trendData), body: <TrendChart metric="pauses" data={trendData} bare /> }];
+                return [{ id, title: 'Pause rhythm', color: metricConfig.pauses.color, summary: trendSummary('pauses', trendData), body: <PacePauseChart metric="pauses" data={trendData} /> }];
             case 'clarity_trend':
                 return [{ id, title: LEGACY_CLEAR_DELIVERY_LABEL, color: metricConfig.clarity.color, summary: trendSummary('clarity', trendData), body: (
                     <>

@@ -25,7 +25,7 @@ import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './anal
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
-import { pausesShareMethod } from '@/services/progress/pauseComparison';
+import { pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
@@ -39,7 +39,7 @@ import { trackSessionPdfDownloaded, type PdfSurface } from '@/services/reviewSur
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics, calculateRatePerMinute, ANALYTICS_THRESHOLDS } from '@/utils/sessionAnalysis';
 import { calculateOverallStats, getSessionPauseCount } from '@/lib/analyticsUtils';
-import { hasCompletePauseSnapshot } from '@/utils/metricValidity';
+import { hasCompletePauseSnapshot, hasValidPauseEvidence } from '@/utils/metricValidity';
 import { PRODUCT_LABEL, mmss, plural, shortDate, shortTime } from '@/lib/displayFormat';
 import {
     decodePace,
@@ -213,7 +213,7 @@ type StatCardConfig = {
     id: string;
     /** The name in the Custom picker; the card shows `getLabel` when present. */
     label: string;
-    getLabel?: (recent: RecentWindow) => string;
+    getLabel?: (recent: RecentWindow, stats: OverallStats | null) => string;
     icon: React.ReactNode;
     /** #1472: `stats` is null unless the all-time aggregate is complete; an all-time card then shows no value. */
     getValue: (stats: OverallStats | null, recent: RecentWindow) => string | number | null;
@@ -244,7 +244,8 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         id: 'speaking_pace',
         label: 'Speaking Pace',
         // PO human test 2026-12-27: the cards beside it cover the last few sessions, so this one says it covers them all.
-        getLabel: () => 'Speaking pace \u00b7 all sessions',
+        // Criterion 6: once some were measured another way, it covers only those measured like the newest one, and says so.
+        getLabel: (_recent, stats) => stats?.paceMethodsMixed ? 'Speaking pace \u00b7 sessions measured the same way' : 'Speaking pace \u00b7 all sessions',
         icon: <Gauge size={24} className="text-foreground/70" />,
         getValue: (stats) => stats?.averageWPM ?? null,
         unit: 'WPM',
@@ -554,7 +555,7 @@ const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionCompa
     const change = (name: string, a: number | null, b: number | null, decimals: number, unit = '') =>
         a === null || b === null ? null : `${name} ${a.toFixed(decimals)} \u2192 ${b.toFixed(decimals)}${unit}`;
     const changes = [
-        change('Pace', before.wpm, after.wpm, 0),
+        pacesShareMethod(comparedPauses(before), comparedPauses(after)) ? change('Pace', before.wpm, after.wpm, 0) : null,
         pausesShareMethod(comparedPauses(before), comparedPauses(after)) ? change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute') : null,
         sameFillerMethod(before.measurements, after.measurements) ? change('Fillers', before.fillers_per_min, after.fillers_per_min, 1, ' a minute') : null,
     ].filter(Boolean);
@@ -822,12 +823,14 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
         const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
         const newestPauses = charted.find((s) => pausesShareMethod(s, s));
+        const newestPace = charted.find((s) => typeof s.wpm === 'number' && pacesShareMethod(s, s));
         return charted.reverse().map((s, i) => {
             const metrics = getSessionAnalysisMetrics(s);
             // #1047: gate EVERY transcript-derived trend point on transcript-state provenance, not numeric
             // presence — a not_captured/expired session's sentinel 0/{} must never chart as a real point.
             // null = omitted point (Recharts renders a gap).
-            const wpmShowable = typeof s.wpm === 'number';
+            // Criterion 6: and only when its pace was measured the way the newest measured one was.
+            const wpmShowable = typeof s.wpm === 'number' && newestPace !== undefined && pacesShareMethod(newestPace, s);
             const fillerShowable = metrics.fillerCount !== null;
             // PO 2026-12-23: the Clear delivery trend leaves out takes whose fillers weren't measured.
             const clarityMeasured = scorable(s, metrics);
@@ -842,6 +845,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 createdAt: s.created_at,
                 product: s.product ?? null,
                 wpm: wpmShowable ? metrics.wpm : null,
+                ...(newestPace && (typeof s.wpm === 'number' || hasValidPauseEvidence(s.pause_metrics)) && !pacesShareMethod(newestPace, s) ? { pacePausesMeasuredDifferently: true as const } : {}),
                 clarity: clarityShowable ? metrics.clarityScore : null,
                 ...(clarityMeasured && !clarityShowable ? { clarityCountedDifferently: true as const } : {}),
                 fillers: fillerShowable ? metrics.fillerCount : null,
@@ -1277,7 +1281,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             <StatCard
                                 key={option.id}
                                 icon={option.icon}
-                                label={option.getLabel?.(cardWindow) ?? option.label}
+                                label={option.getLabel?.(cardWindow, overallStats) ?? option.label}
                                 value={option.getValue(overallStats, cardWindow)}
                                 unit={option.getUnit?.(cardWindow) ?? option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}

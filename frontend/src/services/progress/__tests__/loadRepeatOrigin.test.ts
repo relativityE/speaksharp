@@ -57,7 +57,7 @@ const USER = 'user-1';
 const COHORT = 'private|v2|base|clarity_v1';
 const ev = (session_id: string, over: Row = {}): Row => ({
     session_id, user_id: USER, formula_version: 'clarity_v1', eligible: true, exclusion_reasons: [], clarity_raw: 88, filler_count: 4,
-    error_marker_count: 0, wpm: 142, word_count: 245, cohort_key: COHORT, baseline_session_id: null,
+    error_marker_count: 0, wpm: 142, word_count: 245, duration_seconds: 100, cohort_key: COHORT, baseline_session_id: null,
     previous_comparable_session_id: null, ...over,
 });
 /** The delivery measures both fixture takes carry: pace, and um/uh/ah/"you know" per 100 words. Never clarity. */
@@ -77,8 +77,8 @@ beforeEach(() => {
             shown_text: 'Cut filler words toward 2%', source_metric_value: (4 / 245) * 100,
         }],
         sessions: [
-            { id: 'A', user_id: USER, created_at: '2025-01-17T14:00:00.000Z', filler_counts: { um: 4 } },
-            { id: 'B', user_id: USER, created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 2 } },
+            { id: 'A', user_id: USER, duration: 100, created_at: '2025-01-17T14:00:00.000Z', filler_counts: { um: 4 } },
+            { id: 'B', user_id: USER, duration: 100, created_at: '2025-01-17T15:00:00.000Z', filler_counts: { um: 2 } },
             { id: 'C', user_id: USER, created_at: '2025-01-17T16:00:00.000Z' },
         ],
         session_progress_evaluations: [
@@ -263,6 +263,9 @@ describe('outcome 4 parity: the repeat shows exactly what the original session\'
         ['filler rate, counted in different ways', () => { tables.sessions[1].pause_metrics = { fillerPass: 1 }; }],
         ['filler rate, a take without a saved map', () => { tables.sessions[1].filler_counts = null; }],
         ['pace, increase', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 }); tables.session_progress_evaluations[1] = ev('B', { wpm: 150 }); }],
+        ['pace, measured over different parts of the two takes', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 }); tables.sessions[1].pause_metrics = { speechSpanSeconds: 80 }; }],
+        ['pace, both measured over speech', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 }); for (const row of tables.sessions) row.pause_metrics = { speechSpanSeconds: 80 }; }],
+        ['clear delivery, pace measured over different parts', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'clear_delivery', target_direction: 'maintain', target_units: 'clear-delivery points', source_metric_value: 88 }); tables.sessions[0].pause_metrics = { speechSpanSeconds: 80 }; }],
         ['clear delivery, maintain', () => { Object.assign(tables.progress_recommendations[0], { target_metric: 'clear_delivery', target_direction: 'maintain', target_units: 'clear-delivery points', source_metric_value: 88 }); }],
         ['repeat evaluation missing', () => { tables.session_progress_evaluations.splice(1, 1); }],
         ['repeat ineligible', () => { tables.session_progress_evaluations[1] = ev('B', { eligible: false }); }],
@@ -439,12 +442,12 @@ describe('supplemental linked-repeat comparisons', () => {
             comparisons: { ...COMPARED, extendedPausesPerMinute: { before:2, after:1 } },
         });
     });
-    it('withholds pauses and fillers when a row is another owner even if the query returns it', async () => {
+    it('withholds every measure when a row is another owner even if the query returns it', async () => {
         pair();
         tables.sessions[1].user_id = 'another-user';
         ignoreFilters.sessions = true;
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
-            comparisons: { ...COMPARED, countedFillers: null, extendedPausesPerMinute: null },
+            comparisons: { pace: null, countedFillers: null, extendedPausesPerMinute: null },
         });
     });
     it('withholds pause comparisons on an unobservable all-zero snapshot, not pace or fillers', async () => {
@@ -460,6 +463,23 @@ describe('supplemental linked-repeat comparisons', () => {
         expect(await loadRepeatOrigin('B', USER)).toMatchObject({
             comparisons: { ...COMPARED, extendedPausesPerMinute: { before:2, after:0 } },
         });
+    });
+    it.each([['old then new', undefined, 50], ['new then old', 100, undefined], ['a speech length the take cannot have', 100, 66]])(
+        'criterion 6: %s: no pace or pause change, and no goal verdict values, with the repeat link still there', async (_name, before, after) => {
+            pair();
+            Object.assign(tables.progress_recommendations[0], { target_metric: 'pace', target_direction: 'increase', target_units: 'wpm', source_metric_value: 142 });
+            [before, after].forEach((speechSpanSeconds, i) => { if (speechSpanSeconds) tables.sessions[i].pause_metrics = { ...(tables.sessions[i].pause_metrics as Row), speechSpanSeconds }; });
+            expect(await loadRepeatOrigin('B', USER)).toMatchObject({
+                status: 'repeat', originalSessionId: 'A', repeatResult: { status: 'unavailable', paceMethodDiffers: true },
+                comparisons: { pace: null, paceMethodDiffers: true, countedFillers: COMPARED.countedFillers, extendedPausesPerMinute: null },
+            });
+        });
+    it('CONTROL: two takes both measured over speech still compare pace', async () => {
+        pair();
+        for (const row of tables.sessions) row.pause_metrics = { ...(row.pause_metrics as Row), speechSpanSeconds: 50 };
+        const view = await loadRepeatOrigin('B', USER);
+        expect(view).toMatchObject({ comparisons: { pace: COMPARED.pace } });
+        expect(JSON.stringify(view)).not.toContain('paceMethodDiffers');
     });
     it('CASUALTY: clarity is never part of a repeat comparison', async () => {
         pair();

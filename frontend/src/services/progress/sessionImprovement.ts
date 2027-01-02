@@ -29,7 +29,7 @@ type DeliveryEvidence = Record<typeof METRICS[number], number> & { content?: num
 type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null> & { content?: number | null };
 /** The newest take's own numbers behind its score, so a person can see what each part was read from. */
 export type Measured = { fillers: number; fillersPerMin: number; wpm: number; silencePercent: number; pausesPerMin: number;
-    /** Which part of the take its pauses were measured over. Scores made different ways are never set side by side. */
+    /** Which part of the take its pace and pauses were measured over. Scores made different ways are never set side by side. */
     pauseMethod: PauseMethod;
     /** How AI feedback judged an Open Mic take's transcript; absent when it did not. */
     transcript?: TranscriptLevels };
@@ -229,11 +229,11 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
             delivery.content = current ? await ports.pointsMade(session.id).catch(() => null) : await ports.pointsMade(session.id);
         }
         // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.
-        // Criterion 6: the same for pauses measured over another part of the take. Its other measures still compare.
+        // Criterion 6: the same for pace and pauses measured over another part of the take. Its fillers still compare.
         evidence.push(delivery && {
             ...delivery,
             ...(sameFillerMethod(newestMeasurements, session.pause_metrics) ? {} : { filler: null }),
-            ...(newest && scoresSharePauseMethod(pausesOf(chain[0], newest), pausesOf(row, session)) ? {} : { pause: null }),
+            ...(newest && scoresSharePauseMethod(pausesOf(chain[0], newest), pausesOf(row, session)) ? {} : { pace: null, pause: null }),
         });
         current = { id: session.id, date, product: current ? current.product : session.product };
     }

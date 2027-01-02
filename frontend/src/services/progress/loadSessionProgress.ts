@@ -1,6 +1,7 @@
 import { countedFillerEvidence, measuredFillerTotal } from '@/contracts/fillerEvidence';
-import { FILLER_METHOD_DIFFERS, countedFillerRepeat } from './countedFillers';
+import { FILLER_METHOD_DIFFERS, PACE_METHOD_DIFFERS, countedFillerRepeat } from './countedFillers';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
+import { pacesShareMethod } from './pauseComparison';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION, type ExclusionReason, type ProgressEvaluation } from './buildProgressEvaluation';
 import { describeDirection, buildTakeaways, type DirectionResult, type Takeaways } from './progressPresentation';
@@ -36,7 +37,7 @@ export type RepeatResultView =
         legacyConflict?: true;
     }
     /** `fillerMethodDiffers` (#1818): the two takes counted fillers in different ways, so no filler-based movement is stated. */
-    | { status: 'unavailable'; legacyConflict?: true; fillerMethodDiffers?: true };
+    | { status: 'unavailable'; legacyConflict?: true; fillerMethodDiffers?: true; /** Criterion 6: pace was measured over different parts of the two takes. */ paceMethodDiffers?: true };
 
 /**
  * Inspectable evidence behind a displayed movement: exactly which validated session it was measured
@@ -408,20 +409,19 @@ async function loadRepeatResult(
     if (!hasCompleteEligibleProgressEvidence(toEvaluation(next))) return unavailable;
     const after = metricValue(next, recommendation.target_metric);
     if (after === null) return unavailable;
-    // The legacy clarity score counts fillers too, so its movement needs the same check.
-    if (recommendation.target_metric !== 'pace') {
-        const { data: takes, error: takesError } = ownerId === null ? { data: null, error: null }
-            : await supabase.from('sessions').select('id,filler_counts,pause_metrics').eq('user_id', ownerId).in('id', [sessionId, nextId]);
-        const rows = takesError || !Array.isArray(takes) ? [] : takes as { id: string; filler_counts: unknown; pause_metrics: unknown }[];
-        const only = (id: string) => { const m = rows.filter((row) => row.id === id); return m.length === 1 ? m[0] : null; };
-        const source = only(sessionId), repeat = only(nextId);
-        // A take that could not be read says nothing about how it was counted.
-        if (!source || !repeat) return recommendation.target_metric === 'filler_rate' ? { status: 'unavailable', legacyConflict: true } : { status: 'unavailable' };
-        if (recommendation.target_metric === 'filler_rate') return countedFillerRepeat(recommendation, { before, after },
-            { fillerCounts: source.filler_counts, words: sourceRow.word_count, measurements: source.pause_metrics },
-            { fillerCounts: repeat.filler_counts, words: next.word_count, measurements: repeat.pause_metrics });
-        if (!sameFillerMethod(source.pause_metrics, repeat.pause_metrics)) return FILLER_METHOD_DIFFERS;
-    }
+    // Fillers, pace and the legacy score made from both are each compared only between takes that measured them the same way.
+    const { data: takes, error: takesError } = ownerId === null ? { data: null, error: null }
+        : await supabase.from('sessions').select('id,filler_counts,pause_metrics,duration').eq('user_id', ownerId).in('id', [sessionId, nextId]);
+    const rows = takesError || !Array.isArray(takes) ? [] : takes as { id: string; filler_counts: unknown; pause_metrics: unknown; duration: unknown }[];
+    const only = (id: string) => { const m = rows.filter((row) => row.id === id); return m.length === 1 ? m[0] : null; };
+    const source = only(sessionId), repeat = only(nextId);
+    // A take that could not be read says nothing about how it was counted.
+    if (!source || !repeat) return recommendation.target_metric === 'filler_rate' ? { status: 'unavailable', legacyConflict: true } : { status: 'unavailable' };
+    if (recommendation.target_metric === 'filler_rate') return countedFillerRepeat(recommendation, { before, after },
+        { fillerCounts: source.filler_counts, words: sourceRow.word_count, measurements: source.pause_metrics },
+        { fillerCounts: repeat.filler_counts, words: next.word_count, measurements: repeat.pause_metrics });
+    if (recommendation.target_metric !== 'pace' && !sameFillerMethod(source.pause_metrics, repeat.pause_metrics)) return FILLER_METHOD_DIFFERS;
+    if (!pacesShareMethod(source, repeat)) return PACE_METHOD_DIFFERS;
     return {
         status: 'available',
         metric: recommendation.target_metric,

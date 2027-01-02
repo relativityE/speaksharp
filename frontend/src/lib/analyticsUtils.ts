@@ -1,5 +1,5 @@
 import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
-import { pausesShareMethod } from '@/services/progress/pauseComparison';
+import { pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
 import type { PracticeSession } from '@/types/session';
 import {
     calculateAverageSessionLengthMinutes,
@@ -44,6 +44,9 @@ const wpmMetricEligible = (s: PracticeSession): boolean => {
     const hasWords = isRealNumber(s.total_words) && (s.total_words ?? 0) > 0;
     return metricEligible(s, hasWords) && hasWords;
 };
+/** A saved pace that can be read. An unmeasured one stays unmeasured: it is never worked out again from the whole recording. */
+const paceMeasured = (s: PracticeSession): boolean =>
+    wpmMetricEligible(s) && isRealNumber(s.wpm) && (s.wpm ?? 0) > 0 && pacesShareMethod(s, s);
 const fillerMetricEligible = (s: PracticeSession): boolean => {
     const hasFiller = hasRealFillerData(s);
     return metricEligible(s, hasFiller) && hasFiller;
@@ -100,6 +103,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
             averageSessionLength: null,
             averageSessionLengthSeconds: null,
             averageWPM: null,
+            paceMethodsMixed: false,
             avgFillerWordsPerMin: null,
             avgClarity: null,
             avgPausesPerMin: null,
@@ -131,6 +135,9 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     // PO 2026-12-23 (Progress): the pause RATE divides by the speaking time of the takes whose pauses were measured,
     // exactly as fillers do. Dividing measured pauses by every take's time understated the rate.
     let pauseDurationSeconds = 0;
+    // Criterion 6: nor does one average mix paces measured over different parts of a take. The newest measured pace says which way counts.
+    const newestPace = sessionHistory.find(paceMeasured);
+    let paceMethodsMixed = false;
     // Criterion 6: one average never mixes pauses measured in two ways. The newest measured take says which way counts.
     const newestPauses = sessionHistory.find((s) => pausesShareMethod(s, s));
 
@@ -143,9 +150,12 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // this row's state. A not_captured row contributes nothing; an expired row contributes a metric only
         // if that specific measurement was persisted.
         const sessionMetrics = getSessionAnalysisMetrics(s);
-        if (wpmMetricEligible(s)) {
-            wpmDurationSeconds += duration;
-            totalWords += sessionMetrics.wordCount;
+        if (newestPace && paceMeasured(s)) {
+            if (pacesShareMethod(newestPace, s)) {
+                // The same seconds the take's own pace was divided by.
+                wpmDurationSeconds += pauseDenominatorSeconds(s.pause_metrics, duration) ?? 0;
+                totalWords += sessionMetrics.wordCount;
+            } else paceMethodsMixed = true;
         }
         // #1472 increment 3: only OBSERVED counted-word evidence enters the filler rate (see observedFillerRateTotal).
         const observedFillers = observedFillerRateTotal(s);
@@ -247,6 +257,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         averageSessionLength,
         averageSessionLengthSeconds,
         averageWPM,
+        paceMethodsMixed,
         avgFillerWordsPerMin,
         avgClarity,
         avgPausesPerMin,

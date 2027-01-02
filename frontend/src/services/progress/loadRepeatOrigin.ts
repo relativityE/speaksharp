@@ -1,4 +1,4 @@
-import { FILLER_METHOD_DIFFERS, compareCountedFillers, countedFillerRepeat } from './countedFillers';
+import { FILLER_METHOD_DIFFERS, PACE_METHOD_DIFFERS, compareCountedFillers, countedFillerRepeat } from './countedFillers';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { hasCompleteEligibleProgressEvidence, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
@@ -10,7 +10,7 @@ import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgres
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
 import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
-import { pausesShareMethod } from './pauseComparison';
+import { pacesShareMethod, pausesShareMethod } from './pauseComparison';
 import { comparePace, PACE_LENGTH_RATIO, type PaceTake, type RepeatPaceComparison } from './repeatPaceComparison';
 
 /**
@@ -106,6 +106,8 @@ export interface RepeatDeliveryComparisons {
     countedFillers: ComparisonValues | null;
     /** #1818: `countedFillers` is null because the two takes counted fillers in different ways. */
     fillerMethodDiffers?: true;
+    /** Criterion 6: `pace` is null because it was measured over different parts of the two takes. */
+    paceMethodDiffers?: true;
     extendedPausesPerMinute: ComparisonValues | null;
 }
 
@@ -127,7 +129,7 @@ const RECOMMENDATION_FIELDS = 'id, user_id, source_session_id, target_metric, ta
 
 /** Pace comparison reads: each take's persisted evaluation and its product marker (owner-scoped, both takes at once). */
 const PACE_EVAL_FIELDS = 'session_id, user_id, eligible, exclusion_reasons, duration_seconds, wpm, cohort_key';
-const PACE_SESSION_FIELDS = 'id, user_id, product';
+const PACE_SESSION_FIELDS = 'id, user_id, product, pause_metrics';
 
 const ATTEMPT_FIELDS = 'id, user_id, recommendation_id, lifecycle, outcome, practice_session_id, next_comparable_session_id';
 /** Mirrors the server's `prec_att_practised_tip_shape` bound. */
@@ -241,6 +243,7 @@ interface PaceSessionRow {
     id: string;
     user_id: string;
     product: string | null;
+    pause_metrics?: unknown;
 }
 
 const finiteNumber = (value: unknown): number | null => {
@@ -281,6 +284,7 @@ async function loadPaceComparison(
                 durationSeconds: finiteNumber(ev[0].duration_seconds),
                 wpm: finiteNumber(ev[0].wpm),
                 cohortKey: typeof ev[0].cohort_key === 'string' ? ev[0].cohort_key : null,
+                measurements: session[0].pause_metrics,
             };
         };
         return comparePace(take(originalSessionId), take(sessionId));
@@ -411,12 +415,16 @@ async function completedRepeatResult(
     const originalFillers = { fillerCounts: originalRow?.filler_counts, words: source.word_count, measurements: originalRow?.pause_metrics };
     const repeatFillers = { fillerCounts: repeatRow?.filler_counts, words: next.word_count, measurements: repeatRow?.pause_metrics };
     const methodDiffers = Boolean(originalRow && repeatRow) && !sameFillerMethod(originalFillers.measurements, repeatFillers.measurements);
+    // A take that could not be read says nothing about how its pace was measured.
+    const paceShared = Boolean(originalRow && repeatRow) && pacesShareMethod({ pause_metrics: originalRow?.pause_metrics, duration: finiteNumber(source.duration_seconds) },
+        { pause_metrics: repeatRow?.pause_metrics, duration: finiteNumber(next.duration_seconds) });
     const paceBefore = metricValue(source, 'pace');
     const paceAfter = metricValue(next, 'pace');
     const comparisons: RepeatDeliveryComparisons = {
-        pace: paceBefore !== null && paceAfter !== null && paceBefore > 0 && paceAfter > 0 ? { before: paceBefore, after: paceAfter } : null,
+        pace: paceShared && paceBefore !== null && paceAfter !== null && paceBefore > 0 && paceAfter > 0 ? { before: paceBefore, after: paceAfter } : null,
         countedFillers: compareCountedFillers(originalFillers, repeatFillers),
         ...(methodDiffers ? { fillerMethodDiffers: true as const } : {}),
+        ...(originalRow && repeatRow && !paceShared ? { paceMethodDiffers: true as const } : {}),
         extendedPausesPerMinute: compareExtendedPauseRates(sessionRows, userId, source, next),
     };
     return {
@@ -424,7 +432,9 @@ async function completedRepeatResult(
             ? (originalRow && repeatRow ? countedFillerRepeat(recommendation, { before, after }, originalFillers, repeatFillers) : { status: 'unavailable' as const, legacyConflict: true as const })
             // The legacy clarity score counts fillers too.
             : recommendation.target_metric === 'clear_delivery' && (methodDiffers || !originalRow || !repeatRow)
-                ? (methodDiffers ? FILLER_METHOD_DIFFERS : { status: 'unavailable' as const }) : { status: 'available', metric: recommendation.target_metric,
+                ? (methodDiffers ? FILLER_METHOD_DIFFERS : { status: 'unavailable' as const })
+                // Pace, and the delivery score that counts it.
+                : !paceShared ? (originalRow && repeatRow ? PACE_METHOD_DIFFERS : { status: 'unavailable' as const }) : { status: 'available', metric: recommendation.target_metric,
                 direction: recommendation.target_direction, units: recommendation.target_units, before, after },
         comparisons,
     };

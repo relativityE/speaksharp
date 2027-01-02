@@ -5,6 +5,8 @@ import type { RepeatResultView } from './loadSessionProgress';
 /** One take's saved filler map and the word count of its evaluation. */
 export interface CountedFillerTake { fillerCounts: unknown; words: number | null | undefined; /** The take's `pause_metrics`, which says how its fillers were counted (#1818). */ measurements: unknown }
 
+/** Criterion 6: pace was measured over another part of one take, so neither its values nor the stored outcome made from them are shown. */
+export const PACE_METHOD_DIFFERS = { status: 'unavailable', legacyConflict: true, paceMethodDiffers: true } as const satisfies RepeatResultView;
 /** Nothing measured on fillers is compared between takes that counted them in different ways (#1818). */
 export const FILLER_METHOD_DIFFERS = { status: 'unavailable', legacyConflict: true, fillerMethodDiffers: true } as const satisfies RepeatResultView;
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { calculateOverallStats } from '@/lib/analyticsUtils';
 import type { PracticeSession } from '@/types/session';
+import { signalsFromSession } from '@/utils/aggregateProgress';
 import { goalProgress, type GoalTake } from '../goalProgress';
 import { pausesShareMethod, scoresSharePauseMethod } from '../pauseComparison';
 import { compareScores } from '../repeatTakeComparison';
@@ -56,12 +57,23 @@ describe('criterion 6: pauses and whole scores are compared only between takes m
         expect(compareScores(after, after)).toMatchObject({ status: 'compared' });
         expect(compareScores(before, before)).toMatchObject({ status: 'compared' });
     });
-    it('the pauses goal leaves the other way out, and its other goals do not', () => {
+    it('the pace and pauses goals leave the other way out, and the fillers goal does not', () => {
         const goalTake = (measurements: unknown): GoalTake => ({ product: 'open_mic', wpm: 140, pausesPerMin: 3, silencePercent: 10, fillersPerMin: 1, measurements });
         expect(goalProgress('pauses', [goalTake(fresh), goalTake(old)])).toMatchObject({ before: null, earlier: 0 });
         expect(goalProgress('pauses', [goalTake(fresh), goalTake(old), goalTake(fresh)])).toMatchObject({ earlier: 1 });
-        expect(goalProgress('pace', [goalTake(fresh), goalTake(old)])).toMatchObject({ earlier: 1 });
+        expect(goalProgress('pace', [goalTake(fresh), goalTake(old)])).toMatchObject({ before: null, earlier: 0 });
+        expect(goalProgress('pace', [goalTake(old), goalTake(old)])).toMatchObject({ earlier: 1 });
         expect(goalProgress('fillers', [goalTake(fresh), goalTake(old)])).toMatchObject({ earlier: 1 });
+    });
+    it('the average pace never mixes the two ways, and an unmeasured pace is never worked out again', () => {
+        const session = ([pause_metrics, wpm]: [unknown, number | null]) => ({ id: 's', user_id: 'u', created_at: '2026-12-01T00:00:00Z', duration: 60, total_words: 120, wpm, pause_metrics }) as PracticeSession;
+        const stats = (...takes: [unknown, number | null][]) => calculateOverallStats(takes.map(session));
+        expect(stats([fresh, 144], [old, 120])).toMatchObject({ averageWPM: 144, paceMethodsMixed: true });
+        expect(stats([old, 120], [fresh, 144])).toMatchObject({ averageWPM: 120, paceMethodsMixed: true });
+        expect(stats([fresh, 144], [fresh, 144])).toMatchObject({ averageWPM: 144, paceMethodsMixed: false });
+        expect(stats([null, null], [old, 120])).toMatchObject({ averageWPM: 120, paceMethodsMixed: false });
+        expect(stats([null, null])).toMatchObject({ averageWPM: null });
+        expect(signalsFromSession(session([null, null])).wpm).toBeNull();
     });
     it('the average pause rate never mixes the two ways', () => {
         const session = (pause_metrics: unknown) => ({ id: 's', user_id: 'u', created_at: '2026-12-01T00:00:00Z', duration: 60, pause_metrics }) as PracticeSession;

@@ -6,7 +6,7 @@ import { samePauseMethod } from '@/contracts/pauseMethod';
 /** One saved take's own measures; null = not measured, or saved in a way that can't be read. */
 export interface GoalTake {
     product: string | null; wpm: number | null; pausesPerMin: number | null; silencePercent: number | null; fillersPerMin: number | null;
-    /** pause_metrics, which says how the fillers were counted and how the pauses were measured. */
+    /** pause_metrics, which says how the fillers were counted and how the pace and pauses were measured. */
     measurements: unknown;
 }
 export type MeasuredGoal = Exclude<ProgressGoal, 'ai_feedback'>;
@@ -35,7 +35,7 @@ export function goalProgress(goal: MeasuredGoal, takes: readonly GoalTake[]): Go
     const now = measured(goal, newest)!;
     const earlier = takes.slice(at + 1)
         .filter(t => t.product === newest.product && (goal !== 'fillers' || sameFillerMethod(newest.measurements, t.measurements))
-            && (goal !== 'pauses' || samePauseMethod(newest.measurements, t.measurements)))
+            && (goal === 'fillers' || samePauseMethod(newest.measurements, t.measurements)))
         .map(t => measured(goal, t)).filter((v): v is number[] => v !== null).slice(0, MAX_EARLIER);
     return {
         now: goal === 'fillers' && now[0] === 0 ? '0 detected, best effort' : shown(goal, now),

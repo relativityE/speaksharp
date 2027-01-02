@@ -1,4 +1,5 @@
 import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
+import { PACE_PAUSE_METHOD_DIFFERS_COPY } from '@/services/progress/pauseComparison';
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -122,7 +123,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
             )}
             {view.lifecycle === 'completed' && !legacyTarget && result?.status !== 'available' && (
                 <p data-testid="repeat-origin-values" className="text-sm text-foreground/80">
-                    {result?.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : 'The original and repeat values for this comparison are not available.'}
+                    {result?.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : result?.paceMethodDiffers ? PACE_PAUSE_METHOD_DIFFERS_COPY : 'The original and repeat values for this comparison are not available.'}
                 </p>
             )}
             {shownAbove && result?.status === 'available' && (() => {
@@ -151,7 +152,7 @@ export const RepeatOriginSection: React.FC<{ sessionId: string }> = ({ sessionId
                             <dt className="inline font-medium">Pace: </dt>
                             <dd className="inline">{view.comparisons.pace
                                 ? `${Math.round(view.comparisons.pace.before)} → ${Math.round(view.comparisons.pace.after)} words per minute`
-                                : NOT_MEASURED_COPY}</dd>
+                                : view.comparisons.paceMethodDiffers ? PACE_PAUSE_METHOD_DIFFERS_COPY : NOT_MEASURED_COPY}</dd>
                         </div>
                     )}
                     {!(shownAbove && view.target.metric === 'filler_rate') && (
