@@ -210,7 +210,7 @@ describe('Focus Points uses the same retention-safe capture and binding validato
         for (const f of fixtures) {
             f.id.product = 'focus_points'; f.id.suiteId = 'focus-points-session'; f.id.fixtureName = 'focus_points_tts';
             f.id.fixtureSha256 = manifest.fixtures.focus_points_tts.sha256;
-            f.inputs.promptContext.focusContext = { kind: 'focus', topic: 'Synthetic topic', points: [{ label: 'State the price', verdict: 'detected', detectedAtSeconds: 2 }] };
+            f.inputs.promptContext.focusContext = { kind: 'focus', topic: 'Synthetic topic', points: [{ label: 'State the price', verdict: 'unavailable', detectedAtSeconds: null }] };
             f.row.product = 'focus_points'; f.rendered.version = 'gemini_coaching_focus_v1'; f.rendered.what_worked = POINTS_NOT_CREDITED; (f.authority.ai_suggestions as CoachingSuggestionPair).version = 'gemini_coaching_focus_v1'; f.exchange.sent.product = 'focus_points';
             f.exchange.diagnostics!.product = 'focus_points';
             f.exchange.diagnostics!.prompt_sha256 = recomputeCoachingPromptSha256({ sessionId: f.id.sessionId, userId: USER, product: 'focus_points', ...f.inputs } as never);
