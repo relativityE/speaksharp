@@ -9,6 +9,8 @@ import { validateNextActionSignal } from '@/contracts/nextActionSignal';
 import type { ProgressAttemptView, RepeatResultView } from './loadSessionProgress';
 import { isRepeatPaceComparisonEnabled } from '@/config/repeatPaceComparison';
 import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
+import { pausesShareMethod } from './pauseComparison';
 import { comparePace, PACE_LENGTH_RATIO, type PaceTake, type RepeatPaceComparison } from './repeatPaceComparison';
 
 /**
@@ -355,8 +357,11 @@ function compareExtendedPauseRates(
         if (silencePercentage < 0 || silencePercentage > 100 || !Number.isSafeInteger(transitionPauses) || transitionPauses < 0
             || !Number.isSafeInteger(extendedPauses) || extendedPauses < 0 || longestPause <= 0 || longestPause > seconds
             || transitionPauses + extendedPauses <= 0) return null;
-        return 60 * extendedPauses / seconds;
+        const measuredOver = pauseDenominatorSeconds(snapshot, seconds);
+        return measuredOver === null ? null : 60 * extendedPauses / measuredOver;
     };
+    // Criterion 6: long pauses are set side by side only when both takes' pauses were measured the same way. The repeat link stays.
+    if (!pausesShareMethod({ pause_metrics: original.pause_metrics, duration: beforeSeconds }, { pause_metrics: repeat.pause_metrics, duration: afterSeconds })) return null;
     const before = measured(original.pause_metrics, beforeSeconds);
     const after = measured(repeat.pause_metrics, afterSeconds);
     return before === null || after === null ? null : { before, after };

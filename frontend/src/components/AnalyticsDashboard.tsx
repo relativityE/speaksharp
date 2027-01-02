@@ -24,6 +24,8 @@ import { GoalsSection } from './analytics/GoalsSection';
 import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './analytics/InterruptedTakes';
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
+import { pausesShareMethod } from '@/services/progress/pauseComparison';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
@@ -37,7 +39,7 @@ import { trackSessionPdfDownloaded, type PdfSurface } from '@/services/reviewSur
 import { formatSessionRecordingMode } from '@/utils/engineLabels';
 import { getSessionAnalysisMetrics, calculateRatePerMinute, ANALYTICS_THRESHOLDS } from '@/utils/sessionAnalysis';
 import { calculateOverallStats, getSessionPauseCount } from '@/lib/analyticsUtils';
-import { hasCompletePauseSnapshot, hasValidPauseEvidence } from '@/utils/metricValidity';
+import { hasCompletePauseSnapshot } from '@/utils/metricValidity';
 import { PRODUCT_LABEL, mmss, plural, shortDate, shortTime } from '@/lib/displayFormat';
 import {
     decodePace,
@@ -534,8 +536,9 @@ const takeRates = (session: PracticeSession) => {
     return {
         // #1306 metrics-only: a metric shows iff its value is persisted (metric-presence provenance).
         wpm: typeof session.wpm === 'number' ? metrics.wpm : null,
-        pausesPerMin: seconds > 0 && hasValidPauseEvidence(session.pause_metrics)
-            ? calculateRatePerMinute(getSessionPauseCount(session), seconds, 1) : null,
+        // Criterion 6: divided by the part of the take its pauses were measured over.
+        pausesPerMin: pausesShareMethod(session, session)
+            ? calculateRatePerMinute(getSessionPauseCount(session), pauseDenominatorSeconds(session.pause_metrics, seconds) ?? 0, 1) : null,
         fillersPerMin: seconds > 0 && metrics.fillerCount !== null
             ? calculateRatePerMinute(metrics.fillerCount, seconds, 1) : null,
     };
@@ -544,13 +547,15 @@ const takeRates = (session: PracticeSession) => {
 /** A count ran over this take's words and found no filler. Its 0.0 is shown with "best effort", because a count can miss some. */
 const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'zero_detected';
 
+const comparedPauses = (s: React.ComponentProps<typeof SessionComparisonDialog>['sessions'][number]) => ({ pause_metrics: s.measurements, duration: s.duration_seconds });
+
 /** PO 2026-12-27: Compare was a small tick box nobody would find. It is now the first thing under Recent sessions, with its answer started. */
 const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionComparisonDialog>['sessions']; onCompare: () => void }> = ({ sessions: [before, after], onCompare }) => {
     const change = (name: string, a: number | null, b: number | null, decimals: number, unit = '') =>
         a === null || b === null ? null : `${name} ${a.toFixed(decimals)} \u2192 ${b.toFixed(decimals)}${unit}`;
     const changes = [
         change('Pace', before.wpm, after.wpm, 0),
-        change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute'),
+        pausesShareMethod(comparedPauses(before), comparedPauses(after)) ? change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute') : null,
         sameFillerMethod(before.measurements, after.measurements) ? change('Fillers', before.fillers_per_min, after.fillers_per_min, 1, ' a minute') : null,
     ].filter(Boolean);
     return (
@@ -780,9 +785,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const goalTakes = useMemo(() => (sessionHistory ?? []).map((s): GoalTake => {
         const { wpm, pausesPerMin, fillersPerMin } = takeRates(s);
         return {
-            product: s.product ?? null, wpm, measurements: s.pause_metrics,
+            product: s.product ?? null, wpm, measurements: s.pause_metrics, durationSeconds: s.duration ?? null,
             pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
-            silencePercent: hasValidPauseEvidence(s.pause_metrics) ? s.pause_metrics?.silencePercentage ?? null : null,
+            silencePercent: pausesShareMethod(s, s) ? s.pause_metrics?.silencePercentage ?? null : null,
             fillersPerMin: fillersPerMin === null ? null : Number(fillersPerMin),
         };
     }), [sessionHistory]);
@@ -816,6 +821,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         const charted = sessionHistory.slice(0, TREND_SESSIONS);
         // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
         const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
+        const newestPauses = charted.find((s) => pausesShareMethod(s, s));
         return charted.reverse().map((s, i) => {
             const metrics = getSessionAnalysisMetrics(s);
             // #1047: gate EVERY transcript-derived trend point on transcript-state provenance, not numeric
@@ -841,9 +847,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 fillers: fillerShowable ? metrics.fillerCount : null,
                 // #1258 D8: a session without valid pause evidence is LEFT OUT (null), never plotted as 0 — the
                 // cause of the flat 0/min line. Same validator the Pause rhythm aggregate uses.
-                pauses: hasValidPauseEvidence(s.pause_metrics)
-                    ? Number(calculateRatePerMinute(getSessionPauseCount(s), s.duration || 0, 1))
-                    : null,
+                // Criterion 6: and so is one whose pauses were measured another way than the newest measured session's.
+                pauses: newestPauses && pausesShareMethod(newestPauses, s) ? Number(takeRates(s).pausesPerMin) : null,
             };
         });
     }, [sessionHistory]);
@@ -854,6 +859,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const recent = useMemo((): RecentWindow => {
         const windowed = (sessionHistory ?? []).slice(0, RECENT_WINDOW_SESSIONS);
         if (windowed.length === 0) return { sessions: 0, stats: null, fillersPerSession: null, fillersPerMin: null };
+        const newestPauses = windowed.find((s) => pausesShareMethod(s, s));
         const measured = windowed
             .map((s) => ({ count: getSessionAnalysisMetrics(s).fillerCount, seconds: s.duration ?? 0, measurements: s.pause_metrics }))
             .filter((m): m is typeof m & { count: number } => m.count !== null);
@@ -868,7 +874,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             fillersPerSession: counts.length > 0 ? counts.reduce((a, b) => a + b, 0) / counts.length : null,
             fillerMeasuredSessions: counts.length,
             fillerMethodsMixed: measured.some((m) => !sameFillerMethod(measured[0].measurements, m.measurements)),
-            pauseMeasuredSessions: windowed.filter((s) => hasValidPauseEvidence(s.pause_metrics)).length,
+            pauseMeasuredSessions: newestPauses ? windowed.filter((s) => pausesShareMethod(newestPauses, s)).length : 0,
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };
     }, [sessionHistory]);

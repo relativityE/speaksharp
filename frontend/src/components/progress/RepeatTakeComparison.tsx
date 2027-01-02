@@ -1,3 +1,4 @@
+import { SCORE_PAUSE_METHOD_DIFFERS_COPY } from '@/services/progress/pauseComparison';
 import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
@@ -60,6 +61,7 @@ export function RepeatTakeComparison({ sessionId, originalSessionId, ownerId, co
             <h3 className="font-semibold">What changed</h3>
             {score && <p data-testid="repeat-score-comparison">{
                 score.status === 'compared' ? <>Score: {score.before} → <strong>{score.after}</strong> out of {score.outOf} ({moved(score)})</>
+                    : score.status === 'pauses_differ' ? SCORE_PAUSE_METHOD_DIFFERS_COPY
                     : score.status === 'different_total' ? 'Score: not compared, because the two takes have different totals.'
                         : 'Score: not available for both takes.'
             }</p>}

@@ -1,4 +1,5 @@
-import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
+import { pausesShareMethod } from '@/services/progress/pauseComparison';
 import type { PracticeSession } from '@/types/session';
 import {
     calculateAverageSessionLengthMinutes,
@@ -130,6 +131,8 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     // PO 2026-12-23 (Progress): the pause RATE divides by the speaking time of the takes whose pauses were measured,
     // exactly as fillers do. Dividing measured pauses by every take's time understated the rate.
     let pauseDurationSeconds = 0;
+    // Criterion 6: one average never mixes pauses measured in two ways. The newest measured take says which way counts.
+    const newestPauses = sessionHistory.find((s) => pausesShareMethod(s, s));
 
     for (const s of sessionHistory) {
         const duration = s.duration || 0;
@@ -153,10 +156,10 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // #1045 finding 1: object truthiness is not evidence — `pause_metrics: {}` is truthy and
         // carries no measurement. Only a structurally complete snapshot contributes. (Pause rhythm is
         // audio-timing evidence, independent of transcript provenance, so it is not gated on transcript state.)
-        if (hasValidPauseEvidence(s.pause_metrics)) {
+        if (newestPauses && pausesShareMethod(newestPauses, s)) {
             totalPauses += getSessionPauseCount(s);
             pauseContributors += 1;
-            pauseDurationSeconds += duration;
+            pauseDurationSeconds += pauseDenominatorSeconds(s.pause_metrics, duration) ?? 0;
         }
         // #1131 correction 1: clarity contributes only when it is scorable AND its provenance is showable for a
         // GENUINELY PERSISTED clarity_score. The showability flag is `isRealNumber(s.clarity_score)`, so an
