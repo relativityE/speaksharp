@@ -1412,7 +1412,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     evidence={reviewFillerEvidence}
                     engine={reviewEngine}
                     ownWords={savedTotals?.ownWordCounts}
-                    hasMissedPoint={Boolean(coverage && coverage.coveredCount < coverage.total)}
+                    // Only a finished meaning check can say a point was not made.
+                    hasMissedPoint={typeof coverage.verifiedDetected === 'number' && coverage.verifiedDetected < coverage.total}
                     signals={inAfter && reviewPauses.kind !== 'live' ? {
                         pace: reviewWpm === null ? null : String(Math.round(reviewWpm)),
                         pauses: reviewPauseRate,

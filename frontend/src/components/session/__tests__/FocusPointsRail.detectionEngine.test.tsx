@@ -62,12 +62,13 @@ describe('FocusPointsRail — detection note by engine', () => {
         expect(screen.queryByTestId('focus-point-1-not-detected')).not.toBeInTheDocument();
     });
 
-    it('fallback (flag on, model unavailable): keyword note stays and the verdict is labelled keyword-based', () => {
+    it('fallback (the meaning check could not be used): it says the meaning could not be verified, and no row carries a result', () => {
         render(<FocusPointsRail rows={rows} sessionState="after" detection={{ engine: 'keyword', fallback: true }} />);
         expect(screen.getByTestId(NOTE).textContent).toBe(TODAY);
         expect(screen.getByTestId(NOTE)).toHaveAttribute('data-engine', 'keyword');
         expect(screen.getByTestId(FALLBACK).textContent).toBe(MEANING_FALLBACK_NOTE);
-        expect(MEANING_FALLBACK_NOTE).toMatch(/keyword-based/);
+        expect(MEANING_FALLBACK_NOTE).toBe('Meaning-based detection wasn\u2019t available for this take, so we could not verify the meaning of your points.');
+        for (const i of [0, 1]) expect(screen.getByTestId(`focus-point-${i}`)).toHaveAttribute('data-status', 'unverified');
     });
 
     it('no note of any kind before a verdict exists', () => {
