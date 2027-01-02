@@ -22,6 +22,7 @@
 import type { Locator, Page } from '@playwright/test';
 import { test, expect } from './fixtures';
 import { mockLiveTranscript, navigateToRoute, programmaticLoginWithRoutes, simulateTranscription, startRecording, stopRecording } from './helpers';
+import { speakThroughout } from './helpers/spokenSound';
 import { TEST_IDS } from '../constants';
 import { expectShownNextStep, nextStepLocator, persistedSessionId } from './helpers/shownNextStep';
 import { POINTS_NOT_CREDITED } from '../../frontend/src/services/review/focusMeaningReview';
@@ -167,6 +168,7 @@ async function expectIsolated(isolation: Isolation) {
 }
 
 async function recordSavedTake(page: Page, answers: Answer[], pair: Pair = PAIR): Promise<() => Promise<number>> {
+    await speakThroughout(page);
     await programmaticLoginWithRoutes(page, { userType: 'pro', practicePrivacy: { transcriptSave: true, aiCoaching: true } });
     await navigateToRoute(page, '/session');
     const requests = await scriptReview(page, answers, pair);

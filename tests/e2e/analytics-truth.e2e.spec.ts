@@ -10,6 +10,7 @@ import {
   stopRecording,
   waitForFeature,
 } from './helpers';
+import { speakUntil } from './helpers/spokenSound';
 import { TEST_IDS } from '../constants';
 
 const transcript = [
@@ -23,7 +24,7 @@ const transcript = [
  * fixture above and the controlled recording length, never produced by the app's own functions:
  *   words   = 24 (each letter/number run is one word; "um" is a word)
  *   fillers = 1  (um; like/actually/basically are discourse markers, not counted unless opted in)
- *   WPM     = 24 ÷ (seconds / 60)
+ *   WPM     = 24 ÷ (seconds from the first sound to the last / 60); this take is spoken from Start to Stop, so that is its length
  *   clarity = round(100 − 1.5 × (1/24 × 100) − pace penalty)
  *             pace penalty = 0 within 90–170 wpm, min(15, (90 − wpm) / 3) below 90
  *   10 s → 144 wpm, 100 − 6.25 − 0 = 93.75 → 94
@@ -53,7 +54,7 @@ const readSavedRows = (page: Page): Promise<SavedRow[]> => page.evaluate(() => {
 
 /**
  * One Private take whose Start→Stop length is set by the test, not slept: Date is fixed at a current-time T0 for Start
- * and moved to T0 + elapsedMs for Stop (timers keep running). Checks the Session review, then returns the ONE row this
+ * and moved to T0 + elapsedMs for Stop (timers keep running), with speech all the way through. Checks the Session review, then returns the ONE row this
  * take created and saved.
  */
 async function recordTake(page: Page, take: Take, retainTranscript = false): Promise<SavedRow> {
@@ -72,7 +73,7 @@ async function recordTake(page: Page, take: Take, retainTranscript = false): Pro
   await simulateTranscription(page, transcript, true);
   await expect(page.getByTestId(TEST_IDS.LIVE_TRANSCRIPT)).toContainText('target phrase');
 
-  await page.clock.setFixedTime(t0 + take.elapsedMs);
+  await speakUntil(page, t0, take.elapsedMs);
   await stopRecording(page);
   await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 15_000 });
   expect(await page.evaluate(() => (window as unknown as { __e2eCompleteSessionV2Calls__?: number }).__e2eCompleteSessionV2Calls__)).toBe(1);
@@ -137,7 +138,7 @@ test(`Gate 2 mocked private: a 10-second take shows its exact metrics on Analyti
 });
 
 test(`Gate 2 mocked private: CONTROL — the same take at 20 seconds shows 20-second metrics, not the 10-second ones`, async ({ page }) => {
-  // A positive duration-sensitivity control: the recording length drives what is saved and shown.
+  // A positive duration-sensitivity control: how long the person speaks drives what is saved and shown.
   const saved = await recordTake(page, TWENTY_SECONDS);
   expect(saved).toMatchObject({
     status: 'completed', duration: TWENTY_SECONDS.durationSeconds, total_words: WORDS, wpm: TWENTY_SECONDS.wpm, clarity_score: TWENTY_SECONDS.clarity,

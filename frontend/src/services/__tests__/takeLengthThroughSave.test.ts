@@ -101,6 +101,9 @@ async function saveTake({ early, live, late, finalizeMs = 0 }: { early: number; 
     useSessionStore.getState().setRuntimeState('RECORDING');
     useSessionStore.getState().setSTTMode('private');
     for (let i = 0; i < live; i += 1) { speak(); await vi.advanceTimersByTimeAsync(500); }
+    // The pause detector is part of the page, so it does not run here: it heard speech for the whole time on the clock.
+    const onTheClock = (Date.now() - startedAt!) / 1000;
+    useSessionStore.setState((s) => ({ pauseMetrics: { ...s.pauseMetrics, speechSpanSeconds: onTheClock, speechStartSeconds: 0 } }));
 
     let startAfterStop: number | null = null;
     const stop = service.stopTranscription.bind(service);
