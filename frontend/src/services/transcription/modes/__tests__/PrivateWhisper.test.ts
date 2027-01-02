@@ -1459,7 +1459,7 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     expect(next).toHaveLength(0);
                     await finish();
                     await spoken(3, [], 300);
-                    privateWhisper.requestFocusReread(cuts().at(-2)!.id);
+                    privateWhisper.requestFocusReread(cuts().slice(-2)[0]!.id);
                     const stopping = privateWhisper.stop();
                     await vi.advanceTimersByTimeAsync(10_000); await stopping;
                     expect(heardAcross()).toEqual([]);
