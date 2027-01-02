@@ -35,7 +35,7 @@ import { createProgressAggregator, type ProgressEvent } from './progressAggregat
 import { ENGINE_FILE, withEngineFile } from './engineFileArrival';
 import { installVerifiedAssetFetch, installVerifiedLibraryLoader, type AssetResponsePin } from '../verifiedAssetFetch';
 import { buildWhisperDecodeOptions } from '../decodeOptions';
-import { FILLER_MARKS, type NewFillerMark } from '@/contracts/fillerMethod';
+import { FILLER_MARKS, type NewFillerMark, type PrivateFillerStages } from '@/contracts/fillerMethod';
 import { decodePauseWindows, finishedTake, joinWindows } from '../utils/pauseWindows';
 import {
     mintAcquisitionAttempt, receiptMatches,
@@ -65,7 +65,7 @@ type WorkerRequest =
         attempt?: AcquisitionAttempt;
       }
     | { type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean; finalWindowSeconds?: number }
-    | { type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number }
+    | { type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number; captureEvidence?: boolean; gapCheckOnly?: boolean }
     | { type: 'destroy' };
 type WorkerResponse =
     | { id: number; type: 'ready' }
@@ -95,7 +95,8 @@ type WorkerResponse =
         parts?: string[];
         inputEvidence?: { sha256: string; samples: number; bytes: number };
       }
-    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string; agreed: boolean; settled: boolean }
+    | { id: number; type: 'fillers'; text: string; added: number; complete: boolean; latencyMs: number; gapError?: string; agreed: boolean; settled: boolean;
+        stages?: { agreedText: string | null; agreedMs: number } }
     | { id: number; type: 'destroyed' }
     | { id: number; type: 'error'; errorName: string; errorMessage: string };
 
@@ -143,6 +144,10 @@ declare global {
             audioLengthSeconds: number;
             latencyMs: number;
         };
+        /** What each filler step of the last finished take gave, and its time. Same diagnostic opt-in; null = that step did not finish. */
+        __PRIVATE_V2_FILLER_STAGES__?: PrivateFillerStages;
+        /** Local evaluator only, and ignored without the opt-in above: run the last filler step without the second decode. */
+        __PRIVATE_V2_GAP_CHECK_ONLY__?: boolean;
     }
 }
 
@@ -655,17 +660,22 @@ export class TransformersJSEngine extends STTEngine {
     }
 
     /** #1818: the finished transcript with the fillers a second, prompted decode agrees on. Any failure or delay keeps it as it is. */
-    private async addSpokenFillers(transcript: string, parts: string[], audio: Float32Array, hint: string, windowSeconds: number): Promise<{ text: string; mark: NewFillerMark }> {
+    private async addSpokenFillers(transcript: string, parts: string[], audio: Float32Array, hint: string, windowSeconds: number, stages?: PrivateFillerStages): Promise<{ text: string; mark: NewFillerMark }> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
             const again = audio.slice(0);
-            const request = this.sendWorkerRequest({ type: 'fillers', audio: again, parts, hint, windowSeconds, budgetMs: FILLER_PASS_BUDGET_MS }, [again.buffer]);
+            const request = this.sendWorkerRequest({ type: 'fillers', audio: again, parts, hint, windowSeconds, budgetMs: FILLER_PASS_BUDGET_MS,
+                ...(stages ? { captureEvidence: true, ...(window.__PRIVATE_V2_GAP_CHECK_ONLY__ === true ? { gapCheckOnly: true } : {}) } : {}) }, [again.buffer]);
             const response = await Promise.race([request, new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), FILLER_PASS_GIVE_UP_MS); })]);
             if (response === null) {
                 // Nobody will read its answer: have the worker let go of the model, so the next take does not wait for it.
                 this.worker?.postMessage({ id: 0, type: 'stop-fillers' });
                 const release: Promise<void> = this.freeWorker(request).finally(() => { if (this.workerRelease === release) this.workerRelease = null; });
                 this.workerRelease = release;
+            }
+            if (stages && response?.type === 'fillers' && response.stages) {
+                stages.secondListen = { text: response.stages.agreedText, ms: response.stages.agreedMs };
+                stages.gapCheck = { text: response.settled ? response.text : null, ms: response.latencyMs - response.stages.agreedMs };
             }
             // A pass that covered only part of the take is not used: its fillers would count one part of the take and not the rest.
             if (response?.type !== 'fillers' || !response.complete) return { text: transcript, mark: FILLER_MARKS.pauseCutPlain };
@@ -812,9 +822,14 @@ export class TransformersJSEngine extends STTEngine {
                 this.updateHeartbeat();
                 // #1818: not begun without the time to finish or be given up: the take must be saved before the finalize ceiling.
                 const timeForPass = deadline === null || deadline - performance.now() >= FILLER_PASS_GIVE_UP_MS + FILLER_PASS_RELEASE_MS;
+                delete window.__PRIVATE_V2_FILLER_STAGES__;
                 if (options?.final && options.spokenFillers && response.parts && response.transcript.trim()) {
+                    const stages: PrivateFillerStages | undefined = captureEvidence
+                        ? { plain: { text: response.transcript, ms: response.latencyMs }, secondListen: null, gapCheck: null, mark: FILLER_MARKS.pauseCutPlain } : undefined;
+                    if (stages) window.__PRIVATE_V2_FILLER_STAGES__ = stages;
                     if (!timeForPass || !profile.fillerHint) return { isOk: true, data: response.transcript, fillerMark: FILLER_MARKS.pauseCutPlain };
-                    const pass = await this.addSpokenFillers(response.transcript, response.parts, audio, profile.fillerHint, profile.windowSeconds);
+                    const pass = await this.addSpokenFillers(response.transcript, response.parts, audio, profile.fillerHint, profile.windowSeconds, stages);
+                    if (stages) stages.mark = pass.mark;
                     this.currentTranscript = pass.text;
                     this.updateHeartbeat();
                     return { isOk: true, data: pass.text, fillerMark: pass.mark };

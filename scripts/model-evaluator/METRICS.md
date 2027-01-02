@@ -204,3 +204,36 @@ counts, runtime/backend differences and evidence hashes. Descriptive paired delt
 cannot compensate for one-speaker dependence, unverified acoustic labels, missing
 metrics or unequal cache/hardware conditions. A smoke comparison is not a
 promotion qualification or proof of zero incumbent performance regression.
+
+### How speech is measured (`measure.ts`, version `speech-measure-3`)
+
+- **Fillers by position.** Each "um", "uh" and "ah" a model writes is placed by the ordinary words before it and matched to the
+  reference at the same place. Reports give found, missed, wrong (invented or impossible to place), and found under the right name,
+  for um, uh and ah apart. The filler's name never helps place it. Which spelling is which filler comes from the app's own table.
+- **Two kinds of truth.** `fillerLabels` says how many clips a listener timed (`labels` in the corpus: who listened, and each
+  filler's type, start and end) and how many use only the written script. A script proves what was meant to be said, not what was
+  heard. A sound detector that gives times is scored only on clips a listener timed, within 300 ms.
+- **Ordinary words** leave um, uh and ah out, so a missed filler is never also a word error: changed, lost, added, repeated (part of
+  added) and lost at the end.
+- **Each processing step** (`measured.stages`) comes from the same decode as the final text: `pause_cuts`, `second_listen`,
+  `gap_check`, then `as_used`, which is what the app gets. A step's time includes the steps before it. `ranOn` says how often it
+  finished; when it did not, the text before it is scored, as in the app. These are times in a browser on one computer, not the wait
+  a customer has.
+- **Groups are never pooled**: Open Mic and Focus Points, real and computer voices, and silence. A clip nobody assigned says so.
+- **Frozen speech.** `speechSha256` covers the sounds, words and labels. A corpus with `frozenSha256` is refused if any of them changed.
+
+### How Focus Points meaning models are measured (`meaning.ts`, version `meaning-measure-2`)
+
+A manifest and corpus with `"kind": "meaning"` run the app's own meaning worker and rules on frozen sentences, and on the transcript
+of a recording when `--speech-report` names a finished speech report. Every wrong mark gets one cause:
+
+| Cause | Meaning |
+|---|---|
+| `transcript` | Right on the words that were said, wrong on the words the speech model wrote, including when it wrote none |
+| `no_speech_result` | The speech model gave no result for the recording. Always counted as wrong, so a failure can't raise the score |
+| `rules` | The model and the app's rules disagree: the model accepts the point and the rules do not, or the reverse |
+| `splitting` | The model gives the right answer on the whole text, and the wrong one on the pieces the app cuts it into |
+| `model` | The model itself gives the wrong answer |
+
+Pure deterministic controls: `node --test scripts/model-evaluator/filler-event-score.test.mjs` and
+`tests/evidence/__tests__/modelEvaluatorMeasure.test.ts`.

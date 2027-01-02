@@ -152,7 +152,7 @@ Read root AGENTS.md, product_release/{QUALITY,OPERATIONS_AND_SECURITY,RELEASE_PR
 Older README/EXECUTION status and authority language may describe predecessors; this checkpoint
 supersedes those historical run-status statements, not their security gates.
 
-Use the repository-pinned Node 22.12.0/pnpm and existing lockfile; verify dependencies/browser
+Use the repository-pinned Node 22.23.4/pnpm and existing lockfile; verify dependencies/browser
 availability. Do not install or download models without selection. Coordinate host ownership
 and use `scripts/host-interlock.mjs hold benchmark -- ...` for eligible validation. Examples
 below are instructions only, not evidence that they ran on this candidate:
@@ -182,7 +182,7 @@ pnpm exec tsx scripts/model-evaluator/model-package.mts stage-adoption /operator
 Product mode delegates to the guarded runner; the command alone cannot run. The authoritative
 launch command and binding list are in [EXECUTION.md](../../tests/model-dropin/EXECUTION.md)
 ("Minimum secure binding"); the runner refuses each missing item by name. In short: Node exactly
-v22.12.0 (`.nvmrc`; any other version refuses), launched from the fixed coordinator directory named by
+v22.23.4 (`.nvmrc`; any other version refuses), launched from the fixed coordinator directory named by
 `EVAL_COORDINATOR_ROOT` (it must equal the working directory), under
 `scripts/host-interlock.mjs hold benchmark`, with `EVAL_TEST_EMAIL`, `EVAL_TEST_PASSWORD`,
 `EVAL_SOURCE_ROOT`, `EVAL_RELEASE_SHA`, `EVAL_SOURCE_DELTA_SHA256`, `EVAL_SOURCE_UNTRACKED_SHA256`,

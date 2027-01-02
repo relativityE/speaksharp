@@ -364,7 +364,7 @@ describe('three-session production proof — assertion contract', () => {
   });
 
   it('the proof runs the preflight AFTER Node is pinned by Setup Environment', () => {
-    // The preflight invokes `node --experimental-strip-types`; `.nvmrc` (22.12.0) is applied only by
+    // The preflight invokes `node --experimental-strip-types`; `.nvmrc` (22.23.4) is applied only by
     // the setup action. Running it earlier relied on whatever Node the mutable `ubuntu-latest` image
     // happens to ship — which works today and is not a pin.
     const setupIdx = WORKFLOW.indexOf('- name: Setup Environment');
@@ -403,7 +403,7 @@ describe('three-session production proof — assertion contract', () => {
     // And no local, unbounded fetch: the request must go through the bounded helper.
     expect(PREFLIGHT, 'the script must not call fetch directly').not.toMatch(/await fetch\(/);
     expect(PREFLIGHT, 'no local AbortController').not.toMatch(/new AbortController\(/);
-    // Strip-types is required for the .ts import; Node is pinned to 22.12.0 by .nvmrc.
+    // Strip-types is required for the .ts import; Node is pinned to 22.23.4 by .nvmrc.
     expect(WORKFLOW).toMatch(/node --experimental-strip-types scripts\/verify-read-authority\.mjs/);
   });
 

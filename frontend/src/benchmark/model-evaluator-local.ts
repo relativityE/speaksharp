@@ -2,9 +2,13 @@
 import '@/config/appRelease';
 import { PrivateSTT } from '@/services/transcription/engines/PrivateSTT';
 import { CANDIDATES, type CandidateId } from '@/services/transcription/candidateRegistry';
+import type { PrivateFillerStages } from '@/contracts/fillerMethod';
 import { privatePreparationBudgetMs } from '@/services/transcription/preparationBudget';
 
 type ArmId = CandidateId;
+
+/** `stages`: what each filler step gave, from this same decode. Null for a model that has no such steps. */
+type EvaluatedTake = { transcript: string; inputSha256: string; stages: PrivateFillerStages | null };
 
 type HarnessState = {
   candidateId: ArmId | null;
@@ -19,7 +23,7 @@ declare global {
   interface Window {
     __MODEL_EVALUATOR__?: {
       initialize: (candidateId: ArmId, backend: 'wasm' | 'webgpu', consentToDownload?: boolean) => Promise<HarnessState>;
-      decodePcmBase64: (value: string) => Promise<{ transcript: string; inputSha256: string }>;
+      decodePcmBase64: (value: string) => Promise<EvaluatedTake>;
       dispose: () => Promise<void>;
       state: HarnessState;
     };
@@ -109,7 +113,7 @@ async function initialize(candidateId: ArmId, backend: 'wasm' | 'webgpu', consen
   }
 }
 
-async function decodePcmBase64(value: string): Promise<{ transcript: string; inputSha256: string }> {
+async function decodePcmBase64(value: string): Promise<EvaluatedTake> {
   const selected = engine;
   const candidateId = state.candidateId;
   const selectedGeneration = generation;
@@ -123,6 +127,8 @@ async function decodePcmBase64(value: string): Promise<{ transcript: string; inp
   if (state.candidateId !== candidateId) throw new Error('evaluator candidate changed before decode');
   const inputSha256 = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
   // The app's own finished-take options, so a model is measured with the um/uh second pass its users get (#1818).
+  window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__ = true;
+  delete window.__PRIVATE_V2_FILLER_STAGES__;
   const result = await selected.transcribe(pcm, { final: true, spokenFillers: true });
   assertCurrentEngine(selected, selectedGeneration);
   if (state.candidateId !== candidateId) throw new Error('evaluator candidate changed during decode');
@@ -130,7 +136,7 @@ async function decodePcmBase64(value: string): Promise<{ transcript: string; inp
   state.decodedCount += 1;
   state.lastInputSha256 = inputSha256;
   state.lastTranscript = result.data;
-  return { transcript: result.data, inputSha256 };
+  return { transcript: result.data, inputSha256, stages: window.__PRIVATE_V2_FILLER_STAGES__ ?? null };
 }
 
 window.__MODEL_EVALUATOR__ = { initialize, decodePcmBase64, dispose, state };

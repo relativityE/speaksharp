@@ -17,7 +17,7 @@ import { qualifyComparison, timingMetric as metric, validatePromotionPolicy } fr
 import { assertNotMaintainedIdentity } from './identityExclusion.mjs';
 import { chromium } from 'playwright';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
-if (process.version !== 'v22.12.0') throw Error('bounded_requires_frozen_node_22_12_0');
+if (process.version !== 'v22.23.4') throw Error('bounded_requires_frozen_node_22_23_4');
 const approval = JSON.parse(await readFile(process.env.EVAL_EXECUTION_APPROVAL_FILE || '', 'utf8'));
 validateApproval(approval, Date.now());
 const campaign = readProductCampaign(root,process.env.EVAL_CAMPAIGN_FILE);

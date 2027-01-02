@@ -150,6 +150,9 @@ export const SOURCE_CONTRACTS=Object.freeze([
   'tests/evidence/fixtures/model-evaluator/corpus-fixture-001-paired.json',
   'tests/evidence/fixtures/model-evaluator/product-campaign.json',
   'tests/evidence/fixtures/model-evaluator/product-campaign.parakeet-fixture-001.json',
+  'tests/evidence/fixtures/model-evaluator/corpus-meaning.json',
+  'tests/evidence/fixtures/model-evaluator/meaning-shipped.json',
+  'tests/evidence/fixtures/model-evaluator/filler-gap-check-only.json',
   FIXTURE_GENERATOR,
   // #1811: source consumption only. These browser drivers are never executed by this consumer.
   'tests/live/rwt-abandon-and-two-tabs.live.spec.ts',
@@ -235,6 +238,12 @@ const DATA_CONTRACTS=Object.freeze({
   'tests/evidence/fixtures/model-evaluator/product-campaign.parakeet-fixture-001.json':Object.freeze({kind:'json',pins:[[['schemaVersion'],1],
     [['mode'],'product-lifecycle'],[['candidates'],['v2:base.en','parakeet:tdt-v3:int8']],
     [['corpus'],'tests/evidence/fixtures/model-evaluator/corpus-fixture-001-paired.json'],[['maximumTakes'],6]]}),
+  // Data only: the frozen Focus Points sentences, the shipped meaning model, and the shipped speech model with its last filler step alone.
+  'tests/evidence/fixtures/model-evaluator/corpus-meaning.json':Object.freeze({kind:'json',pins:[[['version'],1],[['kind'],'meaning'],[['trials'],2],
+    [['frozenSha256'],'23a228c55c60348a1d276b654e8990b59e173df30edf0dd6b425aab77a9166f1']]}),
+  'tests/evidence/fixtures/model-evaluator/meaning-shipped.json':Object.freeze({kind:'json',pins:[[['version'],1],[['kind'],'meaning'],[['shipped'],true]]}),
+  'tests/evidence/fixtures/model-evaluator/filler-gap-check-only.json':Object.freeze({kind:'json',pins:[[['version'],1],[['adapterOptions','candidateId'],'v2:base.en'],
+    [['adapterOptions','fillerSteps'],'gap_check_only']]}),
 });
 // Operator documentation: each required statement must appear exactly once (a raw-text wiring contract).
 const TEXT_CONTRACTS=Object.freeze({
@@ -506,7 +515,7 @@ const MODEL_WIRING=Object.freeze({
     "trace: 'off', screenshot: 'off', video: 'off',",
   ],
   'tests/model-dropin/run-bounded-comparison.mjs':[
-    "if (process.version !== 'v22.12.0') throw Error('bounded_requires_frozen_node_22_12_0');",
+    "if (process.version !== 'v22.23.4') throw Error('bounded_requires_frozen_node_22_23_4');",
     'validateApproval(approval, Date.now());',
     'const resumed=canonicalPopulation(priorRows,canonicalCaseReceipts(canonical),approval.resume?.retryCaseKeys??[]);',
     'browserServer=await launchOwned(ownership,()=>chromium.launchServer(',

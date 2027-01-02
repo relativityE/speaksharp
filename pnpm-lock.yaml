@@ -231,6 +231,9 @@ importers:
       postcss:
         specifier: 8.5.23
         version: 8.5.23
+      sherpa-onnx:
+        specifier: 2.0.4
+        version: 2.0.4
       tailwind-merge:
         specifier: ^3.3.1
         version: 3.4.0
@@ -5076,6 +5079,9 @@ packages:
   shell-quote@1.12.0:
     resolution: {integrity: sha512-PcByqNyT/38F2kDNi006HAMRJaULuBzq/FOsw3qdZvX/GA9W/jamDaRskgHjubHiftXK5sIFxLNkvrXUwcof6Q==}
     engines: {node: '>= 0.4'}
+
+  sherpa-onnx@2.0.4:
+    resolution: {integrity: sha512-BapG+dmsmJRL8x6xVCneXZa1IL70GaYTNOZApSdrqnubA35y2ysb92vzcvxbKqtHfaoVKq5WgBr+EEBWqSNakQ==}
 
   side-channel-list@1.0.0:
     resolution: {integrity: sha512-FCLHtRD/gnpCiCHEiJLOwdmFP+wzCmDEkc9y7NsYxeF4u7Btsn1ZuwgwJGxImImHicJArLP4R0yX4c2KCrMrTA==}
@@ -10643,6 +10649,8 @@ snapshots:
   shell-exec@1.0.2: {}
 
   shell-quote@1.12.0: {}
+
+  sherpa-onnx@2.0.4: {}
 
   side-channel-list@1.0.0:
     dependencies:

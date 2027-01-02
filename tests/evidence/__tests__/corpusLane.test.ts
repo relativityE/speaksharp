@@ -124,7 +124,7 @@ describe('#1037 corpusLane — schema-valid rows, fail-closed, honest WER/percen
             recognizerTranscript: 'so I think we should review. thanks.', // fillers dropped, punctuation kept
         }));
         expect(proven.filler_metric).not.toBeNull();
-        expect(proven.filler_metric!.version).toBe('filler_v1');
+        expect(proven.filler_metric!.version).toBe('filler_v2');
         expect(proven.filler_metric!.referenceCount).toBe(2);   // um, uh in the reference
         expect(proven.filler_metric!.recall).toBe(0);           // recognizer dropped both — honest low recall
         expect(proven.punctuation_metric!.version).toBe('punct_v1');

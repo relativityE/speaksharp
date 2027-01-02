@@ -49,6 +49,7 @@ type FakeWorkerMessage = {
     audio?: Float32Array;
     decodeOptions?: Record<string, unknown>;
     captureEvidence?: boolean;
+    gapCheckOnly?: boolean;
     finalWindowSeconds?: number;
     setupFiles?: readonly string[];
     setupFileBytes?: Readonly<Record<string, number>>;
@@ -84,7 +85,8 @@ class FakeWorker {
                 this.onmessage?.({
                     data: fakeFillers === 'error'
                         ? { id: message.id, type: 'error', errorName: 'Error', errorMessage: 'filler pass failed' }
-                        : { id: message.id, type: 'fillers', text: fakeFillers.text, added: 1, complete: fakeFillers.complete ?? true, agreed: fakeFillers.agreed ?? true, settled: fakeFillers.settled ?? true, latencyMs: 5 },
+                        : { id: message.id, type: 'fillers', text: fakeFillers.text, added: 1, complete: fakeFillers.complete ?? true, agreed: fakeFillers.agreed ?? true, settled: fakeFillers.settled ?? true, latencyMs: 5,
+                            ...(message.captureEvidence ? { stages: { agreedText: 'agreed text', agreedMs: 3 } } : {}) },
                 } as MessageEvent);
                 return;
             }
@@ -130,6 +132,7 @@ describe('TransformersJSEngine worker message contract', () => {
         fakeWorkerInstances.length = 0;
         delete window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__;
         delete window.__PRIVATE_V2_WORKER_INPUT_EVIDENCE__;
+        delete window.__PRIVATE_V2_FILLER_STAGES__;
         vi.stubGlobal('Worker', FakeWorker);
         vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue(
             'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
@@ -142,6 +145,7 @@ describe('TransformersJSEngine worker message contract', () => {
         vi.unstubAllGlobals();
         delete window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__;
         delete window.__PRIVATE_V2_WORKER_INPUT_EVIDENCE__;
+        delete window.__PRIVATE_V2_FILLER_STAGES__;
     });
 
     it('accepts asset checkpoints only from the active pending init', async () => {
@@ -241,6 +245,31 @@ describe('TransformersJSEngine worker message contract', () => {
             sha256: 'a'.repeat(64), samples: 16_000, bytes: 64_000,
         }));
 
+        await engine.destroy();
+    });
+
+    it('records what each filler step gave only for the local evaluator, without changing the transcript', async () => {
+        fakeWorkerMode = 'transcribe-result';
+        fakeFillers = { text: 'um worker transcript' };
+        const { TransformersJSEngine } = await import('../TransformersJSEngine');
+        const engine = new TransformersJSEngine({ onReady: vi.fn(), onTranscriptUpdate: vi.fn() });
+        await engine.init();
+        const finalTake = () => engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
+
+        const passes = () => fakeWorkerInstances[0].postMessage.mock.calls.map(([request]) => request).filter((request) => request.type === 'fillers');
+        // The step switch does nothing in the app: it needs the evaluator's own opt-in as well.
+        window.__PRIVATE_V2_GAP_CHECK_ONLY__ = true;
+        const shipped = await finalTake();
+        expect(window.__PRIVATE_V2_FILLER_STAGES__).toBeUndefined();
+        window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__ = true;
+        const measured = await finalTake();
+
+        expect(measured).toEqual(shipped);
+        expect(passes().map((request) => request.gapCheckOnly)).toEqual([undefined, true]);
+        delete window.__PRIVATE_V2_GAP_CHECK_ONLY__;
+        expect(window.__PRIVATE_V2_FILLER_STAGES__).toEqual({
+            plain: { text: 'worker transcript', ms: 42 }, secondListen: { text: 'agreed text', ms: 3 }, gapCheck: { text: 'um worker transcript', ms: 2 }, mark: 2,
+        });
         await engine.destroy();
     });
 

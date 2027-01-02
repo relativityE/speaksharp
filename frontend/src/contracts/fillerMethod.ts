@@ -63,3 +63,14 @@ export const savedFromFinalDecode = (savedText: string, finalDecodeText: string 
 export const FILLER_METHOD_DIFFERS_COPY = 'Fillers were counted in a different way in these two sessions, so they aren\u2019t compared.';
 export const CLARITY_METHOD_LEFT_OUT_COPY = 'Sessions whose fillers were counted in a different way are left out.';
 export const FILLERS_MIXED_METHODS_COPY = 'includes sessions counted in different ways';
+
+/** Local evaluator only: what each filler step of one finished take gave, and its time. Never sent or saved. */
+export interface PrivateFillerStages {
+    /** The take cut at its pauses and decoded once. */
+    plain: { text: string; ms: number };
+    /** The second, hinted decode: the fillers both agree on. */
+    secondListen: { text: string | null; ms: number } | null;
+    /** The last step, on top of the ones before it. */
+    gapCheck: { text: string | null; ms: number } | null;
+    mark: NewFillerMark;
+}
