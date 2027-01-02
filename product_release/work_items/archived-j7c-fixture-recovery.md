@@ -1,0 +1,16 @@
+# One-account archived J7.c recovery proposal
+
+Run 45364395660, attempt 1, rc-gates, offline-mid-download. The original Gate 3 job ended, but its surviving records do not prove that GitHub's latest attempt completed. GitHub returns 404. The current ordinary recovery must continue to hold on that answer. The known claim is on this earlier J7.c fixture, not the Dec. 12 J7.a candidate. A read-only production snapshot reported no open save obligation; it is not mutation-time proof.
+
+This draft defines and tests the fixed-target recovery contract. It intentionally has no database adapter, workflow, RPC, migration, credential change, or production command; do not mark it Ready until an adapter passes the native concurrency and cleanup tests below. If accepted, finish that adapter in this same draft, not a second diagnostic PR.
+
+## Required adapter, in one protected transaction
+
+1. Require the production-db reviewer gate, exact reviewed main, and an independent dry-run. Before destructive work obtain a separate exact-head acknowledgement for this one incident. Keep the exact account digest and configured fixture domain protected. A complete selection must find exactly one account with the fixed repo, workflow path, run, attempt, role, historical synthetic address and audited digest. Wrong or missing identity, foreign claim or ambiguous selection means no write.
+2. Lock the selected Auth identity and acquire the existing per-account writer-admission locks in the production lock order. Re-read scope and data after waiting. Require an expired or absent recording lease, no live Auth session, zero open save obligations, sessions, storage objects, billing operations, account-closure operations, and unverified writer fences. Do not reclassify any session or save obligation, backdate a lease, manufacture customer consent, or use product account-closure tokens.
+3. Under the same admission fence, remove only this fixture. Reuse the current save-journal claim/re-key and exact-ID/Auth deletion proofs; do not delete the claim before proving deletion. Any adapter using more than one transaction must demonstrate an equivalent durable writer fence and restart behavior before this contract can be updated. Trial rows need identity-bound deletion rather than address-only deletion. The existing database delete guard remains authoritative.
+4. Independently prove zero Auth, bound claim, saved-take and expected relational residue before allowing a commit or recording cleanup as verified. Wrong owner, any unsettled writer, failed read, partial write, or nonzero residue fails closed. Recheck the hosted nightly gate after authorized cleanup. This path never changes whether a test leg passed.
+
+## Before Ready
+
+Run the production schema in disposable native PostgreSQL with a real concurrent writer-versus-recovery barrier in both orders. Confirm a writer that wins prevents cleanup and one that loses cannot write. Validate claim/unbound variants, stale and fresh lease, Auth refresh, billing and storage refusal, address reuse, and partial failure rollback. Prove the redacted archive authorization and content-free output. Ordinary recovery, credentials, production flags, user closure, and nightly admission remain untouched.
