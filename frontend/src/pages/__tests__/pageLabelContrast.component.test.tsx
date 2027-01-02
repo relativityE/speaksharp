@@ -5,6 +5,11 @@ import { render, screen } from '../../../tests/support/test-utils';
 import AccountPage from '../AccountPage';
 import HelpPage from '../HelpPage';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/hooks/useUserProfile', () => ({ useUserProfile: () => ({ data: null, isLoading: true, refetch: vi.fn() }) }));
 vi.mock('@/hooks/useUsageLimit', () => ({ useUsageLimit: () => ({ data: undefined, isLoading: true }) }));
 

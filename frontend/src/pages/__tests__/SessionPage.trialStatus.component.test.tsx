@@ -5,6 +5,11 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import { TRIAL_ENDED_COPY } from '@/components/session/trialStatus';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/hooks/useSessionLifecycle', () => ({ useSessionLifecycle: vi.fn() }));
 vi.mock('@/components/session/StatusNotificationBar', () => ({ StatusNotificationBar: () => <div data-testid="status-bar" /> }));
 vi.mock('@/components/session/LiveTranscriptPanel', () => ({ LiveTranscriptPanel: () => <div /> }));
