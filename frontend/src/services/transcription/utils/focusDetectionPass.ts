@@ -108,7 +108,7 @@ export interface FocusDetectionStats {
   mainMaxMs: number;
   /** When the live speech pass that is running now started (page clock, ms); null when none is. */
   mainRunningSinceMs: number | null;
-  /** Cuts the meaning check asked to hear again: asked for, heard, and not started because it was no longer safe to. */
+  /** Cuts the meaning check asked to hear again: asked for, heard, and not started because it was no longer safe to or a newer one took its place. */
   rereadsAsked: number;
   rereads: number;
   rereadsSkipped: number;

@@ -1414,6 +1414,25 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                     await finish();
                 });
 
+                it('RED: both asked for while a live piece is being decoded: the newer one replaces the older, which is counted as not started; one extra decode, no queue', async () => {
+                    const calls = await spoken(3, ['We start in May.', ACROSS_2], 300);
+                    const [first, second] = cuts();
+                    frame?.(gapped());
+                    for (let i = 0; i < 40 && calls.length < 4; i++) await vi.advanceTimersByTimeAsync(50);
+                    expect(calls).toHaveLength(4);
+                    privateWhisper.requestFocusReread(first!.id);
+                    privateWhisper.requestFocusReread(second!.id);
+                    expect(calls).toHaveLength(4);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 2, rereads: 0, rereadsSkipped: 1 });
+                    await vi.advanceTimersByTimeAsync(700);
+                    expect(calls).toHaveLength(5);
+                    expect(calls[4].samples).toBe(calls[1].samples + calls[2].samples);
+                    expect(calls[4].atMs).toBeGreaterThanOrEqual(calls[3].atMs + 300);
+                    expect(heardAcross()).toEqual([ACROSS_2]);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 2, rereads: 1, rereadsSkipped: 1 });
+                    await finish();
+                });
+
                 it('with too much speech waiting it is not started', async () => {
                     const calls = await spoken(3, []);
                     const first = cuts()[0]!.id;

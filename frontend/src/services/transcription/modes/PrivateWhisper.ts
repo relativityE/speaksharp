@@ -2786,6 +2786,11 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     if (!cut || this.isStopping || this.status !== 'transcribing') return;
     // Cuts are judged in order, so the older ones are settled; a newer one may still be asked for.
     this.focusCuts = this.focusCuts.filter((offered) => offered.id > cutId);
+    // One waits at a time, and the newest wins: the live decode an older one is waiting for would make it too old anyway.
+    if (this.focusRereadAsked) {
+      this.focusDetectStats.rereadsSkipped += 1;
+      pushPrivateTimeline('focus_reread_skipped', { serviceId: this.serviceId, runId: this.instanceId, reason: 'replaced_by_newer' });
+    }
     this.focusRereadAsked = cut;
     this.focusDetectStats.rereadsAsked += 1;
     this.publishFocusDetectStats();
