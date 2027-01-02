@@ -141,7 +141,9 @@ export function defaultFocusVerdict(read: ProgressOverviewRead | null | undefine
 }
 
 /** What one saved take adds to a card: what was counted (words, pauses or counted fillers) over its own measured seconds. */
-export interface SavedCardPart { count: number; seconds: number }
+export interface SavedCardPart { count: number; seconds: number;
+    /** Pace and pauses: which part of the take they were measured over. One card never adds up two kinds. */
+    method?: 'whole_recording' | 'speech_span' }
 /** Each card's measured takes. null = some take's evidence was not read, so the exact value is not established. */
 export type SavedCardParts = Readonly<Record<'speaking_pace' | 'pause_rhythm' | 'filler_words_per_min', readonly SavedCardPart[] | null>>;
 

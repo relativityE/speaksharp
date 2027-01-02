@@ -174,7 +174,7 @@ const CURRENT_RECORD = readFileSync(resolve(__dirname, '../..', RECORD));
 const REGISTERED_BLOB = '52eec0141fa42e046a88f05d46af1bc3e5d21afd';
 const REGISTERED = { readBlob: blobs(HISTORICAL_BYTES) };
 const unreadable: ReadBlob = () => { throw new Error('git object missing'); };
-const sessions = (product: string) => [{ id: 'A', user_id: 'owner', product }, { id: 'B', user_id: 'owner', product }];
+const sessions = (product: string) => [{ id: 'A', user_id: 'owner', product, duration: 60 }, { id: 'B', user_id: 'owner', product, duration: 60 }];
 const activeArgs = (data: Data, product: unknown, more: Partial<NumericActiveArgs> = {}): NumericActiveArgs =>
     ({ db: fakeDb(data), caseConfig: R_CONFIG, sourceSessionId: 'A', repeatSessionId: 'B', expectedAttemptId: 'attempt', product, ...more });
 const panel = (text: string) => ({ waitForFunction: async () => undefined, evaluate: async () => ({ readable: true, pathMatches: true, settled: true, count: 1, visible: true, text }) });
@@ -209,7 +209,7 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
         const current = Object.fromEntries(NUMERIC_CONSUMER_PATHS.map((p) => [p, readFileSync(resolve(__dirname, '../..', p))]));
         const sealed = NUMERIC_SOURCE_SETS[NUMERIC_SOURCE_SETS.length - 1];
         const isSealed = NUMERIC_CONSUMER_PATHS.every((p, i) => sha256(current[p]) === sealed.sha256[i]);
-        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'pause-step-words-0101' : null);
+        expect(matchingNumericSet(R, blobs(current))).toBe(isSealed ? 'same-pace-method-0102' : null);
         for (const p of NUMERIC_CONSUMER_PATHS.slice(2)) {
             expect([p, matchingNumericSet(R, blobs({ ...current, [p]: HISTORICAL_BYTES[p] }))]).toEqual([p, null]);
         }
@@ -369,6 +369,25 @@ describe('G03 active numeric check: source, identity and verdicts', () => {
             expect(await readExpectedActive(activeArgs(clarity, 'open_mic'), COUNTED)).toEqual({ value: { status: 'unavailable', reason: 'filler-methods-differ', marked: false } });
             const pace = marked(null, { fillerPass: 1 }, { target_metric: 'pace', target_units: 'wpm' });
             expect((await readExpectedActive(activeArgs(pace, 'open_mic'), COUNTED) as Answer).value?.status).toBe('available');
+        });
+        it('criterion 6 CASUALTY: paces measured over different or unreadable parts of the takes are never a PASS, and showing values is a FAIL', async () => {
+            const took = (a: unknown, b: unknown, metric: Row): Data => {
+                const d = saved(A, B, metric);
+                Object.assign(d.sessions[0], { pause_metrics: a }); Object.assign(d.sessions[1], { pause_metrics: b });
+                return d;
+            };
+            const SPAN = { speechSpanSeconds: 40 }, pace = { target_metric: 'pace', target_units: 'wpm' };
+            const values = harness.expectedText((await readExpectedActive(activeArgs(took(SPAN, { speechSpanSeconds: 50 }, pace), 'open_mic'), COUNTED) as Answer).value);
+            for (const [a, b] of [[SPAN, { speechSpanSeconds: 50 }], [null, {}]]) expect([a, b, (await run(took(a, b, pace), values)).result]).toEqual([a, b, 'PASS']);
+            for (const [a, b] of [[null, SPAN], [SPAN, {}], [{ speechSpanSeconds: '40' }, { speechSpanSeconds: '40' }], [{ speechSpanSeconds: 66 }, SPAN]]) {
+                for (const metric of [pace, { target_metric: 'clear_delivery' }]) {
+                    expect([a, b, await readExpectedActive(activeArgs(took(a, b, metric), 'open_mic'), COUNTED)]).toEqual([a, b, { value: { status: 'unavailable', reason: 'pace-methods-differ' } }]);
+                }
+                const answers = [await run(took(a, b, pace), values), await run(took(a, b, pace), NO_VALUES_TEXT)].map((r) => `${r.result} ${r.facts?.reason}`);
+                expect([a, b, answers]).toEqual([a, b, ['FAIL values-shown-across-pace-methods', 'NOT RUN source-comparison-evidence-unavailable']]);
+            }
+            // A filler comparison does not use pace, so it is still made.
+            expect((await readExpectedActive(activeArgs(took(null, SPAN, {}), 'open_mic'), COUNTED) as Answer).value?.status).toBe('available');
         });
         it('pace keeps the saved server values and its own label', async () => {
             const d = saved(null, null, { target_metric: 'pace', target_units: 'wpm' });

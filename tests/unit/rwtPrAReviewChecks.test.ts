@@ -185,6 +185,8 @@ describe('wiring: J1 writes both rows from one marker read and the saved row, an
         // #2300's markers through series 54's API: the rate only for a claimable count, pauses = transition + extended per minute.
         expect(spec).toContain('const savedRate = savedRatePerMinute(savedCounted, row?.duration);');
         expect(spec).toContain('const pauses = savedPauseCount(row?.pause_metrics ?? null);');
+        // Over the part of the take they were measured over, as the review shows them (criterion 6).
+        expect(spec).toContain('savedRatePerMinute(pauses.count, savedPauseSeconds(row?.pause_metrics ?? null, row?.duration)?.seconds)');
         expect(spec).toContain('fillerRateVerdict({ cardRead: mk !== null, marker: mk?.fillerRate ?? null, saved: savedRate }),');
         expect(spec).not.toContain('totalPauses');
         expect(spec).toContain("receipt.row('review measures = saved', measures.verdict,");

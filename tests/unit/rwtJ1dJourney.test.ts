@@ -303,6 +303,21 @@ describe('history-preserved: values shown after the return = saved before sign-o
         expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: { ...SAVED[TAKE_B].measured!, pace: null } } } })).toBe('HOLD');
         expect(focus({ savedTakes: { ...SAVED, [TAKE_B]: { ...SAVED[TAKE_B], measured: undefined } } })).toBe('HOLD');
     });
+    it('criterion 6: the pace and pauses cards add up speech time, and only takes measured the way the newest measured one was', () => {
+        // The two newest measured takes saved their speech: pace over 40 s and 30 s of it, never the 42 s and 51 s recorded.
+        const spoke = (words: number, span: number, duration: number, createdAt: string | null): SavedTakeFacts => ({ ...savedTakeFactsOf({ transcript_state: 'expired', wpm: words * 60 / span, duration,
+            total_words: words, filler_counts: { um: 1, you_know: 1 }, pause_metrics: { ...PAUSED, speechSpanSeconds: span } }), product: 'open_mic', createdAt });
+        const takes = (at: string | null) => ({ ...SAVED, [TAKE_B]: spoke(100, 40, 42, '2026-12-24T09:01:00Z'), [TAKE_C]: spoke(75, 30, 51, at),
+            [TAKE_D]: { ...SAVED[TAKE_D], measured: { ...SAVED[TAKE_D].measured!, pace: 'unmeasured' as const } } });
+        // Fillers still add every counted take over its whole length: 7 + 2 + 2 over 50 + 42 + 51 s.
+        const shown = { speaking_pace: '150 wpm', pause_rhythm: '6.9/min', filler_words_per_min: '4.6/min' };
+        const focus = (cardValues: Record<string, string>, at: string | null = '2026-12-24T09:02:00Z') => j1dVerdicts(good({ savedTakes: takes(at), defaultOverview: { ...DEFAULT_VIEW, cardValues } }))['progress-default-focus'].status;
+        expect(focus(shown)).toBe('PASS');
+        // All three takes mixed, or the recorded length used: 316 words over 120 s, 12 pauses over 120 s, 8 pauses over 93 s.
+        for (const wrong of [{ speaking_pace: '158 wpm' }, { pause_rhythm: '6.0/min' }, { pause_rhythm: '5.2/min' }]) expect([wrong, focus({ ...shown, ...wrong })]).toEqual([wrong, 'FAIL']);
+        // Which take is newest decides the way; without the order nothing is settled.
+        expect(focus(shown, null)).toBe('HOLD');
+    });
     it('only the two Recent rows are compared (older takes are not rows)', () => {
         const rows = { ...good().recentRowValues, [TAKE_A]: { ...rowWith(TAKE_A, 'pace', shows('1')), duration: '0:01' } };
         expect(historyPreservedVerdict(good({ recentRowValues: rows })).status).toBe('PASS');

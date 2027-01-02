@@ -52,6 +52,7 @@ import {
     PR_A_MARKERS, countedFillerTotal, fillerRateVerdict, runShapeLegendVerdict, savedPauseCount, savedRatePerMinute, thisRunPausesVerdict, worstDraft,
     type MarkerRead,
 } from './helpers/rwtPrAReviewChecks';
+import { savedPauseSeconds } from './helpers/rwtDeliveryMarkers';
 import { expect, type Response } from '@playwright/test';
 import {
     selectBenchmarkMode,
@@ -1176,10 +1177,11 @@ test.describe('RWT — Open Mic first session @live', () => {
                     // #2300 (SessionOverhaulView.tsx reviewFillerCount): a rate only for a claimable count (a 0 only when the count ran),
                     // over the SAVED duration (calculateRatePerMinute, one decimal).
                     const savedRate = savedRatePerMinute(savedCounted, row?.duration);
-                    // #2300 (resolveReviewPauses): transition + extended pauses from a complete snapshot, per minute of the saved duration.
+                    // #2300 (resolveReviewPauses): transition + extended pauses from a complete snapshot, per minute of the part
+                    // of the take they were measured over.
                     const pauses = savedPauseCount(row?.pause_metrics ?? null);
                     const savedPauses = pauses.kind === 'all_zero' ? 'all_zero' as const
-                        : pauses.kind === 'measured' ? savedRatePerMinute(pauses.count, row?.duration) : null;
+                        : pauses.kind === 'measured' ? savedRatePerMinute(pauses.count, savedPauseSeconds(row?.pause_metrics ?? null, row?.duration)?.seconds) : null;
                     const measures = worstDraft([
                         fillerRateVerdict({ cardRead: mk !== null, marker: mk?.fillerRate ?? null, saved: savedRate }),
                         thisRunPausesVerdict({ read: mk !== null, measured: mk?.pauses ?? null, unavailable: mk?.pausesUnavailable ?? null,

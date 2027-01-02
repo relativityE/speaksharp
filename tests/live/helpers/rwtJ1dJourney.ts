@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto';
 import type { Verdict } from './rwtAbandonTakeover';
 import { cardValuesVerdict, defaultFocusVerdict, keptFocusVerdict, PROGRESS_CONTROLS_ROW, PROGRESS_DEFAULT_FOCUS_ROW, PROGRESS_HEADER_ROW, type ProgressControlsObservation,
     progressControlsVerdict, progressHeaderVerdict, type ProgressOverviewRead, type SavedCardPart, type SavedCardParts, worstOf } from './rwtProgressOverview';
-import { COUNTED_FILLER_KEYS, DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVerdict, deliverySignalsVerdict, type MarkerRead, savedDeliverySignals, type SavedSignal } from './rwtDeliveryMarkers';
+import { COUNTED_FILLER_KEYS, DELIVERY_KEYS, type DeliveryKey, deliveryMarkerVerdict, deliverySignalsVerdict, type MarkerRead, savedDeliverySignals, savedPauseSeconds, type SavedSignal } from './rwtDeliveryMarkers';
 import { type CompareObservation, compareMeasuresVerdict, type GoalsRead, goalsVerdict, practiceSpellingVerdict, type PracticeSpellingRead,
     PROGRESS_COMPARE_ROW, PROGRESS_GOAL_BAR_ROW, PROGRESS_METHOD_ROW, PROGRESS_PRACTICE_SPELLING_ROW, type RuleMethodRead,
     ruleMethodVerdict } from './rwtProgressPageChecks';
@@ -191,10 +191,14 @@ function savedMeasurements(row: Parameters<typeof savedTakeFactsOf>[0]): NonNull
     const seconds = typeof row.duration === 'number' && Number.isFinite(row.duration) && row.duration > 0 ? row.duration : null;
     const words = row.total_words;
     const over = (count: number): SavedCardPart | null => (seconds === null ? null : { count, seconds });
+    const part = savedPauseSeconds(row.pause_metrics, row.duration);
     const sum = (of: unknown, keys: readonly string[]) => keys.reduce((n, k) => n + ((of as Record<string, number | undefined>)[k] ?? 0), 0);
     return {
-        pace: words === undefined ? null : typeof words === 'number' && Number.isFinite(words) && words > 0 ? over(words) : 'unmeasured',
-        pauses: pauses.state === 'measured' ? over(sum(row.pause_metrics, ['transitionPauses', 'extendedPauses'])) : 'unmeasured',
+        pace: words === undefined ? null : typeof words === 'number' && Number.isFinite(words) && words > 0
+            // The time the saved pace itself was measured over. A take with words and no usable saved pace adds nothing.
+            && typeof row.wpm === 'number' && Number.isFinite(row.wpm) && row.wpm > 0 && part !== null
+            ? { count: words, seconds: 60 * words / row.wpm, method: part.method } : 'unmeasured',
+        pauses: pauses.state === 'measured' && part !== null ? { count: sum(row.pause_metrics, ['transitionPauses', 'extendedPauses']), ...part } : 'unmeasured',
         fillers: fillers.state === 'measured' ? over(sum(row.filler_counts, COUNTED_FILLER_KEYS)) : 'unmeasured',
     };
 }
@@ -470,7 +474,15 @@ function savedCardParts(o: J1dObservations): SavedCardParts | null {
     if (o.knownTakesHold || !o.savedTakes || known.length === 0 || known.length > 4 || known.some((t) => !o.savedTakes![t]?.measured)) return null;
     const of = (key: DeliveryKey): readonly SavedCardPart[] | null => {
         const all = known.map((t) => o.savedTakes![t].measured![key]);
-        return all.includes(null) ? null : all.flatMap((part) => (part && part !== 'unmeasured' ? [part] : []));
+        if (all.includes(null)) return null;
+        const parts = all.flatMap((part, i) => (part && part !== 'unmeasured' ? [{ part, at: Date.parse(o.savedTakes![known[i]].createdAt ?? '') }] : []));
+        // A card adds up only takes measured the way its newest measured take was. Without the order, two ways can't be settled.
+        if (new Set(parts.map((p) => p.part.method)).size > 1) {
+            if (parts.some((p) => Number.isNaN(p.at))) return null;
+            const newest = parts.reduce((a, b) => (b.at > a.at ? b : a));
+            return parts.filter((p) => p.part.method === newest.part.method).map((p) => p.part);
+        }
+        return parts.map((p) => p.part);
     };
     return { speaking_pace: of('pace'), pause_rhythm: of('pauses'), filler_words_per_min: of('fillers') };
 }
