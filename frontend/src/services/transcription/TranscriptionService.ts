@@ -470,7 +470,7 @@ export default class TranscriptionService {
       state.setSTTStatus({
         type: 'init-failed',
         message: 'Private transcription could not finish setup.',
-        detail: 'Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
+        detail: 'Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
       });
     }
   }
@@ -2349,7 +2349,7 @@ export default class TranscriptionService {
       case 'INIT_FAILED': status = {
         type: 'init-failed',
         message: 'Private transcription could not finish setup.',
-        detail: 'Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
+        detail: 'Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
       }; break;
       case 'FAILED': status = { type: 'error', message: this.lastError?.message || 'Recording could not start. Check microphone permission and try again.' }; break;
       case 'STOPPING':

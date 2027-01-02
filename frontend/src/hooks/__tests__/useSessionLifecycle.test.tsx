@@ -300,7 +300,7 @@ describe('useSessionLifecycle - Auto-Stop Logic', () => {
         return { store, view };
     };
     const deniedCopy = `⚠️ ${MIC_BLOCKED_MESSAGE}`;
-    const setupCopy = '⚠️ Private transcription could not finish setup. Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.';
+    const setupCopy = '⚠️ Private transcription could not finish setup. Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.';
 
     it.each([
         ['NotAllowedError', false], ['PermissionDeniedError', false],
