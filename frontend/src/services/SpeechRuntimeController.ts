@@ -4154,7 +4154,7 @@ export class SpeechRuntimeController {
         this.resetTranscriptLifecycle();
         store.updateTranscript('', '');
         // J3.b: the live-text-incomplete notice belongs to one take; a new recording starts without it.
-        useSessionStore.setState({ liveTextIncomplete: false, liveHeardSeconds: null, focusDetectionTexts: [], focusCut: null });
+        useSessionStore.setState({ liveTextIncomplete: false, liveHeardSeconds: null, focusDetectionTexts: [], focusCuts: [] });
         /**
          * #1431 P1 — THE THIRD WRITER. A NEW RECORDING MAY NOT REAP A LIVE OWNER'S STATE.
          *
@@ -4348,9 +4348,14 @@ export class SpeechRuntimeController {
             return;
         }
 
-        // The latest cut made mid-speech, for the live meaning check only, on the same terms as the texts above.
+        // The two latest cuts, for the live meaning check only. A meaning pass can still be busy when both arrive.
+        // The engine alone decides whether each audio cut is still fresh enough to reread when asked.
         if (!data.transcript.final && !data.transcript.partial && data.transcript.focusCut) {
-            if (this.state === 'RECORDING') useSessionStore.setState({ focusCut: data.transcript.focusCut });
+            const cut = data.transcript.focusCut;
+            const latest = store.focusCuts?.at(-1);
+            if (this.state === 'RECORDING' && (latest === undefined || cut.id > latest.id)) {
+                useSessionStore.setState({ focusCuts: latest ? [latest, cut] : [cut] });
+            }
             return;
         }
 
