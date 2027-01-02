@@ -6,6 +6,7 @@ import { Result } from '../modes/types';
 import { NavigateFunction } from 'react-router-dom';
 import { detectRepetitionRisk } from '@/utils/repetitionRisk';
 
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../STTStrategyFactory');
 vi.mock('../utils/audioUtils', () => ({
   createMicStream: vi.fn().mockResolvedValue({
@@ -62,6 +63,19 @@ describe('TranscriptionService Pause/Resume', () => {
 
     expect(service.getState()).toBe('PAUSED');
     expect(mockStrategy.pause).toHaveBeenCalled();
+  });
+
+  it('a take is as long as its clock, or as the speech it kept when that began first; its start stamp never moves', async () => {
+    expect(service.getTakeSeconds(Date.now()), 'not started').toBe(0);
+    await moveToRecording();
+    const start = service.getStartTime()!;
+    expect(service.getTakeSeconds(start + 12_000), 'an engine that does not say').toBe(12);
+    const kept = vi.fn().mockReturnValue(14.5);
+    Object.assign(mockStrategy, { getKeptSpeechSeconds: kept });
+    expect(service.getTakeSeconds(start + 12_000), 'spoke 2.5 s before the clock').toBe(14.5);
+    kept.mockReturnValue(9);
+    expect(service.getTakeSeconds(start + 12_000), 'waited 3 s before speaking').toBe(12);
+    expect(service.getStartTime()).toBe(start);
   });
 
   it('should ignore transcript updates while PAUSED', async () => {

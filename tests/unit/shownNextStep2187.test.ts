@@ -28,7 +28,7 @@ vi.mock('@playwright/test', () => {
             toBeVisible: async () => check(nodes().length > 0, negate, `${message}: visible`),
             toHaveCount: async (n: number) => check(nodes().length === n, negate, `${message}: count ${nodes().length} vs ${n}`),
             toHaveAttribute: async (name: string, value: string) => check(one() && nodes()[0].attrs?.[name] === value, negate, `${message}: attribute`),
-            toHaveText: async (text: string) => check(one() && (nodes()[0].text ?? '') === text, negate, `${message}: text`),
+            toHaveText: async (text: string | RegExp) => check(one() && (typeof text === 'string' ? (nodes()[0].text ?? '') === text : text.test(nodes()[0].text ?? '')), negate, `${message}: text`),
             toBeNull: () => check(received === null, negate, `${message}: null`),
         };
         return api;
@@ -37,7 +37,7 @@ vi.mock('@playwright/test', () => {
     return { expect };
 });
 
-const { NO_MEASURED_STEP, expectShownNextStep, nextStepLocator, persistedSessionId } = await import('../e2e/helpers/shownNextStep');
+const { NO_MEASURED_STEP, ON_TRACK_STEP, expectShownNextStep, nextStepLocator, persistedSessionId } = await import('../e2e/helpers/shownNextStep');
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
 const OTHER = '00000000-0000-4000-8000-0000000000b3';
@@ -63,6 +63,7 @@ const run = (s: ReturnType<typeof stage>, sessionId: string | null = ID, aiStep 
 describe('expectShownNextStep: one next step, and the right one', () => {
     it('without a saved action, only the exact sentence is accepted; the AI step by itself never is', async () => {
         await expect(run(stage(none()))).resolves.toBe('no_measured_step');
+        await expect(run(stage(none(ON_TRACK_STEP)))).resolves.toBe('no_measured_step');
         await expect(run(stage(none('Something else.')))).rejects.toThrow(/exact "no measured next step" sentence/);
         await expect(run(stage(none(), ai()))).rejects.toThrow(/never shown by itself/);
         await expect(run(stage(none(), { testId: 'coach-note', text: AI }))).rejects.toThrow(/nowhere on the page/);

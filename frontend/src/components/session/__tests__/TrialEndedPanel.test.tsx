@@ -63,7 +63,7 @@ describe('TrialEndedPanel', () => {
 
 describe('TrialCountdownChip', () => {
     it.each([
-        ['calm', '20 days left in your trial', 'bg-neutral-band'],
+        ['calm', '12 days left in your trial', 'bg-neutral-band'],
         ['soon', '3 days left in your trial', 'bg-signature-ground'],
         ['urgent', 'Trial ends in 5 hours', 'bg-state-error-ground'],
     ] as const)('renders the %s tone', (tone, label, cls) => {

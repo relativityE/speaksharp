@@ -2835,6 +2835,33 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         },
     );
 
+    it('words spoken before the clock started count in the saved length, so the first take\'s pace is not too fast', async () => {
+        const storage = await import('../../lib/storage');
+        vi.mocked(storage.completeSession).mockClear();
+        const T0 = 1_700_000_000_000;
+        vi.setSystemTime(T0 + 12_000);
+        const words = Array.from({ length: 45 }, (_, i) => `word${i}`).join(' ');
+        const getTakeSeconds = vi.fn().mockReturnValue(15);
+        (controller as unknown as { service: unknown }).service = {
+            getMode: () => 'private', getState: () => 'RECORDING', getStartTime: () => T0, getTakeSeconds,
+            stopTranscription: vi.fn().mockResolvedValue({ success: true, transcript: words, stats: { total_words: 45, filler_words: {}, speaking_rate: 0, duration: 12, accuracy: 1 } }),
+            destroy: vi.fn().mockResolvedValue(undefined),
+            getMetadata: () => ({ engineVersion: 'v', modelName: 'm', deviceType: 'd' }), setSessionId: vi.fn(), isServiceDestroyed: () => false,
+        };
+        (controller as unknown as { state: string }).state = 'RECORDING';
+        (controller as unknown as { sessionId: string }).sessionId = 'sess-early-speech';
+        useSessionStore.getState().setRuntimeState('RECORDING');
+        useSessionStore.getState().setSTTMode('private');
+        (controller as unknown as { handleTranscriptUpdate: (d: { transcript: { partial: string } }) => void }).handleTranscriptUpdate({ transcript: { partial: words } });
+        await controller.stopRecording();
+        await controller.whenStable();
+        const payload = vi.mocked(storage.completeSession).mock.calls[0]?.[1] as { duration?: number; metrics?: { wpm?: number } } | undefined;
+        expect(getTakeSeconds).toHaveBeenCalledWith(T0 + 12_000);
+        expect(payload?.duration).toBe(15);
+        expect(payload?.metrics?.wpm).toBe(180); // 225 by the clock alone
+        expect(useSessionStore.getState().completedSessionDurationSeconds).toBe(15);
+    });
+
     it('persists the SPOKEN recording duration on the fallback/late-create save path (saveSession) — excludes finalize', async () => {
         const storage = await import('../../lib/storage');
         vi.mocked(storage.saveSession).mockClear();
@@ -3205,6 +3232,15 @@ describe('SpeechRuntimeController.persistActiveRecoveryDraft (UX-NAV-1)', () => 
     // unrelated content and make an absence assertion pass for the wrong reason. This string cannot occur
     // anywhere else, so finding it proves a leak and not finding it proves absence.
     const TRANSCRIPT_SENTINEL = 'ZQX-TRANSCRIPT-LEAK-CANARY-7f3a91-DO-NOT-PERSIST';
+
+    it('U20: names the take being recorded only while it is recording and has both an owner and a session', () => {
+        arrangeRecording('sess-u20', 'spoken words');
+        expect(controller.takeBeingRecorded()).toEqual({ owner: 'user-nav', sessionId: 'sess-u20' });
+        for (const gone of [{ state: 'STOPPING' }, { state: 'RECORDING', sessionId: null }, { sessionId: 'sess-u20', capturedUserId: null }]) {
+            Object.assign(controller as unknown as Record<string, unknown>, gone);
+            expect(controller.takeBeingRecorded()).toBeNull();
+        }
+    });
 
     it('the sentinel transcript reaches NO prohibited destination', () => {
         arrangeRecording('sess-privacy-1', `spoken words ${TRANSCRIPT_SENTINEL} more words`);

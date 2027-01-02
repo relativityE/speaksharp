@@ -5,6 +5,11 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import * as SessionLifecycleHook from '@/hooks/useSessionLifecycle';
 import { TRIAL_ENDED_COPY } from '@/components/session/trialStatus';
 
+// Keeps the speech engine's asset files out of this test: the evidence run refuses to load them.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
+    TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
+    TRANSFORMERS_V2_WASM_ASSET_URLS: {},
+}));
 vi.mock('@/hooks/useSessionLifecycle', () => ({ useSessionLifecycle: vi.fn() }));
 vi.mock('@/components/session/StatusNotificationBar', () => ({ StatusNotificationBar: () => <div data-testid="status-bar" /> }));
 vi.mock('@/components/session/LiveTranscriptPanel', () => ({ LiveTranscriptPanel: () => <div /> }));
@@ -57,6 +62,14 @@ describe('SessionPage — trial countdown and trial-ended screen', () => {
         expect(chip).toHaveAttribute('data-trial-tone', 'calm');
         expect(screen.getByTestId('mic-start')).toBeInTheDocument();
         expect(screen.queryByTestId('trial-ended-panel')).not.toBeInTheDocument();
+    });
+
+    it('U26: with 29 days left the practice page shows no countdown', () => {
+        withLifecycle({ usageLimit: activeTrial(29 * 86_400) });
+        render(<SessionPage />);
+        expect(screen.getByTestId('mic-start')).toBeInTheDocument();
+        expect(screen.queryByTestId('trial-countdown')).not.toBeInTheDocument();
+        expect(screen.queryByText(/days left/)).not.toBeInTheDocument();
     });
 
     it('takes the urgent style in the last 24 hours', () => {

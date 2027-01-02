@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
-import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
+import { OpenMicOnTrackBlock, PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview, type SavedSessionReview } from '@/services/review/savedSessionReview';
 import { savedNextActionCopy } from '@/services/review/savedNextAction';
 import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
@@ -255,6 +255,9 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
     // R3 #2176: the take's one saved action, present only when the loader proved the row is this take's (`loadedSessionId`).
     // It never depends on a saved AI review (#2187 review: coaching off, no saved coaching), so every state shows it.
     const boundAction = review?.nextAction && review.loadedSessionId === sessionId ? { sessionId, action: review.nextAction } : null;
+    // PO 2027-01-02: the same proof for the AI's own tip, and for the on-target sentence when no review was saved.
+    const openMic = review?.openMic && review.loadedSessionId === sessionId ? { sessionId, ...review.openMic } : null;
+    const withoutReview = boundAction ? <SavedNextActionBlock nextAction={boundAction} /> : openMic?.onTrack ? <OpenMicOnTrackBlock /> : null;
     const STATE_COPY: Record<'none' | 'expired' | 'error' | 'unverified', string> = {
         unverified: 'This session’s coaching was saved before Focus Points coaching was available, so it isn’t shown here.',
         none: 'No coaching was saved for this session.',
@@ -264,7 +267,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
 
     if (onlyWhenSaved && coaching?.kind !== 'review') return null;
     if (noneFallback && coaching?.kind === 'none') {
-        return <>{boundAction && <div className="mb-4"><SavedNextActionBlock nextAction={boundAction} /></div>}{noneFallback({
+        return <>{withoutReview && <div className="mb-4">{withoutReview}</div>}{noneFallback({
             action: <div className="mt-4 [&_button]:bg-signature [&_button]:text-ink">{action}</div>,
             product: review?.product === 'open_mic' || review?.product === 'focus_points' ? review.product : null,
             // #1577 Codex P2 4236200867 / 4236239714: the coaching function refuses a Focus take (425) until it has points AND
@@ -306,6 +309,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
                     action={action}
                     // R3 #2176: present only when the loader proved the row is this take's (`loadedSessionId`).
                     nextAction={boundAction}
+                    openMic={openMic}
                     noActionReason={review?.focusReview ? noFocusActionReason(review.focusReview, undefined) : null}
                     firstPartOnly={firstPartOnly}
                 />
@@ -313,7 +317,7 @@ export const SavedPracticeLoopReview: React.FC<SavedPracticeLoopReviewProps> = (
 
             {coaching && coaching.kind !== 'review' && (
                 <div>
-                    {boundAction && <div className="mb-4"><SavedNextActionBlock nextAction={boundAction} /></div>}
+                    {withoutReview && <div className="mb-4">{withoutReview}</div>}
                     <p className="text-[20px] font-extrabold leading-snug text-ink-text" data-testid={`saved-review-${coaching.kind}`} role="status">
                         {STATE_COPY[coaching.kind]}
                     </p>

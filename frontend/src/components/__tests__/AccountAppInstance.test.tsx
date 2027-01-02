@@ -2,6 +2,9 @@ import { act, cleanup, render, screen, fireEvent, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AccountAppInstance } from '../AccountAppInstance';
 import { getSupabaseClient } from '@/lib/supabaseClient';
+import { STOPPED_TAKE_NOTICE } from '@/contracts/stoppedTakeNotice';
+import { clearSessionRecoveryDraft, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
+import { forgetStoppedTake, noteStoppedTake } from '@/services/stoppedTakeHint';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { APP_INSTANCE_OCCUPIED_MESSAGE, appInstanceFetch, closeActiveAppInstance, ownAppInstance, registerExactInstanceClose } from '@/services/appInstance';
 
@@ -283,6 +286,71 @@ describe('account-wide app admission', () => {
             }
         },
     );
+
+    // U20: the practice page's own "your take stopped" notice sits behind this screen for most of a minute after a refresh.
+    describe('a take stopped by leaving the page', () => {
+        const draft = (sessionId: string, userId = 'test-user') => saveSessionRecoveryDraft({
+            sessionId, userId, recoveryState: 'active_interrupted', durationSeconds: 12, mode: 'private', metrics: { totalWords: 23 },
+        });
+        const waiting = async (userId = 'test-user') => {
+            const server = { admit: false };
+            const rpc = vi.fn(async (operation: string) => ({ data: operation === 'open_app_instance' && server.admit, error: null }));
+            vi.mocked(getSupabaseClient).mockReturnValue(documentClient(rpc, userId));
+            const page = render(<AccountAppInstance><span>practice page</span></AccountAppInstance>);
+            await screen.findByText(APP_INSTANCE_OCCUPIED_MESSAGE);
+            return { server, page };
+        };
+        const told = () => screen.queryByText(STOPPED_TAKE_NOTICE) !== null;
+        afterEach(() => { forgetStoppedTake(); clearSessionRecoveryDraft(); });
+
+        it('is said at once, again after every further refresh, and no more once the page opens', async () => {
+            draft('s-1');
+            noteStoppedTake({ owner: 'test-user', sessionId: 's-1' });
+            for (let refresh = 0; refresh < 2; refresh += 1) {
+                const { page } = await waiting();
+                expect(told()).toBe(true);
+                page.unmount();
+            }
+            const { server, page } = await waiting();
+            expect(told()).toBe(true);
+            // The admission screen's own text stays whole.
+            expect(screen.getByTestId('app-instance-admission').textContent).toBe(`${APP_INSTANCE_OCCUPIED_MESSAGE}Try again`);
+            server.admit = true;
+            fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+            await screen.findByText('practice page');
+            expect(told()).toBe(false);
+            page.unmount();
+            await waiting();
+            expect(told()).toBe(false);
+        });
+
+        it.each([
+            ['a second tab beside a take that is still recording', null, 's-1', 'test-user'],
+            ['this tab stopped an older take, and another is recording now', { owner: 'test-user', sessionId: 's-old' }, 's-1', 'test-user'],
+            ['the account changed', { owner: 'test-user', sessionId: 's-1' }, 's-1', 'other-user'],
+            ['the take was already settled', { owner: 'test-user', sessionId: 's-1' }, null, 'test-user'],
+        ] as const)('is not said for %s', async (_label, hint, stored, signedIn) => {
+            if (stored) draft(stored);
+            if (hint) noteStoppedTake(hint);
+            const { page } = await waiting(signedIn);
+            expect(told()).toBe(false);
+            page.unmount();
+            // A hint that did not match is gone for good: it cannot come back for a later draft.
+            draft(hint?.sessionId ?? 's-1');
+            await waiting();
+            expect(told()).toBe(false);
+        });
+
+        it('goes away while waiting when another tab settles the take', async () => {
+            draft('s-1');
+            noteStoppedTake({ owner: 'test-user', sessionId: 's-1' });
+            await waiting();
+            expect(told()).toBe(true);
+            clearSessionRecoveryDraft('s-1');
+            act(() => { window.dispatchEvent(new StorageEvent('storage')); });
+            expect(told()).toBe(false);
+        });
+    });
 
     it('keeps a second document refused while the first is still open, even with a copied tab session', async () => {
         const key = 'speaksharp:abandoned-signin-open';

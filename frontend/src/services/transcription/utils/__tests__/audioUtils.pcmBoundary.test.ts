@@ -9,6 +9,7 @@ const engine = vi.hoisted(() => ({
   transcribe: vi.fn(), init: vi.fn(), start: vi.fn(), stop: vi.fn(), destroy: vi.fn(),
 }));
 vi.unmock('../../modes/PrivateWhisper');
+vi.unmock('../AudioProcessor'); // the real joining of the kept pieces
 vi.mock('@xenova/transformers', () => ({}));
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../../../audio/pauseDetector', () => ({ PauseDetector: vi.fn(() => ({
@@ -175,4 +176,47 @@ it('bounds teardown when the producer watermark never arrives and rejects later 
   expect(receipt.complete).toBe(false);
   expect(receipt).toMatchObject({ workletClosed: true, listenerClosed: true });
   expect(receipt.problems).toEqual(expect.arrayContaining(['worklet-metadata', 'late-frame']));
+});
+
+/** Half-second pieces of microphone audio, each at its own level, so any piece heard twice shows. */
+const PIECE = 8_000;
+const level = (i: number) => 0.2 + i * 0.01;
+async function takeWithHeldBackOpening(deliver: (stream: Awaited<ReturnType<typeof createMicStreamImpl>>) => Awaited<ReturnType<typeof createMicStreamImpl>>) {
+  const finals: Float32Array[] = [];
+  engine.transcribe.mockImplementation(async (audio: Float32Array, options?: { final?: boolean }) => {
+    if (options?.final) finals.push(audio.slice());
+    return Result.ok('A grounded synthetic sentence.');
+  });
+  const stream = await createMicStreamImpl({ sampleRate: 16_000, frameSize: 1024 });
+  const node = FakeWorkletNode.instances[0];
+  let sent = 0;
+  const speak = () => {
+    node.emit({ kind: 'speaksharp-pcm-frame-v1', sequence: sent, sourceStart: sent * PIECE, pcm: new Float32Array(PIECE).fill(level(sent)) });
+    sent += 1;
+  };
+  for (let i = 0; i < 5; i += 1) speak(); // spoken while the engine is still starting
+  const mode = new PrivateWhisper({ onTranscriptUpdate: vi.fn(), onReady: vi.fn(), onStatusChange: vi.fn() });
+  await mode.init(); await mode.start(deliver(stream));
+  const atStart = mode.getKeptSpeechSeconds();
+  for (let i = 0; i < 20; i += 1) { speak(); await vi.advanceTimersByTimeAsync(500); }
+  const atStop = mode.getKeptSpeechSeconds();
+  stream.stop();
+  speak(); // already queued when Stop was pressed
+  const flushed = mode.getKeptSpeechSeconds();
+  await mode.stop();
+  const heard = Array.from({ length: finals[0].length / PIECE }, (_, i) => finals[0][i * PIECE]);
+  return { atStart, atStop, flushed, heard };
+}
+
+it('the kept-speech length counts every piece once: held back, live and flushed at Stop', async () => {
+  const take = await takeWithHeldBackOpening((stream) => stream);
+  expect(take).toMatchObject({ atStart: 2.5, atStop: 12.5, flushed: 13 });
+  // The same audio the final transcript is made from, each piece once and in order.
+  expect(take.heard).toEqual(Array.from({ length: 26 }, (_, i) => Math.fround(level(i))));
+});
+
+it('negative control: an opening delivered twice would show, in the length and in the audio alike', async () => {
+  const take = await takeWithHeldBackOpening((stream) => ({ ...stream, onFrame: (cb) => { stream.onFrame(cb)(); return stream.onFrame(cb); } }));
+  expect(take).toMatchObject({ atStart: 5, atStop: 15, flushed: 15.5 });
+  expect(take.heard).toHaveLength(31);
 });

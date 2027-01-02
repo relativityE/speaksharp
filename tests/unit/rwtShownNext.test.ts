@@ -7,12 +7,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-    AI_ACTION_LABEL, NEXT_ACTION_HEADING, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocus, expectedReopenedFocusWell, expectedLiveFocusWell,
+    AI_ACTION_LABEL, AI_TIP_KIND, NEXT_ACTION_HEADING, NO_MEASURED_STEP_TEXT, classifyShownNext, collectShownNextInPage, expectedFocusNext, expectedLiveFocusNext, expectedReopenedFocus, expectedReopenedFocusWell, expectedLiveFocusWell,
     expectedOpenMicNext, nextStepShownFor,
     renderedCoachingOf, shownNextAgrees, type ShownActionRaw, type ShownNext,
 } from '../live/helpers/rwtShownNext';
 import { ALL_POINTS_FOUND_NOTE, KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE } from '../../frontend/src/services/review/focusMeaningReview';
-import { NO_MEASURED_STEP } from '../e2e/helpers/shownNextStep';
+import { NO_MEASURED_STEP, ON_TRACK_STEP } from '../e2e/helpers/shownNextStep';
+import { AI_TIP_NOT_MEASURED_COPY, OPEN_MIC_ON_TRACK_COPY } from '../../frontend/src/services/review/openMicAiTip';
 import { boundFocusReviewPair, readBoundFocusReviewPairInPage } from '../live/helpers/rwtCoachingCollector';
 
 const ID = '00000000-0000-4000-8000-0000000000a2';
@@ -144,7 +145,6 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(expectedLiveFocusWell(POINTS, ' '), 'no saved sentence').toBeNull();
     });
     it.each([
-        ['on target', expectedOpenMicNext({ ...MEASURED, next_action_signal: null })],
         ['a reopened Focus take that missed a point', expectedFocusNext(['detected', 'not_detected', 'partial', null])],
         ['a reopened Focus take with every point found', expectedFocusNext(['detected', 'detected'])],
         ['no usable point result', expectedFocusNext(['unavailable', null])],
@@ -152,6 +152,41 @@ describe('shownNextAgrees: the saved row decides, not the page', () => {
         expect(expected).toBeNull();
         expect(shownNextAgrees(NONE, ID, 'Pause.', expected)).toBe(true);
         expect(shownNextAgrees(shown(), ID, 'Pause.', expected), 'an action the row does not give').toBe(false);
+    });
+    describe('PO 2027-01-02: an Open Mic take with no measured step', () => {
+        const TIP = 'Name the price first.';
+        const tipShown = (over = {}) => shown({ actionKind: AI_TIP_KIND, source: 'ai', title: TIP, measure: AI_TIP_NOT_MEASURED_COPY, ...over });
+        const CUE = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
+        const onTrack = expectedOpenMicNext({ ...MEASURED, next_action_signal: CUE });
+        const close = expectedOpenMicNext({ ...MEASURED, pause_metrics: { ...MEASURED.pause_metrics, silencePercentage: 23 }, next_action_signal: CUE });
+        const ON_TRACK: ShownNext = { kind: 'on_track' };
+        it('a tip it may show: exactly that saved tip, for this take, and no sentence in its place', () => {
+            expect([onTrack, close]).toEqual([{ kind: 'open_mic_no_step', onTrack: true }, { kind: 'open_mic_no_step', onTrack: false }]);
+            for (const expected of [onTrack, close]) {
+                expect(shownNextAgrees(tipShown(), ID, TIP, expected)).toBe(true);
+                for (const other of [NONE, ON_TRACK, shown(), tipShown({ title: 'Lead with the ask.' }), tipShown({ sessionId: OTHER }), tipShown({ measure: MEASURE })]) {
+                    expect(shownNextAgrees(other, ID, TIP, expected)).toBe(false);
+                }
+            }
+        });
+        it('no saved on-track cue: never "on track", whatever the other numbers say', () => {
+            for (const cue of [null, { ...CUE, value: 7 }]) expect(expectedOpenMicNext({ ...MEASURED, next_action_signal: cue })).toEqual({ kind: 'open_mic_no_step', onTrack: false });
+        });
+        it('a tip about a measured subject: only the sentence its own measurements allow', () => {
+            const PAUSE = 'Pause before the price.';
+            expect([ON_TRACK, NONE, tipShown({ title: PAUSE })].map((s) => shownNextAgrees(s, ID, PAUSE, onTrack))).toEqual([true, false, false]);
+            expect([ON_TRACK, NONE, tipShown({ title: PAUSE })].map((s) => shownNextAgrees(s, ID, PAUSE, close))).toEqual([false, true, false]);
+        });
+        it('the page\'s tip must be labelled AI and called not measured, and a measured step never is', () => {
+            const tip = raw({ kind: AI_TIP_KIND, source: 'ai', label: AI_ACTION_LABEL, title: TIP, measure: AI_TIP_NOT_MEASURED_COPY });
+            expect(classifyShownNext(page({ actions: [tip] }))).toEqual(tipShown());
+            expect(classifyShownNext(page({ noStep: [OPEN_MIC_ON_TRACK_COPY] }))).toEqual(ON_TRACK);
+            for (const bad of [{ ...tip, measure: MEASURE }, { ...tip, source: 'app', label: '' }, { ...tip, kind: 'pace' }]) {
+                expect(classifyShownNext(page({ actions: [bad] }))).toEqual({ kind: 'conflict' });
+            }
+            expect(ON_TRACK_STEP).toBe(OPEN_MIC_ON_TRACK_COPY);
+            expect(nextStepShownFor(ON_TRACK, ID)).toBe(true);
+        });
     });
     it('an on-pace take with too much silence shows exactly its pause step, never the "none" sentence', () => {
         const pause = expectedOpenMicNext({ ...MEASURED, pause_metrics: { ...MEASURED.pause_metrics, silencePercentage: 32 }, next_action_signal: {
@@ -222,7 +257,8 @@ it('the sentence and the label are the component\'s own', () => {
     expect(src).toContain(`NO_MEASURED_STEP_COPY = '${NO_MEASURED_STEP_TEXT}'`);
     expect(src).toContain(`>${NEXT_ACTION_HEADING}</h4>`);
     expect(NO_MEASURED_STEP).toBe(NO_MEASURED_STEP_TEXT);
-    expect(src).toContain(`data-testid="review-next-action-source">${AI_ACTION_LABEL}<`);
+    expect(src.split(`data-testid="review-next-action-source">${AI_ACTION_LABEL}<`)).toHaveLength(3);
+    expect(src).toContain(`data-next-action-kind="${AI_TIP_KIND}" data-next-action-source="ai"`);
 });
 
 // Moved from tests/unit/rwtBoundFocusReview.test.ts (Dec 24, Vitest execution ceiling of 12 batches of 8): rwtShownNext.ts's helper contract runs this file, beside the other review-next-action reads.

@@ -107,3 +107,35 @@ describe('a microphone that sends no sound', () => {
     expect(live()).toBe(false);
   });
 });
+
+describe('how long the kept speech is', () => {
+  it('counts from the first loud sound to now, pauses included, and not the quiet before it', async () => {
+    await play(2, () => tone(0.0005));
+    expect(pw.getKeptSpeechSeconds(), 'nobody has spoken yet').toBe(0);
+    await play(6, () => tone(0.2));
+    await play(3, () => tone(0.0005));
+    expect(pw.getKeptSpeechSeconds()).toBeGreaterThan(8.8);
+    expect(pw.getKeptSpeechSeconds()).toBeLessThan(9.3);
+  });
+
+  it('a first take, whose opening was held back and arrives at once, is as long as the same audio heard as it came', async () => {
+    const heldBack = Math.round(2500 / FRAME_MS);
+    for (let i = 0; i < heldBack; i++) onFrame(tone(0.2));
+    await play(10, () => tone(0.2));
+    const first = pw.getKeptSpeechSeconds();
+    await pw.stop();
+    await pw.start(micStream());
+    expect(pw.getKeptSpeechSeconds(), 'nothing is carried into the next take').toBe(0);
+    for (let i = 0; i < heldBack; i++) { onFrame(tone(0.2)); await vi.advanceTimersByTimeAsync(FRAME_MS); }
+    await play(10, () => tone(0.2));
+    expect(pw.getKeptSpeechSeconds()).toBe(first);
+    expect(first).toBeGreaterThan(12.4);
+  });
+
+  it('a long wait on a muted microphone adds nothing', async () => {
+    await play(30, zeros);
+    await play(4, () => tone(0.2));
+    expect(pw.getKeptSpeechSeconds()).toBeGreaterThan(3.9);
+    expect(pw.getKeptSpeechSeconds()).toBeLessThan(4.2);
+  });
+});

@@ -120,7 +120,7 @@ export interface PrivateTimingSummary {
    * Decision-tree branch 2 (finalize preprocessing).
    */
   finalizePrepMs: number | null;
-  /** Raw accumulated utterance length, seconds (from utteranceSampleCount — may over-count; kept for cross-check). */
+  /** Raw accumulated utterance length, seconds (from utteranceSampleCount), before the silence at either end is trimmed. */
   utteranceSeconds: number;
   /** Decoded/kept audio actually sent to Whisper (post leading/trailing trim), seconds. The AUTHORITATIVE
    *  duration for RTF/accounting — robust to any raw-accumulator over-count. 0 until the utterance commits. */
@@ -2599,6 +2599,17 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    * gave no words and the text is only what was decoded while speaking, which leaves out very quiet speech and words still held at Stop. */
   public isTranscriptIncomplete(): boolean {
     return this.finalDecodeTimedOut || (!this.wholeUtteranceTranscript.trim() && this.currentTranscript.trim().length > 0);
+  }
+
+  /**
+   * Seconds of this take's kept audio from its first loud sound on; 0 before any. On a first take the audio is kept from the moment the
+   * microphone opens, while the take's clock starts only once the engine has, so the saved words can begin before the clock. Counted in
+   * samples, not arrival times: audio held back while the engine started can arrive all at once. Each microphone frame is added once, by
+   * the take's one listener, so this is the length of the very audio the final transcript is made from.
+   */
+  public getKeptSpeechSeconds(): number {
+    return this.utteranceFirstLoudSamples < 0 ? 0
+      : samplesToSeconds(this.utteranceSampleCount - this.utteranceFirstLoudSamples, PRIVATE_STT_SAMPLE_RATE);
   }
 
   /** Read beside `getTranscript()`: true when the final decode ended in an error, so having no words says nothing about the speaker. */

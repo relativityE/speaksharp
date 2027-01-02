@@ -241,7 +241,7 @@ export const StatusNotificationBar: React.FC<StatusNotificationBarProps> = ({ st
         status.type === 'download-required'
             ? 'Set up the Private model in this browser. All audio processing remains local.'
             : status.type === 'init-failed'
-                ? status.detail || 'Check microphone permission and browser storage, then retry setup. All audio processing remains local.'
+                ? status.detail || 'Check your internet connection, microphone permission and browser storage, then retry setup. All audio processing remains local.'
             : status.detail || ''
     );
     const emoji = status.message?.match(/^(?:⛔|⚠️|🚫)/u)?.[0];

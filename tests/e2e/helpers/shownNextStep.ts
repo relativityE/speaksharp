@@ -3,10 +3,14 @@ import { expect, type Locator, type Page } from '@playwright/test';
 /** The sentence a review shows when the take saved no measurable action (pinned to the component by a unit test). */
 export const NO_MEASURED_STEP = 'No measured next step for this take.';
 
+/** PO 2027-01-02: the Open Mic sentence when pace and pauses were both measured on target and there is no tip to show. */
+export const ON_TRACK_STEP = 'Pace and pauses are on track. Practice again and compare the two takes.';
+
 /**
  * PO 2026-12-23 (#40): a saved review shows ONE next step — this take's saved, measured action (`review-next-action`), or,
  * when it has none, exactly the "no measured next step" sentence. The AI's own free-standing step is never on the page; its tip
- * appears only as the TITLE of this take's action, and then it is labelled. The Session page holds both back until the take's
+ * appears only as the TITLE of this take's action, and then it is labelled. PO 2027-01-02: an Open Mic take with no measured action
+ * shows that tip the same way, bound and labelled, or the "on track" sentence. The Session page holds both back until the take's
  * saved read settles, so whichever appears first is final.
  */
 export async function expectShownNextStep(page: Page, scope: Page | Locator, aiStep: string, sessionId: string | null,
@@ -27,7 +31,7 @@ export async function expectShownNextStep(page: Page, scope: Page | Locator, aiS
         if (labelled !== 1) await expect(page.getByText(aiStep, { exact: true }), `${label}: the AI's own step is nowhere on the page`).toHaveCount(0);
         return 'saved_action';
     }
-    await expect(none, `${label}: the exact "no measured next step" sentence`).toHaveText(NO_MEASURED_STEP);
+    await expect(none, `${label}: the exact "no measured next step" sentence`).toHaveText(new RegExp(`^(${[NO_MEASURED_STEP, ON_TRACK_STEP].map((s) => s.replace(/\./g, '\\.')).join('|')})$`));
     await expect(page.getByText(aiStep, { exact: true }), `${label}: the AI's own step is nowhere on the page`).toHaveCount(0);
     return 'no_measured_step';
 }

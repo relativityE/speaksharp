@@ -1,8 +1,9 @@
 import type { Locator } from '@playwright/test';
-import { focusNextAction, OPEN_MIC_ACTION_COLUMNS, openMicNextAction, savedNextActionCopy, type SavedNextAction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
+import { focusNextAction, OPEN_MIC_ACTION_COLUMNS, openMicNextAction, openMicOnTrack, savedNextActionCopy, type SavedNextAction, type SavedOpenMicTake } from '../../../frontend/src/services/review/savedNextAction';
 import {
     KEYWORDS_ONLY_NOTE, RECHECK_PENDING_NOTE, focusMeaningReview, isPointsFoundNote, strengthFor,
 } from '../../../frontend/src/services/review/focusMeaningReview';
+import { AI_TIP_NOT_MEASURED_COPY, OPEN_MIC_ON_TRACK_COPY, openMicAiTip } from '../../../frontend/src/services/review/openMicAiTip';
 import { verifiedAiActionTitle } from '../../../frontend/src/services/review/verifiedAiAction';
 import type { CoachingPair, RenderedCoaching, RenderedNextStep, RenderedView } from './rwtCoachingEvidence';
 import { savedVerdictsByPosition, type SavedPointRow } from './rwtFocusDecidedEvent';
@@ -12,7 +13,9 @@ import { savedVerdictsByPosition, type SavedPointRow } from './rwtFocusDecidedEv
  *
  *  - The take has a saved measurable action: exactly one "What to improve" block (`review-next-action`) for THIS take. Its
  *    title is the rule's own copy, or the AI's saved tip only when that tip verifiably names the same saved target.
- *  - It has none: exactly the "no measured next step" sentence.
+ *  - It has none: exactly the "no measured next step" sentence. PO 2027-01-02, Open Mic only: the AI's saved tip instead, labelled
+ *    and called not measured, unless it touches fillers, pace or pauses; with no such tip, the "on track" sentence when this take's
+ *    saved pace and silence are both on target.
  *  - A Focus take just recorded (item 7): its action names the points its own meaning check missed; with none missed, the "all
  *    found" sentence. The same take reopened later has no action, because saved results don't say what decided them.
  *
@@ -23,6 +26,8 @@ import { savedVerdictsByPosition, type SavedPointRow } from './rwtFocusDecidedEv
 export type ShownNext =
     | { kind: 'saved_action'; sessionId: string; actionKind: string; source: 'ai' | 'app'; title: string; measure: string }
     | { kind: 'no_measured_step' }
+    /** Open Mic: no measured step, no tip it may show, and both measurements on target. */
+    | { kind: 'on_track' }
     /** Focus, just recorded: the meaning check found every point. */
     | { kind: 'all_points_found' }
     /** Focus: only keywords were checked, so there is no step to suggest. Honest, but never the result a verified take needs. */
@@ -33,6 +38,8 @@ export type ShownNext =
 
 /** The sentence shown when the take has no measurable action (pinned to the component by a unit test). */
 export const NO_MEASURED_STEP_TEXT = 'No measured next step for this take.';
+/** The kind of the block that shows the AI's own tip (pinned to the component by a unit test). */
+export const AI_TIP_KIND = 'ai_tip';
 /** The label on an action whose title is the AI's own tip (pinned to the component by a unit test). */
 export const AI_ACTION_LABEL = 'AI coaching';
 
@@ -57,6 +64,7 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
         if (raw.noStep.length === 0) return { kind: 'none' };
         const sentence = raw.noStep.length === 1 ? raw.noStep[0].trim() : '';
         if (sentence === NO_MEASURED_STEP_TEXT) return { kind: 'no_measured_step' };
+        if (sentence === OPEN_MIC_ON_TRACK_COPY) return { kind: 'on_track' };
         if (isPointsFoundNote(sentence)) return { kind: 'all_points_found' };
         if (sentence === KEYWORDS_ONLY_NOTE || sentence === `${KEYWORDS_ONLY_NOTE} ${RECHECK_PENDING_NOTE}`) return { kind: 'keywords_only' };
         return { kind: 'conflict' };
@@ -68,15 +76,20 @@ export function classifyShownNext(raw: ShownNextRaw): ShownNext {
     if (a.heading !== undefined && a.heading.trim().toLowerCase() !== NEXT_ACTION_HEADING.toLowerCase()) return { kind: 'conflict' };
     // The attribution a person sees must agree with the marker: an AI title is labelled, a rule's title is not.
     if (!(a.source === 'ai' ? label === AI_ACTION_LABEL : a.source === 'app' && label === '')) return { kind: 'conflict' };
+    // The AI's own tip says it is not measured, and nothing else says that.
+    if ((a.kind === AI_TIP_KIND) !== (measure === AI_TIP_NOT_MEASURED_COPY) || (a.kind === AI_TIP_KIND && a.source !== 'ai')) return { kind: 'conflict' };
     return { kind: 'saved_action', sessionId: a.sessionId, actionKind: a.kind, source: a.source as 'ai' | 'app', title, measure };
 }
 
 /** What this take must show: its action, null when it has none, or 'unread' when its results could not be read. */
-export type ExpectedNext = SavedNextAction | null | 'all_points_found' | 'unread';
+/** An Open Mic take with no measured step: its saved tip if it may show, else the sentence its own measurements allow. */
+export interface OpenMicNoStep { kind: 'open_mic_no_step'; onTrack: boolean }
+export type ExpectedNext = SavedNextAction | OpenMicNoStep | null | 'all_points_found' | 'unread';
 
 /** Every column the app reads it from must have been read; a missing one is never "no step". */
 export const expectedOpenMicNext = (row: SavedOpenMicTake | null | undefined): ExpectedNext =>
-    row && OPEN_MIC_ACTION_COLUMNS.every(column => column in row) ? openMicNextAction(row) : 'unread';
+    row && OPEN_MIC_ACTION_COLUMNS.every(column => column in row)
+        ? openMicNextAction(row) ?? { kind: 'open_mic_no_step', onTrack: openMicOnTrack(row) } : 'unread';
 
 const SAVED_RESULTS: ReadonlySet<string> = new Set(['detected', 'partial', 'not_detected', 'unavailable']);
 /** A REOPENED Focus take whose points were not all decided by meaning: readable saved results, and no action from them. A point with no saved result is 'unavailable'. */
@@ -136,12 +149,18 @@ export function expectedShownAction(action: SavedNextAction, savedTip: string): 
 
 /**
  * The shown next step is the one the saved row requires. With a saved action: that action, for this take, word for word. With
- * none: the "no measured next step" sentence. An unread row, another take's action, a missing or an extra step never agrees.
+ * none: the "no measured next step" sentence, or for Open Mic its saved tip or "on track" sentence. An unread row, another take's action, a missing or an extra step never agrees.
  */
 export function shownNextAgrees(shown: ShownNext, sessionId: string | null, savedTip: string, expected: ExpectedNext): boolean {
     if (expected === 'unread' || sessionId === null) return false;
     if (expected === null) return shown.kind === 'no_measured_step';
     if (expected === 'all_points_found') return shown.kind === 'all_points_found';
+    if (expected.kind === 'open_mic_no_step') {
+        const tip = openMicAiTip(savedTip);
+        if (tip === null) return shown.kind === (expected.onTrack ? 'on_track' : 'no_measured_step');
+        return shown.kind === 'saved_action' && shown.sessionId === sessionId && shown.actionKind === AI_TIP_KIND && shown.source === 'ai'
+            && shown.title === tip && shown.measure === AI_TIP_NOT_MEASURED_COPY;
+    }
     if (shown.kind !== 'saved_action' || shown.sessionId !== sessionId) return false;
     const want = expectedShownAction(expected, savedTip);
     return shown.actionKind === want.actionKind && shown.source === want.source && shown.title === want.title && shown.measure === want.measure;
@@ -150,7 +169,7 @@ export function shownNextAgrees(shown: ShownNext, sessionId: string | null, save
 /** One honest next step is on screen for this take (its own action, or one of the exact "no step" sentences). */
 export const nextStepShownFor = (shown: ShownNext, sessionId: string | null): boolean =>
     sessionId !== null && (shown.kind === 'saved_action' ? shown.sessionId === sessionId
-        : shown.kind === 'no_measured_step' || shown.kind === 'all_points_found' || shown.kind === 'keywords_only');
+        : shown.kind === 'no_measured_step' || shown.kind === 'on_track' || shown.kind === 'all_points_found' || shown.kind === 'keywords_only');
 
 /**
  * The rendered coaching record of one take: "What went well" with the one next step shown for it. Null when "What went well" is

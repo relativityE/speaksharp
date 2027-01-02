@@ -84,7 +84,7 @@ export interface CoachingPair {
  */
 export type RenderedNextStep =
   | { kind: 'saved_action'; sessionId: string; actionKind: string; source: 'ai' | 'app'; title: string; measure: string }
-  | { kind: 'no_measured_step' | 'all_points_found' | 'keywords_only' };
+  | { kind: 'no_measured_step' | 'on_track' | 'all_points_found' | 'keywords_only' };
 /** Where it was rendered: the review shown right after the take, or the same take reopened. Focus Points shows a step only in the first. */
 export type RenderedView = 'live' | 'saved';
 export interface RenderedCoaching {
@@ -272,7 +272,7 @@ const exactRendered = (value: unknown): value is RenderedCoaching => {
     || !(item.view === 'live' || item.view === 'saved')
     || !(item.version === 'gemini_coaching_v1' || item.version === 'gemini_coaching_focus_v1')
     || typeof item.what_worked !== 'string' || item.what_worked.trim() === '' || !step || typeof step !== 'object') return false;
-  if (step.kind === 'no_measured_step' || step.kind === 'all_points_found' || step.kind === 'keywords_only') return Object.keys(step).length === 1;
+  if (step.kind === 'no_measured_step' || step.kind === 'on_track' || step.kind === 'all_points_found' || step.kind === 'keywords_only') return Object.keys(step).length === 1;
   return step.kind === 'saved_action'
     && JSON.stringify(Object.keys(step).sort()) === JSON.stringify(['actionKind', 'kind', 'measure', 'sessionId', 'source', 'title'])
     && ['actionKind', 'measure', 'sessionId', 'source', 'title'].every((k) => typeof step[k] === 'string' && step[k] !== '');

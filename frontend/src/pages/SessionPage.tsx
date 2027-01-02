@@ -11,6 +11,7 @@ import { closedTabSavedNotice } from '@/lib/closedTabSavedNotice';
 import { SessionPageSkeleton } from '@/components/session/SessionPageSkeleton';
 import { PrivacyUnavailableNotice } from '@/components/privacy/PrivacyUnavailableNotice';
 import { UnresolvedRecoveryBanner } from '@/components/session/UnresolvedRecoveryBanner';
+import { STOPPED_TAKE_NOTICE } from '@/contracts/stoppedTakeNotice';
 import { MobileActionBar } from '@/components/session/MobileActionBar';
 import { useTakeMeaning } from '@/hooks/useTakeMeaning';
 import { focusMeaningBarStatus, useFocusMeaningSetup, useMeaningFilesForLater } from '@/hooks/useFocusMeaningSetup';
@@ -1015,7 +1016,7 @@ export const SessionPage: React.FC = () => {
                 {checkingInterrupted && !isListening && !pendingResolutionKind && (
                     <div className="mt-3 rounded-md border border-neutral-border bg-neutral-band p-3 text-sm font-medium text-foreground/80 shadow-sm"
                         data-testid="session-interrupted-checking" role="status">
-                        Your last take stopped when the page closed or refreshed. Its words weren’t saved, because we never store them mid-take. We’re checking what else we can recover.
+                        {STOPPED_TAKE_NOTICE}
                     </div>
                 )}
                 {recoveryDraft && !isListening && !pendingResolutionKind && (

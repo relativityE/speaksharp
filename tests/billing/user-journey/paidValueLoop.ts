@@ -73,7 +73,7 @@ const normalize = (text: string | null) => (text ?? '').replace(/\s+/g, ' ').tri
 
 /**
  * The saved review shows the saved coaching (PO 2026-12-23, #40): "What went well" is the saved sentence, and the ONE next step
- * is the one this take's saved pace cue gives — its own action, or the "no measured next step" sentence when it saved none.
+ * is the one this take's saved pace cue gives — its own action, or what an Open Mic take with none shows (its saved AI tip, or the sentence its measurements allow).
  */
 export function coachingShownAsSaved(saved: SavedReview, shown: { well: string | null; next: ShownNext },
   sessionId: string | undefined, row: SavedOpenMicTake | null): boolean {

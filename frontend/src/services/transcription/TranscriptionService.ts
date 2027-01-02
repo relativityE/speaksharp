@@ -470,7 +470,7 @@ export default class TranscriptionService {
       state.setSTTStatus({
         type: 'init-failed',
         message: 'Private transcription could not finish setup.',
-        detail: 'Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
+        detail: 'Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
       });
     }
   }
@@ -1454,7 +1454,7 @@ export default class TranscriptionService {
   /**
    * Stop transcription and calculate stats.
    */
-  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean; finalDecodeFailed?: boolean } | null> {
+  public async stopTranscription(): Promise<{ success: boolean; transcript: string; stats: TranscriptStats; countedTranscript?: CountedTranscript | null; transcriptIncomplete?: boolean; finalDecodeFailed?: boolean; keptSpeechSeconds?: number } | null> {
     logger.debug('[TRACE] STOP_TRANSCRIPTION');
     logger.info({
       sId: this.serviceId,
@@ -1500,12 +1500,15 @@ export default class TranscriptionService {
       let countedTranscript: CountedTranscript | null = null; // #1818
       let transcriptIncomplete = false;
       let finalDecodeFailed = false;
+      let keptSpeechSeconds = 0;
       // The engine takes its audio in the synchronous start of stop(), so the microphone goes off right after it: not after the
       // final decode, which can take many seconds, fail or never end (PO 2026-12-24).
       // `finally`: an engine whose stop() throws before returning a promise must not leave the microphone on.
       let engineStopping: Promise<unknown> | undefined;
       try {
         engineStopping = this.strategy?.stop();
+        // Read at once: the engine has just let go of the microphone, so no more audio can join this take and no later take can have begun.
+        keptSpeechSeconds = this.keptSpeechSeconds();
       } finally {
         this.releaseMicrophone();
       }
@@ -1562,7 +1565,7 @@ export default class TranscriptionService {
         state.setModelLoadingProgress(null);
       }
 
-      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}), ...(finalDecodeFailed ? { finalDecodeFailed } : {}) };
+      return { success: true, transcript, stats, countedTranscript, ...(transcriptIncomplete ? { transcriptIncomplete } : {}), ...(finalDecodeFailed ? { finalDecodeFailed } : {}), ...(keptSpeechSeconds > 0 ? { keptSpeechSeconds } : {}) };
     } catch (error: unknown) {
       logger.error({ mode: this.mode, error: error as Error }, '[TranscriptionService] stopTranscription failed');
       this.fsm.transition({ type: 'ERROR_OCCURRED', error: error as Error });
@@ -2346,7 +2349,7 @@ export default class TranscriptionService {
       case 'INIT_FAILED': status = {
         type: 'init-failed',
         message: 'Private transcription could not finish setup.',
-        detail: 'Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
+        detail: 'Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.'
       }; break;
       case 'FAILED': status = { type: 'error', message: this.lastError?.message || 'Recording could not start. Check microphone permission and try again.' }; break;
       case 'STOPPING':
@@ -2379,6 +2382,14 @@ export default class TranscriptionService {
 
 
   public getStartTime(): number | null { return this.startTime; }
+  /** How long the take is at `atMs`: its clock, or the speech it kept when that began before the clock. Pace divides the saved words by this. */
+  public getTakeSeconds(atMs: number): number {
+    if (!this.startTime) return 0;
+    return Math.max(0, (atMs - this.startTime) / 1000, this.keptSpeechSeconds());
+  }
+  private keptSpeechSeconds(): number {
+    return (this.strategy as { getKeptSpeechSeconds?: () => number } | null)?.getKeptSpeechSeconds?.() ?? 0;
+  }
   public getIdempotencyKey(): string | null { return this.idempotencyKey; }
   public getMetadata() {
     // The cast must stay as WIDE as the engine's real return, or `candidateId`/`modelIdentity` survive

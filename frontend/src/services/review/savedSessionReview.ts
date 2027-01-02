@@ -20,7 +20,7 @@ import { readSavedReview, savedReviewVersion, type SavedReview } from '@/compone
 import { loadSavedFocusPointsCoverage, type SavedFocusBrief } from '@/services/objective/savedFocusPointsCoverage';
 import { focusPointsEvidence, openMicEvidence } from './sessionEvidence';
 import { savedFocusReview, type FocusMeaningReview } from './focusMeaningReview';
-import { focusNextAction, openMicNextAction, type SavedNextAction } from './savedNextAction';
+import { focusNextAction, openMicNextAction, openMicOnTrack, type SavedNextAction } from './savedNextAction';
 
 /** Shown for a Focus Points take whose point results were not saved (the marker or a source row proves it was Focus). */
 export const FOCUS_RESULTS_NOT_SAVED = 'Focus Points results weren’t saved for this take.';
@@ -69,6 +69,11 @@ export interface SavedSessionReview {
      * measurable action to take, never inferred.
      */
     nextAction?: SavedNextAction;
+    /**
+     * PO 2027-01-02: this take is provably Open Mic (its own marker) and its row was read, so with no measured action it may show the
+     * AI's own tip; `onTrack` says its pace and silence were both measured on target. Present only with `loadedSessionId`.
+     */
+    openMic?: { onTrack: boolean };
 }
 
 /**
@@ -80,11 +85,11 @@ export async function loadSavedSessionReview(sessionId: string): Promise<SavedSe
     const seen: Seen = {};
     const value = await readSavedSessionReview(sessionId, seen);
     if (value.reviewReadFailed || seen.rowId !== sessionId) return value;
-    return { ...value, loadedSessionId: sessionId, ...(seen.nextAction ? { nextAction: seen.nextAction } : {}) };
+    return { ...value, loadedSessionId: sessionId, ...(seen.nextAction ? { nextAction: seen.nextAction } : {}), ...(seen.openMic ? { openMic: seen.openMic } : {}) };
 }
 
 /** What the read saw of the row itself: its id, and the mode-relevant action its own saved values give. */
-type Seen = { rowId?: unknown; nextAction?: SavedNextAction | null };
+type Seen = { rowId?: unknown; nextAction?: SavedNextAction | null; openMic?: { onTrack: boolean } };
 
 async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<SavedSessionReview> {
     const failed: SavedSessionReview = {
@@ -139,6 +144,7 @@ async function readSavedSessionReview(sessionId: string, seen: Seen): Promise<Sa
         // The stored marker is the product identity; a failed Focus results read never erases it.
         if (marker === 'open_mic') {
             seen.nextAction = openMicNextAction(row);
+            seen.openMic = { onTrack: openMicOnTrack(row) };
             return { coaching, product: 'open_mic', evidence: openMicEvidence(row.next_action_signal), focusBrief: null, focusPoints: [] };
         }
         if (focus.kind === 'coverage') {

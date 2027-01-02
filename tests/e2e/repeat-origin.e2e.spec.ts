@@ -310,7 +310,6 @@ test.describe('PO 2027-01-01: an on-pace Open Mic take with clearly too much or 
   for (const [label, silencePercentage, title, measure] of [
     ['too much silence', 32, 'Shorten your pauses.', 'This take: 32% silence. Aim for 5–20%.'],
     ['too little silence', 1, 'Pause between your ideas.', 'This take: 1% silence. Aim for 5–20%.'],
-    ['silence on target', 12, null, null],
   ] as const) {
     test(label, async ({ page }, testInfo) => {
       await programmaticLoginWithRoutes(page, { userType: 'free', sessions: [{ ...savedSession(ORIGINAL_ID, '2025-01-17T14:00:00.000Z', 994, 2),
@@ -318,15 +317,36 @@ test.describe('PO 2027-01-01: an on-pace Open Mic take with clearly too much or 
       await navigateToRoute(page, `/analytics/${ORIGINAL_ID}`);
       const review = page.getByTestId('saved-review');
       await expect(review).toBeVisible();
-      if (title) {
-        await expect(review.getByTestId('review-next-action-title')).toHaveText(title);
-        await expect(review.getByTestId('review-next-action-measure')).toHaveText(measure);
+      await expect(review.getByTestId('review-next-action-title')).toHaveText(title);
+      await expect(review.getByTestId('review-next-action-measure')).toHaveText(measure);
+      await expect(review.getByTestId('review-next-action-source')).toHaveCount(0);
+      await expect(review.getByTestId('review-no-measured-step')).toHaveCount(0);
+      await review.screenshot({ path: testInfo.outputPath('pause-step.png') });
+    });
+  }
+  // PO 2027-01-02: with both on target there is no measured step: the AI's own tip, or this sentence when the tip is about one of them.
+  for (const [label, tip, shown] of [
+    ['an AI tip it may show', 'Name the price first.', true],
+    ['an AI tip about pauses', 'Pause before the price.', false],
+  ] as const) {
+    test(`both on target, ${label}`, async ({ page }, testInfo) => {
+      await programmaticLoginWithRoutes(page, { userType: 'free', sessions: [{ ...savedSession(ORIGINAL_ID, '2025-01-17T14:00:00.000Z', 994, 2), wpm: 142,
+        next_action_signal: ON_TRACK, pause_metrics: { silencePercentage: 12, transitionPauses: 8, extendedPauses: 2, longestPause: 2.5 },
+        ai_suggestions: { version: 'gemini_coaching_v1', what_worked: 'Clear opening.', what_to_try_next: tip } }] });
+      await navigateToRoute(page, `/analytics/${ORIGINAL_ID}`);
+      const review = page.getByTestId('saved-review');
+      await expect(review).toBeVisible();
+      if (shown) {
+        await expect(review.getByTestId('review-next-action-title')).toHaveText(tip);
+        await expect(review.getByTestId('review-next-action-source')).toHaveText('AI coaching');
+        await expect(review.getByTestId('review-next-action-measure')).toHaveText('AI suggestion, not measured.');
         await expect(review.getByTestId('review-no-measured-step')).toHaveCount(0);
       } else {
-        await expect(review.getByTestId('review-no-measured-step')).toBeVisible();
+        await expect(review.getByTestId('review-no-measured-step')).toHaveText('Pace and pauses are on track. Practice again and compare the two takes.');
+        await expect(review.getByText(tip)).toHaveCount(0);
         await expect(review.getByTestId('review-next-action')).toHaveCount(0);
       }
-      await review.screenshot({ path: testInfo.outputPath('pause-step.png') });
+      await review.screenshot({ path: testInfo.outputPath('on-target.png') });
     });
   }
 });

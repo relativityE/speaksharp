@@ -109,11 +109,11 @@ describe('claim 1 — timing: the account\'s own reads inside the repeat window,
 // ── claim 2: a stand-in admitted page (jsdom) whose router renders the detail for a route; goto/reload/second page refused ──
 type Detail = { card?: string | null; pair?: typeof PAIR | null; transcript?: 'available' | 'expired' | 'none'; text?: string;
     /** The take's one next step: its saved action (this take's by default), the "none" sentence, or the AI's own step beside it. */
-    action?: { for?: string; withAiStep?: boolean; title?: string; none?: boolean };
+    action?: { for?: string; withAiStep?: boolean; title?: string; none?: boolean; onTrack?: boolean };
     /** Sam's D2 review controls: extra markup inside the card (e.g. one leftover coaching phrase without its pair). */
     extra?: string };
 function render(d: Detail): void {
-    const action = d.action?.none ? '<p data-testid="review-no-measured-step">No measured next step for this take.</p>'
+    const action = d.action?.onTrack ? '<p data-testid="review-no-measured-step">Pace and pauses are on track. Practice again and compare the two takes.</p>' : d.action?.none ? '<p data-testid="review-no-measured-step">No measured next step for this take.</p>'
         : `<div data-testid="review-next-action" data-next-action-session="${d.action?.for ?? ID}" data-next-action-kind="pace" data-next-action-source="app">
         <p data-testid="review-next-action-title">${d.action?.title ?? STEP.title}</p><p data-testid="review-next-action-measure">${STEP.measure}</p></div>`;
     const step = d.pair && d.action?.withAiStep ? `<p data-testid="review-try-next">${d.pair.what_to_try_next}</p>` : '';
@@ -227,10 +227,11 @@ describe('claim 2 — visible: the exact card in the admitted document after the
         await expect(visible(h, row(), { requirePairShown: true, timingPair: PAIR })).resolves
             .toEqual({ claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: SHOWN });
     });
-    it('a take on target shows the exact "no measured next step" sentence → PASS', async () => {
-        const h = admittedPage({ pair: PAIR, action: { none: true } });
-        await expect(visible(h, row({ signal: null }), { requirePairShown: true, timingPair: PAIR })).resolves.toEqual({
-            claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: { ...SHOWN, next_step: { kind: 'no_measured_step' } } });
+    it('a take on target whose AI tip is about pauses shows the exact "on track" sentence → PASS', async () => {
+        const h = admittedPage({ pair: PAIR, action: { onTrack: true } });
+        const signal = { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' };
+        await expect(visible(h, row({ signal }), { requirePairShown: true, timingPair: PAIR })).resolves.toEqual({
+            claim: { verdict: 'PASS', reason: 'saved-and-shown' }, shownPair: { ...SHOWN, next_step: { kind: 'on_track' } } });
     });
     it.each([
         ['another target than the saved one', { title: 'Lift pace toward 130 words per minute.' }, undefined],

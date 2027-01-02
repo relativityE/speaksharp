@@ -47,7 +47,7 @@ const REUSE_CODES = Object.freeze(new Set([
 const INTEGRITY_REASONS = Object.freeze(new Set(['saved_pair_missing', 'over_server_ceiling', 'visible_missing', 'expected_unread',
     'visible_truncated', 'visible_differs', 'clip_unread', 'visible_clipped', 'served_whole']));
 /** rwtShownNext.ts ShownNext kinds, and where What went well came from (rwtJourney.ts), for `Focus coaching visible = saved`. */
-const SHOWN_NEXT = Object.freeze(['saved_action', 'no_measured_step', 'all_points_found', 'keywords_only', 'none', 'conflict']);
+const SHOWN_NEXT = Object.freeze(['saved_action', 'no_measured_step', 'on_track', 'all_points_found', 'keywords_only', 'none', 'conflict']);
 const WELL_FROM = Object.freeze(['coach', 'results']);
 const VISIBLE_SAVED_CODES = Object.freeze(new Set([...SHOWN_NEXT.map((k) => `shownNext:${k}`), ...WELL_FROM.map((w) => `wellFrom:${w}`)]));
 /** rwtRepeatOrigin.ts: why J1.d's reopened repeat page failed or held (nightly 51804393186: it held with no published reason). */

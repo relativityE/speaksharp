@@ -1,6 +1,7 @@
 import React from 'react';
 import { savedNextActionCopy, type SavedNextAction } from '@/services/review/savedNextAction';
 import { verifiedAiActionTitle } from '@/services/review/verifiedAiAction';
+import { AI_TIP_NOT_MEASURED_COPY, OPEN_MIC_ON_TRACK_COPY, openMicAiTip } from '@/services/review/openMicAiTip';
 
 /**
  * #1258 G20 — THE saved review pair, one component for both places and both products.
@@ -22,6 +23,9 @@ import { verifiedAiActionTitle } from '@/services/review/verifiedAiAction';
  * instruction, to the same saved target (attributed "AI coaching"). Otherwise the saved action's own copy stays. With no
  * saved action there is no verified target, so the AI's prescriptive tip is hidden and "No measured next step" shows; the
  * exact response stays saved as evidence and the attributed "What went well" is unchanged.
+ *
+ * PO 2027-01-02, Open Mic only: with no saved action, the AI's own tip shows, labelled and called not measured, unless it touches
+ * fillers, pace or pauses; with no such tip, a take measured on target says so (`openMicAiTip.ts`).
  */
 /**
  * R3 #2176 — the take's ONE saved next action as its own block, so a surface can show it with or without an AI review
@@ -65,7 +69,36 @@ export const SavedNextActionBlock: React.FC<{
     );
 };
 
-/** PO 2026-12-23 (#40): shown when the take has no saved measurable action; never the AI's unverified tip. */
+/**
+ * PO 2027-01-02: the AI's own tip for an Open Mic take with no measured step. Same card and label as any AI-worded step, and its
+ * measure line says plainly that nothing was measured.
+ */
+const AiTipBlock: React.FC<{ sessionId: string; tip: string; children?: React.ReactNode }> = ({ sessionId, tip, children }) => (
+    <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-next-action" data-next-action-session={sessionId}
+        data-next-action-kind="ai_tip" data-next-action-source="ai">
+        <div className="flex items-center justify-between gap-2">
+            <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">What to improve</h4>
+            <span className="text-[11px] font-bold text-ink" data-testid="review-next-action-source">AI coaching</span>
+        </div>
+        <p className="mt-1.5 text-[16px] font-extrabold leading-[1.48] text-ink" data-testid="review-next-action-title">{tip}</p>
+        <p className="mt-1 text-[14px] font-bold leading-snug text-ink" data-testid="review-next-action-measure">{AI_TIP_NOT_MEASURED_COPY}</p>
+        {children}
+    </div>
+);
+
+/** The take has no step of its own: one honest sentence under the same heading. */
+const NoStepBlock: React.FC<{ sentence: string; children?: React.ReactNode }> = ({ sentence, children }) => (
+    <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
+        <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">What to improve</h4>
+        <p className="mt-1.5 text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{sentence}</p>
+        {children}
+    </div>
+);
+
+/** PO 2027-01-02: the same sentence for an on-target Open Mic take that has no AI review at all (coaching off, none saved, failed). */
+export const OpenMicOnTrackBlock: React.FC = () => <NoStepBlock sentence={OPEN_MIC_ON_TRACK_COPY} />;
+
+/** PO 2026-12-23 (#40): shown when the take has no saved measurable action and no tip it may show. */
 export const NO_MEASURED_STEP_COPY = 'No measured next step for this take.';
 
 /** PO 2026-12-26: shown under the feedback of a take too long for coaching to read whole. */
@@ -85,6 +118,8 @@ export const PracticeLoopReviewPair: React.FC<{
      * nor an action is shown until it settles, so the AI's step never flashes up beside (then under) the take's action.
      */
     nextActionPending?: boolean;
+    /** PO 2027-01-02: set only when the saved row proves this is this Open Mic take. Absent: the AI's own tip is never shown. */
+    openMic?: { sessionId: string; onTrack: boolean } | null;
     /** PO 2026-12-23 (item 7a): why there is no next step, when the reason is known. Default: `NO_MEASURED_STEP_COPY`. */
     noActionReason?: string | null;
     /**
@@ -95,7 +130,7 @@ export const PracticeLoopReviewPair: React.FC<{
     /** PO 2026-12-26: the take is longer than coaching reads, so its coaching used only the first part. */
     firstPartOnly?: boolean;
     testId?: string;
-}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, noActionReason = null, whatWorkedSource, firstPartOnly = false, testId }) => {
+}> = ({ whatWorked, whatToTryNext, evidence = [], action, nextAction, nextActionPending = false, openMic = null, noActionReason = null, whatWorkedSource, firstPartOnly = false, testId }) => {
     const evidenceBlock = evidence.length > 0 && (
         <div className="mt-4 border-t border-ink/15 pt-3" data-testid="review-evidence">
             <p className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-signature-text">From this session</p>
@@ -104,6 +139,7 @@ export const PracticeLoopReviewPair: React.FC<{
             ))}
         </div>
     );
+    const aiTip = openMic && !nextAction && !nextActionPending ? openMicAiTip(whatToTryNext) : null;
     return (
         <div className="flex flex-col gap-3" data-testid={testId}>
             {/* #1474 (Sam 6242062148): the next action FIRST, in DOM order (reading and focus order match what is seen), with
@@ -116,15 +152,17 @@ export const PracticeLoopReviewPair: React.FC<{
                 </SavedNextActionBlock>
             ) : nextActionPending ? (
                 action ? <div>{action}</div> : null
-            ) : (
-                // PO 2026-12-23 (#40): with no saved measurable action there is no verified target, so the AI's own
-                // prescriptive tip is NOT shown (its exact response stays saved as evidence). One honest state instead.
-                <div className="rounded-xl bg-signature px-5 py-[18px]" data-testid="review-no-next-action">
-                    <h4 className="text-[11px] font-extrabold uppercase tracking-[0.1em] text-ink">What to improve</h4>
-                    <p className="mt-1.5 text-[14px] font-semibold leading-snug text-ink" data-testid="review-no-measured-step">{noActionReason ?? NO_MEASURED_STEP_COPY}</p>
+            ) : openMic && aiTip ? (
+                <AiTipBlock sessionId={openMic.sessionId} tip={aiTip}>
                     {evidenceBlock}
                     {action && <div className="mt-4">{action}</div>}
-                </div>
+                </AiTipBlock>
+            ) : (
+                // No saved action and no tip this take may show (its exact response stays saved as evidence): one honest sentence.
+                <NoStepBlock sentence={openMic?.onTrack ? OPEN_MIC_ON_TRACK_COPY : noActionReason ?? NO_MEASURED_STEP_COPY}>
+                    {evidenceBlock}
+                    {action && <div className="mt-4">{action}</div>}
+                </NoStepBlock>
             )}
             {/* PO 2026-12-23 (A9): a blue card with a lighter-blue heading and an "AI coaching" label, identical right after
                 recording and on a reopened take (both render this pair). Its text is unchanged. */}

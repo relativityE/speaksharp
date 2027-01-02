@@ -86,6 +86,10 @@ const FAST = { reasonCode: 'PACE_TOO_FAST', actionCode: 'SLOW_DOWN', metric: 'wp
   it('matches the saved strength and the one step this take\'s saved pace gives', () => {
     const saved = savedCoaching(stored);
     expect(coachingShownAsSaved(saved, { well: ' You kept an even pace. ', next: step() }, 'take-1', { ...MEASURED, next_action_signal: FAST })).toBe(true);
+    // PO 2027-01-02: this saved tip is about pauses, so a take on target says so instead.
+    const onTrack = { ...MEASURED, next_action_signal: { reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: 'rec_v1' } };
+    expect(coachingShownAsSaved(saved, { well, next: { kind: 'on_track' } }, 'take-1', onTrack)).toBe(true);
+    expect(coachingShownAsSaved(saved, { well, next: none }, 'take-1', onTrack)).toBe(false);
     expect(coachingShownAsSaved(saved, { well, next: none }, 'take-1', { ...MEASURED, next_action_signal: null })).toBe(true);
   });
   it('refuses a different strength, a missing, foreign or wrong step, and an unread row', () => {

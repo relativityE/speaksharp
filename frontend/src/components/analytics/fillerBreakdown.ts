@@ -75,8 +75,9 @@ export function fillerBreakdownModel(
 export const latestSessionName = ({ newerUnmeasured }: Pick<FillerBreakdownModel, 'newerUnmeasured'>): string =>
     newerUnmeasured ? 'latest measured session' : 'latest session';
 
-/** The collapsed Trends row's value. Empty when no session has measured fillers yet. */
+/** The collapsed Trends row's value. Empty when no session has measured fillers yet. U22: a zero names its session too, because the
+ * card above shows a rate over several sessions and the two read as a contradiction otherwise. */
 export function fillerSummary({ latest, newerUnmeasured }: FillerBreakdownModel): string {
     if (!latest) return '';
-    return latest.count > 0 ? `${latest.count} in your ${latestSessionName({ newerUnmeasured })}` : 'No filler words detected';
+    return `${latest.count > 0 ? latest.count : 'No filler words detected'} in your ${latestSessionName({ newerUnmeasured })}`;
 }

@@ -5,7 +5,7 @@
  * All rows are SYNTHETIC CONTROLS; the saved-review reader is stubbed so only the Session page wiring is under test.
  */
 import React from 'react';
-import { render, screen, waitFor, cleanup } from '../../../../tests/support/test-utils';
+import { act, render, screen, waitFor, cleanup } from '../../../../tests/support/test-utils';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
@@ -82,6 +82,53 @@ describe('R3 #2176: the Session page shows the take\'s one saved next action thr
         await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.'));
         expect(screen.queryByText('Synthetic try-next.')).toBeNull();
         expect(screen.queryByTestId('review-next-action')).not.toBeInTheDocument();
+    });
+
+    describe('PO 2027-01-02: an Open Mic take with no measured step', () => {
+        const tipFor = (what_to_try_next: string) => ({ ...PAIR, what_to_try_next });
+        const SENTENCE = 'Pace and pauses are on track. Practice again and compare the two takes.';
+        beforeEach(() => { reads[B] = { loadedSessionId: B, openMic: { onTrack: true } }; });
+
+        it('shows its own AI tip, labelled and called not measured, bound to this take', async () => {
+            render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={tipFor('Name the price first.')} />);
+            await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', B));
+            expect(screen.getByTestId('review-next-action')).toHaveTextContent(/^What to improveAI coachingName the price first\.AI suggestion, not measured\./);
+            expect(screen.queryByTestId('review-no-measured-step')).toBeNull();
+        });
+        it('a pause tip is hidden and the on-target sentence shows', async () => {
+            render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={tipFor('Pause before the price.')} />);
+            await waitFor(() => expect(screen.getByTestId('review-no-measured-step').textContent).toBe(SENTENCE));
+            expect(screen.queryByText('Pause before the price.')).toBeNull();
+        });
+        it('a measured step wins, and the tip is not shown beside it', async () => {
+            reads[A] = { ...reads[A], openMic: { onTrack: false } };
+            render(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={tipFor('Name the price first.')} />);
+            await waitFor(() => expect(screen.getByTestId('review-next-action-title')).toHaveTextContent('Lift pace toward 130 words per minute'));
+            expect(screen.queryByText('Name the price first.')).toBeNull();
+        });
+        it('a read that is not provably this take\'s, or a Focus take, shows no tip', async () => {
+            reads[B] = { openMic: { onTrack: true } };
+            const { rerender } = render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={tipFor('Name the price first.')} />);
+            await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('No measured next step for this take.'));
+            expect(screen.queryByText('Name the price first.')).toBeNull();
+            reads[F] = { ...reads[F], openMic: { onTrack: true } };
+            rerender(<AISuggestions sessionId={F} canReview product="focus_points" initialSuggestions={{ ...tipFor('Name the price first.'), version: 'gemini_coaching_focus_v1' }} takeMeaning={checked()} />);
+            await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveTextContent('Hiring plan'));
+            expect(screen.queryByText('Name the price first.')).toBeNull();
+        });
+        it('while the saved read is out nothing shows; the next take never gets the last take\'s tip', async () => {
+            let release!: () => void;
+            loadSavedSessionReview.mockImplementationOnce((id: string) => new Promise((resolve) => { release = () => resolve({ evidence: [], ...reads[id] } as SavedSessionReview); }));
+            const { rerender } = render(<AISuggestions sessionId={B} canReview product="open_mic" initialSuggestions={tipFor('Name the price first.')} />);
+            await waitFor(() => expect(screen.getByTestId('review-what-went-well')).toBeInTheDocument());
+            expect(screen.queryByTestId('review-next-action')).toBeNull();
+            expect(screen.queryByTestId('review-no-measured-step')).toBeNull();
+            rerender(<AISuggestions sessionId={A} canReview product="open_mic" initialSuggestions={PAIR} />);
+            await waitFor(() => expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A));
+            await act(async () => release());
+            expect(screen.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', A);
+            expect(screen.queryByText('Name the price first.')).toBeNull();
+        });
     });
 
     it('a later take with no saved action never inherits the earlier take\'s action', async () => {

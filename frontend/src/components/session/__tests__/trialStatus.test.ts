@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { isTrialExpiredRefusal, trialCountdown, TRIAL_SOON_SECONDS, TRIAL_URGENT_SECONDS } from '../trialStatus';
+import { isTrialExpiredRefusal, trialCountdown, TRIAL_COUNTDOWN_SECONDS, TRIAL_SOON_SECONDS, TRIAL_URGENT_SECONDS } from '../trialStatus';
 
 const DAY = 86_400;
 const HOUR = 3_600;
@@ -20,8 +20,13 @@ describe('trialCountdown — server seconds only', () => {
         }
     });
 
-    it('counts whole days, rounding up, in the calm tone for most of the trial', () => {
-        expect(trialCountdown(active(30 * DAY))).toEqual({ tone: 'calm', label: '30 days left in your trial' });
+    it('U26: shows nothing until the last 14 days, the window the header badge uses', () => {
+        for (const early of [30 * DAY, 29 * DAY, 15 * DAY, TRIAL_COUNTDOWN_SECONDS + 1]) expect(trialCountdown(active(early))).toBeNull();
+        expect(TRIAL_COUNTDOWN_SECONDS).toBe(14 * DAY);
+        expect(trialCountdown(active(TRIAL_COUNTDOWN_SECONDS))).toEqual({ tone: 'calm', label: '14 days left in your trial' });
+    });
+
+    it('counts whole days, rounding up, in the calm tone until three days out', () => {
         expect(trialCountdown(active(12 * DAY + 1))).toEqual({ tone: 'calm', label: '13 days left in your trial' });
         expect(trialCountdown(active(TRIAL_SOON_SECONDS + 1))).toEqual({ tone: 'calm', label: '4 days left in your trial' });
     });

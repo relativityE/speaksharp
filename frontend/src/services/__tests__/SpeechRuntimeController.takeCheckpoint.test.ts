@@ -15,6 +15,7 @@ import { usePracticePrivacyStore } from '@/services/practicePrivacy';
 import { analyticsBuffer } from '../AnalyticsBuffer';
 import logger from '../../lib/logger';
 
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('../../lib/logger', () => ({ default: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), debug: vi.fn() } }));
 vi.mock('../../lib/storage', () => ({
     saveSession: vi.fn().mockResolvedValue({ session: { id: 'take-1' }, usageExceeded: false }),
@@ -63,6 +64,13 @@ describe('J5.c: the live take\'s checkpoint', () => {
         expect(vi.mocked(checkpointSession).mock.calls[1][1]).toEqual(expected);
         expect(JSON.stringify(vi.mocked(checkpointSession).mock.calls)).not.toMatch(/partial|quarter|today/);
         expect(vi.mocked(heartbeatSession)).toHaveBeenCalledWith('take-1', expect.any(Number)); // billing beat unchanged
+    });
+
+    it('speech kept from before the clock counts in the length, as it does at Stop', async () => {
+        priv().startHeartbeat('take-1', { ...svc(), getTakeSeconds: (atMs: number) => (atMs - startedAt) / 1000 + 3 });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(vi.mocked(checkpointSession).mock.calls[0][1]).toEqual(
+            buildTakeCheckpoint({ transcript: SAID, durationSeconds: 8, pauseMetrics: useSessionStore.getState().pauseMetrics }));
     });
 
     it('sends nothing when not RECORDING (starting, stopping, finalizing) or with no meaningful words yet', async () => {

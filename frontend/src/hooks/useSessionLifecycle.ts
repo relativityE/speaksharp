@@ -91,7 +91,7 @@ const getStartFailureMessage = (error: unknown, mode: TranscriptionMode): string
     }
 
     if (mode === 'private') {
-        return 'Private transcription could not finish setup. Check microphone permission and browser storage, then retry setup. Your audio stays on your machine.';
+        return 'Private transcription could not finish setup. Check your internet connection, microphone permission and browser storage, then retry setup. Your audio stays on your machine.';
     }
 
     return rawMessage || 'Recording could not start. Try again.';

@@ -49,6 +49,17 @@ export function openMicNextAction(take: SavedOpenMicTake): SavedNextAction | nul
 const isOnTrackCue = ({ actionCode, metric, value, comparator }: NextActionSignal): boolean =>
     actionCode === 'MAINTAIN' && metric === 'none' && value === 0 && comparator === 'within_target';
 
+/**
+ * Both measured and both on target. The saved on-track cue, whole and valid, is what proves the pace was judged; the saved pace must
+ * agree with it, and the silence must be inside its target, not merely close to it. Anything missing or contradictory is not "on track".
+ */
+export function openMicOnTrack(take: SavedOpenMicTake): boolean {
+    const cue = validateNextActionSignal(take.next_action_signal);
+    if (!cue.ok || cue.value.reasonCode !== 'ON_TRACK' || !isOnTrackCue(cue.value)) return false;
+    const silence = judgedSilencePercent(take);
+    return typeof take.wpm === 'number' && paceOnTrack(take.wpm) && silence !== null && silence >= SILENCE_IDEAL[0] && silence <= SILENCE_IDEAL[1];
+}
+
 /** The pause step an Open Mic take gives, in the words its recommendation stores; null when it gives another step or none. */
 export function pauseInstruction(take: SavedOpenMicTake & { product?: unknown }): string | null {
     const action = take.product === 'open_mic' ? openMicNextAction(take) : null;
