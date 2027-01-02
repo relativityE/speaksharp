@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useSessionStore } from '@/stores/useSessionStore';
+import { forgetStoppedTake, ownTakeStopped } from '@/services/stoppedTakeHint';
+import { STOPPED_TAKE_NOTICE } from '@/contracts/stoppedTakeNotice';
 import { APP_INSTANCE_OCCUPIED_MESSAGE, ownAppInstance, type AppInstanceStatus } from '@/services/appInstance';
 
 const ABANDONED_SIGN_IN_OPEN = 'speaksharp:abandoned-signin-open';
@@ -78,16 +80,25 @@ function forgetAbandonedSignInOpen(): void {
 export function AccountAppInstance({ children }: { children: ReactNode }) {
     const [attempt, retry] = useState(0);
     const [result, setResult] = useState<{ attempt: number; status: AppInstanceStatus } | null>(null);
+    // U20: a refresh mid-take can wait here for most of a minute while the old page's recording lease clears. The practice
+    // page's own notice is behind this screen, so say here at once that the take stopped and its words are gone.
+    const [takeStopped, setTakeStopped] = useState(false);
     // The engine has the authoritative lock for Start, recording, and unfinished save/recovery.
     const hasUnfinishedTake = useSessionStore((state) => state.engineSelectionLocked);
     const refresh = useRef<(() => void) | null>(null);
     const retryDeferred = useRef<(() => boolean) | null>(null);
     useEffect(() => {
-        const update = (status: AppInstanceStatus) => setResult({ attempt, status });
+        const update = (status: AppInstanceStatus) => {
+            setResult({ attempt, status });
+            if (status !== 'active' && status !== 'compatible') return;
+            forgetStoppedTake(); // the page itself reports it now
+            setTakeStopped(false);
+        };
         let lease: ReturnType<typeof ownAppInstance>;
         let unsubscribe: (() => void) | undefined;
         let leavePendingSignInOpen: (() => void) | undefined;
         let retired = false;
+        let checkStoppedTake: (() => void) | undefined;
         try {
             const client = getSupabaseClient();
             const instanceId = crypto.randomUUID();
@@ -116,6 +127,10 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     }));
                 } catch { /* storage unavailable: preserve normal strict refusal */ }
             };
+            // Re-read when another tab settles or replaces the draft, so the notice never outlives the take it names.
+            checkStoppedTake = () => {
+                if (!retired) setTakeStopped(current !== null && ownTakeStopped(current.user.id));
+            };
             let authRevision = 0;
             const initial = authRevision;
             const auth = client.auth;
@@ -123,6 +138,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             if (auth) {
                 const { data } = auth.onAuthStateChange((event, session) => {
                     authRevision += 1;
+                    const ownerChanged = current?.user.id !== session?.user.id;
                     if (current?.user.id !== session?.user.id || current?.access_token !== session?.access_token) {
                         admitted = null;
                     }
@@ -138,6 +154,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                         }
                     }
                     current = session;
+                    if (ownerChanged) checkStoppedTake?.();
                 });
                 unsubscribe = () => data.subscription.unsubscribe();
                 initialAuth = auth.getSession().then(({ data: { session }, error }) => {
@@ -155,6 +172,7 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                     const startedAt = Date.now();
                     departed = { auth: requestAuth, instance: readAbandonedSignInOpen(requestAuth.user.id, instance),
                         startedAt, until: startedAt + FIRST_ADMISSION_MS, releaseRefused: false };
+                    checkStoppedTake?.();
                 }
                 const send = async (op: string, args: Record<string, string>) => {
                     const request = client.rpc(op, args);
@@ -282,11 +300,14 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
         };
         const show = () => lease.refresh();
         const visible = () => { if (document.visibilityState === 'visible') lease.refresh(); };
+        const draftChanged = () => checkStoppedTake?.();
+        window.addEventListener('storage', draftChanged);
         window.addEventListener('pagehide', hide);
         window.addEventListener('pageshow', show);
         window.addEventListener('online', show);
         document.addEventListener('visibilitychange', visible);
         return () => {
+            window.removeEventListener('storage', draftChanged);
             window.removeEventListener('pagehide', hide);
             window.removeEventListener('pageshow', show);
             window.removeEventListener('online', show);
@@ -306,8 +327,12 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
             {children}
         </>;
     }
-    return (
-        <main className="mx-auto max-w-lg px-4 py-24" aria-live="polite" data-testid="app-instance-admission">
+    return (<>
+        {takeStopped && <div className="mx-auto max-w-lg px-4 pt-24">
+            <p role="status" data-testid="session-interrupted-checking"
+                className="rounded-md border border-neutral-border bg-neutral-band p-3 text-sm font-medium text-foreground/80 shadow-sm">{STOPPED_TAKE_NOTICE}</p>
+        </div>}
+        <main className={`mx-auto max-w-lg px-4 pb-24 ${takeStopped ? 'pt-6' : 'pt-24'}`} aria-live="polite" data-testid="app-instance-admission">
             {status === 'checking' && <p>Checking if SpeakSharp is already open…</p>}
             {status === 'occupied' && <p>{APP_INSTANCE_OCCUPIED_MESSAGE}</p>}
             {(status === 'unavailable' || status === 'reconnecting') && <p>SpeakSharp couldn’t confirm this is your only open instance. Check your connection and try again.</p>}
@@ -317,5 +342,5 @@ export function AccountAppInstance({ children }: { children: ReactNode }) {
                 else retry((n) => n + 1);
             }}>Try again</button>}
         </main>
-    );
+    </>);
 }

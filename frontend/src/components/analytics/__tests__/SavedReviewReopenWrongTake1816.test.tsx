@@ -93,15 +93,15 @@ function ownPairOnPage(id: TakeId): { verdict: Verdict; why: string[] } {
     if (card.getAttribute('data-review-state') !== 'review') why.push(`no saved pair shown (${card.getAttribute('data-review-state')})`);
     const worked = screen.queryByTestId('review-what-went-well')?.textContent ?? null;
     const next = screen.queryByTestId('review-try-next')?.textContent ?? null;
-    // Item 7 (PO 2026-12-23): F's saved results don't say what decided them, so they give no action; none of these takes has one.
-    const ownAction = null;
+    // PO 2027-01-02: none of these takes has a measured step, so X shows its own AI tip; Y's is about pace and F is Focus Points.
+    const ownAction = id === X ? PAIR[X].what_to_try_next : null;
     const shownAction = screen.queryByTestId('review-next-action');
-    // #40: with no saved action the AI's own step is hidden (never shown as advice), so `next` is null either way.
+    // #40: the AI's step is never shown outside the one labelled block, so `next` is null either way.
     const expectedNext = null;
     // A reopened Focus take credits no point, so its own coach sentence stays saved but is not shown (#16).
     if (worked !== (id === F ? POINTS_NOT_CREDITED : PAIR[id].what_worked) || next !== expectedNext) why.push('another take\'s coaching was shown');
     if ((shownAction?.getAttribute('data-next-action-session') ?? null) !== (ownAction ? id : null)
-        || (screen.queryByTestId('review-next-action-title')?.textContent ?? null) !== ownAction) why.push('another take\'s next action was shown');
+        || (screen.queryByTestId('review-next-action-title')?.textContent ?? null) !== ownAction) why.push('the next step shown is not this take\'s own');
     if (card.getAttribute('data-session-id') !== id) why.push('the card does not name the reopened take');
     if (invoke.mock.calls.length !== 0) why.push('the coaching function was called on a reopen');
     return { verdict: why.length ? 'FAIL' : 'PASS', why };
@@ -131,7 +131,7 @@ describe('#1816 C6 page level: reopening a saved take shows that take\'s own coa
         const v = ownPairOnPage(X);
         log({ check: 'C6 page fault (cross-wired store)', take: 'a', verdict: v.verdict, why: v.why });
         expect(v.verdict).toBe('FAIL');
-        expect(v.why).toEqual(['another take\'s coaching was shown', 'the card does not name the reopened take']);
+        expect(v.why).toEqual(['another take\'s coaching was shown', 'the next step shown is not this take\'s own', 'the card does not name the reopened take']);
     });
 
     it('FAULT: an Open Mic take swapped for another Open Mic take (same product) is still caught', async () => {
@@ -143,7 +143,7 @@ describe('#1816 C6 page level: reopening a saved take shows that take\'s own coa
             const v = ownPairOnPage(X);
             log({ check: 'C6 page fault (Open Mic swap)', take: 'a', verdict: v.verdict, why: v.why });
             expect(screen.getByTestId('saved-review')).toHaveAttribute('data-product', 'open_mic');
-            expect(v.why).toEqual(['another take\'s coaching was shown', 'the card does not name the reopened take']);
+            expect(v.why).toEqual(['another take\'s coaching was shown', 'the next step shown is not this take\'s own', 'the card does not name the reopened take']);
         } finally {
             ROWS.push(...saved);
         }

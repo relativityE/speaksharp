@@ -4,7 +4,7 @@ import type { TrialCountdown, TrialCountdownTone } from './trialStatus';
 
 /**
  * A small, quiet line of trial time on the practice page. It grows louder only as the end gets close:
- * neutral for most of the trial, the signature colour from three days out, and the error colour in the last
+ * neutral from 14 days out, the signature colour from three days out, and the error colour in the last
  * 24 hours. All three come from the shared `--brand-*` roles, so it reads like the page's other chips.
  */
 const TONE_CLASSES: Record<TrialCountdownTone, string> = {

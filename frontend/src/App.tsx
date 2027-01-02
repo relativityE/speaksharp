@@ -30,6 +30,7 @@ import type { TranscriptionState, TranscriptionEvent } from './services/transcri
 import { setAppVisibleReady } from '@/lib/forensicAnchors';
 import { useSessionStore } from '@/stores/useSessionStore';
 import { speechRuntimeController } from '@/services/SpeechRuntimeController';
+import { noteStoppedTake } from '@/services/stoppedTakeHint';
 import { currentTakeLeaseId, waitForTakeLeaseRelease } from '@/services/recordingLease';
 import { stopPathState } from '@/services/signOutTakeSettlement';
 import { areInternalRoutesEnabled } from '@/config/internalRoutes';
@@ -195,6 +196,13 @@ const App: React.FC = () => {
       }
     };
 
+    // U20: this page is going, so its take has stopped. Leave that for this tab's next page, which may have to wait.
+    const leave = (event: PageTransitionEvent) => {
+      flushRecoveryDraft();
+      const take = event.persisted ? null : speechRuntimeController.takeBeingRecorded();
+      if (take) noteStoppedTake(take);
+    };
+
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       flushRecoveryDraft();
       event.preventDefault();
@@ -215,12 +223,12 @@ const App: React.FC = () => {
     const heartbeat = window.setInterval(flushRecoveryDraft, 2000);
 
     window.addEventListener('beforeunload', handleBeforeUnload);
-    window.addEventListener('pagehide', flushRecoveryDraft);
+    window.addEventListener('pagehide', leave);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.clearInterval(heartbeat);
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      window.removeEventListener('pagehide', flushRecoveryDraft);
+      window.removeEventListener('pagehide', leave);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isListening]);

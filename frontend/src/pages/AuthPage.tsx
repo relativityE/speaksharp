@@ -1,4 +1,4 @@
-import React, { useState, FormEvent, ChangeEvent } from 'react';
+import React, { useRef, useState, FormEvent, ChangeEvent } from 'react';
 import { APP_TAGLINE } from '@/config';
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { useAuthProvider } from '@/contexts/AuthProvider';
@@ -17,6 +17,8 @@ import { isNewPasswordTooShort, isWeakPasswordError, MIN_NEW_PASSWORD_LENGTH, PA
 
 // --- Types ---
 type AuthView = 'sign_in' | 'sign_up' | 'forgot_password';
+type SignupField = 'email' | 'password';
+type FieldErrors = Partial<Record<SignupField, string>>;
 
 const friendlyErrors: Record<string, string> = {
   'Invalid login credentials': 'The email or password you entered is incorrect.',
@@ -43,6 +45,16 @@ const mapError = (message: string, err?: unknown) => {
 
 const isEmailFormatValid = (value: string): boolean => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
+/** What sign-up must refuse before sending anything. A blank field says what to enter, not that it is "not valid". */
+function signupProblems(email: string, password: string): FieldErrors {
+  const problems: FieldErrors = {};
+  if (!email) problems.email = 'Enter your email';
+  else if (!isEmailFormatValid(email)) problems.email = 'Email not valid';
+  if (!password) problems.password = 'Enter a password';
+  else if (isNewPasswordTooShort(password)) problems.password = PASSWORD_TOO_SHORT;
+  return problems;
+}
+
 export default function AuthPage() {
   const { session, loading, setSession } = useAuthProvider();
   const location = useLocation();
@@ -63,7 +75,10 @@ export default function AuthPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
-  const [inlineErrorField, setInlineErrorField] = useState<'email' | 'password' | null>(null);
+  // U04: each sign-up field carries its own problem, so a blank form names both at once.
+  const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
   const paymentsEnabled = arePaymentsEnabled();
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
@@ -72,7 +87,7 @@ export default function AuthPage() {
     setError(null);
     setMessage(null);
     setInlineError(null);
-    setInlineErrorField(null);
+    setFieldErrors({});
     logger.info({ view }, '[AuthPage] handleSubmit called');
 
     try {
@@ -83,18 +98,15 @@ export default function AuthPage() {
         throw new Error("Supabase client not available");
       }
 
-      if (view === 'sign_up' && !isEmailFormatValid(normalizedEmail)) {
-        setInlineErrorField('email');
-        setInlineError('Email not valid');
-        setIsSubmitting(false);
-        return;
-      }
-
-      if (view === 'sign_up' && isNewPasswordTooShort(password)) {
-        setInlineErrorField('password');
-        setInlineError(PASSWORD_TOO_SHORT);
-        setIsSubmitting(false);
-        return;
+      if (view === 'sign_up') {
+        const problems = signupProblems(normalizedEmail, password);
+        if (problems.email || problems.password) {
+          setFieldErrors(problems);
+          setIsSubmitting(false);
+          // The first field to fix, so a keyboard or screen-reader user lands on it and hears why.
+          (problems.email ? emailRef : passwordRef).current?.focus();
+          return;
+        }
       }
 
       let authResult;
@@ -117,8 +129,8 @@ export default function AuthPage() {
           logger.error({ err: signUpError }, '[AuthPage] Sign-up error');
           // Credentials failed — stay on page, show inline error (red bold)
           const weak = isWeakPasswordError(signUpError);
-          if (weak) setInlineErrorField('password');
-          setInlineError(weak ? 'Choose a stronger password. A longer one works best.' : mapError(signUpError.message, signUpError));
+          if (weak) setFieldErrors({ password: 'Choose a stronger password. A longer one works best.' });
+          else setInlineError(mapError(signUpError.message, signUpError));
           setIsSubmitting(false);
           return;
         }
@@ -196,12 +208,17 @@ export default function AuthPage() {
     setMessage(null);
     setPassword('');
     setInlineError(null);
-    setInlineErrorField(null);
+    setFieldErrors({});
   };
 
-  const signupErrorFor = (field: 'email' | 'password' | null) => view === 'sign_up' && inlineError && inlineErrorField === field ? (
-    <p id="signup-inline-error" data-testid="signup-inline-error" role="alert" className="text-destructive font-semibold text-sm">
-      <AuthProblem message={inlineError} />
+  const clearFieldError = (field: SignupField) => {
+    if (fieldErrors[field]) setFieldErrors((current) => ({ ...current, [field]: undefined }));
+  };
+  const emailError = view === 'sign_up' ? fieldErrors.email : undefined;
+  const passwordError = view === 'sign_up' ? fieldErrors.password : undefined;
+  const signupError = (message: string | null | undefined, id: string) => view === 'sign_up' && message ? (
+    <p id={id} data-testid="signup-inline-error" role="alert" className="text-destructive font-semibold text-sm">
+      <AuthProblem message={message} />
     </p>
   ) : null;
 
@@ -224,23 +241,24 @@ export default function AuthPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <form onSubmit={(e) => { void handleSubmit(e); }} data-testid={view === 'forgot_password' ? 'reset-password-form' : 'auth-form'} className="space-y-4">
+            <form onSubmit={(e) => { void handleSubmit(e); }} data-testid={view === 'forgot_password' ? 'reset-password-form' : 'auth-form'} noValidate={view === 'sign_up'} className="space-y-4">
               <div className="space-y-4">
                 <div className="space-y-2">
                   <Label htmlFor="email">Email</Label>
                   <Input
+                    ref={emailRef}
                     data-testid="email-input"
                     id="email"
                     type="email"
                     autoComplete="email"
                     placeholder="name@example.com"
                     value={email}
-                    aria-invalid={view === 'sign_up' && inlineErrorField === 'email' && Boolean(inlineError)}
-                    aria-describedby={view === 'sign_up' && inlineErrorField === 'email' && inlineError ? 'signup-inline-error' : undefined}
-                    onChange={(e: ChangeEvent<HTMLInputElement>) => setEmail(e.target.value)}
+                    aria-invalid={Boolean(emailError)}
+                    aria-describedby={emailError ? 'signup-email-error' : undefined}
+                    onChange={(e: ChangeEvent<HTMLInputElement>) => { setEmail(e.target.value); clearFieldError('email'); }}
                     className="h-11"
                   />
-                  {signupErrorFor('email')}
+                  {signupError(emailError, 'signup-email-error')}
                 </div>
                 {view !== 'forgot_password' && (
                   <div className="space-y-2">
@@ -259,18 +277,19 @@ export default function AuthPage() {
                       )}
                     </div>
                     <Input
+                      ref={passwordRef}
                       data-testid="password-input"
                       id="password"
                       type="password"
                       autoComplete={view === 'sign_up' ? 'new-password' : 'current-password'}
                       value={password}
-                      aria-invalid={view === 'sign_up' && inlineErrorField === 'password' && Boolean(inlineError)}
-                      aria-describedby={view === 'sign_up' ? `signup-password-guidance${inlineErrorField === 'password' && inlineError ? ' signup-inline-error' : ''}` : undefined}
-                      onChange={(e: ChangeEvent<HTMLInputElement>) => setPassword(e.target.value)}
+                      aria-invalid={Boolean(passwordError)}
+                      aria-describedby={view === 'sign_up' ? `signup-password-guidance${passwordError ? ' signup-password-error' : ''}` : undefined}
+                      onChange={(e: ChangeEvent<HTMLInputElement>) => { setPassword(e.target.value); clearFieldError('password'); }}
                       className="h-11"
                     />
                     {view === 'sign_up' && <p id="signup-password-guidance" className="text-sm text-muted-foreground">Use at least {MIN_NEW_PASSWORD_LENGTH} characters. A few unrelated words work well.</p>}
-                    {signupErrorFor('password')}
+                    {signupError(passwordError, 'signup-password-error')}
                   </div>
                 )}
 
@@ -284,7 +303,7 @@ export default function AuthPage() {
                     </p>
                   </div>
                 )}
-                {signupErrorFor(null)}
+                {signupError(inlineError, 'signup-form-error')}
 
                 {error && (
                   <div role="alert" className="p-3 rounded-md bg-destructive/10 text-destructive text-sm font-medium animate-in fade-in-50" data-testid="auth-error-message">

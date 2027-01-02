@@ -25,7 +25,7 @@ const XO = '20000000-0000-4000-8000-0000000001a0'; // Open Mic, too fast, no AI 
 const FO = '20000000-0000-4000-8000-0000000001f0'; // Focus Points, one point missed, no AI review
 const NO = '20000000-0000-4000-8000-0000000001e0'; // Open Mic, on track, no AI review
 
-const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked line.', what_to_try_next: 'Synthetic try-next line.' };
+const PAIR = { version: 'gemini_coaching_v1', what_worked: 'Synthetic worked line.', what_to_try_next: 'Lead with the recommendation.' };
 const FOCUS_PAIR = { ...PAIR, version: 'gemini_coaching_focus_v1' };
 const cue = (reasonCode: string, actionCode: string, metric: string, value: number, comparator: string) =>
     ({ reasonCode, actionCode, metric, value, comparator, templateVersion: 'rec_v1' });
@@ -140,23 +140,71 @@ describe('R3 #2176: one measurable next action that belongs to the saved take', 
         }
     });
 
-    it('too little speech, or on track: no measurable change to ask for, so no next action and no AI sentence posing as one', async () => {
-        for (const id of [B, T]) {
+    // PO 2027-01-02: these takes may show the AI's own tip, but only as an unmeasured suggestion, never as a measured action.
+    it('too little speech, on track, or no contract-valid cue: no measured action and no number, only the labelled AI tip', async () => {
+        for (const id of [B, T, N]) {
             cleanup();
             render(<SavedPracticeLoopReview sessionId={id} />);
             await settle(id);
-            expect(actions()).toHaveLength(0);
+            expect(actions()).toHaveLength(1);
+            expect(actions()[0]).toHaveAttribute('data-next-action-kind', 'ai_tip');
+            expect(actions()[0]).toHaveAttribute('data-next-action-session', id);
             expect(screen.queryAllByRole('heading', { name: 'What to improve' })).toHaveLength(1);
-            expect(screen.getByTestId('review-no-measured-step')).toBeInTheDocument();
-            expect(screen.queryByText(PAIR.what_to_try_next)).toBeNull();
+            expect(screen.getByTestId('review-next-action-title')).toHaveTextContent(PAIR.what_to_try_next);
+            expect(screen.getByTestId('review-next-action-measure').textContent).toBe('AI suggestion, not measured.');
         }
     });
 
-    it('CONTROL: a take with no contract-valid saved cue shows no next action and no number', async () => {
-        render(<SavedPracticeLoopReview sessionId={N} />);
-        await settle(N);
-        expect(actions()).toHaveLength(0);
+    describe('PO 2027-01-02: an Open Mic take with no measured step', () => {
+        const TIP = 'Name the price first.';
+        const withTip = (id: string, over: Record<string, unknown> = {}) => {
+            const at = ROWS.findIndex((r) => r.id === id);
+            const before = ROWS[at];
+            ROWS[at] = { ...before, ai_suggestions: { ...before.ai_suggestions, ...PAIR, what_to_try_next: TIP }, ...over } as typeof before;
+            return () => { ROWS[at] = before; };
+        };
+        const measured = (silencePercentage: number) => ({ wpm: 140, pause_metrics: { silencePercentage, transitionPauses: 6, extendedPauses: 1, longestPause: 2 } });
+
+        it('reopened: its own saved tip, labelled and called not measured; a measured step still wins on another take', async () => {
+            const undo = [withTip(T, measured(12)), withTip(X)];
+            const { rerender } = render(<SavedPracticeLoopReview sessionId={T} />);
+            await settle(T);
+            const block = screen.getByTestId('review-next-action');
+            expect(block).toHaveAttribute('data-next-action-session', T);
+            expect(block).toHaveTextContent(/^What to improveAI coachingName the price first\.AI suggestion, not measured\./);
+            expect(screen.queryByTestId('review-no-measured-step')).toBeNull();
+            rerender(<SavedPracticeLoopReview sessionId={X} />);
+            await settle(X);
+            await waitFor(() => expect(screen.getByTestId('review-next-action-title')).toHaveTextContent(/150 words per minute/));
+            expect(screen.queryByText(TIP)).toBeNull();
+            undo.forEach((u) => u());
+        });
+        it.each([[12, 'Pace and pauses are on track. Practice again and compare the two takes.'], [23, 'No measured next step for this take.']])(
+            'reopened with a pause tip at %s%% silence: the tip is hidden and the sentence follows the measurements', async (silence, sentence) => {
+                const undo = withTip(T, { ...measured(silence), ai_suggestions: { ...PAIR, what_to_try_next: 'Pause before the price.' } });
+                render(<SavedPracticeLoopReview sessionId={T} />);
+                await settle(T);
+                expect(screen.getByTestId('review-no-measured-step').textContent).toBe(sentence);
+                expect(screen.queryByText('Pause before the price.')).toBeNull();
+                undo();
+            });
+        it('no AI review saved: an on-target take still says so', async () => {
+            const undo = withTip(NO, { ...measured(12), ai_suggestions: null });
+            render(<SavedPracticeLoopReview sessionId={NO} />);
+            await waitFor(() => expect(screen.getByTestId('review-no-measured-step')).toHaveTextContent('Pace and pauses are on track.'));
+            expect(actions()).toHaveLength(0);
+            undo();
+        });
+        it('Focus Points keeps its own rule: the AI tip is never shown', async () => {
+            const undo = withTip(F, measured(12));
+            render(<SavedPracticeLoopReview sessionId={F} />);
+            await settle(F);
+            expect(screen.queryByText(TIP)).toBeNull();
+            expect(actions()).toHaveLength(0);
+            undo();
+        });
     });
+
 
     it('FAULT: a store that ignores the take id must not show the newest take\'s action on X\'s card', async () => {
         store.crossWired = true;

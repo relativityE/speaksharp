@@ -149,6 +149,12 @@ describe('#1258 D6 Filler words: counts for the two newest measured sessions', (
         expect(screen.getByTestId('filler-breakdown-none')).toHaveTextContent('No filler words detected in your last two measured sessions.');
     });
 
+    it('U22: a zero in the collapsed row names the one session it is about, and a skipped newer take changes that name', () => {
+        const zero = { id: 'a', createdAt: '2026-10-07T18:12:00.000Z', count: 0, perWord: {} };
+        expect(fillerSummary({ latest: zero, previous: null, rows: [] })).toBe('No filler words detected in your latest session');
+        expect(fillerSummary({ latest: zero, previous: null, rows: [], newerUnmeasured: true })).toBe('No filler words detected in your latest measured session');
+    });
+
     it('only one measured session: no comparison line and no second column', () => {
         render(<FillerWordsBreakdown model={fillerBreakdownModel([session(7, { um: 1 }), session(1, null)])} />);
         expect(screen.getByText('1 in your latest session')).toBeInTheDocument();

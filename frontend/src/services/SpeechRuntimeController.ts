@@ -2603,6 +2603,12 @@ export class SpeechRuntimeController {
         }
     }
 
+    /** The signed-in take this page is recording right now, or null. Read only. */
+    public takeBeingRecorded(): { owner: string; sessionId: string } | null {
+        return this.state === 'RECORDING' && this.sessionId && this.capturedUserId
+            ? { owner: this.capturedUserId, sessionId: this.sessionId } : null;
+    }
+
     /**
      * UX-NAV-1: synchronously persist the in-progress transcript as a recovery draft.
      *
@@ -6227,7 +6233,9 @@ export class SpeechRuntimeController {
                     // showed 6:28 / 132 WPM instead of ~169). The finalize wall-clock stays separate
                     // (telemetry / __PRIVATE_TIMING__ / proof) and is NOT a session-length input.
                     const recordingStoppedAt = Date.now();
-                    const recordingDurationSeconds = startTime ? Math.max(0, (recordingStoppedAt - startTime) / 1000) : 0;
+                    // Words spoken while the engine was still starting are saved too, so their time counts (`getTakeSeconds`).
+                    let recordingDurationSeconds = service.getTakeSeconds?.(recordingStoppedAt)
+                        ?? (startTime ? Math.max(0, (recordingStoppedAt - startTime) / 1000) : 0);
                     // #1089: publish the SAME authoritative spoken length the DB receives, so every post-save
                     // surface (WPM, pace, coaching score, the review header) has a durable denominator that
                     // survives the live timer being reset to 00:00 for the next recording.
@@ -6265,6 +6273,13 @@ export class SpeechRuntimeController {
                         ]);
                         transcriptIncomplete = result?.transcriptIncomplete === true;
                         finalDecodeFailed = result?.finalDecodeFailed === true;
+                        // Audio still on its way at Stop is in the saved words, so its time counts too. Measured in audio, never the finalize wait.
+                        if ((result?.keptSpeechSeconds ?? 0) > recordingDurationSeconds) {
+                            recordingDurationSeconds = result!.keptSpeechSeconds!;
+                            this.publishIfStopOwner(stopAuthority, token, 'final_take_length', () => {
+                                useSessionStore.getState().setCompletedSessionDuration(Math.round(recordingDurationSeconds));
+                            });
+                        }
                     } finally {
                         if (finalizeTimer !== undefined) clearTimeout(finalizeTimer);
                     }
@@ -8047,7 +8062,7 @@ export class SpeechRuntimeController {
             const store = useSessionStore.getState();
             const checkpoint = buildTakeCheckpoint({
                 transcript: store.transcript.transcript,
-                durationSeconds: (Date.now() - startTime) / 1000,
+                durationSeconds: service.getTakeSeconds?.(Date.now()) ?? (Date.now() - startTime) / 1000,
                 userWords: this.userWords,
                 pauseMetrics: store.pauseMetrics,
             });

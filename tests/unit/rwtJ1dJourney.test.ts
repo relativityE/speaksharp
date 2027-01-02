@@ -520,7 +520,7 @@ describe('return-signed-out also reads the pages a visitor without an account ne
     it('looks for the words the app really shows', () => {
         const source = (file: string) => readFileSync(`frontend/src/${file}`, 'utf8');
         expect(source('components/landing/PrivateRepeatSection.tsx')).toContain(EXAMPLE_LABEL);
-        expect(source('pages/AuthPage.tsx')).toContain(`setInlineError('${EMAIL_REFUSAL}')`);
+        expect(source('pages/AuthPage.tsx')).toContain(`problems.email = '${EMAIL_REFUSAL}'`);
         expect(PASSWORD_TOO_SHORT).toBe(PASSWORD_REFUSAL);
         expect(statesThePrice(PRICING_TIERS.map((t) => `${t.price} ${t.priceDescription}`).join('\n'))).toBe(true);
     });

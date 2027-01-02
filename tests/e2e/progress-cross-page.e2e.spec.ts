@@ -5,7 +5,6 @@ import { setupE2EMocks } from './mock-routes';
 import { goToApp, navigateToRoute, programmaticLoginWithRoutes, waitForFeature } from './helpers';
 // #1427 — shared with a unit test that runs the production completeness predicate over this fixture.
 import { eligibleProgressTruth } from './helpers/progressFixtures';
-import { NO_MEASURED_STEP } from './helpers/shownNextStep';
 
 const SHOTS = 'test-results/1047-u3-cross-page';
 const SESSION_ID = 'session-4';
@@ -148,12 +147,13 @@ test.describe('#1047 U3 canonical cross-page truth', () => {
     await navigateToRoute(page, `/analytics/${SESSION_ID}`);
     for (const reopening of [false, true]) {
       if (reopening) await page.reload();
-      // PO 2026-12-23 (#40): this take saved no measured action, so the review says exactly that. The AI's own step is not
-      // shown, while its "What went well" still is.
-      await expect(page.getByTestId('review-no-measured-step')).toHaveText(NO_MEASURED_STEP);
+      // PO 2027-01-02: this take saved no measured action, so the AI's own tip shows, labelled and called not measured.
+      await expect(page.getByTestId('review-next-action')).toHaveAttribute('data-next-action-session', SESSION_ID);
+      await expect(page.getByTestId('review-next-action-title')).toHaveText('Name the price first.');
+      await expect(page.getByTestId('review-next-action-source')).toHaveText('AI coaching');
+      await expect(page.getByTestId('review-next-action-measure')).toHaveText('AI suggestion, not measured.');
+      await expect(page.getByTestId('review-no-measured-step')).toHaveCount(0);
       await expect(page.getByTestId('review-what-went-well')).toHaveText('Clear opening.');
-      await expect(page.getByTestId('review-next-action')).toHaveCount(0);
-      await expect(page.getByText('Name the price first.')).toHaveCount(0);
       // #1548 A2: the saved review owns the action, so the stored metric reads as separate delivery evidence, never as a
       // verdict on the practised AI tip.
       await expect(page.getByTestId('progress-attempt-target')).toHaveText(`Separate delivery comparison: ${target.label}.`);

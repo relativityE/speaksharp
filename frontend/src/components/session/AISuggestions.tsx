@@ -12,7 +12,7 @@ import {
   trackPracticeLoopReviewRequested,
   type PracticeLoopReviewFailureReason,
 } from '@/services/practiceLoopTelemetry';
-import { PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
+import { OpenMicOnTrackBlock, PracticeLoopReviewPair, SavedNextActionBlock } from '@/components/review/PracticeLoopReviewPair';
 import { loadSavedSessionReview } from '@/services/review/savedSessionReview';
 import type { SavedNextAction } from '@/services/review/savedNextAction';
 import { focusMeaningReview, noFocusActionReason, strengthFor } from '@/services/review/focusMeaningReview';
@@ -484,7 +484,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
    * review is showing. A read only: it never requests coaching. Keyed on the session so a superseded session's
    * evidence can never appear under the current one.
    */
-  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null } | null>(null);
+  const [evidenceFor, setEvidenceFor] = useState<{ sessionId: string; lines: string[]; nextAction: SavedNextAction | null; openMic: { onTrack: boolean } | null } | null>(null);
   const hasSuggestions = Boolean(suggestions);
   // R3 #2176 (#2187 review): the saved read also carries the take's one saved next action, which never depends on an AI
   // answer, so it runs once the saved session is reviewable (coaching off included), not only after a review arrives, and
@@ -495,7 +495,8 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
     let active = true;
     void loadSavedSessionReview(sessionId).then((saved) => {
       // R3 #2176: the take's ONE saved next action, carried only when the loader proved the row is this take's.
-      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null });
+      if (active) setEvidenceFor({ sessionId, lines: saved.neutralEvidence ?? saved.evidence, nextAction: saved.loadedSessionId === sessionId ? saved.nextAction ?? null : null,
+        openMic: saved.loadedSessionId === sessionId ? saved.openMic ?? null : null });
     });
     return () => { active = false; };
   }, [sessionId, savedReadable]);
@@ -508,6 +509,9 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
   const nextAction = product === 'focus_points' ? focusReview?.action ?? null
     : evidenceFor && evidenceFor.sessionId === sessionId ? evidenceFor.nextAction : null;
   const savedNextAction = sessionId && nextAction ? { sessionId, action: nextAction } : null;
+  // PO 2027-01-02: only a saved row that proves this is this Open Mic take lets its own AI tip stand in for a measured step.
+  const openMic = sessionId && product !== 'focus_points' && evidenceFor?.sessionId === sessionId && evidenceFor.openMic
+    ? { sessionId, ...evidenceFor.openMic } : null;
   // #2187: until THIS take's saved read settles, whether it has a saved action is unknown, so the AI's own step waits too.
   const nextActionPending = Boolean(sessionId) && !(evidenceFor && evidenceFor.sessionId === sessionId);
 
@@ -1262,6 +1266,11 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
         <div className="mb-4"><SavedNextActionBlock nextAction={savedNextAction} /></div>
       )}
 
+      {/* The same take with no review to come: a tip may still arrive while one is in flight, so this waits for that. */}
+      {!savedNextAction && openMic?.onTrack && !suggestions && (offBand || terminal) && (
+        <div className="mb-4"><OpenMicOnTrackBlock /></div>
+      )}
+
       {offBand && (
         <div data-testid="ai-suggestions-coaching-off" data-coaching-off={revoked ? 'stopped' : saveOn ? 'ai_off' : 'save_off'}>
           <p className="max-w-[560px] text-[17px] font-bold leading-snug text-ink-text" data-testid="ai-suggestions-headline">
@@ -1338,6 +1347,7 @@ const AISuggestions: React.FC<AISuggestionsProps> = ({
           evidence={evidence}
           nextAction={savedNextAction}
           nextActionPending={nextActionPending}
+          openMic={openMic}
           firstPartOnly={firstPartOnly}
         />
       )}

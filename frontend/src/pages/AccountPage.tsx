@@ -90,7 +90,7 @@ export default function AccountPage() {
     <div className="min-h-screen bg-background px-4 pb-24 pt-28" data-testid="account-page">
       <div className="mx-auto max-w-3xl space-y-6">
         <div>
-          <p className="text-sm font-semibold uppercase tracking-wider text-signature-text">Your account</p>
+          <p className="text-sm font-semibold uppercase tracking-wider text-foreground">Your account</p>
           <h1 className="mt-2 text-3xl font-bold text-foreground">Account</h1>
         </div>
         <Card>

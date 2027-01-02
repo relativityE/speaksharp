@@ -57,9 +57,39 @@ describe('AuthPage signup email validation', () => {
         await user.type(screen.getByTestId('password-input'), 'plain words are fine');
         await user.click(screen.getByTestId('sign-up-submit'));
 
-        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
+        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Enter your email');
         expect(mockSignUp).not.toHaveBeenCalled();
         expect(mockSignInWithPassword).not.toHaveBeenCalled();
+    });
+
+    it('U04: a blank form names both fields at once, ties each message to its own field and moves to the first', async () => {
+        const user = userEvent.setup();
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        const email = screen.getByTestId('email-input');
+        const password = screen.getByTestId('password-input');
+        await user.click(screen.getByTestId('sign-up-submit'));
+
+        const problems = await screen.findAllByRole('alert');
+        expect(problems.map((p) => p.textContent)).toEqual(['Enter your email', 'Enter a password']);
+        expect(new Set(problems.map((p) => p.id)).size).toBe(2);
+        expect(email).toHaveAttribute('aria-invalid', 'true');
+        expect(email).toHaveAccessibleDescription('Enter your email');
+        expect(password).toHaveAttribute('aria-invalid', 'true');
+        expect(password).toHaveAccessibleDescription(/Use at least 15 characters.*Enter a password/);
+        expect(email).toHaveFocus();
+        expect(mockSignUp).not.toHaveBeenCalled();
+
+        await user.type(email, 'p');
+        expect(email).toHaveAttribute('aria-invalid', 'false');
+        expect(screen.getAllByRole('alert').map((p) => p.textContent)).toEqual(['Enter a password']);
+        await user.type(email, 'erson@example.test');
+        await user.click(screen.getByTestId('sign-up-submit'));
+        expect(password).toHaveFocus();
+    });
+
+    it('U04: a press of the button on a malformed email shows our message, not the browser bubble', () => {
+        render(<AuthPage />, { route: '/auth/signup', path: '/auth/signup' });
+        expect(screen.getByTestId('auth-form')).toHaveAttribute('novalidate');
     });
 
     it('blocks malformed signup email before calling Supabase', async () => {
@@ -153,12 +183,13 @@ describe('AuthPage signup email validation', () => {
         const email = screen.getByTestId('email-input');
         const password = screen.getByTestId('password-input');
         expect(password).toHaveAccessibleDescription('Use at least 15 characters. A few unrelated words work well.');
+        await user.type(email, 'person');
+        await user.type(password, 'fourteen chars');
         await user.click(screen.getByTestId('sign-up-submit'));
-        expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Email not valid');
+        expect(await screen.findAllByTestId('signup-inline-error')).toHaveLength(2);
         expect(email).toHaveAttribute('aria-invalid', 'true');
         expect(email).toHaveAccessibleDescription('Email not valid');
-        await user.type(email, 'person@example.test');
-        await user.type(password, 'fourteen chars');
+        await user.type(email, '@example.test');
         await user.click(screen.getByTestId('sign-up-submit'));
         expect(await screen.findByTestId('signup-inline-error')).toHaveTextContent('Your password must be at least 15 characters long.');
         expect(email).toHaveAttribute('aria-invalid', 'false');

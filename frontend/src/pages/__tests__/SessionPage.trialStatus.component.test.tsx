@@ -59,6 +59,14 @@ describe('SessionPage — trial countdown and trial-ended screen', () => {
         expect(screen.queryByTestId('trial-ended-panel')).not.toBeInTheDocument();
     });
 
+    it('U26: with 29 days left the practice page shows no countdown', () => {
+        withLifecycle({ usageLimit: activeTrial(29 * 86_400) });
+        render(<SessionPage />);
+        expect(screen.getByTestId('mic-start')).toBeInTheDocument();
+        expect(screen.queryByTestId('trial-countdown')).not.toBeInTheDocument();
+        expect(screen.queryByText(/days left/)).not.toBeInTheDocument();
+    });
+
     it('takes the urgent style in the last 24 hours', () => {
         withLifecycle({ usageLimit: activeTrial(3 * 3_600) });
         render(<SessionPage />);

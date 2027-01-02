@@ -13,6 +13,8 @@ import { PAID_CONTINUATION_UNAVAILABLE } from '@/components/pricing/offerDisclos
 const SECONDS_PER_HOUR = 3_600;
 const SECONDS_PER_DAY = 86_400;
 
+/** U26: the countdown appears only in the last 14 days, the same window as the header's trial badge. */
+export const TRIAL_COUNTDOWN_SECONDS = 14 * SECONDS_PER_DAY;
 /** At or below this many seconds the countdown takes the stronger "soon" style. */
 export const TRIAL_SOON_SECONDS = 3 * SECONDS_PER_DAY;
 /** At or below this many seconds the countdown takes the strongest "urgent" style and counts hours. */
@@ -29,12 +31,14 @@ type TrialUsage = Pick<UsageLimitCheck, 'can_start' | 'trial_active' | 'trial_se
 
 /**
  * The countdown to show, or `null` when there is nothing true to say: no answer yet, not on an active trial
- * (paid accounts report `trial_active: false`), or a remaining value that is missing, non-finite or spent.
+ * (paid accounts report `trial_active: false`), more than 14 days left, or a remaining value that is missing,
+ * non-finite or spent.
  */
 export function trialCountdown(usage: TrialUsage | null | undefined): TrialCountdown | null {
     if (!usage || usage.trial_active !== true) return null;
     const seconds = usage.trial_seconds_remaining;
     if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return null;
+    if (seconds > TRIAL_COUNTDOWN_SECONDS) return null;
 
     if (seconds <= TRIAL_URGENT_SECONDS) {
         const hours = Math.ceil(seconds / SECONDS_PER_HOUR);
