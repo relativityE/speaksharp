@@ -2756,18 +2756,41 @@ Deno.test('get-ai-suggestions saved-session contract', async (t) => {
       const mock = mockSupabase({ session: focusSession(), focus: undecided });
       assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
       FOCUS.points.forEach((point, i) => assertStringIncludes(lastPrompt, `${i + 1}. "${point.label}": not checked`));
-      assertStringIncludes(lastPrompt, '"Not checked" means the app could not confirm whether the point was made. Never say or imply that it was made, and never call it missing');
       assertEquals(lastPrompt.includes('": detected'), false);
       assertEquals(lastPrompt.includes('": partly made'), false);
       assertEquals(lastPrompt.includes('": not yet clearly detected'), false);
       assertEquals(lastPrompt.includes('Every point was detected.'), false);
     }
-    // Control: the same take decided by the meaning check is unchanged, without the extra rule.
+    // Control: the same take decided by the meaning check is unchanged.
     resetProvider();
     const mock = mockSupabase({ session: focusSession(), focus: FOCUS });
     assertEquals((await handler(request({ sessionId: 'session-a', product: 'focus_points' }), mock.create)).status, 200);
     assertStringIncludes(lastPrompt, '1. "Updates get lost across scattered tools.": detected');
-    assertEquals(lastPrompt.includes('Not checked'), false);
+    assertEquals(lastPrompt.includes(': not checked'), false);
+  });
+
+  await t.step('U15: an answer that credits unverified points is never saved or returned, in either phrase, with no extra provider attempt', async () => {
+    const SAFE = { what_worked: 'You practised your chosen points out loud in this take.', what_to_try_next: 'Signpost each chosen point clearly as you reach it.' };
+    const CREDIT = { what_worked: 'You covered all your points clearly.', what_to_try_next: 'Every point landed, so keep that same order next time.' };
+    const ask = async (evidence: Array<Record<string, unknown>>) => {
+      resetProvider();
+      geminiText = JSON.stringify(CREDIT);
+      const mock = mockSupabase({ session: focusSession(), focus: { ...FOCUS, evidence } });
+      const res = await handler(request({ sessionId: 'session-a', product: 'focus_points', accepted_coaching_versions: CAPABLE_CLIENT }), mock.create);
+      assertEquals(res.status, 200);
+      const body = await res.json();
+      const pair = (from: Record<string, string>) => ({ what_worked: from.what_worked, what_to_try_next: from.what_to_try_next });
+      return { returned: pair(body.suggestions), saved: pair((mock.state.updated as { ai_suggestions: Record<string, string> }).ai_suggestions), calls: fetchCount };
+    };
+    const made = (decided_by: string | null) => FOCUS.points.map((p, i) => ({ brief_point_id: p.id, verdict: 'detected', detected_at_seconds: (i + 1) * 20, coverage: 'covered', decided_by }));
+    const control = await ask(made('nli'));
+    // Control: decided by the meaning check, the same answer is kept word for word.
+    assertEquals([control.returned, control.saved], [CREDIT, CREDIT]);
+    for (const evidence of [made('keyword'), made(null), made('nli').map((row, i) => (i === 1 ? { ...row, decided_by: 'keyword' } : row)), made('nli').slice(0, 2)]) {
+      const result = await ask(evidence);
+      assertEquals([result.returned, result.saved], [SAFE, SAFE]);
+      assertEquals(result.calls, control.calls);
+    }
   });
 
   await t.step('Nat F1 CONTROL: old rows (no coverage) and covered rows stay "detected"; no partial rule without a partial point', async () => {

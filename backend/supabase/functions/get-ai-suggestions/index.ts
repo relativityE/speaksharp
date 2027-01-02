@@ -25,7 +25,7 @@ import { asksTranscriptLevels, evaluationPrompt, type EvaluationItem } from './e
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
-import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { FOCUS_SAFE_TEMPLATES, guardFocusOmission } from './focusOmissionGuard.ts';
 import { guardUnsaidDetails } from './transcriptDetailGuard.ts';
 import { readTranscriptPoints, saveTranscriptPoints, TRANSCRIPT_PARTS, type TranscriptPoints, withTranscriptQuestions } from './transcriptPoints.ts';
 import {
@@ -738,7 +738,6 @@ export function buildFocusCoachingText(context: FocusContext): string {
   });
   const allDetected = context.points.every((point) => point.verdict === 'detected');
   const anyPartial = context.points.some((point) => point.verdict === 'partial');
-  const anyUnchecked = context.points.some((point) => point.verdict === 'unavailable');
   return `
       Focus Points session. The speaker chose these points to cover, in this order${context.topic ? `, for the topic ${quoteLabel(context.topic)}` : ''}. The app's point checker checked the transcript for each:
 ${lines.join('\n')}
@@ -746,7 +745,7 @@ ${lines.join('\n')}
       Focus Points coaching rules:
       - Both phrases must help the speaker make THESE chosen points clear in the next run: which point to open with, introduce or signpost, where it belongs, or pacing between points, when this transcript and these results support it.
       - "Not yet clearly detected" is only what the point checker found; it is not evidence the speaker left the point out. Never say a point was missed, skipped, forgotten, omitted, overlooked, left out, not mentioned, not covered or never reached, and never call a point missing. For such a point, suggest how to make it clearer or more prominent next time: name it plainly, signpost it, place it earlier, or give it its own pause.
-${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${anyUnchecked ? '      - "Not checked" means the app could not confirm whether the point was made. Never say or imply that it was made, and never call it missing; suggest how to make it clear next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
+${anyPartial ? '      - A "partly made" point is neither fully made nor missing. Never praise it as fully made or complete; suggest how to make all of it come through next time.\n' : ''}${allDetected ? '      - Every point was detected. Do not suggest covering a point as if it were missing; coach placement, transitions or pace between points.\n' : ''}`;
 }
 
 export function buildCoachingPrompt(transcriptForPrompt: string, metricsText: string): string {
@@ -2072,6 +2071,14 @@ export async function handler(
         what_worked: detailed.kinds.what_worked.join(','),
         what_to_try_next: detailed.kinds.what_to_try_next.join(','),
       }));
+    }
+    // U15: with a point the meaning check did not decide, no one knows what was made, and no word rule can tell a phrase that
+    // credits it from one that does not ("You covered all your points clearly"). So neither phrase is the model's: both are the
+    // neutral ones above. Decided by the saved rows alone; never re-asked.
+    const unverified = focusContext?.kind === 'focus' ? focusContext.points.filter((point) => point.verdict === 'unavailable').length : 0;
+    if (unverified > 0) {
+      suggestions = { ...suggestions, ...FOCUS_SAFE_TEMPLATES };
+      console.info('AI_COACHING_UNVERIFIED_POINTS_GUARD', JSON.stringify({ replaced: 'what_worked,what_to_try_next', unverified }));
     }
 
     const quotaLimit = quotaResult?.limit;
