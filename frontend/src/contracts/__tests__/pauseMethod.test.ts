@@ -13,9 +13,9 @@ describe('how a take\u2019s pauses were measured (criterion 6)', () => {
         expect(samePauseMethod(now, null)).toBe(false);
         for (const bad of [0, -1, NaN, Infinity, 1e6, '50', null]) {
             const unreadable = { ...old, speechSpanSeconds: bad };
-            expect(pauseMethodOf(unreadable), String(bad)).toBeNull();
-            expect(samePauseMethod(unreadable, unreadable), String(bad)).toBe(false);
-            expect(pauseDenominatorSeconds(unreadable, 56), String(bad)).toBeNull();
+            expect(pauseMethodOf(unreadable)).toBeNull();
+            expect(samePauseMethod(unreadable, unreadable)).toBe(false);
+            expect(pauseDenominatorSeconds(unreadable, 56)).toBeNull();
         }
     });
     it('compares pauses only between takes that have real ones, measured the same way', () => {
