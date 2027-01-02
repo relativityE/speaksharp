@@ -26,6 +26,8 @@ export interface TrendDataPoint {
     clarity: number | null;
     /** #1818: this take's score is left out because its fillers were counted another way than the newest scored take's. */
     clarityCountedDifferently?: true;
+    /** Criterion 6: this take's score is left out because its pace, part of the score, was measured another way than the newest scored take's. */
+    clarityPacedDifferently?: true;
     /** Criterion 6: pace and pauses are left out because they were measured another way than the newest session's. */
     pacePausesMeasuredDifferently?: true;
     fillers: number | null;

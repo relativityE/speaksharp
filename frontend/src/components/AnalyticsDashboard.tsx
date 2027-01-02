@@ -25,7 +25,7 @@ import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './anal
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
 import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
-import { pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
+import { PACE_PAUSE_LEFT_OUT_COPY, pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
 import { RemoveTranscript } from './analytics/RemoveTranscript';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
@@ -291,7 +291,7 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         unit: '%',
         description: 'A limited legacy score from pace and detected fillers. Not a fluency assessment.',
         getInterpretation: (_stats, recent) => decodeClarity((recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null),
-        getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}`,
+        getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}${recent.stats?.clarityPaceLeftOut ? ` ${PACE_PAUSE_LEFT_OUT_COPY}` : ''}`,
         getMissingReason: () => 'Filler counts aren\u2019t verified for these sessions, so Clear delivery can\u2019t be scored.',
     },
     {
@@ -822,8 +822,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         const scorable = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>) =>
             metrics.isClarityScorable && typeof s.clarity_score === 'number' && metrics.fillerCount !== null;
         const charted = sessionHistory.slice(0, TREND_SESSIONS);
-        // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
-        const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
+        // #1818, criterion 6: this score is built from the filler count and the pace, so it is drawn only for takes whose fillers were
+        // counted, and whose pace was measured, the way the newest scored one's were.
+        const newestScored = charted.find((s) => pacesShareMethod(s, s) && scorable(s, getSessionAnalysisMetrics(s)));
         const newestPauses = charted.find((s) => pausesShareMethod(s, s));
         const newestPace = charted.find((s) => typeof s.wpm === 'number' && pacesShareMethod(s, s));
         return charted.reverse().map((s, i) => {
@@ -836,7 +837,9 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             const fillerShowable = metrics.fillerCount !== null;
             // PO 2026-12-23: the Clear delivery trend leaves out takes whose fillers weren't measured.
             const clarityMeasured = scorable(s, metrics);
-            const clarityShowable = clarityMeasured && sameFillerMethod(newestScored?.pause_metrics, s.pause_metrics);
+            const clarityCountedAlike = newestScored !== undefined && sameFillerMethod(newestScored.pause_metrics, s.pause_metrics);
+            const clarityPacedAlike = newestScored !== undefined && pacesShareMethod(newestScored, s);
+            const clarityShowable = clarityMeasured && clarityCountedAlike && clarityPacedAlike;
             // #1258 D8: one date label per calendar day (the first session of that day).
             const day = shortDate(s.created_at);
             const dayLabel = day !== previousDay ? day : '';
@@ -849,7 +852,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 wpm: wpmShowable ? metrics.wpm : null,
                 ...(newestPace && (typeof s.wpm === 'number' || hasValidPauseEvidence(s.pause_metrics)) && !pacesShareMethod(newestPace, s) ? { pacePausesMeasuredDifferently: true as const } : {}),
                 clarity: clarityShowable ? metrics.clarityScore : null,
-                ...(clarityMeasured && !clarityShowable ? { clarityCountedDifferently: true as const } : {}),
+                ...(clarityMeasured && !clarityCountedAlike ? { clarityCountedDifferently: true as const } : {}),
+                ...(clarityMeasured && !clarityPacedAlike ? { clarityPacedDifferently: true as const } : {}),
                 fillers: fillerShowable ? metrics.fillerCount : null,
                 // #1258 D8: a session without valid pause evidence is LEFT OUT (null), never plotted as 0 — the
                 // cause of the flat 0/min line. Same validator the Pause rhythm aggregate uses.

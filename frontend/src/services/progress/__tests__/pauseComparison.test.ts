@@ -75,6 +75,15 @@ describe('criterion 6: pauses and whole scores are compared only between takes m
         expect(stats([null, null])).toMatchObject({ averageWPM: null, paceSessionCount: 0 });
         expect(signalsFromSession(session([null, null])).wpm).toBeNull();
     });
+    it('the average Clear delivery never mixes the two ways either, because pace is part of that score', () => {
+        const session = ([pause_metrics, clarity_score]: [unknown, number]) => ({ id: 's', user_id: 'u', created_at: '2026-12-01T00:00:00Z', duration: 60,
+            total_words: 120, wpm: 120, clarity_score, filler_counts: { um: 1 }, pause_metrics, transcript_state: 'available' }) as unknown as PracticeSession;
+        const stats = (...takes: [unknown, number][]) => calculateOverallStats(takes.map(session));
+        expect(stats([fresh, 80], [old, 97])).toMatchObject({ avgClarity: '80.0', clarityPaceLeftOut: 1 });
+        expect(stats([old, 97], [fresh, 80])).toMatchObject({ avgClarity: '97.0', clarityPaceLeftOut: 1 });
+        expect(stats([fresh, 80], [fresh, 90])).toMatchObject({ avgClarity: '85.0', clarityPaceLeftOut: 0 });
+        expect(stats([old, 80], [old, 90])).toMatchObject({ avgClarity: '85.0', clarityPaceLeftOut: 0 });
+    });
     it('the average pause rate never mixes the two ways', () => {
         const session = (pause_metrics: unknown) => ({ id: 's', user_id: 'u', created_at: '2026-12-01T00:00:00Z', duration: 60, pause_metrics }) as PracticeSession;
         const rate = (...marks: unknown[]) => calculateOverallStats(marks.map(session)).avgPausesPerMin;

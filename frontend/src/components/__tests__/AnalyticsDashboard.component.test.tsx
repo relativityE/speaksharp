@@ -683,6 +683,32 @@ describe('AnalyticsDashboard', () => {
             expect(screen.getByTestId('stat-card-clarity_score')).not.toHaveTextContent('95');
         });
 
+        it('criterion 6: Clear delivery never joins scores whose pace was measured in two ways, in the trend or the average, and says so', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            pickCustom(['clarity_score'], ['clarity_trend']);
+            const pauses = { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2 };
+            const scored = (n: number, clarity_score: number, span?: number) => ({ ...row(n, 140, { um: 1 }), clarity_score, pause_metrics: span ? { ...pauses, speechSpanSeconds: span } : pauses });
+            const shown = (sessions: unknown[]) => {
+                const view = renderComponent({ sessionHistory: sessions });
+                const trend = screen.getByTestId('trend-row-clarity_trend');
+                fireEvent.click(trend);
+                const read = { trend: trend.textContent, average: screen.getByTestId('stat-card-clarity_score').textContent, note: screen.queryByTestId('clarity-pace-method-note')?.textContent ?? null };
+                view.unmount();
+                return read;
+            };
+            const LEFT_OUT = 'Left out: sessions whose pace and pauses were measured in a different way from your newest one.';
+            const mixed = shown([scored(5, 80, 30), scored(4, 80, 30), scored(3, 80, 30), scored(2, 97)]);
+            expect(mixed.trend).toContain('Steady at 80%');
+            expect(mixed.average).toContain('80.0%');
+            expect(mixed.average).toContain(LEFT_OUT);
+            expect(mixed.note).toBe(LEFT_OUT);
+            // CONTROL: all four measured one way are all counted, and nothing is said to be left out.
+            const oneWay = shown([scored(5, 80), scored(4, 80), scored(3, 80), scored(2, 97)]);
+            expect(oneWay.trend).toContain('Avg 84%');
+            expect(oneWay.average).not.toContain('Left out');
+            expect(oneWay.note).toBeNull();
+        });
+
         it('fewer than two sessions: no rule card', () => {
             renderComponent({ sessionHistory: [history[0]] });
             expect(screen.queryByTestId('try-this-next')).toBeNull();

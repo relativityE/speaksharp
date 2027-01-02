@@ -37,6 +37,8 @@ export interface OverallStats {
   paceSessionCount?: number;
   avgFillerWordsPerMin: string | number | null;
   avgClarity: string | number | null;
+  /** Criterion 6: scored sessions `avgClarity` leaves out, because their pace was measured another way than the newest scored one's. */
+  clarityPaceLeftOut?: number;
   avgPausesPerMin: string | number | null;
   chartData: ChartDataPoint[];
 }

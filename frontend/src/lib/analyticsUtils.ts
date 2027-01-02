@@ -131,6 +131,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     // whose individual saved sessions had real, non-zero scores. Count contributors separately and
     // average over the sessions that actually carry the evidence.
     let clarityContributors = 0;
+    let clarityPaceLeftOut = 0;
     let pauseContributors = 0;
     // PO 2026-12-23 (Progress): the pause RATE divides by the speaking time of the takes whose pauses were measured,
     // exactly as fillers do. Dividing measured pauses by every take's time understated the rate.
@@ -140,6 +141,11 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     let paceSessionCount = 0;
     // Criterion 6: one average never mixes pauses measured in two ways. The newest measured take says which way counts.
     const newestPauses = sessionHistory.find((s) => pausesShareMethod(s, s));
+
+    // A Clear delivery score is part pace, so it follows the same rule: the newest scored take says which way counts.
+    const clarityMeasured = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>): boolean =>
+        metricEligible(s, isRealNumber(s.clarity_score)) && metrics.isClarityScorable && metrics.fillerCount !== null;
+    const newestClarity = sessionHistory.find((s) => pacesShareMethod(s, s) && clarityMeasured(s, getSessionAnalysisMetrics(s)));
 
     for (const s of sessionHistory) {
         const duration = s.duration || 0;
@@ -178,9 +184,13 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // persisted clarity_score, so an eligible expired row uses the persisted value, not a reconstruction.
         // PO 2026-12-23: Clear delivery counts only takes whose fillers were measured (observed true-filler evidence).
         // A take with unmeasured fillers scores as if it had none, so it is left out rather than inflating the average.
-        if (metricEligible(s, isRealNumber(s.clarity_score)) && sessionMetrics.isClarityScorable && sessionMetrics.fillerCount !== null) {
-            totalClarity += sessionMetrics.clarityScore;
-            clarityContributors += 1;
+        if (clarityMeasured(s, sessionMetrics)) {
+            if (newestClarity && pacesShareMethod(newestClarity, s)) {
+                totalClarity += sessionMetrics.clarityScore;
+                clarityContributors += 1;
+            } else {
+                clarityPaceLeftOut += 1;
+            }
         }
     }
 
@@ -259,6 +269,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         paceSessionCount,
         avgFillerWordsPerMin,
         avgClarity,
+        clarityPaceLeftOut,
         avgPausesPerMin,
         chartData,
     };

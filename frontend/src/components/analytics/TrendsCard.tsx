@@ -119,6 +119,9 @@ export const TrendsCard: React.FC<TrendsCardProps> = ({ slideIds, trendData, ses
                         {trendData.some((p) => p.clarityCountedDifferently) && (
                             <p data-testid="clarity-method-note" className="mt-2 text-[14px] font-semibold text-neutral-secondary">{CLARITY_METHOD_LEFT_OUT_COPY}</p>
                         )}
+                        {trendData.some((p) => p.clarityPacedDifferently) && (
+                            <p data-testid="clarity-pace-method-note" className="mt-2 text-[14px] font-semibold text-neutral-secondary">{PACE_PAUSE_LEFT_OUT_COPY}</p>
+                        )}
                     </>
                 ) }];
             case 'filler_words':
