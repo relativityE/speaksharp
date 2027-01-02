@@ -22,6 +22,7 @@ const factory = vi.hoisted(() => ({
     active: null as FakeService | null,
 }));
 
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({ TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-wasm/', TRANSFORMERS_V2_WASM_ASSET_URLS: {} }));
 vi.mock('@/services/transcription/TranscriptionService', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/services/transcription/TranscriptionService')>();
     return {
@@ -141,6 +142,29 @@ describe('#1258 C10 — captureLive latch', () => {
         expect(live()).toBe(true);
         a.live.onStatusChange?.({ type: 'warming', message: 'Starting…' } as never);
         expect(live(), 'warming withdraws it').toBe(false);
+    });
+
+    it('a microphone with no sound is published with the wait, and ends when sound arrives or the take stops', async () => {
+        const noSound = () => useSessionStore.getState().micNoSound;
+        const c = newController();
+        c.state = 'READY';
+        const a = recordingService('A');
+        factory.queue.push(a);
+        await c.startRecording(POLICY, []);
+        a.live.onStatusChange?.({ type: 'warming', message: 'Starting…', noSound: true } as never);
+        expect(noSound()).toBe(true);
+        expect(live()).toBe(false);
+        a.live.onStatusChange?.({ type: 'recording', message: 'Speak now' } as never);
+        expect(noSound()).toBe(false);
+        expect(live()).toBe(true);
+        a.live.onStatusChange?.({ type: 'warming', message: 'Starting…', noSound: true } as never);
+        expect(live(), 'a live recording is never taken back by the notice').toBe(true);
+        expect(noSound()).toBe(false);
+        a.live.onStatusChange?.({ type: 'warming', message: 'Starting…' } as never);
+        a.live.onStatusChange?.({ type: 'warming', message: 'Starting…', noSound: true } as never);
+        expect(noSound()).toBe(true);
+        await c.stopRecording();
+        expect(noSound(), 'never carried into the next take').toBe(false);
     });
 
     it('a same-attempt signal that arrives BEFORE the RECORDING transition is kept', async () => {

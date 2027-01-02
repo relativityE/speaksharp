@@ -810,7 +810,10 @@ const ABANDON_PRODUCT_ROWS = Object.freeze([
 const ABANDON_NAVIGATE_PRODUCT_ROWS = Object.freeze([...ABANDON_PRODUCT_ROWS, 'leave prompt answered Leave', 'leaving saved the left take',
     // Audit Dec 23 (#11): the cold first press's own row.
     'cold first press keeps the mic disabled while the model loads',
-    'a muted microphone is said on screen and clears when sound returns']);
+    'a muted microphone is said on screen and clears when sound returns',
+    // PO 2027-01-01: the same first press, with no sound before recording begins.
+    'no sound before recording is said on screen, and recording starts when sound arrives',
+    'a repeat cancelled before recording records nothing and leaves no link']);
 /**
  * J5.c (Sam, Dec 7 14:02 ET; PO, Dec 8 05:57Z): closing the tab reports the left take's own recovery on its own row, apart
  * from whether the person could record again ('return Start is truthful'): once in History as Interrupted, the notice with

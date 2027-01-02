@@ -59,6 +59,8 @@ vi.mock('@/lib/storage', async (orig) => {
     const actual = await orig<typeof import('@/lib/storage')>();
     return { ...actual, getSessionById: (...args: unknown[]) => getSessionById(...args) };
 });
+// Practice again first asks whether this take can be compared; here it can't, so it starts with no link.
+vi.mock('@/services/progress/loadSessionProgress', () => ({ loadSessionProgress: async () => ({ status: 'ineligible', reasons: ['too_short'] }) }));
 vi.mock('@/components/session/StatusNotificationBar', () => ({ StatusNotificationBar: () => <div /> }));
 vi.mock('@/components/session/MobileActionBar', () => ({ MobileActionBar: () => <div /> }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), id: vi.fn() } }));
@@ -1076,7 +1078,7 @@ describe('PO 2026-11-30 — the review keeps the product its take was RECORDED a
         const again = await screen.findByTestId('verdict-practice-again');
         await act(async () => { again.click(); });
         // The mode the controller snapshots at Start is whatever brief is bound when Start is called: none.
-        expect(start).toHaveBeenCalledTimes(1);
+        await waitFor(() => expect(start).toHaveBeenCalledTimes(1));
         expect(briefAtStart).toBeNull();
     });
 });

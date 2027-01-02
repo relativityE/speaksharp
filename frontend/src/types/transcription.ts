@@ -14,6 +14,8 @@ export interface SttStatus {
     progress?: number;
     newMode?: TranscriptionMode;
     isFrozen?: boolean;
+    /** `warming` only: the microphone is open but no sound at all has arrived from it. */
+    noSound?: boolean;
 }
 
 export interface HistorySegment {

@@ -6,6 +6,7 @@ import { ErrorCodes, createErrorResponse, createSuccessResponse } from "../_shar
 import { corsGuard, corsHeaders } from "../_shared/cors.ts"
 import { billingAccount, stripeKeyMode } from "../_shared/billingAccount.ts"
 import { accountClosureConfigProbe, readAccountClosureEffectiveConfig, stripeKeyMode as configuredKeyMode } from "../_shared/accountClosureConfigProbe.ts"
+import { reportSettledPayment } from "../_shared/settledPayment.ts"
 import { recordRefundFollowup, scheduleCancellationAfterRefund } from "./refund.ts"
 
 type SupabaseClient = any;
@@ -346,6 +347,16 @@ export async function handler(
       });
       if (settled.error) return createErrorResponse(ErrorCodes.DATABASE_ERROR,
         'Checkout settlement unverified',responseHeaders);
+    }
+
+    // Only after the snapshot is applied, within one short deadline, and never able to change the answer Stripe gets. What was paid
+    // is the invoice's own fact: a member who has since cancelled, fallen behind or changed price still paid it, so today's
+    // subscription is not asked; `settledMembership` checks the invoice. A payment that was not reported is an error in the log,
+    // and the reconciliation counts it as missing.
+    if (event.type === "invoice.payment_succeeded") {
+      const reported = await reportSettledPayment(supabase, event, customerId, keyMode, getEnv);
+      const unreported = reported === "failed" || reported === "late" || reported === "no_account";
+      console[unreported ? "error" : "log"](`[Stripe Webhook] settled payment ${unreported ? "NOT reported" : "report"}: ${reported} event=${verifiedEventId}`);
     }
 
     // A definitive wrong-price snapshot must first revoke/refuse entitlement in the database, then remain

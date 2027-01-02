@@ -11,6 +11,8 @@ import { createClient } from '@supabase/supabase-js';
 import { getRecoverableDraftForUser, saveSessionRecoveryDraft } from '@/services/sessionRecoveryDraft';
 
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
+const noteAccount = vi.hoisted(() => vi.fn());
+vi.mock('@/services/conversionOutcome', () => ({ noteAccount }));
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
     TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
     TRANSFORMERS_V2_WASM_ASSET_URLS: {},
@@ -438,6 +440,23 @@ describe('AuthProvider', () => {
         const everything = JSON.stringify(analyticsMock.setInternalTesterClaim.mock.calls);
         expect(everything).not.toContain('tester@example.com');
         expect(everything).not.toContain('do not ship');
+    });
+
+    it('hands a signed-in account to the conversion count only after it is identified, and clears it on sign out', async () => {
+        const user = { id: 'user-123' };
+        mockSupabase.auth.getSession.mockResolvedValue({ data: { session: { user } }, error: null });
+        render(
+            <QueryClientProvider client={queryClient}>
+                <AuthProvider>
+                    <TestConsumer />
+                </AuthProvider>
+            </QueryClientProvider>
+        );
+        await waitFor(() => expect(noteAccount).toHaveBeenCalledWith(user));
+        const counted = noteAccount.mock.calls.findIndex(([account]) => account === user);
+        expect(analyticsMock.identify.mock.invocationCallOrder[0]).toBeLessThan(noteAccount.mock.invocationCallOrder[counted]);
+        screen.getByText('Sign Out').click();
+        await waitFor(() => expect(noteAccount).toHaveBeenLastCalledWith(null));
     });
 
     it('resets analytics identity on sign out', async () => {

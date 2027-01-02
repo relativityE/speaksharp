@@ -15,6 +15,7 @@ import {
 import { WASHINGTON_LONG_AUDIO } from './helpers/audio-fixtures';
 import { resolveReadAuthority } from '../helpers/readEndpointAuthority';
 import { extractUidFromAuthStorage, sha256Hex } from './helpers/proofAuthority';
+import { labelTestVisits } from './helpers/rwtTestVisit';
 import { cleanupRunOwnedAccount } from './helpers/runOwnedCleanup';
 import { evaluateThreeRecordingEntitlement } from './helpers/entitlementAuthority';
 import { extractPdfText, normalizeForMatch, canonicalizeForLeakCheck } from '../helpers/pdfText';
@@ -537,6 +538,7 @@ test.describe('#1306 three-session newest-one retention production proof @live',
         let oldestTranscriptShaBeforeExpiry = '';
 
         await test.step('Exact SHA + no test/mock injection BEFORE any credential is entered', async () => {
+            labelTestVisits(page);
             await page.goto('/auth/signup');
             await expect(page.getByTestId('auth-form')).toBeVisible({ timeout: 20_000 });
             const surface = await page.evaluate(() => {

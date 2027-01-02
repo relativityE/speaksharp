@@ -44,7 +44,8 @@ import { FinalDecodeTimeoutError, ITranscriptionEngine, TranscriptionModeOptions
 import { TranscriptionError } from '../errors';
 
 import { MicStream } from '../utils/types';
-import { MicReadinessGate } from '../utils/micReadiness';
+import { MicReadinessGate, isCleanAudioFrame } from '../utils/micReadiness';
+import { MIC_NO_SOUND_AFTER_MS } from '@/utils/micSilence';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
 import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn, softSpeechSpan } from '../utils/quietSpeech';
@@ -781,6 +782,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
   // #891 immediate-start readiness gate. Fires once, when the mic delivers stable clean frames,
   // to flip the UI cue from "Starting…" to "Speak now". Capture-from-start buffers underneath.
   private micReadinessGate: MicReadinessGate | null = null;
+  private micNoSoundTimer: ReturnType<typeof setTimeout> | null = null;
   private status: Status;
   private privateSTT: IPrivateSTT;
 
@@ -1313,6 +1315,17 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
 
     // Subscribe to microphone frames
     this.cleanupFrameListener(); // CRITICAL: Clean up previous listener before adding new one
+    // A muted microphone sends only zeros, which never release the gate: say so instead of "getting ready" for ever. The
+    // take begins by itself when sound arrives. A timer, not a frame count: an unavailable one can send no frames at all.
+    const gateForThisTake = this.micReadinessGate;
+    let noSoundSaid = false;
+    this.micNoSoundTimer = setTimeout(() => {
+      this.micNoSoundTimer = null;
+      if (gateForThisTake.heardSound) return;
+      noSoundSaid = true;
+      this.discardSilentLeadIn();
+      this.onStatusChange?.({ type: 'warming', message: 'Starting…', noSound: true });
+    }, MIC_NO_SOUND_AFTER_MS);
     this.pcmReceiptCapture = undefined;
     // #1760 evaluator binding: one receipt per capture, gated; the listener holds its own receipt so a retired
     // listener can never count frames into a successor capture. Ungated pages allocate nothing.
@@ -1341,6 +1354,8 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
         receiptCapture.listener(frame);
       }
       const clonedFrame = inheritPcmSlice(frame, frame.slice(0), 0, 'listener-copy');
+      // Still nothing but digital silence after the notice: it is no part of the take, which has not begun.
+      if (noSoundSaid && !gateForThisTake.heardSound && !isCleanAudioFrame(clonedFrame)) return;
 
       // Track silence per-frame for accurate pause metrics (analytics only)
       this.pauseDetector.processAudioFrame(clonedFrame);
@@ -2617,7 +2632,20 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     return this.privateSTT.transcribe(audio, options);
   }
 
+  /** Drops what was buffered before any sound arrived (zeros only), so a long wait on a muted microphone costs the take nothing. */
+  private discardSilentLeadIn(): void {
+    this.clearAudioBuffer();
+    this.clearSpeechStartState();
+    this.utteranceAudioChunks = [];
+    this.utteranceSampleCount = 0;
+    this.takeSamples = 0;
+  }
+
   private cleanupFrameListener(): void {
+    if (this.micNoSoundTimer !== null) {
+      clearTimeout(this.micNoSoundTimer);
+      this.micNoSoundTimer = null;
+    }
     this.captureReceipt?.stop();
     this.pcmReceiptCapture?.closeListener();
     if (this.frameListenerDisposer) {

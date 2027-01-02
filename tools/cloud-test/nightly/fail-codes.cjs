@@ -58,6 +58,8 @@ const J1D_SUITE = 'returning-signout-j1d';
 /** rwtLatestScored.ts: why J1.d's score-after-a-short-take row failed or held (nightly 52581830652: it held with no published reason). */
 const LATEST_SCORED_REASONS = Object.freeze(new Set(['not_signed_in_again', 'short_take_not_saved', 'no_earlier_score', 'card_unread', 'score_lost',
     'score_of_another_take', 'score_differs', 'no_reason_shown']));
+/** rwtRepeatChange.ts: why J1.d's "What changed" row failed or held. */
+const REPEAT_CHANGE_REASONS = Object.freeze(new Set(['compared_with_another_take', 'comparison_missing', 'comparison_shown_twice', 'comparison_unread', 'parts_wrong', 'repeat_not_linked', 'repeat_take_unread', 'score_without_evidence', 'score_wrong', 'scores_unread', 'take_not_scored']));
 /** rwtJ1dJourney.ts publicPagesVerdict: why J1.d's last row failed or held after a completed sign-out. */
 const PUBLIC_PAGE_REASONS = Object.freeze(new Set(['public_pages_unread', 'public_help_missing', 'public_help_no_sign_in', 'share_address_wrong', 'public_example_missing', 'public_price_missing', 'public_retired_plan_words',
     'signup_sent_invalid', 'signup_email_not_explained', 'signup_password_not_explained']));
@@ -91,6 +93,7 @@ const MORE = Object.freeze([
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: REPEAT_REASONS },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:progress-keeps-latest-score-after-short-take', id: 'progress-keeps-latest-score-after-short-take',
         read: (e) => (typeof e.reason === 'string' ? [e.reason] : []), vocabulary: LATEST_SCORED_REASONS },
+    { suites: new Set([J1D_SUITE]), step: 'J1.d:repeat-shows-what-changed', id: 'repeat-shows-what-changed', read: oneReason, vocabulary: REPEAT_CHANGE_REASONS },
     { suites: new Set([J1D_SUITE]), step: 'J1.d:return-signed-out', id: 'return-signed-out', read: oneReason, vocabulary: PUBLIC_PAGE_REASONS },
     { suites: FOCUS_SUITES, step: 'take after switching products is clean', id: 'take-after-switching-products-is-clean', read: oneReason, vocabulary: SWITCH_REASONS },
     { suites: new Set(['open-mic-first-session']), step: 'after Stop the draft stays and the finalizing time runs', id: 'after-stop-draft-and-time', read: oneReason, vocabulary: AFTER_STOP_REASONS },
@@ -139,4 +142,4 @@ function publishedFailCodes(id, codes, suite) {
     return vocabulary && Array.isArray(codes) && codes.length > 0 && codes.length <= (vocabulary === DOWNLOAD_BAR_CODES ? BAR_MAX : MAX)
         && codes.every((c) => c === UNLISTED || vocabulary.has(c)) ? [...codes] : null;
 }
-module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, LATEST_SCORED_REASONS, PUBLIC_PAGE_REASONS, OUT_OF_100_REASONS, AFTER_STOP_REASONS, SWITCH_REASONS, REFUSAL_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };
+module.exports = { UNLISTED, DOWNLOAD_BAR_CODES, J1D_REASONS, REUSE_CODES, INTEGRITY_REASONS, VISIBLE_SAVED_CODES, REPEAT_REASONS, LATEST_SCORED_REASONS, REPEAT_CHANGE_REASONS, PUBLIC_PAGE_REASONS, OUT_OF_100_REASONS, AFTER_STOP_REASONS, SWITCH_REASONS, REFUSAL_REASONS, CODE_IDS, observedFailCodes, publishedFailCodes };

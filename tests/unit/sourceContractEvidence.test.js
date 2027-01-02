@@ -584,6 +584,28 @@ test('practice loop wiring rejects a fix counted from the saved action alone, or
   }
 });
 
+test('live test-visit label wiring rejects a label that is removed, commented out, late or renamed, with no live credit',()=>{
+  const on="context.on('page', labelTestVisits);", goto="await page.goto('/auth/signup');";
+  const contracts=[
+    ['tests/live/helpers/deployedLiveTest.ts',[[on,''],[on,'// '+on],[`${on}\n    await use(context);`,`await use(context);\n    ${on}`]]],
+    ['tests/live/helpers/rwtProductionTest.ts',[[on,''],[on,'// '+on],['labelTestVisits(page);',''],
+      [/ {8}labelTestVisits\(page\);\n([\s\S]*?await use\(page\);)/,'$1\n            labelTestVisits(page);']]],
+    ['tests/live/three-session-retention-proof.live.spec.ts',[['labelTestVisits(page);',''],['labelTestVisits(page);','// labelTestVisits(page);'],
+      [/labelTestVisits\(page\);\s*await page\.goto\('\/auth\/signup'\);/,`${goto} labelTestVisits(page);`]]],
+  ];
+  for(const [file,mutants] of contracts) {
+    const source=fs.readFileSync(path.join(root,file),'utf8');
+    const route=executionRoute(file,root);
+    assert.equal(route.runner,'vitest-source-contract');assert.equal(route.applicable,true);assert.equal(route.liveExecution,'NOT RUN');
+    const proof=inspectSourceContract(root,file,source);
+    assert.equal(proof.liveExecution,'NOT RUN');assert.equal(proof.detectedFaults,3);
+    for(const [before,after] of [...mutants,['import { labelTestVisits }','import { labelTestVisits as other }']]) {
+      const changed=source.replace(before,after);
+      assert.notEqual(changed,source);
+      assert.throws(()=>inspectSourceContract(root,file,changed),/Source wiring contract failed/,`${file}: ${before} -> ${after}`);
+    }
+  }
+});
 // Read-only run-wide nightly inventory: qualification is the entry point's exact wiring, never an inventory that ran.
 test('nightly run inventory wiring rejects a disconnected authority, claim, credential check, report or verdict',()=>{
   const file='tests/live/nightly-run-inventory.live.spec.ts';

@@ -3572,7 +3572,7 @@ export class SpeechRuntimeController {
             store.setCaptureLive(false);
             // The latch survives ONLY across ENGINE_INITIALIZING, where a same-attempt real-frame signal may legitimately
             // arrive before RECORDING. Every other state — a new Start (INITIATING), Stop, failure, reset, idle — clears it.
-            if (newState !== 'ENGINE_INITIALIZING') this.engineReportedRealFrames = false;
+            if (newState !== 'ENGINE_INITIALIZING') { this.engineReportedRealFrames = false; useSessionStore.setState({ micNoSound: false }); }
             // A take that has stopped, failed or been torn down is no longer starting: the honest wait never outlives it.
             if (newState === 'STOPPING' || newState === 'FAILED' || newState === 'FAILED_VISIBLE' || newState === 'TERMINATED') {
                 store.setStartupWaitStartedAt(null);
@@ -4080,15 +4080,19 @@ export class SpeechRuntimeController {
     }
 
     private handleStatusChange(status: SttStatus) {
+        // The no-sound notice is about a take that has not begun: it never takes a live recording back.
+        if (status.type === 'warming' && status.noSound && this.engineReportedRealFrames) return;
         // #1258 C10 — the Private engine's real-frame readiness, per #891: `warming` until stable microphone frames arrive,
         // then `recording`. Published so every live indicator waits for real capture, not for the FSM state.
         if (status.type === 'warming') {
             this.engineReportedRealFrames = false;
             useSessionStore.getState().setCaptureLive(false);
+            useSessionStore.setState({ micNoSound: status.noSound === true });
         }
         if (status.type === 'recording' && this.service?.getMode() === 'private') {
             this.engineReportedRealFrames = true;
             if (this.state === 'RECORDING') useSessionStore.getState().setCaptureLive(true);
+            useSessionStore.setState({ micNoSound: false });
         }
         if (status.type === 'initializing') {
             this.setEngineReady(false);

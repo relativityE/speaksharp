@@ -25,6 +25,7 @@ import { FINALIZE_CLEANUP_MS, FinalizationSteps, JourneyFinalizer, OwnedCleanup,
 import { HarnessParityTap, type StartPressBudget } from './helpers/rwtHarnessParity';
 import { OWNER_BOUND_ROW, signedInOwnerBoundVerdict } from './helpers/rwtJ1OwnAccount';
 import { applyRwtIdentity, rwtIdentityFor } from './helpers/rwtBrowserIdentity';
+import { labelTestVisits } from './helpers/rwtTestVisit';
 import { applyHumanReflex, resolveHumanReflexMs } from './helpers/rwtHumanReflex';
 import { admittedInstance, observeOwnedExpiryRefusals } from './helpers/rwtTrialRefusalBrowser';
 import { readSavedDetailWall, readWall, withSavedDetail } from './helpers/paymentWallRead';
@@ -263,6 +264,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 fresh = await browser.newContext({ baseURL: base });
                 await parity.attach(fresh);
                 const freshPage = await fresh.newPage();
+                labelTestVisits(freshPage);
                 await applyRwtIdentity(fresh, freshPage, await rwtIdentityFor(browser));
                 applyHumanReflex(freshPage, resolveHumanReflexMs());
                 tap.attach(freshPage);

@@ -212,8 +212,8 @@ describe('J5.b/c and J6: the run\'s own account opts in before any Start (#1835;
     it('J5.b confirms consent inside its only mic press and records PASS only after recording starts', () => {
         expect(j5bTake.match(/pressCaptureControl\(/g)).toHaveLength(1);
         expect(j5bTake).toContain("pressCaptureControl(page, ['mic-download', 'mic-start'], {");
-        expect(j5bTake).toContain('beforeClick: async () => { await gate.confirm(); beforePress(); },');
-        expect(j5bTake).toMatch(/if \(!await isRecording[\s\S]*throw new Error\([^\n]*\);\s*gate\.recordPass\(\);/);
+        expect(j5bTake).toContain('beforeClick: async () => { await gate.confirm(); await page.evaluate(silenceMicInPage); beforePress(); },');
+        expect(j5bTake).toMatch(/const startedAfter = await isRecording\([\s\S]*if \(!startedAfter\) throw new Error\([^\n]*\);\s*gate\.recordPass\(\);/);
         expect(j5bTake.match(/recordPass\(\)/g)).toHaveLength(1);
     });
     it('J5.b/c: the first Practice visit settles it after the claim; every Start press, first take included, is confirmed first', () => {

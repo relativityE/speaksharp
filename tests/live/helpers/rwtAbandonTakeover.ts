@@ -667,6 +667,74 @@ export function setMicMutedInPage(muted: boolean): number {
 }
 
 /**
+ * PO 2027-01-01: a microphone that sends no sound BEFORE recording begins (muted at the headset) left the page on "Getting
+ * your mic ready…". The same first take is pressed with the microphone silenced: the page must say what to check, must not
+ * record, and must begin by itself once sound arrives. No extra press, take or provider request.
+ */
+export const SILENT_START_ROW = 'no sound before recording is said on screen, and recording starts when sound arrives';
+export const SILENT_START_TEXT = 'We can’t hear your microphone yet.';
+/** How long the silenced page is watched after it spoke, to prove it has not begun recording. */
+export const SILENT_START_WATCH_MS = 3_000;
+export type SilentStart = { silenced: number; saw: 'notice' | 'recording' | 'neither'; recordedWhileSilent: boolean; startedAfter: boolean; noticeGone: boolean };
+export function silentStartVerdict(o: SilentStart): Verdict {
+    if (o.silenced === 0) return { status: 'HOLD', detail: 'the test found no microphone to silence, so a start with no sound was not exercised' };
+    if (o.saw === 'recording' || o.recordedWhileSilent) return { status: 'FAIL', detail: 'the page began recording while the microphone sent no sound' };
+    if (o.saw === 'neither') return { status: 'FAIL', detail: 'the microphone sent no sound before recording and the page never said so' };
+    if (!o.startedAfter) return { status: 'FAIL', detail: 'recording did not begin by itself after sound returned' };
+    if (!o.noticeGone) return { status: 'FAIL', detail: 'the notice stayed after recording began' };
+    return { status: 'PASS', detail: 'the page said it could not hear the microphone, did not record, and began by itself once sound arrived' };
+}
+/**
+ * PO 2027-01-01, last in J5.b: "Practice again?" pressed once with the microphone silenced, then the person leaves. Nothing may
+ * record afterwards, and no later take may carry the repeat's link (the tab's intent is gone, the attempt has no take).
+ */
+export const CANCELLED_REPEAT_ROW = 'a repeat cancelled before recording records nothing and leaves no link';
+/** How long the page reached by leaving is watched with sound returned: longer than the recording's 15.1 s of silence. */
+export const CANCELLED_REPEAT_WATCH_MS = 20_000;
+/** The tab's repeat link, as `practiceAgainIntent.ts` stores it. */
+export const REPEAT_INTENT_KEY = 'speaksharp_practice_again_intent_v1';
+export type CancelledRepeat = { saw: SilentStart['saw']; linked: boolean; arrived: boolean; recordingAfter: boolean; liveTracksAfter: number;
+    linkAfter: boolean; newCompletedTakes: number | null; attemptHasTake: boolean | null };
+export function cancelledRepeatVerdict(o: CancelledRepeat): Verdict {
+    if (o.saw === 'recording') return { status: 'FAIL', detail: 'the repeat began recording while the microphone sent no sound' };
+    if (o.saw === 'neither') return { status: 'FAIL', detail: 'the repeat waited for a silent microphone and the page never said so' };
+    if (!o.arrived) return { status: 'FAIL', detail: 'the person could not leave while the repeat waited for sound' };
+    if (o.recordingAfter || o.liveTracksAfter > 0) return { status: 'FAIL', detail: 'the microphone or a recording was still running after the person left' };
+    if (o.linkAfter) return { status: 'FAIL', detail: 'the cancelled repeat left its link for the next take' };
+    if (o.newCompletedTakes === null || o.attemptHasTake === null) return { status: 'HOLD', detail: 'the saved rows after the cancelled repeat could not be read' };
+    if (o.newCompletedTakes > 0) return { status: 'FAIL', detail: 'the cancelled repeat saved a take' };
+    if (o.attemptHasTake) return { status: 'FAIL', detail: 'the cancelled repeat is attached to a take' };
+    if (!o.linked) return { status: 'HOLD', detail: 'the repeat was not linked to the earlier take, so losing its link was not exercised' };
+    return { status: 'PASS', detail: 'the person left while the repeat waited for sound: nothing recorded, and no link was left for a later take' };
+}
+/**
+ * In-page: recording has begun, or the page says it hears nothing, or neither yet. The app publishes RECORDING as soon as the engine
+ * starts, before any sound arrives, so only the recorder on screen means a recording began (the same rule as `isRecording`).
+ */
+export function silentStartSeenInPage([text, bar]: readonly [string, string]): 'recording' | 'notice' | false {
+    if (document.documentElement.getAttribute('data-runtime-state') === 'RECORDING' && document.querySelector(`[data-testid="${bar}"]`)) return 'recording';
+    return [...document.querySelectorAll('[data-testid="status-message-text"]')].some((e) => e.textContent?.includes(text)) ? 'notice' : false;
+}
+/** In-page: every microphone stream the app holds or opens from now on is silent, until `endSilentMicInPage`. */
+export function silenceMicInPage(): void {
+    const w = window as unknown as { __rwtMicStreams__?: MediaStream[]; __rwtSilentMic__?: boolean };
+    const mute = (s: MediaStream) => { for (const t of s.getAudioTracks()) t.enabled = false; };
+    w.__rwtSilentMic__ = true;
+    for (const s of w.__rwtMicStreams__ ?? []) mute(s);
+    const media = navigator.mediaDevices;
+    const open = media.getUserMedia.bind(media);
+    media.getUserMedia = (c) => open(c).then((s) => { if (w.__rwtSilentMic__) mute(s); return s; });
+}
+/** In-page: sound returns. Answers how many live tracks had been silenced. */
+export function endSilentMicInPage(): number {
+    const w = window as unknown as { __rwtMicStreams__?: MediaStream[]; __rwtSilentMic__?: boolean };
+    w.__rwtSilentMic__ = false;
+    const silent = (w.__rwtMicStreams__ ?? []).flatMap((s) => s.getAudioTracks()).filter((t) => t.readyState === 'live' && !t.enabled);
+    for (const t of silent) t.enabled = true;
+    return silent.length;
+}
+
+/**
  * The next take saves only itself: exactly one new row, completed, the one the page bound; and no row of the account is
  * left `active` (the abandoned take is closed, not orphaned).
  */

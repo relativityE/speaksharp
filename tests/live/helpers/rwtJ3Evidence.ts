@@ -15,6 +15,7 @@
  *
  * Fail closed: an unreadable or missing input is HOLD, a contradiction is FAIL, PASS only when every part is proved.
  */
+import type { RepeatChangeRead } from './rwtRepeatChange';
 import type { ConsentMode, ConsentRowRecorder, PrivacyBuild, SettledConsent } from './rwtPracticeConsent';
 import { isCoachingUnavailableHeadline, type CoachingFailureEvidence } from './coachingExternal';
 import type { SavedFocusIdentityResult } from './rwtSavedFocusIdentity';
@@ -256,6 +257,32 @@ export interface RepeatReopenObservation {
      */
     repeatCardId: string | null;
     repeatFailure?: { takeId: string; providerStatus: 429 | 503; fallback: J3Verdict['status'] } | null;
+    repeatChange: FocusRepeatChange | null;
+}
+
+/**
+ * PO 2027-01-01: "What changed" on the reopened repeat, and the link its review's "Retry this set" press made. That last take is
+ * stopped at once and never saved (no extra recording or coaching request), so only its link is judged here, not a comparison.
+ */
+export interface FocusRepeatChange {
+    /** Whether each take can be compared, as its own saved evaluation says; null when unread. */
+    firstEligible: boolean | null;
+    repeatEligible: boolean | null;
+    /** Attempts saved against the repeat take: what "Retry this set" on its review recorded. null: unread. */
+    retryAttempts: number | null;
+    read: Pick<RepeatChangeRead, 'sections' | 'originalHref' | 'comparisons' | 'heading' | 'points'> | null;
+    /** Points each take made in full, from the first take's own rail and the repeat's recording. */
+    made: { before: number; after: number; total: number };
+}
+export function focusRepeatChangeVerdict(o: FocusRepeatChange | null, firstSessionId: string): J3Verdict {
+    if (!o || !o.read || o.firstEligible === null || o.repeatEligible === null || o.retryAttempts === null) return { status: 'HOLD', reason: 'repeat_change_unread' };
+    if (o.repeatEligible && o.retryAttempts !== 1) return { status: 'FAIL', reason: 'retry_this_set_not_linked' };
+    if (!o.firstEligible || !o.repeatEligible) return { status: 'HOLD', reason: 'repeat_takes_not_comparable' };
+    if (o.read.sections !== 1 || o.read.comparisons !== 1 || o.read.heading !== 'What changed' || o.read.points === null) return { status: 'FAIL', reason: 'repeat_change_missing' };
+    if (o.read.originalHref !== `/progress/${firstSessionId}`) return { status: 'FAIL', reason: 'repeat_change_of_another_take' };
+    if (o.read.points === 'Points: not compared, because they weren’t all checked in both takes.') return { status: 'HOLD', reason: 'repeat_points_not_checked' };
+    return o.read.points === `Points made: ${o.made.before} of ${o.made.total} → ${o.made.after} of ${o.made.total}`
+        ? { status: 'PASS', reason: 'repeat_change_matches_saved_points' } : { status: 'FAIL', reason: 'repeat_change_wrong_points' };
 }
 
 export function j3bUpstreamStatus(e: CoachingFailureEvidence): 429 | 503 | null {
@@ -367,6 +394,8 @@ export function j3bRepeatReopenVerdict(o: RepeatReopenObservation): J3Verdict {
     if (o.repeatCardId !== o.repeatSessionId) return { status: 'FAIL', reason: 'repeat_card_wrong_id' };
     if (o.repeatIdentity === null) return { status: 'HOLD', reason: 'saved_unread' };
     if (o.repeatIdentity.verdict !== 'PASS') return { status: 'FAIL', reason: 'repeat_differs_from_fixture' };
+    const change = focusRepeatChangeVerdict(o.repeatChange, o.firstSessionId);
+    if (change.status !== 'PASS') return change;
     if (!o.repeatCoachingSaved && failure) {
         if (failure.fallback === 'HOLD') return { status: 'HOLD', reason: 'repeat_fallback_unobserved' };
         if (failure.fallback === 'FAIL') return { status: 'FAIL', reason: 'repeat_fallback_missing' };

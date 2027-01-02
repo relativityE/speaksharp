@@ -36,6 +36,7 @@
 import {
     CONVERSION_SOURCES, UTM_SOURCES, UTM_MEDIUMS, UTM_CAMPAIGNS, closedWith,
 } from './conversionVocabulary';
+import { ACQUISITION_CHANNELS } from './acquisition';
 import { PROGRESS_DEBT_PHASES, PROGRESS_DEBT_REASONS, PROGRESS_DEBT_TRIGGERS } from './progress/progressDebtVocabulary';
 import {
     PROVIDER_ATTEMPT_REASONS, PROVIDER_BLOCK_REASONS, PROVIDER_ERROR_INFO_REASONS, PROVIDER_ERROR_STATUSES, PROVIDER_FINISH_REASONS,
@@ -158,6 +159,7 @@ const CONVERSION_FIELDS = {
     route: { kind: 'route', maxLength: 96 } as FieldRule,
     tier: enumOf(TIERS),
     trial_state: enumOf(TRIAL_STATES),
+    test_visit: { kind: 'bool' } as FieldRule,
     ...EXPERIMENT_FIELDS,
 } as const;
 
@@ -286,6 +288,27 @@ export const EVENT_SCHEMAS = Object.freeze({
         receipt_path: enumOf(['first_try', 'retry_attribution', 'retry_full_save']),
     },
 
+    // ── conversion outcomes (conversionOutcome.ts) ──────────────────────────
+    // The paid outcome, `membership_payment_settled`, is sent by the Stripe webhook and never by a browser.
+    // `test_account` is a server-issued claim or a reserved address. `test_visit` is a labelled test link,
+    // and says nothing about the account.
+    acquisition_landed: { acquisition_channel: enumOf(ACQUISITION_CHANNELS), test_visit: { kind: 'bool' } as FieldRule },
+    signup_verified: {
+        acquisition_channel: enumOf(ACQUISITION_CHANNELS),
+        confirmation: enumOf(['email_link', 'automatic']),
+        // ISO times of the account itself: the cohort day, whenever and wherever the first sign-in happens.
+        signed_up_at: slug(24), confirmed_at: slug(24),
+        test_account: { kind: 'bool' } as FieldRule, test_visit: { kind: 'bool' } as FieldRule,
+    },
+    assessed_take: {
+        // Opaque digests of the saved take and of the one it repeated: count distinct values, never rows.
+        take_key: slug(32), repeats_take_key: slug(32),
+        // `comparison` is the score's own reference (earlier takes of the same setup). Only `repeat` proves a linked pair.
+        comparison: enumOf(['baseline', 'earlier_takes']), change: enumOf(['none', 'up', 'down', 'same']),
+        repeat: enumOf(['comparable', 'not_comparable', 'none', 'unknown']),
+        test_account: { kind: 'bool' } as FieldRule, test_visit: { kind: 'bool' } as FieldRule,
+    },
+
     // ── session outcome loop ────────────────────────────────────────────────
     session_started: {
         mode: enumOf(STT_MODES), requested_mode: enumOf(STT_MODES), user_tier: enumOf(TIERS),
@@ -295,6 +318,8 @@ export const EVENT_SCHEMAS = Object.freeze({
     },
     session_saved: {
         mode: enumOf(STT_MODES), user_tier: enumOf(TIERS),
+        // A labelled test link (acquisition.ts). Says nothing about the account.
+        test_visit: { kind: 'bool' } as FieldRule,
         comparison_nonce: slug(),
         comparison_evidence_document_id: slug(),
         comparison_session_binding_sha256: { kind: 'sha256' } as FieldRule,

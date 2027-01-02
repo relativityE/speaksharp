@@ -7,6 +7,7 @@ import { useAuthProvider } from '../contexts/AuthProvider';
 import { useProfile } from './useProfile';
 import { useSessionStore, type SavedTakeSnapshot } from '@/stores/useSessionStore';
 import { savedReceiptNumbers } from '@/services/review/savedTakeMetrics';
+import { isTestVisit } from '@/services/acquisition';
 import { publishTelemetry } from '@/services/telemetry/sessionTelemetryBus';
 import { toTelemetryMode, isShadowMetricsEngineEnabled } from '@/services/telemetry/shadowMetricsEngine';
 import { useSpeechRecognition } from './useSpeechRecognition';
@@ -561,6 +562,7 @@ export const useSessionLifecycle = ({
                     comparison_session_binding_sha256: reportable ? comparisonSessionBinding : null,
                     // #8: the numbers this take's save was acknowledged with, never this page's live counters.
                     ...savedReceiptNumbers(reportable?.metrics ?? null),
+                    test_visit: isTestVisit(),
                     is_new_streak_day: streakResult.isNewDay,
                     streak_count: streakResult.currentStreak,
                     ...getSessionCoachingExperimentProperties(),
