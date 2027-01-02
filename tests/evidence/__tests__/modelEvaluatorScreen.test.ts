@@ -279,6 +279,20 @@ describe('the screen', () => {
     expect(() => screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 2, clips } }])).toThrow('TABLE_TRIALS_DIFFER');
     expect(screenTable([report(arm('new', { voice: null }))])).toContain('- new: no result for 1 recordings');
   });
+  it('gives no verdict when today\'s app was not fully measured', () => {
+    const verdict = (candidate: ReturnType<typeof arm>, baseline?: ReturnType<typeof arm>) => screenTable([report(candidate, baseline)]).split('\n').filter((line) => /Accuracy screen|^- /.test(line));
+    const every = (text: string | null) => Object.fromEntries(clips.map(({ id }) => [id, text]));
+    // Every recording planned, none answered, and a model that got every word wrong: this once passed.
+    const wrong = arm('new', { ...every(Array.from({ length: 40 }, (_, i) => `other${i}`).join(' ')), quiet: '' });
+    expect(reasonsAgainst(measureArm(report(wrong, arm('app', every(null))), 'candidate'), measureArm(report(wrong, arm('app', every(null))), 'baseline'))).toEqual([]);
+    const lines = verdict(wrong, arm('app', every(null)));
+    expect(lines).toEqual(['| **Accuracy screen** | **NOT MEASURED** | **NOT MEASURED** |', expect.stringContaining(`No model is judged: today's app was not fully measured (no result for ${clips.length} recordings`)]);
+    // One missing answer is enough, also for a model with nothing against it.
+    expect(verdict(arm('new'), arm('app', { voice: null }))[0]).toBe('| **Accuracy screen** | **NOT MEASURED** | **NOT MEASURED** |');
+    // A complete one still decides both ways.
+    expect(verdict(arm('new'))[0]).toBe('| **Accuracy screen** | the bar | **PASS** |');
+    expect(verdict(wrong)[0]).toBe('| **Accuracy screen** | the bar | **FAIL** |');
+  });
   it('needs both kinds of voice', () => {
     const only = report(arm('new')); only.corpus = { trials: 1, clips: clips.map((clip) => ({ ...clip, voice: 'computer' as const })) };
     expect(() => screenTable([only])).toThrow('SCREEN_NEEDS_BOTH_VOICES');

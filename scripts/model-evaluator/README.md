@@ -22,7 +22,8 @@ in `screen.ts`:
 
 Speed, computer-voice fillers, memory and download size are shown and never decide the result. Words written on silence don't decide it
 either, but are flagged as a release blocker. **A PASS means the model is worth a browser test. It does not approve one:** live streaming in
-the browser, on the exact version tested here, is the deciding test. `NOT MEASURED` and `NOT SUPPORTED` are written out, never left blank or counted as zero.
+the browser, on the exact version tested here, is the deciding test. `NOT MEASURED` and `NOT SUPPORTED` are written out, never left blank or counted as zero. If today's app
+did not answer every recording, no model gets a PASS or FAIL: the screen says `NOT MEASURED`.
 
 **Nothing a model writes can disappear.** Each result keeps the raw output, the text the app would show, and any phrase the app would hide.
 Words in brackets count as words the model wrote, on speech and on silence. Only the known markers listed in

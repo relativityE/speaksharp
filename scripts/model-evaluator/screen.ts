@@ -6,7 +6,7 @@ import { hiddenPhrases, textToScore } from '../../tests/evidence/modelText';
 import { silenceOutcome } from '../../tests/evidence/silenceOutcome';
 import { alignWords, measureStages, splitFillers, type GroupTotals, type MeasuredClip, type MeasuredResult } from './measure';
 
-export const SCREEN_VERSION = 'screen-4';
+export const SCREEN_VERSION = 'screen-5';
 /** No group may have a word error rate this much above today's: one word in a hundred. */
 export const WORSE_WORDS_LIMIT = 0.01;
 /** This many ordinary words in a row that were left out, or written again, are a lost or repeated sentence. */
@@ -140,6 +140,12 @@ export function reasonsAgainst(model: Measured, today: Measured): string[] {
   return reasons;
 }
 
+/** What is missing from today's app, so that no model can be set against it. Empty means every recording was measured. */
+export function missingFromToday(today: Measured): string[] {
+  const unmeasured = (Object.keys(GROUPS) as Group[]).filter((group) => today.groups[group] && today.groups[group].words.errorRate === null);
+  return [...(today.unanswered ? [`no result for ${today.unanswered} recordings`] : []), ...unmeasured.map((group) => `${GROUPS[group].toLowerCase()}: words not measured`)];
+}
+
 const EMPTY = 'NOT MEASURED';
 const show = <T>(value: T | null | undefined, text: (value: T) => string) => (value === null || value === undefined ? EMPTY : text(value));
 const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(0)} MB`;
@@ -154,12 +160,14 @@ export function screenTable(reports: readonly ScreenReport[]): string {
     .filter((model, i, all) => model.model !== today.model && all.findIndex((other) => sameSetup(other, model)) === i)
     .map((model, _, all) => (all.some((other) => other.model === model.model && !sameSetup(other, model)) ? { ...model, model: `${model.model} (${model.search || model.setup})` } : model));
   const models = [today, ...others], verdicts = others.map((model) => reasonsAgainst(model, today));
+  // Without a complete bar there is no verdict at all, neither PASS nor FAIL.
+  const noBar = missingFromToday(today);
   const row = (label: string, cell: (model: Measured, i: number) => string) => `| ${label} | ${models.map(cell).join(' | ')} |`;
   const fillers = (group: Group) => row(`${GROUPS[group]}: fillers found / named / added`, (m) => show(m.groups[group]?.fillers, (f) => (f.spoken ? `${f.found} of ${f.spoken}${m.passes > 1 ? ` (${f.spoken / m.passes} fillers, ${m.passes} passes)` : ''} / ${f.rightName ?? EMPTY} / ${f.wrong}` : `none said / ${f.wrong} added`)));
   const kinds = (group: Group) => row(`${GROUPS[group]}: um · uh · ah found`, (m) => show(m.groups[group]?.fillers.byType, (t) => (['um', 'uh', 'ah'] as const).map((type) => `${t[type].found}/${t[type].spoken}`).join(' · ')));
   return [
     row('', (m, i) => (i ? m.model : `Today's app: ${m.model}`)), `|${' --- |'.repeat(models.length + 1)}`,
-    row('**Accuracy screen**', (_, i) => (i ? (verdicts[i - 1].length ? '**FAIL**' : '**PASS**') : 'the bar')),
+    row('**Accuracy screen**', (_, i) => (noBar.length ? `**${EMPTY}**` : i ? (verdicts[i - 1].length ? '**FAIL**' : '**PASS**') : 'the bar')),
     ...(Object.keys(GROUPS) as Group[]).filter((group) => today.groups[group]).map((group) => row(`${GROUPS[group]}: word errors`, (m) => show(m.groups[group]?.words.errorRate, (v) => `${(v * 100).toFixed(1)}%`))),
     row('Lost / repeated sentences', (m) => `${m.lost} / ${m.repeated}`),
     fillers('real'), kinds('real'), fillers('computer'), kinds('computer'),
@@ -177,7 +185,7 @@ export function screenTable(reports: readonly ScreenReport[]): string {
     row('Longest work left after the last sound', (m) => (m.streams === false ? 'NOT SUPPORTED' : show(m.afterLastSoundMs, (ms) => `${ms.toFixed(0)} ms${m.ranIn === 'outside Chrome' ? ', outside Chrome' : ''}`))),
     row('Download', (m) => show(m.downloadBytes, megabytes)), row('Memory added (approximate)', (m) => show(m.memoryBytes, megabytes)),
     row('**Browser test of this exact version:** live words, quiet speech, CPU, Stop to saved', () => EMPTY),
-    '', ...others.map((model, i) => `- ${model.model}: ${verdicts[i].length ? verdicts[i].join('; ') : 'nothing against it in this screen'}`),
+    '', ...(noBar.length ? [`- No model is judged: today's app was not fully measured (${noBar.join('; ')}). Run it again.`] : others.map((model, i) => `- ${model.model}: ${verdicts[i].length ? verdicts[i].join('; ') : 'nothing against it in this screen'}`)),
     ...models.filter((model) => model.silent?.withWords).map((model) => `- RELEASE BLOCKER, ${model.model}: it wrote words on silence. This does not change its screen result, but it cannot ship until that is fixed.`),
     ...models.filter((model) => model.hidden.length).map((model) => `- Hidden by the app, ${model.model}: ${model.hidden.slice(0, HIDDEN_SHOWN).map(({ clipId, phrase }) => `"${phrase}" in ${clipId}`).join('; ')}${model.hidden.length > HIDDEN_SHOWN ? `; and ${model.hidden.length - HIDDEN_SHOWN} more in the report` : ''}`),
     ...(today.passes > 1 ? ['', `Every recording was run ${today.passes} times. Repeats show whether a model is steady; they are not extra examples.`] : []),
