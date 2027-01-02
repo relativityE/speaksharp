@@ -279,6 +279,13 @@ describe('the screen', () => {
     expect(() => screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 2, clips } }])).toThrow('TABLE_TRIALS_DIFFER');
     expect(screenTable([report(arm('new', { voice: null }))])).toContain('- new: no result for 1 recordings');
   });
+  it('refuses reports that put the same recordings in other groups', () => {
+    const moved = clips.map((clip) => ({ ...clip, slices: clip.id === 'voice' ? ['no_pauses'] : [] }));
+    expect(() => screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 1, clips: moved } }])).toThrow('TABLE_TRIALS_DIFFER: report 2 used other recordings, grouped them another way');
+    // The same groups, listed in another order or with marks that do not decide a group, are the same.
+    const same = [...clips].reverse().map((clip) => ({ ...clip, slices: ['clear', ...clip.slices ?? []] }));
+    expect(screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 1, clips: same } }]).split('\n')[0]).toBe("|  | Today's app: app | a | b |");
+  });
   it('scores every voice in the no-pauses group, and every real filler with or without pauses', () => {
     const mixed: typeof clips = [...clips, { id: 'joined person', sha256: 'e', reference: `um ${long}`, voice: 'real', slices: ['no_pauses'] }];
     const full = (modelId: string, texts: Record<string, string> = {}) => ({ ...arm(modelId), results: mixed.map(({ id, reference }) => ({ clipId: id, trial: 0, transcript: texts[id] ?? (id === 'quiet' ? '' : reference), finalLatencyMs: 1, audioDurationMs: 10_000 })) });

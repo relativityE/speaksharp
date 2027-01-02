@@ -23,19 +23,21 @@ export interface ScreenReport {
 }
 type Pair<T> = { baseline: T | null; candidate: T | null };
 type ArmName = 'baseline' | 'candidate';
+/** A recording with this mark is scored in the no-pauses group, so every report in a table must give it to the same recordings. */
+const NO_PAUSES = 'no_pauses';
 
 interface TrialRow { clipId: string; trial: number; inputSha256?: string | null }
-export interface TrialReport { corpus: { trials: number; clips: ReadonlyArray<{ id: string; sha256: string }> }; baseline: { results: readonly TrialRow[] }; candidate: { results: readonly TrialRow[] } }
+export interface TrialReport { corpus: { trials: number; clips: ReadonlyArray<{ id: string; sha256: string; slices?: readonly string[] }> }; baseline: { results: readonly TrialRow[] }; candidate: { results: readonly TrialRow[] } }
 /**
  * Two models share a table only when each was given every pass of every recording, once, and the same ones as all the others. A recording a
  * model gave no answer to still has its row, so it counts against that model instead of dropping out.
  */
 export function assertSameTrials(reports: ReadonlyArray<{ name: string; report: TrialReport }>): void {
-  const population = ({ corpus }: TrialReport) => JSON.stringify([corpus.trials, corpus.clips.map(({ id, sha256 }) => [id, sha256]).sort()]);
+  const population = ({ corpus }: TrialReport) => JSON.stringify([corpus.trials, corpus.clips.map(({ id, sha256, slices }) => [id, sha256, slices?.includes(NO_PAUSES) ?? false]).sort()]);
   for (const { name, report } of reports) {
     const { trials, clips } = report.corpus;
     if (!Number.isInteger(trials) || trials < 1 || !clips.length) throw new Error(`TABLE_TRIALS_UNKNOWN: ${name} does not say which recordings were run, or how often.`);
-    if (population(report) !== population(reports[0].report)) throw new Error(`TABLE_TRIALS_DIFFER: ${name} used other recordings, or ran them a different number of times.`);
+    if (population(report) !== population(reports[0].report)) throw new Error(`TABLE_TRIALS_DIFFER: ${name} used other recordings, grouped them another way, or ran them a different number of times.`);
     const wanted = new Set(clips.flatMap(({ id }) => Array.from({ length: trials }, (_, trial) => `${id}:${trial}`)));
     for (const arm of ['baseline', 'candidate'] as const) {
       const rows = report[arm].results, got = new Set(rows.map((row) => `${row.clipId}:${row.trial}`));
@@ -84,7 +86,7 @@ export function sentenceErrors(reference: string, transcript: string): { lost: n
 const GROUPS = { real: 'Real voices', computer: 'Computer voices', noPauses: 'No pauses' } as const;
 type Group = keyof typeof GROUPS;
 const groupOf = (clip: ScreenReport['corpus']['clips'][number]): Group | 'silence' => (clip.control?.kind === 'mute' ? 'silence'
-  : clip.slices?.includes('no_pauses') ? 'noPauses' : clip.voice === 'real' ? 'real' : 'computer');
+  : clip.slices?.includes(NO_PAUSES) ? 'noPauses' : clip.voice === 'real' ? 'real' : 'computer');
 
 /** Everything that makes two runs the same model run the same way. Where its files are kept, and who agreed to fetch them, does not. */
 export function configurationKey(report: { baseline: object; candidate: object; configuration?: Pair<{ adapterModule?: string; adapterOptions: object }> }, name: ArmName): string {
