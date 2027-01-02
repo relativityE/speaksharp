@@ -1,4 +1,5 @@
-import { hasValidPauseEvidence } from '@/utils/metricValidity';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
+import { pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
 import type { PracticeSession } from '@/types/session';
 import {
     calculateAverageSessionLengthMinutes,
@@ -43,6 +44,9 @@ const wpmMetricEligible = (s: PracticeSession): boolean => {
     const hasWords = isRealNumber(s.total_words) && (s.total_words ?? 0) > 0;
     return metricEligible(s, hasWords) && hasWords;
 };
+/** A saved pace that can be read. An unmeasured one stays unmeasured: it is never worked out again from the whole recording. */
+const paceMeasured = (s: PracticeSession): boolean =>
+    wpmMetricEligible(s) && isRealNumber(s.wpm) && (s.wpm ?? 0) > 0 && pacesShareMethod(s, s);
 const fillerMetricEligible = (s: PracticeSession): boolean => {
     const hasFiller = hasRealFillerData(s);
     return metricEligible(s, hasFiller) && hasFiller;
@@ -99,6 +103,7 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
             averageSessionLength: null,
             averageSessionLengthSeconds: null,
             averageWPM: null,
+            paceSessionCount: 0,
             avgFillerWordsPerMin: null,
             avgClarity: null,
             avgPausesPerMin: null,
@@ -126,10 +131,21 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
     // whose individual saved sessions had real, non-zero scores. Count contributors separately and
     // average over the sessions that actually carry the evidence.
     let clarityContributors = 0;
+    let clarityPaceLeftOut = 0;
     let pauseContributors = 0;
     // PO 2026-12-23 (Progress): the pause RATE divides by the speaking time of the takes whose pauses were measured,
     // exactly as fillers do. Dividing measured pauses by every take's time understated the rate.
     let pauseDurationSeconds = 0;
+    // Criterion 6: nor does one average mix paces measured over different parts of a take. The newest measured pace says which way counts.
+    const newestPace = sessionHistory.find(paceMeasured);
+    let paceSessionCount = 0;
+    // Criterion 6: one average never mixes pauses measured in two ways. The newest measured take says which way counts.
+    const newestPauses = sessionHistory.find((s) => pausesShareMethod(s, s));
+
+    // A Clear delivery score is part pace, so it follows the same rule: the newest scored take says which way counts.
+    const clarityMeasured = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>): boolean =>
+        metricEligible(s, isRealNumber(s.clarity_score)) && metrics.isClarityScorable && metrics.fillerCount !== null;
+    const newestClarity = sessionHistory.find((s) => pacesShareMethod(s, s) && clarityMeasured(s, getSessionAnalysisMetrics(s)));
 
     for (const s of sessionHistory) {
         const duration = s.duration || 0;
@@ -140,9 +156,11 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // this row's state. A not_captured row contributes nothing; an expired row contributes a metric only
         // if that specific measurement was persisted.
         const sessionMetrics = getSessionAnalysisMetrics(s);
-        if (wpmMetricEligible(s)) {
-            wpmDurationSeconds += duration;
-            totalWords += sessionMetrics.wordCount;
+        if (newestPace && paceMeasured(s) && pacesShareMethod(newestPace, s)) {
+            // The time the take's own saved pace was measured over. `get_analytics_summary` does the same past 20 sessions.
+            wpmDurationSeconds += 60 * (s.total_words ?? 0) / (s.wpm ?? 1);
+            totalWords += s.total_words ?? 0;
+            paceSessionCount += 1;
         }
         // #1472 increment 3: only OBSERVED counted-word evidence enters the filler rate (see observedFillerRateTotal).
         const observedFillers = observedFillerRateTotal(s);
@@ -153,10 +171,10 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // #1045 finding 1: object truthiness is not evidence — `pause_metrics: {}` is truthy and
         // carries no measurement. Only a structurally complete snapshot contributes. (Pause rhythm is
         // audio-timing evidence, independent of transcript provenance, so it is not gated on transcript state.)
-        if (hasValidPauseEvidence(s.pause_metrics)) {
+        if (newestPauses && pausesShareMethod(newestPauses, s)) {
             totalPauses += getSessionPauseCount(s);
             pauseContributors += 1;
-            pauseDurationSeconds += duration;
+            pauseDurationSeconds += pauseDenominatorSeconds(s.pause_metrics, duration) ?? 0;
         }
         // #1131 correction 1: clarity contributes only when it is scorable AND its provenance is showable for a
         // GENUINELY PERSISTED clarity_score. The showability flag is `isRealNumber(s.clarity_score)`, so an
@@ -166,9 +184,13 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         // persisted clarity_score, so an eligible expired row uses the persisted value, not a reconstruction.
         // PO 2026-12-23: Clear delivery counts only takes whose fillers were measured (observed true-filler evidence).
         // A take with unmeasured fillers scores as if it had none, so it is left out rather than inflating the average.
-        if (metricEligible(s, isRealNumber(s.clarity_score)) && sessionMetrics.isClarityScorable && sessionMetrics.fillerCount !== null) {
-            totalClarity += sessionMetrics.clarityScore;
-            clarityContributors += 1;
+        if (clarityMeasured(s, sessionMetrics)) {
+            if (newestClarity && pacesShareMethod(newestClarity, s)) {
+                totalClarity += sessionMetrics.clarityScore;
+                clarityContributors += 1;
+            } else {
+                clarityPaceLeftOut += 1;
+            }
         }
     }
 
@@ -244,8 +266,10 @@ export const calculateOverallStats = (sessionHistory: PracticeSession[]) => {
         averageSessionLength,
         averageSessionLengthSeconds,
         averageWPM,
+        paceSessionCount,
         avgFillerWordsPerMin,
         avgClarity,
+        clarityPaceLeftOut,
         avgPausesPerMin,
         chartData,
     };

@@ -4,7 +4,7 @@
  */
 import type { SessionProduct } from '@/types/session';
 
-export type TrendMetric = 'wpm' | 'clarity' | 'fillers' | 'pauses';
+export type TrendMetric = 'wpm' | 'clarity' | 'fillers' | 'pauses' | 'score' | 'points';
 
 export interface TrendDataPoint {
     /** Position on the x-axis (oldest first). The axis is keyed by index so two sessions on one day stay two points. */
@@ -26,9 +26,17 @@ export interface TrendDataPoint {
     clarity: number | null;
     /** #1818: this take's score is left out because its fillers were counted another way than the newest scored take's. */
     clarityCountedDifferently?: true;
+    /** Criterion 6: this take's score is left out because its pace, part of the score, was measured another way than the newest scored take's. */
+    clarityPacedDifferently?: true;
+    /** Criterion 6: pace and pauses are left out because they were measured another way than the newest session's. */
+    pacePausesMeasuredDifferently?: true;
     fillers: number | null;
     /** #1258 D8: `null` = no valid pause evidence (`hasValidPauseEvidence`). Left out, never plotted as 0. */
     pauses: number | null;
+    /** The session's own score, only among sessions scored the same way. Absent outside the score trend. */
+    score?: number;
+    /** The share of a Focus Points take's own points made, out of 100. Absent outside the points trend. */
+    points?: number;
 }
 
 /** #1480 metric palette: a metric keeps one colour everywhere. Pause rhythm is a pace signal, so it shares pace. */
@@ -37,6 +45,8 @@ export const metricConfig = {
     clarity: { color: 'var(--brand-metric-clarity)', unit: '%' },
     fillers: { color: 'var(--brand-signature)', unit: '' },
     pauses: { color: 'var(--brand-ink-hairline)', unit: '/min' },
+    score: { color: 'var(--brand-signature)', unit: '' },
+    points: { color: 'var(--brand-metric-clarity)', unit: '%' },
 } as const;
 
 /** #1258 D8: a trend needs three measured sessions before it is drawn. */

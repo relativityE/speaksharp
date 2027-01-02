@@ -145,6 +145,24 @@ describe('AnalyticsDashboard', () => {
         // A >20-session account: the all-time aggregate comes from the RPC, which has no pause rhythm (null).
         const rpcAllTime = { status: 'complete' as const, stats: { ...mockStats, totalSessions: 85, avgPausesPerMin: null } };
 
+        it('criterion 6: the pace card stays \u201call sessions\u201d, and says how many count when some are left out', () => {
+            const at = (stats: object) => { const view = renderComponent({ sessionHistory: [take(0, true)], allTime: { status: 'complete' as const, stats: { ...mockStats, totalSessions: 21, ...stats } } });
+                const text = screen.getByTestId('stat-card-speaking_pace').textContent; view.unmount(); return text; };
+            expect(at({ paceSessionCount: 21 })).toMatch(/^Speaking pace \u00b7 all sessions(?! \u00b7)/);
+            expect(at({ paceSessionCount: 21 })).toContain('120');
+            expect(at({ paceSessionCount: 18 })).toContain('Speaking pace \u00b7 all sessions \u00b7 18 with comparable pace');
+            expect(at({ paceSessionCount: 0, averageWPM: null })).not.toContain('comparable pace');
+        });
+
+        it('criterion 6: the card never averages pauses measured in two ways; only the newest way counts', () => {
+            // The newest take's pauses were measured over 200 s of speech: 10 pauses = 3.0/min. The older three were measured over the whole recording.
+            const history = Array.from({ length: 4 }, (_, i) => take(i, true));
+            Object.assign(history[0].pause_metrics as object, { speechSpanSeconds: 200 });
+            renderComponent({ sessionHistory: history, allTime: rpcAllTime });
+            expect(screen.getByTestId('stat-card-pause_rhythm')).toHaveTextContent('3.0');
+            expect(screen.getByTestId('stat-card-pause_rhythm')).toHaveTextContent('1 with measured pauses');
+        });
+
         it('>20 sessions: the card shows the newest measured takes\' rate, not the RPC\'s blank', () => {
             // Newest 4: three measured (10 pauses / 5 min each) and one unmeasured. 30 pauses / 15 measured min = 2.0/min.
             const history = Array.from({ length: 25 }, (_, i) => take(i, i !== 1));
@@ -663,6 +681,32 @@ describe('AnalyticsDashboard', () => {
             expect(screen.getByTestId('stat-card-clarity_score-interpretation')).toHaveTextContent(/^—$/);
             expect(screen.getByTestId('stat-card-clarity_score-detail')).toHaveTextContent('Filler counts aren’t verified for these sessions, so Clear delivery can’t be scored.');
             expect(screen.getByTestId('stat-card-clarity_score')).not.toHaveTextContent('95');
+        });
+
+        it('criterion 6: Clear delivery never joins scores whose pace was measured in two ways, in the trend or the average, and says so', () => {
+            localStorage.setItem(FOCUS_KEY_TEST_USER, 'custom');
+            pickCustom(['clarity_score'], ['clarity_trend']);
+            const pauses = { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2 };
+            const scored = (n: number, clarity_score: number, span?: number) => ({ ...row(n, 140, { um: 1 }), clarity_score, pause_metrics: span ? { ...pauses, speechSpanSeconds: span } : pauses });
+            const shown = (sessions: unknown[]) => {
+                const view = renderComponent({ sessionHistory: sessions });
+                const trend = screen.getByTestId('trend-row-clarity_trend');
+                fireEvent.click(trend);
+                const read = { trend: trend.textContent, average: screen.getByTestId('stat-card-clarity_score').textContent, note: screen.queryByTestId('clarity-pace-method-note')?.textContent ?? null };
+                view.unmount();
+                return read;
+            };
+            const LEFT_OUT = 'Left out: sessions whose pace and pauses were measured in a different way from your newest one.';
+            const mixed = shown([scored(5, 80, 30), scored(4, 80, 30), scored(3, 80, 30), scored(2, 97)]);
+            expect(mixed.trend).toContain('Steady at 80%');
+            expect(mixed.average).toContain('80.0%');
+            expect(mixed.average).toContain(LEFT_OUT);
+            expect(mixed.note).toBe(LEFT_OUT);
+            // CONTROL: all four measured one way are all counted, and nothing is said to be left out.
+            const oneWay = shown([scored(5, 80), scored(4, 80), scored(3, 80), scored(2, 97)]);
+            expect(oneWay.trend).toContain('Avg 84%');
+            expect(oneWay.average).not.toContain('Left out');
+            expect(oneWay.note).toBeNull();
         });
 
         it('fewer than two sessions: no rule card', () => {

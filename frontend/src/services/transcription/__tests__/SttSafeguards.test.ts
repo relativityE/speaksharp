@@ -14,6 +14,18 @@ import type { TranscriptionPolicy } from '../TranscriptionPolicy';
  * @description Verifies session lifecycle safeguards and heartbeat stability.
  */
 
+// --- controller leaf-dep mocks (so the REAL controller loads + runs in jsdom without real IO) ---
+// This suite does not run a Private engine. Do not load unused WASM URL assets
+// from the linked dependencies outside the isolated test-evidence checkout.
+vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => {
+    const prefix = '/test-private-v2/';
+    const files = ['ort-wasm.wasm', 'ort-wasm-threaded.wasm', 'ort-wasm-simd.wasm', 'ort-wasm-simd-threaded.wasm'];
+    return {
+        TRANSFORMERS_V2_WASM_PATH_PREFIX: prefix,
+        TRANSFORMERS_V2_WASM_ASSET_URLS: Object.fromEntries(files.map(file => [file, prefix + file])),
+    };
+});
+
 // Top-level mock for storage to ensure deterministic resolution
 vi.mock('@/lib/storage', () => ({
     saveSession: vi.fn(),
@@ -282,6 +294,9 @@ describe('STT Safeguards Unit Tests', () => {
         await controller.whenStable();
 
         await vi.advanceTimersByTimeAsync(6000);
+        // The pause detector is part of the page, so it does not run here: it heard speech for the whole take.
+        const { useSessionStore } = await import('@/stores/useSessionStore');
+        useSessionStore.setState((state) => ({ pauseMetrics: { ...state.pauseMetrics, speechSpanSeconds: 6, speechStartSeconds: 0 } }));
         await controller.stopRecording();
         await controller.whenStable();
 

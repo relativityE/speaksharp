@@ -6,6 +6,7 @@
  * returns null and the caller keeps its own honest fallback. Pause evidence is passed through untouched, so an absent
  * measure stays absent and is never turned into a measured zero.
  */
+import { pauseMethodOf } from '@/contracts/pauseMethod';
 import type { FinalTakeMetrics, SavedTakeSnapshot } from '@/stores/useSessionStore';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
 import { readPersistedFillerCounts } from '@/contracts/fillerCounts';
@@ -122,6 +123,8 @@ export function resolveReviewPace(input: {
 }): ReviewPace {
     const fromSnapshot = savedTakeDisplayedWpm(input.snapshotMetrics);
     if (fromSnapshot !== null) return { kind: 'saved', wpm: fromSnapshot };
+    // This take was saved without a pace; the page must not work one out from its timer.
+    if (input.snapshotMetrics) return { kind: 'unavailable' };
     if (!input.saveConfirmed) return { kind: 'live' };
     const row = input.savedRow;
     if (row && input.reviewSessionId && input.authUserId && row.id === input.reviewSessionId
@@ -134,7 +137,8 @@ export function resolveReviewPace(input: {
 /** What a review may show as the take's pauses. `live` before the save is confirmed: the count is still settling. */
 export type ReviewPauses =
     | { kind: 'live' }
-    | { kind: 'measured'; count: number }
+    /** `measurements` only for a take measured over its speech: what its rate is divided by (`contracts/pauseMethod.ts`). */
+    | { kind: 'measured'; count: number; measurements?: unknown }
     | { kind: 'unavailable'; reason: string };
 
 export const PAUSES_NOT_MEASURED_REASON = 'Pauses weren’t measured for this take.';
@@ -152,13 +156,13 @@ export function resolveReviewPauses(input: {
     authUserId: string | null | undefined;
     saveConfirmed: boolean;
 }): ReviewPauses {
-    const count = (pauses: unknown) => {
+    const measured = (pauses: unknown): ReviewPauses => {
         const { transitionPauses, extendedPauses } = pauses as Record<string, number>;
-        return transitionPauses + extendedPauses;
+        return { kind: 'measured', count: transitionPauses + extendedPauses, ...(pauseMethodOf(pauses) === 'whole_recording' ? {} : { measurements: pauses }) };
     };
     const snapshot = input.snapshotMetrics;
     if (snapshot) {
-        return snapshot.pauseEvidence === 'measured' ? { kind: 'measured', count: count(snapshot.pauseMetrics) }
+        return snapshot.pauseEvidence === 'measured' ? measured(snapshot.pauseMetrics)
             : { kind: 'unavailable', reason: PAUSES_NOT_MEASURED_REASON };
     }
     if (!input.saveConfirmed) return { kind: 'live' };
@@ -166,6 +170,6 @@ export function resolveReviewPauses(input: {
     if (!row || !input.reviewSessionId || !input.authUserId || row.id !== input.reviewSessionId || row.user_id !== input.authUserId) {
         return { kind: 'unavailable', reason: PAUSES_NOT_MEASURED_REASON };
     }
-    if (hasValidPauseEvidence(row.pause_metrics)) return { kind: 'measured', count: count(row.pause_metrics) };
+    if (hasValidPauseEvidence(row.pause_metrics)) return measured(row.pause_metrics);
     return { kind: 'unavailable', reason: hasCompletePauseSnapshot(row.pause_metrics) ? PAUSES_ALL_ZERO_REASON : PAUSES_NOT_MEASURED_REASON };
 }

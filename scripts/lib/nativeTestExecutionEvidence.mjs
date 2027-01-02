@@ -35,7 +35,11 @@ export const SQL_CONTRACTS=Object.freeze([
       'scripts/finished-zero-filler-db-preflight.sql','backend/supabase/migrations/20261231140000_finished_zero_filler_count_is_evidence_1472.sql',
       'scripts/finished-zero-filler-db-postflight.sql',
       'scripts/coaching-charge-once-db-preflight.sql','backend/supabase/migrations/20261231213500_coaching_charge_once_per_operation.sql',
-      'scripts/coaching-charge-once-db-postflight.sql'])}),
+      'scripts/coaching-charge-once-db-postflight.sql',
+      'scripts/one-pace-method-db-preflight.sql','backend/supabase/migrations/20270102140000_analytics_summary_one_pace_method.sql',
+      'scripts/one-pace-method-db-postflight.sql',
+      'scripts/remove-saved-transcript-db-preflight.sql','backend/supabase/migrations/20270102150000_remove_saved_transcript.sql',
+      'scripts/remove-saved-transcript-db-postflight.sql'])}),
   // #29: exact grant, read-only guards, and inverse execute against synthetic owner/access policies.
   // The separate disposable PostgREST matrix proves the HTTP client chain; no production acceptance here.
   Object.freeze({consumer:'tests/unit/goalSyncMigration.test.js',

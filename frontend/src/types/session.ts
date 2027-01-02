@@ -62,5 +62,7 @@ export interface PracticeSession {
     fillerPass?: number;
     /** Set only on a snapshot of zeros that this take's detector measured (`contracts/pauseEvidence.ts`). */
     pausesMeasured?: number;
+    /** Seconds from the first speech to the last, when the pauses were measured over that (`contracts/pauseMethod.ts`). */
+    speechSpanSeconds?: number;
   };
 }

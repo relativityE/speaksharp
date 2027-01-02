@@ -58,8 +58,10 @@ test.describe('Analytics Suite & Data Matrix', () => {
     const trends = page.getByTestId('trends-card');
     await expect(trends.getByRole('heading', { name: 'Trends' })).toBeVisible();
     // PO 2026-12-23: the default focus shows exactly three measured trends; Clear delivery is offered only under Custom.
-    await expect(trends.getByRole('button', { expanded: false })).toHaveCount(3);
-    for (const id of ['pace_trend', 'pause_trend', 'filler_words']) await expect(page.getByTestId(`trend-row-${id}`)).toBeVisible();
+    // The overall score comes first under every focus. These sessions have no Focus Points take, so there is no points row.
+    await expect(trends.getByRole('button', { expanded: false })).toHaveCount(4);
+    for (const id of ['score_trend', 'pace_trend', 'pause_trend', 'filler_words']) await expect(page.getByTestId(`trend-row-${id}`)).toBeVisible();
+    await expect(page.getByTestId('trend-row-points_trend')).toHaveCount(0);
     await expect(trends.locator('.recharts-wrapper')).toHaveCount(0);
 
     await trends.scrollIntoViewIfNeeded();

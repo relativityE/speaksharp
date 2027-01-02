@@ -102,7 +102,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
     let recordingStarted = false;
     let observedTake: string | undefined;
     let refusalRowsWritten = false;
-    const readSavedTake = (take: string) => admin.from('sessions').select('transcript,total_words,wpm,duration,ai_suggestions')
+    const readSavedTake = (take: string) => admin.from('sessions').select('transcript,total_words,wpm,duration,pause_metrics,ai_suggestions')
         .eq('id', take).eq('user_id', owner.uid).eq('status','completed').maybeSingle();
     const feedbackCopy = [
         'Your account cannot request a new review right now. Your saved session is unchanged.',
@@ -241,7 +241,7 @@ test('J1.e: an owned take spans expiry and a fresh login sees the wall', async (
                 const saved = await readSavedTake(take);
                 const content = saved.data;
                 // Nightly audit Dec 23 (#8): present is not enough; the saved word count is the saved transcript's and the saved pace
-                // is that count per minute of the saved duration, within the product's own rounding. An unread row HOLDs.
+                // is that count per minute of the speech saved with it, within the product's own rounding. An unread row HOLDs.
                 const metrics = saved.error ? { status: 'HOLD' as const, reason: 'saved_unread' }
                     : content ? savedMetricsConsistency(content) : { status: 'FAIL' as const, reason: 'no_completed_row' };
                 receipt.row('J1.e: saved transcript and metrics', metrics.status,

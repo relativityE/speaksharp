@@ -38,6 +38,7 @@ describe('Analytics Math Integrity', () => {
         it('should match user-meaningful contract: WPM = count / minutes', () => {
             const session = {
                 total_words: 150,
+                wpm: 150, // the pace saved with the take
                 duration: 60, // 1 minute
                 created_at: new Date().toISOString(),
                 filler_counts: {},
@@ -50,6 +51,7 @@ describe('Analytics Math Integrity', () => {
         it('should accurately calculate WPM for fractional minutes', () => {
             const session = {
                 total_words: 100,
+                wpm: 200,
                 duration: 30, // 0.5 minutes
                 created_at: new Date().toISOString(),
                 filler_counts: {},
@@ -57,6 +59,18 @@ describe('Analytics Math Integrity', () => {
 
             const stats = calculateOverallStats([session as PracticeSession]);
             expect(stats.averageWPM).toBe(200);
+        });
+
+        it('a take saved without a pace has none: it is never worked out again from words and time', () => {
+            const session = {
+                total_words: 150,
+                wpm: null,
+                duration: 60,
+                created_at: new Date().toISOString(),
+                filler_counts: {},
+            } as Partial<PracticeSession>;
+
+            expect(calculateOverallStats([session as PracticeSession]).averageWPM).toBeNull();
         });
     });
 

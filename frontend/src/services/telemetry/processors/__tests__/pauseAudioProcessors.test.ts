@@ -20,8 +20,8 @@ const QUIET = 0;
 
 describe('Phase 5.4 — PauseProcessor (shadow, parity with PauseDetector)', () => {
   const stream: Array<[number, number]> = [
-    [LOUD, 0], [QUIET, 100], [QUIET, 300], [LOUD, 800], // 700ms silence gap → 1 pause
-    [QUIET, 900], [LOUD, 2000],                         // 1100ms silence gap → 2nd pause
+    [LOUD, 0], [QUIET, 300], [QUIET, 500], [LOUD, 1000], // 700ms silence gap → 1 pause
+    [QUIET, 1300], [LOUD, 2400], [LOUD, 2700],           // 1100ms silence gap → 2nd pause
   ];
 
   it('produces byte-identical metrics to a directly-driven PauseDetector', () => {
@@ -101,8 +101,9 @@ describe('Phase 5.4 — engine composition (pace + pause + audio, no clobber)', 
     const engine = new MetricsEngine(bus, [new PaceProcessor(), new PauseProcessor(), new AudioQualityProcessor()], 's1', 'private');
     bus.publish(fin('one two three four five six seven eight', 0, 0));
     bus.publish(audio(LOUD, 0));
-    bus.publish(audio(QUIET, 100));
-    bus.publish(audio(LOUD, 800));
+    bus.publish(audio(QUIET, 300));
+    bus.publish(audio(LOUD, 1000));
+    bus.publish(audio(LOUD, 1300)); // speech on both sides, each longer than a click
     bus.publish(fin('one two three four five six seven eight nine ten', 30_000, 1));
     const snap = engine.getSnapshot();
     expect(snap.delivery.wpm).toBeGreaterThan(0);           // Pace

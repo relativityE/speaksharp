@@ -57,7 +57,7 @@ function query(table: string) {
         return { data: attempt, error: null };
     };
     chain.then = (resolve: (value: unknown) => void) => resolve(state.fillers
-        ? { data: state.ids.filter((id) => state.owner === 'owner-1' && id in fillerCountsById).map((id) => ({ id, filler_counts: fillerCountsById[id], pause_metrics: measurementsById[id] ?? null })), error: null }
+        ? { data: state.ids.filter((id) => state.owner === 'owner-1' && id in fillerCountsById).map((id) => ({ id, filler_counts: fillerCountsById[id], pause_metrics: measurementsById[id] ?? null, duration: 100 })), error: null }
         : table === 'sessions'
         ? { data: state.inMode ? chronologyRows : priorSessions, error: priorError }
         : { data: state.inMode ? references : null, error: null });

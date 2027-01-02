@@ -59,6 +59,14 @@ describe('buildTakeCheckpoint', () => {
         expect(buildTakeCheckpoint({ transcript: SAID, durationSeconds: MIN_SESSION_DURATION_SECONDS })).not.toBeNull();
     });
 
+    it('keeps the older whole-recording numbers, and never newer ones without saying how they were measured', () => {
+        const newer = { ...PAUSES, silencePercentage: 11, speechSpanSeconds: 9 };
+        const at = (pauseMetrics: unknown) => buildTakeCheckpoint({ transcript: SAID, durationSeconds: 15, pauseMetrics })!.pause_metrics;
+        expect(at({ ...newer, wholeRecording: PAUSES })).toEqual(PAUSES);
+        expect(at(newer)).toEqual({});
+        expect(at({ ...newer, speechSpanSeconds: 'bad' })).toEqual({});
+    });
+
     it('keeps only the known pause measures, and only finite non-negative numbers', () => {
         const c = buildTakeCheckpoint({
             transcript: SAID, durationSeconds: 10,

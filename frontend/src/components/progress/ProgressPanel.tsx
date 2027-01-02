@@ -8,6 +8,7 @@ import { useLinkedRepeat } from '@/hooks/useLinkedRepeat';
 import { clearOpenAttemptIfMatches } from '@/services/progress/openAttempt';
 import type { ExclusionReason } from '@/services/progress/buildProgressEvaluation';
 import { FILLER_METHOD_DIFFERS_COPY } from '@/contracts/fillerMethod';
+import { PACE_PAUSE_METHOD_DIFFERS_COPY } from '@/services/progress/pauseComparison';
 import { COUNTED_FILLERS_LABEL, LEGACY_FILLER_TARGET_COPY } from './repeatOutcomeCopy';
 import type { RepeatResultView } from '@/services/progress/loadSessionProgress';
 import { SessionImprovement } from './SessionImprovement';
@@ -167,7 +168,8 @@ export const ProgressPanel: React.FC<{ session: Pick<PracticeSession, 'id'>; nex
 
     const outcome = view.latestAttempt?.outcome;
     const legacyConflict = view.repeatResult?.legacyConflict === true;
-    const conflictCopy = view.repeatResult?.status === 'unavailable' && view.repeatResult.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY : LEGACY_FILLER_TARGET_COPY;
+    const conflictCopy = view.repeatResult?.status === 'unavailable' && view.repeatResult.fillerMethodDiffers ? FILLER_METHOD_DIFFERS_COPY
+        : view.repeatResult?.status === 'unavailable' && view.repeatResult.paceMethodDiffers ? PACE_PAUSE_METHOD_DIFFERS_COPY : LEGACY_FILLER_TARGET_COPY;
     const pendingAttemptId = view.latestAttempt?.lifecycle === 'pending' ? view.latestAttempt.id : null;
     return shell(<>
         {!nextActionOwnedByReview && <div className="rounded-lg border border-primary/25 bg-background p-4" data-testid="progress-practice-next">

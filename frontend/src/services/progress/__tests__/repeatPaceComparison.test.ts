@@ -2,8 +2,9 @@ import { describe, it, expect } from 'vitest';
 import { comparePace, PACE_LENGTH_RATIO, PACE_NORMAL_VARIATION_PERCENT, type PaceTake } from '../repeatPaceComparison';
 
 const take = (over: Partial<PaceTake> = {}): PaceTake => ({
-    product: 'open_mic', eligible: true, exclusionReasons: [], durationSeconds: 90, wpm: 150, cohortKey: 'private|v2|base|clarity_v1', ...over,
+    product: 'open_mic', eligible: true, exclusionReasons: [], durationSeconds: 90, wpm: 150, cohortKey: 'private|v2|base|clarity_v1', measurements: null, ...over,
 });
+const speech = (speechSpanSeconds: unknown) => ({ speechSpanSeconds });
 
 describe('Open Mic repeat pace comparison', () => {
     it('pins the provisional constants', () => {
@@ -23,6 +24,16 @@ describe('Open Mic repeat pace comparison', () => {
         expect(comparePace(take(), take({ wpm: 150 }))).toMatchObject({ changePercent: 0, band: 'within_normal_variation' });
         expect(comparePace(take({ wpm: 100 }), take({ wpm: 110 }))).toMatchObject({ band: 'changed' });
         expect(comparePace(take({ wpm: 100 }), take({ wpm: 90 }))).toMatchObject({ band: 'changed' });
+    });
+
+    it('criterion 6: a pace measured over speech is never set beside one measured over the whole recording', () => {
+        const apart = { status: 'cant_compare', reason: 'different_measurement' };
+        expect(comparePace(take(), take({ measurements: speech(80) }))).toEqual(apart);
+        expect(comparePace(take({ measurements: speech(80) }), take())).toEqual(apart);
+        // A speech length longer than the 90 s take can have, or one that can't be read.
+        expect(comparePace(take({ measurements: speech(80) }), take({ measurements: speech(96) }))).toEqual(apart);
+        expect(comparePace(take({ measurements: speech('x') }), take({ measurements: speech('x') }))).toEqual(apart);
+        expect(comparePace(take({ measurements: speech(80) }), take({ measurements: speech(70), wpm: 120 }))).toMatchObject({ status: 'compared', changePercent: -20 });
     });
 
     it('not Open Mic: Focus Points, legacy (no marker), or mixed', () => {

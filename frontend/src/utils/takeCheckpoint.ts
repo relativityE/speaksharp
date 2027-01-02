@@ -21,6 +21,7 @@ import { calculateCoreSessionMetrics } from '@/utils/sessionAnalysis';
 import { countFillerWords } from '@/utils/fillerWordUtils';
 import { flattenToFillerCounts } from '@/utils/nextAction';
 import type { PersistedFillerCounts } from '@/contracts/fillerCounts';
+import { pauseMethodOf } from '@/contracts/pauseMethod';
 
 export const TAKE_CHECKPOINT_INTERVAL_MS = 5_000;
 
@@ -67,7 +68,10 @@ export function buildTakeCheckpoint(input: TakeCheckpointInput): TakeCheckpoint 
         userWords,
     });
     if (!(metrics.wordCount >= 1)) return null;
-    const pauses = (input.pauseMetrics ?? null) as Record<string, unknown> | null;
+    // The server accepts only the older pause fields here, with no way to say how they were measured, so a checkpoint keeps the older way.
+    const given = (input.pauseMetrics ?? null) as (Record<string, unknown> & { wholeRecording?: Record<string, unknown> }) | null;
+    // Numbers measured the newer way never go in without saying so: then there is nothing to keep.
+    const pauses = given?.wholeRecording ?? (pauseMethodOf(given) === 'whole_recording' ? given : null);
     const pause_metrics = pauses
         ? PAUSE_KEYS.reduce<Record<string, number>>((acc, k) => {
             const v = pauses[k];

@@ -27,13 +27,20 @@ describe('ranked goals kept in this browser (PO 2026-12-27)', () => {
     it('NC: another key shape is never kept', () => expect(isKeptProgressGoalsRecord(`${progressGoalsKey(A)}x`, '["pace"]')).toBe(false));
 });
 
-const take = (over: Partial<GoalTake> = {}): GoalTake => ({ product: 'open_mic', wpm: 120, pausesPerMin: 10, silencePercent: 20, fillersPerMin: 3, measurements: null, ...over });
+const PAUSES = { transitionPauses: 2, extendedPauses: 1, longestPause: 2, silencePercentage: 20 };
+const take = (over: Partial<GoalTake> = {}): GoalTake => ({ product: 'open_mic', wpm: 120, pausesPerMin: 10, silencePercent: 20, fillersPerMin: 3, measurements: PAUSES, ...over });
 describe('where a goal stands now and before (PO 2026-12-27)', () => {
     it('now is the newest take, before is the average of up to four earlier ones of the same product', () => {
         const takes = [take({ wpm: 118 }), take({ wpm: 100 }), take({ wpm: 500, product: 'focus_points' }), take({ wpm: 110 }), take({ wpm: 90 }), take({ wpm: 104 }), take({ wpm: 999 })];
         expect(goalProgress('pace', takes)).toMatchObject({ now: '118 words a minute', before: '101 words a minute', earlier: 4 });
         expect(goalProgress('pauses', [take({ pausesPerMin: 13.3, silencePercent: 18.4 }), take()])).toMatchObject({ now: '18% silence, 13.3 pauses a minute', before: '20% silence, 10.0 pauses a minute', earlier: 1 });
     });
+    it.each([['missing', null], ['incomplete', { silencePercentage: 20 }], ['an unheard take', { transitionPauses: 0, extendedPauses: 0, longestPause: 0, silencePercentage: 0 }]])(
+        'criterion 6: a pause rate beside %s pause measurements is never part of a change', (_name, measurements) => {
+            expect(goalProgress('pauses', [take(), take({ measurements })])).toMatchObject({ before: null, earlier: 0 });
+            expect(goalProgress('pauses', [take({ measurements }), take(), take()])).toMatchObject({ earlier: 1 });
+            expect(goalProgress('pace', [take(), take({ measurements: null })])).toMatchObject({ earlier: 1 });
+        });
     it('no fillers says so as best effort, never as a measured zero', () => {
         expect(goalProgress('fillers', [take({ fillersPerMin: 0 }), take()])).toMatchObject({ now: '0 detected, best effort', before: '3.0 a minute' });
     });

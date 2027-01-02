@@ -5,6 +5,8 @@ import { loadSavedFocusPointsCoverage, type SavedFocusPoint } from '@/services/o
 import { getSupabaseClient } from '@/lib/supabaseClient';
 import { FILLER_RATE_ZERO_QUALITY, PACE_IDEAL, PACE_TOLERANCE, SILENCE_IDEAL, SILENCE_TOLERANCE } from '@/utils/aggregateProgress';
 import { measuredSilencePercent } from '@/contracts/pausePractice';
+import { pauseDenominatorSeconds, pauseMethodOf, type PauseMethod } from '@/contracts/pauseMethod';
+import { scoresSharePauseMethod } from './pauseComparison';
 import { PROGRESS_ELIGIBILITY, PROGRESS_FORMULA_VERSION } from './buildProgressEvaluation';
 
 /**
@@ -27,6 +29,8 @@ type DeliveryEvidence = Record<typeof METRICS[number], number> & { content?: num
 type AvailableDeliveryEvidence = Record<typeof METRICS[number], number | null> & { content?: number | null };
 /** The newest take's own numbers behind its score, so a person can see what each part was read from. */
 export type Measured = { fillers: number; fillersPerMin: number; wpm: number; silencePercent: number; pausesPerMin: number;
+    /** Which part of the take its pace and pauses were measured over. Scores made different ways are never set side by side. */
+    pauseMethod: PauseMethod;
     /** How AI feedback judged an Open Mic take's transcript; absent when it did not. */
     transcript?: TranscriptLevels };
 export type ScorePart = { metric: ScoreMetric; earned: number; max: number };
@@ -80,7 +84,8 @@ function measuredOf(row: ImprovementEvaluation, session: ImprovementSession): Me
     const fillers = countedFillers(row, session) ?? 0;
     const transcript = session.product === 'open_mic' ? readTranscriptLevels(session.transcript_points) : null;
     return { fillers, fillersPerMin: perMinute(fillers), wpm: row.wpm ?? 0, silencePercent: pauses.silencePercentage,
-        pausesPerMin: perMinute(pauses.transitionPauses + pauses.extendedPauses),
+        pausesPerMin: 60 * (pauses.transitionPauses + pauses.extendedPauses) / (pauseDenominatorSeconds(session.pause_metrics, row.duration_seconds) ?? row.duration_seconds),
+        pauseMethod: pauseMethodOf(session.pause_metrics) ?? 'whole_recording',
         ...(transcript ? { transcript } : {}) };
 }
 
@@ -91,7 +96,9 @@ function assessAvailableDelivery(row: ImprovementEvaluation, session: Improvemen
         !finiteIn(row.duration_seconds, PROGRESS_ELIGIBILITY.MIN_DURATION_SECONDS, Number.MAX_SAFE_INTEGER) ||
         !integerIn(row.word_count, PROGRESS_ELIGIBILITY.MIN_WORD_COUNT, Number.MAX_SAFE_INTEGER)) return null;
 
-    const silence = measuredSilencePercent(session.pause_metrics, row.duration_seconds);
+    // Criterion 6: a saved speech length the take cannot have makes its pauses unreadable, so the take has no score.
+    const silence = pauseDenominatorSeconds(session.pause_metrics, row.duration_seconds) === null ? null
+        : measuredSilencePercent(session.pause_metrics, row.duration_seconds);
     const pause = silence === null ? null : inBand(silence, SILENCE_IDEAL, SILENCE_TOLERANCE);
     // #38 (PO 2026-12-23): the review's counted words from the take's own saved map, not the evaluation's all-word total.
     const fillers = countedFillers(row, session);
@@ -199,6 +206,7 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
     if (!rows || rows.length !== chain.length) return unavailable;
     const evidence: (AvailableDeliveryEvidence | null)[] = [];
     let newestMeasurements: unknown;
+    const pausesOf = (row: ImprovementEvaluation, session: ImprovementSession) => ({ pause_metrics: session.pause_metrics, duration: row.duration_seconds });
     let newest: ImprovementSession | null = null;
     let current: { id: string; date: number; product: string | null } | null = null;
     for (const row of chain) {
@@ -221,7 +229,12 @@ export async function readSessionImprovement(sessionId: string, ownerId: string,
             delivery.content = current ? await ports.pointsMade(session.id).catch(() => null) : await ports.pointsMade(session.id);
         }
         // #1818: fillers counted another way (or an unknown way) are not set beside the newest take's, so that take has no score here.
-        evidence.push(delivery && !sameFillerMethod(newestMeasurements, session.pause_metrics) ? { ...delivery, filler: null } : delivery);
+        // Criterion 6: the same for pace and pauses measured over another part of the take. Its fillers still compare.
+        evidence.push(delivery && {
+            ...delivery,
+            ...(sameFillerMethod(newestMeasurements, session.pause_metrics) ? {} : { filler: null }),
+            ...(newest && scoresSharePauseMethod(pausesOf(chain[0], newest), pausesOf(row, session)) ? {} : { pace: null, pause: null }),
+        });
         current = { id: session.id, date, product: current ? current.product : session.product };
     }
     const result = calculateSessionImprovement(evidence.reverse());
@@ -263,8 +276,8 @@ export function loadSessionImprovement(sessionId: string, ownerId: string): Prom
     return readSessionImprovement(sessionId, ownerId, databasePorts(ownerId));
 }
 
-/** Two reads for a whole list of sessions, then each one is worked out from those rows. */
-async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: string) => Promise<SessionImprovement>> {
+/** Two reads for a whole list of sessions. */
+async function readKnown(ids: string[], ownerId: string): Promise<{ evaluations: ImprovementEvaluation[]; sessions: ImprovementSession[] }> {
     const supabase = getSupabaseClient();
     const [evaluations, sessions] = await Promise.all([
         supabase.from('session_progress_evaluations').select(EVALUATION_COLUMNS)
@@ -272,8 +285,78 @@ async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: str
         supabase.from('sessions').select(SESSION_COLUMNS).eq('user_id', ownerId).in('id', ids),
     ]);
     if (evaluations.error || sessions.error) throw new Error('SESSION_IMPROVEMENT_READ_FAILED');
-    const ports = databasePorts(ownerId, { evaluations: (evaluations.data ?? []) as ImprovementEvaluation[], sessions: (sessions.data ?? []) as ImprovementSession[] });
+    return { evaluations: (evaluations.data ?? []) as ImprovementEvaluation[], sessions: (sessions.data ?? []) as ImprovementSession[] };
+}
+
+/** Each session of a list, worked out from rows read in one go. */
+async function searchIn(ids: string[], ownerId: string): Promise<(sessionId: string) => Promise<SessionImprovement>> {
+    const ports = databasePorts(ownerId, await readKnown(ids, ownerId));
     return id => readSessionImprovement(id, ownerId, ports);
+}
+
+/** How many of the newest sessions the Trends rows look at; the other trends use the same number. */
+export const TREND_SESSIONS = 10;
+/** Oldest first. Only measured sessions are listed: one without a value is left out, never a zero. */
+export type AssessmentTrend = {
+    scores: { sessionId: string; score: number }[];
+    /** What every listed score is out of, 100 or 80; null when there is no score. */
+    outOf: number | null;
+    /** Scored sessions left out because their score can't fairly be set beside the newest one's. */
+    scoresLeftOut: number;
+    /** Each Focus Points take's share of its own points made, out of 100, read the way the score reads it. */
+    points: { sessionId: string; share: number }[];
+    /** Whether any of these sessions is a Focus Points take. */
+    hasFocusPoints: boolean;
+};
+
+/**
+ * The score and the points made across the newest sessions. Every score is the one its own review shows (`readSessionImprovement`), and
+ * only scores made the way the newest one was are listed: the same mode and recording setup, the same total, and fillers and
+ * pauses measured the same way.
+ */
+export async function readAssessmentTrend(newestFirst: readonly string[], ownerId: string,
+    known: { evaluations: ImprovementEvaluation[]; sessions: ImprovementSession[] }, ports: Ports): Promise<AssessmentTrend> {
+    const ids = newestFirst.slice(0, TREND_SESSIONS);
+    // One take is also an earlier take of the next ones: its points are read once.
+    const reads = new Map<string, Promise<number | null>>();
+    const once: Ports = { ...ports, pointsMade: id => {
+        const read = reads.get(id) ?? ports.pointsMade(id);
+        reads.set(id, read);
+        return read;
+    } };
+    const sessionOf = (id: string) => known.sessions.find(row => row.id === id && row.user_id === ownerId);
+    const evaluationOf = (id: string) => known.evaluations.find(row => row.session_id === id);
+    const cohortOf = (id: string) => evaluationOf(id)?.cohort_key ?? null;
+    const pausesOf = (id: string) => ({ pause_metrics: sessionOf(id)?.pause_metrics, duration: evaluationOf(id)?.duration_seconds });
+    const focus = ids.filter(id => sessionOf(id)?.product === 'focus_points' && sessionOf(id)?.status === 'completed');
+    const [results, shares] = await Promise.all([
+        Promise.all(ids.map(id => readSessionImprovement(id, ownerId, once))),
+        Promise.all(focus.map(id => once.pointsMade(id))),
+    ]);
+    const scored = ids.flatMap((sessionId, i) => {
+        const result = results[i];
+        return hasScore(result) ? [{ sessionId, score: result.score, outOf: result.outOf }] : [];
+    });
+    const newest = scored[0];
+    const comparable = scored.filter(take => take.outOf === newest.outOf
+        && cohortOf(take.sessionId) === cohortOf(newest.sessionId)
+        && sessionOf(take.sessionId)?.product === sessionOf(newest.sessionId)?.product
+        && sameFillerMethod(sessionOf(newest.sessionId)?.pause_metrics, sessionOf(take.sessionId)?.pause_metrics)
+        && scoresSharePauseMethod(pausesOf(newest.sessionId), pausesOf(take.sessionId)));
+    return {
+        scores: comparable.map(({ sessionId, score }) => ({ sessionId, score })).reverse(),
+        outOf: newest?.outOf ?? null,
+        scoresLeftOut: scored.length - comparable.length,
+        points: focus.flatMap((sessionId, i) => { const share = shares[i]; return share === null ? [] : [{ sessionId, share }]; }).reverse(),
+        hasFocusPoints: focus.length > 0,
+    };
+}
+
+/** Rejects when a read fails, so a failure is never shown as too few sessions. */
+export async function loadAssessmentTrend(newestFirst: readonly { id: string }[], ownerId: string): Promise<AssessmentTrend> {
+    const ids = newestFirst.map(s => s.id);
+    const known = await readKnown(ids, ownerId);
+    return readAssessmentTrend(ids, ownerId, known, databasePorts(ownerId, known));
 }
 
 export type LatestImprovement = {

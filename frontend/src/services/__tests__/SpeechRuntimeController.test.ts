@@ -2853,6 +2853,8 @@ describe('SpeechRuntimeController FSM Expansion (Steps 1-4)', () => {
         useSessionStore.getState().setRuntimeState('RECORDING');
         useSessionStore.getState().setSTTMode('private');
         (controller as unknown as { handleTranscriptUpdate: (d: { transcript: { partial: string } }) => void }).handleTranscriptUpdate({ transcript: { partial: words } });
+        // Three seconds were spoken before the clock; the detector heard the other twelve.
+        useSessionStore.setState((s) => ({ pauseMetrics: { ...s.pauseMetrics, speechSpanSeconds: 12, speechStartSeconds: 0 } }));
         await controller.stopRecording();
         await controller.whenStable();
         const payload = vi.mocked(storage.completeSession).mock.calls[0]?.[1] as { duration?: number; metrics?: { wpm?: number } } | undefined;

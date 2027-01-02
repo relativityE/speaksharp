@@ -1,6 +1,6 @@
 import { render, screen } from '../../../../tests/support/test-utils';
-import { act, fireEvent } from '@testing-library/react';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { act, cleanup, fireEvent } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 // This suite reads no speech-engine asset. Keep its decoder's packaged WASM URLs out of the isolated evidence copy.
 vi.mock('@/services/transcription/engines/transformersV2WasmAssets', () => ({
     TRANSFORMERS_V2_WASM_PATH_PREFIX: '/test-private-v2/',
@@ -31,6 +31,11 @@ const base: SessionOverhaulViewProps = {
 };
 
 // #1222 S11 — the view maps the live runtime onto the correct state through the shared shell.
+/** The speech the running take's own detector measured. */
+const spoke = (speechSpanSeconds: number, speechStartSeconds = 0) => useSessionStore.setState((s) => ({
+    pauseMeasuredTake: s.pauseTake, pauseMetrics: { ...s.pauseMetrics, speechSpanSeconds, speechStartSeconds } }));
+afterEach(() => useSessionStore.setState({ pauseMeasuredTake: null }));
+
 describe('SessionOverhaulView (#1222 S11)', () => {
     it('idle runtime → before state (mic + prompt offer) through the shell', () => {
         render(<SessionOverhaulView {...base} />);
@@ -106,6 +111,7 @@ describe('SessionOverhaulView (#1222 S11)', () => {
 
     it('live pace divides by the audio the words were heard in, not the clock, so a normal speaker is never told to speed up', () => {
         const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
+        spoke(28);
         useSessionStore.setState({ liveHeardSeconds: 16 });
         const view = render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
         expect(screen.getByTestId('this-run-pace')).toHaveTextContent('128');
@@ -116,10 +122,21 @@ describe('SessionOverhaulView (#1222 S11)', () => {
         render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
         expect(screen.getByTestId('this-run-pace')).toHaveTextContent('73');
         expect(screen.getByTestId('this-run-tip')).toHaveTextContent('You can pick it up a little.');
-        useSessionStore.setState({ liveHeardSeconds: null });
+        cleanup();
+        // Criterion 6: 12 quiet seconds before the first word are not slow speaking.
+        spoke(16, 12);
+        render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
+        expect(screen.getByTestId('this-run-pace')).toHaveTextContent('128');
+        cleanup();
+        // No speech measured in this take, or only in an earlier one: no pace, never one from the clock.
+        useSessionStore.setState((s) => ({ pauseMeasuredTake: s.pauseTake - 1 }));
+        render(<SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={28} />);
+        expect(screen.queryByTestId('this-run-pace')).toBeNull();
+        useSessionStore.setState({ liveHeardSeconds: null, pauseMeasuredTake: null });
     });
 
     it('once live words are known to be missing, no live pace is shown and nobody is told to speed up', () => {
+        spoke(41);
         const words = Array.from({ length: 34 }, (_, i) => `word${i}`).join(' ');
         const at = (elapsedTime: number) => <SessionOverhaulView {...base} isListening transcriptContent={words} elapsedTime={elapsedTime} />;
         useSessionStore.setState({ liveHeardSeconds: 40, liveTextIncomplete: true });
@@ -909,6 +926,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
     // S-11/S-13 P1 — the Open Mic after-state reads the FINISHED take's duration too. The live `elapsedTime`
     // is 0 by now, so deriving from it showed `00:00` and silently omitted pace and fillers/min.
     it('CASUALTY: Open Mic after-state duration, pace and fillers/min come from the finished take', () => {
+        spoke(120);
         const words = Array.from({ length: 240 }, (_, i) => (i % 40 === 0 ? 'um' : 'word')).join(' ');
         render(
             <SessionOverhaulView
@@ -956,6 +974,7 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
     });
 
     it('CONTROL: once the finalized snapshot lands, the real word count shows', () => {
+        spoke(90);
         render(
             <SessionOverhaulView
                 {...base}
@@ -1030,7 +1049,8 @@ describe('SessionOverhaulView Focus Points (#1046)', () => {
         expect(container.textContent).not.toMatch(/135 words|3 fillers|01:30/);
     });
 
-    it('CONTROL (#8): a genuinely live/unsaved take still computes pace from the finished duration', () => {
+    it('CONTROL (#8): a genuinely live/unsaved take still computes pace, from the speech in it', () => {
+        spoke(35.8);
         const words = Array.from({ length: 40 }, () => 'word').join(' ');
         render(
             <SessionOverhaulView

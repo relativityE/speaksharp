@@ -168,7 +168,7 @@ export function signalsFromSession(s: PracticeSession): SessionSignals {
         durationSeconds: duration,
         fillerRate: fillerTotal != null && duration > 0 ? (fillerTotal / duration) * 60 : null,
         clarity: m.isClarityScorable && typeof s.clarity_score === 'number' ? s.clarity_score : null,
-        wpm: typeof s.wpm === 'number' && s.wpm > 0 ? s.wpm : (m.wordCount > 0 && duration > 0 ? (m.wordCount / duration) * 60 : null),
+        wpm: typeof s.wpm === 'number' && s.wpm > 0 ? s.wpm : null,
         silencePct: pauseOk ? (s.pause_metrics?.silencePercentage ?? null) : null,
     };
 }

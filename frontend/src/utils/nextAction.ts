@@ -86,6 +86,11 @@ export function deriveNextActionSignal(m: FinalMetricsInput): NextActionSignal {
     });
   }
 
+  // No measured pace: nothing says this take was on track.
+  if (typeof m.wpm !== 'number' || !Number.isFinite(m.wpm) || m.wpm <= 0) {
+    return build({ reasonCode: 'ESTABLISH_BASELINE', actionCode: 'RECORD_BASELINE', metric: 'none', value: 0, comparator: 'no_baseline', templateVersion: tv });
+  }
+
   // Everything within target → maintain what worked.
   return build({ reasonCode: 'ON_TRACK', actionCode: 'MAINTAIN', metric: 'none', value: 0, comparator: 'within_target', templateVersion: tv });
 }

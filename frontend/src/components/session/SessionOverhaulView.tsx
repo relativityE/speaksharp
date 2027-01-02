@@ -5,6 +5,7 @@ import { SessionDuringState } from './SessionDuringState';
 import { SessionAfterState } from './SessionAfterState';
 import { resolveSessionState } from '@/utils/sessionStateMachine';
 import { liveWordsPerMinute } from '@/utils/sessionFormat';
+import { livePaceSeconds } from '@/contracts/paceMethod';
 import { advanceHeard, micSilent, noWordsYet, nothingHeardYet } from '@/utils/micSilence';
 import type { ReviewPace, ReviewPauses, ReviewTotals } from '@/services/review/savedTakeMetrics';
 
@@ -51,6 +52,7 @@ import type { PracticeFocus } from '@/constants/practiceFocus';
 import { tokensFromTranscript, waveformFromLevels } from '@/utils/transcriptTokens';
 import { liveTipFromMetrics, type TwoTakeaways } from '@/utils/liveCoaching';
 import type { FillerCounts } from '@/utils/fillerWordUtils';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
 import { calculateRatePerMinute, selectReviewFillerSnapshot } from '@/utils/sessionAnalysis';
 import { FillerBreakdown } from './FillerBreakdown';
 import { isCountedFillerText } from '@/utils/fillerTiers';
@@ -332,6 +334,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // J3.b: this take's live text may miss words; latched in the store for the take only.
     const liveTextIncomplete = useSessionStore((st) => st.liveTextIncomplete === true);
     const liveHeardSeconds = useSessionStore((st) => st.liveHeardSeconds ?? null);
+    /** The speech this take's own detector measured; null before any, and never an earlier take's. */
+    const measuredSpeech = useSessionStore((st) => (st.pauseMeasuredTake !== null && st.pauseMeasuredTake === st.pauseTake ? st.pauseMetrics : null));
     // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
     const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
     const focusCut = useSessionStore((st) => st.focusCut);
@@ -672,11 +676,13 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // A per-minute rate divides by the SAVED duration, exactly as the reopened take does.
     const reviewSeconds: number | null = pageTotalsAllowed ? effElapsed : savedTotals?.durationSeconds ?? null;
     const shownReviewWords = pageTotalsAllowed ? (reviewWordsKnown ? reviewWordCount : null) : savedTotals?.words ?? null;
+    // Before that save, pace counts the speech measured so far, as the save will.
+    const paceSeconds = livePaceSeconds(measuredSpeech, null);
     // PO 2026-12-23 (#8, A6): after a confirmed save the take's pace is the SAVED value, rounded once, never a second
     // computation from the page timer (that produced 66 in the evidence block and 67 in This run for one take).
     const reviewWpm = inAfter && reviewPace.kind === 'saved' ? reviewPace.wpm
         : inAfter && reviewPace.kind === 'unavailable' ? null
-            : (shownReviewWords === null || reviewSeconds === null ? null : liveWordsPerMinute(shownReviewWords, reviewSeconds));
+            : (shownReviewWords === null || paceSeconds === null ? null : liveWordsPerMinute(shownReviewWords, paceSeconds));
     // #1314 C3: ONE validated snapshot feeds every filler element. The displayed total is derived from the
     // SAME chip map the breakdown renders, so the sentence total and the chips can never disagree. An
     // unavailable snapshot (SQL NULL) makes no numeric claim; `{}` is a zero count whose claim #1472 decides below.
@@ -697,7 +703,9 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // PO 2026-12-23: pace, pauses and fillers per minute after recording, each over the SAVED length, exactly as Progress shows.
     const perMinute = (count: number | null) => count !== null && reviewSeconds !== null && reviewSeconds > 0
         ? calculateRatePerMinute(count, reviewSeconds, 1) : null;
-    const reviewPauseRate = inAfter && reviewPauses.kind === 'measured' ? perMinute(reviewPauses.count) : null;
+    // Criterion 6: pauses are measured from the first speech to the last, so their rate is over that; older takes stay over the whole length.
+    const pauseSeconds = inAfter && reviewPauses.kind === 'measured' ? pauseDenominatorSeconds(reviewPauses.measurements, reviewSeconds) : null;
+    const reviewPauseRate = reviewPauses.kind === 'measured' && pauseSeconds !== null ? calculateRatePerMinute(reviewPauses.count, pauseSeconds, 1) : null;
     const reviewPauseReason = inAfter && reviewPauses.kind === 'unavailable' ? reviewPauses.reason : null;
     const reviewFillerRate = perMinute(reviewFillerCount);
     // Every "—" in the Focus delivery strip states its own reason, so a missing filler rate is never left unexplained.
@@ -763,10 +771,10 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     }, [lastKind, readSample, takePrompt]);
 
     // #1222 S12b — one live coaching tip (during), held ≥8s (useHeldTip). Candidate is null when idle.
-    // Live text arrives seconds after it is spoken, so pace divides by the audio those words were heard in, never by the take's clock.
-    // An engine that doesn't report it keeps the clock.
+    // Live text arrives seconds after it is spoken, so pace divides by the speech in the audio those words were heard in, never by the
+    // take's clock. The quiet before the first word doesn't count (criterion 6).
     // Once live words are known to be missing, a pace worked out from them reads slow and would coach a normal speaker to speed up.
-    const livePace = isListening && !liveTextIncomplete ? liveWordsPerMinute(wordCount(transcriptContent), liveHeardSeconds ?? elapsedTime) : null;
+    const livePace = isListening && !liveTextIncomplete ? liveWordsPerMinute(wordCount(transcriptContent), livePaceSeconds(measuredSpeech, liveHeardSeconds) ?? 0) : null;
     const tipCandidate = isListening ? liveTipFromMetrics({ fillerData, wpm: livePace, elapsedSeconds: elapsedTime, isReadingSample: lastKind === 'sample' }) : null;
     const lastTip = useHeldTip(tipCandidate);
     // A held tip outlives its reading, so a pace tip already on screen has to go too.

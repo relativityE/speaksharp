@@ -197,7 +197,7 @@ describe('#51 — Session improvement right after recording', () => {
 
     describe('PO 2026-12-27: Open Mic transcript points arrive with the AI feedback', () => {
         const delivery = { filler: 100, pace: 100, pause: 100 };
-        const measured = { fillers: 0, fillersPerMin: 0, wpm: 140, silencePercent: 12, pausesPerMin: 9 };
+        const measured = { fillers: 0, fillersPerMin: 0, wpm: 140, silencePercent: 12, pausesPerMin: 9, pauseMethod: 'whole_recording' as const };
         const OF_80 = { status: 'baseline', score: 80, outOf: 80, firstSession: true, current: delivery, measured };
         const OF_100 = { ...OF_80, score: 96, outOf: 100, current: { ...delivery, content: 80 } };
         const settle = (ms = 10) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -283,7 +283,7 @@ describe('#51 — Session improvement right after recording', () => {
 });
 
 describe('what makes up the 100 points (PO 2026-12-27)', () => {
-    const measured = { fillers: 8, fillersPerMin: 7.2, wpm: 118, silencePercent: 18.4, pausesPerMin: 13.3 };
+    const measured = { fillers: 8, fillersPerMin: 7.2, wpm: 118, silencePercent: 18.4, pausesPerMin: 13.3, pauseMethod: 'whole_recording' as const };
     const openMic = { status: 'baseline', score: 53, outOf: 80, firstSession: true, current: { filler: 28, pace: 80, pause: 100 }, measured } satisfies Improvement;
     const show = (improvement: Improvement | undefined) => { render(<ScoreBreakdown improvement={improvement}>my score</ScoreBreakdown>); return screen.getByRole('button', { name: 'my score' }); };
     it('hovering the score shows each part, its own number and a sum equal to the score', async () => {

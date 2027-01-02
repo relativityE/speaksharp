@@ -9,6 +9,7 @@ import {
 import { ProgressIndicator } from './ProgressIndicator';
 import { ZERO_FILLERS_COPY } from '@/contracts/fillerEvidence';
 import { FILLER_METHOD_DIFFERS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
+import { PACE_PAUSE_METHOD_DIFFERS_COPY, pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 interface SessionMetrics {
@@ -24,7 +25,7 @@ interface SessionMetrics {
     fillers_per_min: number | null;
     /** A count was saved and found none. */
     fillers_none_detected?: boolean;
-    /** The take's saved measurements, which say how its fillers were counted (#1818). */
+    /** The take's saved measurements, which say how its fillers were counted (#1818) and how its pauses were measured. */
     measurements?: unknown;
     duration_seconds: number;
 }
@@ -41,6 +42,12 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
     sessions,
 }) => {
     const [session1, session2] = sessions;
+    // Criterion 6: with pace or pauses measured in both, but over different parts of each take, their change is not shown.
+    const both = (key: 'wpm' | 'pauses_per_min') => session1[key] !== null && session2[key] !== null;
+    const [takeA, takeB] = sessions.map((s) => ({ pause_metrics: s.measurements, duration: s.duration_seconds }));
+    const measuredApart = (both('wpm') || both('pauses_per_min')) && !pacesShareMethod(takeA, takeB);
+    // A rate without valid pause measurements behind it, in either session, is not a pause change.
+    const pausesCompare = pausesShareMethod(takeA, takeB);
 
     const formatDuration = (seconds: number) => {
         const mins = Math.floor(seconds / 60);
@@ -126,8 +133,12 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                             either side is unmeasured (null), show an honest "Not measured" row instead of a fabricated
                             improvement/regression against a sentinel 0. */}
                         {/* Pace and pauses have a target range, so a bigger number is neither better nor worse: no colour. */}
-                        {renderDelta('Pace (wpm)', session2.wpm, session1.wpm, { neutral: true })}
-                        {renderDelta('Pauses (/min)', session2.pauses_per_min, session1.pauses_per_min, { neutral: true, decimals: 1 })}
+                        {measuredApart
+                            ? <p className="text-sm text-muted-foreground" data-testid="pause-method-differs">{PACE_PAUSE_METHOD_DIFFERS_COPY}</p>
+                            : <>
+                                {renderDelta('Pace (wpm)', session2.wpm, session1.wpm, { neutral: true })}
+                                {renderDelta('Pauses (/min)', pausesCompare ? session2.pauses_per_min : null, pausesCompare ? session1.pauses_per_min : null, { neutral: true, decimals: 1 })}
+                            </>}
                         {session1.fillers_per_min !== null && session2.fillers_per_min !== null && !sameFillerMethod(session1.measurements, session2.measurements)
                             ? <p className="text-sm text-muted-foreground" data-testid="filler-method-differs">{FILLER_METHOD_DIFFERS_COPY}</p>
                             : renderDelta('Fillers (/min)', session2.fillers_per_min, session1.fillers_per_min, { inverse: true, decimals: 1 })}

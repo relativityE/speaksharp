@@ -14,8 +14,8 @@
  *
  * The saved values, as #2300 computes them (the draft's open placeholders, now read from main):
  *   pace    the saved `wpm` (Focus shows it rounded, Progress as stored);
- *   pauses  (transitionPauses + extendedPauses) per minute of the saved `duration`, one decimal (AnalyticsDashboard.tsx
- *           calculateRatePerMinute(getSessionPauseCount(session), seconds, 1)), only from a COMPLETE pause snapshot
+ *   pauses  (transitionPauses + extendedPauses) per minute of the part they were measured over, one decimal (savedPauseSeconds below;
+ *           AnalyticsDashboard.tsx takeRates), only from a COMPLETE pause snapshot
  *           (pauseEvidence.ts: silencePercentage, transitionPauses, extendedPauses, longestPause all finite) that is not
  *           all zero. A complete all-zero snapshot is unavailable on a reopened row; right after the save the take's own
  *           detector may call it measured, so the Focus review may show 0.0 there (`allZeroPauses: 'either'`).
@@ -58,6 +58,21 @@ export function savedFillerRate(fillerCounts: unknown, durationSec: unknown): Sa
     return { state: 'measured', value: shownRate(counted, durationSec) };
 }
 
+/** The saved mark of a take whose pauses and pace were measured from its first speech to its last: that part's length in seconds. */
+const SPEECH_SPAN = 'speechSpanSeconds';
+/**
+ * The part of a take its pauses and pace were measured over (contracts/pauseMethod.ts, restated here so the check stays its own witness):
+ * its speech when it saved that length, else the whole recording. null when that can't be read, or is a length this take can't have.
+ */
+export function savedPauseSeconds(pauseMetrics: unknown, duration: unknown): { method: 'whole_recording' | 'speech_span'; seconds: number } | null {
+    if (typeof duration !== 'number' || !Number.isFinite(duration) || duration <= 0) return null;
+    if (pauseMetrics !== null && pauseMetrics !== undefined && (typeof pauseMetrics !== 'object' || Array.isArray(pauseMetrics))) return null;
+    if (!pauseMetrics || !Object.prototype.hasOwnProperty.call(pauseMetrics, SPEECH_SPAN)) return { method: 'whole_recording', seconds: duration };
+    const span = (pauseMetrics as Record<string, unknown>)[SPEECH_SPAN];
+    // The take's clock and the detector's start moments apart, so a few seconds over the saved length is still that take.
+    return typeof span === 'number' && Number.isFinite(span) && span > 0 && span <= 3_600 && span <= duration + 5 ? { method: 'speech_span', seconds: span } : null;
+}
+
 const PAUSE_FIELDS = ['silencePercentage', 'transitionPauses', 'extendedPauses', 'longestPause'] as const;
 
 /**
@@ -78,13 +93,15 @@ export function savedDeliverySignals(row: { wpm?: unknown; duration?: unknown; f
     if (pm === null || pm === undefined || typeof pm !== 'object' || Array.isArray(pm)) pauses = { state: 'unavailable', reason: 'no_pause_metrics' };
     else {
         const r = pm as Record<string, unknown>;
+        const over = savedPauseSeconds(pm, duration);
         if (!PAUSE_FIELDS.every((f) => typeof r[f] === 'number' && Number.isFinite(r[f] as number))) pauses = { state: 'unavailable', reason: 'incomplete_pause_metrics' };
         else if (!hasLength) pauses = { state: 'unavailable', reason: 'no_duration' };
         // PM/journey author pause-witness ruling: an untouched all-zero saved object is unavailable on a reopened row, never a measured 0.
         // Zeros the take's own detector measured carry its mark (contracts/pauseEvidence.ts) and are an exact 0 everywhere.
         else if (r.pausesMeasured !== 1 && PAUSE_FIELDS.every((f) => r[f] === 0)) {
             pauses = opts.allZeroPauses === 'either' ? { state: 'either_zero', reason: 'all_zero_pause_metrics' } : { state: 'unavailable', reason: 'all_zero_pause_metrics' };
-        } else pauses = { state: 'measured', value: shownRate((r.transitionPauses as number) + (r.extendedPauses as number), duration as number) };
+        } else pauses = over === null ? { state: 'unavailable', reason: 'unusable_speech_span' }
+            : { state: 'measured', value: shownRate((r.transitionPauses as number) + (r.extendedPauses as number), over.seconds) };
     }
     return { pace, pauses, fillers: savedFillerRate(row.filler_counts, row.duration) };
 }

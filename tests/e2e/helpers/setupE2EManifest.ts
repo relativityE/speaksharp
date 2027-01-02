@@ -825,6 +825,8 @@ export async function setupE2EManifest(
           const rejected = rejectForbiddenSessionWrite(sessionData);
           if (rejected) return { data: null, error: rejected.error };
           const newSession = makeSession({
+            // A new take has no pace. The seeded default would stand in for one the app never measured.
+            wpm: null,
             ...sessionData,
             engine: (args?.p_engine_type as string) || sessionData.engine || 'native',
             idempotency_key: args?.p_idempotency_key,

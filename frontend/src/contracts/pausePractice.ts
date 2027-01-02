@@ -1,10 +1,11 @@
 import { hasValidPauseEvidence } from './pauseEvidence';
+import { pauseDenominatorSeconds } from './pauseMethod';
 
-/** The share of a recording that is silence, in percent: the one target the pause score, the goals card and the pause cue use. */
+/** The share of a take that is silence, in percent: the one target the pause score, the goals card and the pause cue use. */
 export const SILENCE_IDEAL: [number, number] = [5, 20];
 /**
- * The cue speaks only when a take is clearly outside the target. A few quiet seconds before the first word or before Stop already add
- * several percent, so the upper side is given more room than the lower one.
+ * The cue speaks only when a take is clearly outside the target. Takes measured the older way count the quiet before the first word and
+ * before Stop, which adds several percent, so the upper side is given more room than the lower one.
  */
 export const SILENCE_CLEARLY_LOW = 3;
 export const SILENCE_CLEARLY_HIGH = 25;
@@ -27,9 +28,10 @@ export function measuredSilencePercent(snapshot: unknown, durationSeconds: numbe
 
 export interface SavedPauseEvidence { duration?: unknown; pause_metrics?: unknown }
 
-/** The silence of a take long enough to judge its pauses by, or null. */
+/** The silence of a take with enough talk to judge its pauses by, or null. */
 export const judgedSilencePercent = ({ duration, pause_metrics }: SavedPauseEvidence): number | null =>
-    finiteIn(duration, MIN_SECONDS, Number.MAX_SAFE_INTEGER) ? measuredSilencePercent(pause_metrics, duration) : null;
+    finiteIn(duration, MIN_SECONDS, Number.MAX_SAFE_INTEGER) && finiteIn(pauseDenominatorSeconds(pause_metrics, duration), MIN_SECONDS, Number.MAX_SAFE_INTEGER)
+        ? measuredSilencePercent(pause_metrics, duration) : null;
 
 export type PauseDirection = 'less_silence' | 'more_silence';
 /** The step in words, without its full stop. A take's recommendation stores exactly this, which is the proof the step was given. */

@@ -206,6 +206,33 @@ describe('useAnalytics', () => {
             expect(stats.averageSessionLength).toBeNull();
         });
 
+        /** Criterion 6: 120 words in 60 s of speech inside a 90 s recording, on both sides of the switch to the database summary. */
+        describe('the all-session pace at 20 and 21 sessions', () => {
+            const takes = (n: number, over: Record<string, unknown> = {}) => Array.from({ length: n }, (_, i) => ({ id: `t${i}`, created_at: '2026-12-01T00:00:00Z', duration: 90,
+                total_words: 120, wpm: 120, filler_counts: { um: 1 }, pause_metrics: { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2, speechSpanSeconds: 60 }, ...over }));
+            const shown = async (sessions: unknown[], overall: Record<string, unknown>) => {
+                (usePracticeHistory as Mock).mockReturnValue({ data: sessions, isLoading: false, error: null });
+                (getSessionCount as Mock).mockResolvedValue(sessions.length);
+                (getAnalyticsSummary as Mock).mockClear().mockResolvedValue({ ...rpcSummary({ totalSessions: sessions.length, ...overall }) });
+                const { result } = renderHook(() => useAnalytics(), { wrapper });
+                await vi.waitFor(() => expect(statsOf(result).totalSessions).toBe(sessions.length));
+                return { stats: statsOf(result), asked: (getAnalyticsSummary as Mock).mock.calls.length > 0 };
+            };
+            // The summary's own numbers for these rows are proven in tests/db/analytics-summary-rpc.integration.test.ts.
+            it('20 sessions use the app’s average, 21 the corrected summary, and both are 120 over every session', async () => {
+                const at20 = await shown(takes(20), {});
+                expect(at20).toMatchObject({ asked: false, stats: { averageWPM: 120, paceSessionCount: 20 } });
+                const at21 = await shown(takes(21), { avgWpm: 120, wpmContributorCount: 21, paceMethod: 'speech_span' });
+                expect(at21).toMatchObject({ asked: true, stats: { averageWPM: 120, paceSessionCount: 21 } });
+            });
+            it('a summary without the correction is never shown once a take was measured over its speech', async () => {
+                expect((await shown(takes(21), { avgWpm: 80, wpmContributorCount: 21 })).stats.averageWPM).toBeNull();
+            });
+            it('CONTROL: with only older takes, that summary still counts', async () => {
+                expect((await shown(takes(21, { pause_metrics: null, wpm: 80 }), { avgWpm: 80, wpmContributorCount: 21 })).stats.averageWPM).toBe(80);
+            });
+        });
+
         it('reports pause rhythm as unknown because the RPC does not compute it', async () => {
             const result = await renderWithRpc(rpcSummary());
             expect(statsOf(result).avgPausesPerMin).toBeNull();

@@ -17,6 +17,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { savedPauseSeconds } from './rwtDeliveryMarkers';
 
 type Answer = { result: 'PASS' | 'FAIL' | 'NOT RUN'; facts: Record<string, unknown> };
 type Expected = Answer | { value: Record<string, unknown>; result?: undefined };
@@ -59,7 +60,7 @@ export const NUMERIC_CONSUMER_PATHS: readonly string[] = Object.freeze(harness.C
  * blob 52eec0141fa42e046a88f05d46af1bc3e5d21afd at c921a3506da0008feb523f7059e775bf774944f8 (also served at bc634c5e); the other
  * three are byte-identical to the historical set there.
  */
-export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[]; fillers?: 'counted'; method?: 'same-only' }> = Object.freeze([
+export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; sha256: readonly string[]; fillers?: 'counted'; method?: 'same-only'; pace?: 'same-only' }> = Object.freeze([
     Object.freeze({ id: 'historical-5a7bf6a1', sealedAt: harness.SOURCE_SHA, sha256: Object.freeze(harness.CONSUMERS.map((c) => c.snapshotSha256)) }),
     Object.freeze({
         id: 'registered-repeat-c921a350', sealedAt: 'c921a3506da0008feb523f7059e775bf774944f8', sha256: Object.freeze([
@@ -125,6 +126,16 @@ export const NUMERIC_SOURCE_SETS: ReadonlyArray<{ id: string; sealedAt: string; 
             'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
             '9cc6646485f400c0ed2c20b44e57fa33135c8d0bb3989d8b072b200b79527cae',
             '1d1e9adae0fe8fe8d8903ffe22afab57cc9218bb39e543d06810e950959a1a86',
+            '962c56003a5ba10796a54a86981f8088672930962bfe7664afdae2310de8d3e3',
+        ]),
+    }),
+    // Criterion 6: pace, and the legacy score made from it, are compared only between takes measured over the same part (all of the recording,
+    // or first speech to last), so the loader and the panel changed. `pace: 'same-only'` makes that comparison unavailable otherwise.
+    Object.freeze({
+        id: 'same-pace-method-0102', sealedAt: 'the change that compares pace only between takes that measured it the same way', fillers: 'counted' as const, method: 'same-only' as const, pace: 'same-only' as const, sha256: Object.freeze([
+            'f562c249f25daaf52fc1cc5aec2b740b985a8b4200298cbc906b5053db8ceaad',
+            '39f59fe2a78b06fc5c10ce04891e8141bf51f698ad284308408428ed95c31e52',
+            '967df4b31a5d423e301f3b560fafd9d6f7c650f105f6a00695704cde3bc15a88',
             '962c56003a5ba10796a54a86981f8088672930962bfe7664afdae2310de8d3e3',
         ]),
     }),
@@ -285,6 +296,18 @@ export async function readExpectedActive(args: NumericActiveArgs, options: { rea
         if (methods[0] === null || methods[1] === null) return { value: { status: 'unavailable' } };
         if (methods[0] !== methods[1]) return { value: { status: 'unavailable', reason: FILLER_METHODS_DIFFER, marked: !methods.includes('plain') } };
     }
+    // A filler comparison does not use pace. Every other one needs both takes' pace measured over the same, readable part.
+    if (sealed?.pace === 'same-only' && !expected.result && expected.value.status === 'available' && expected.value.metric !== 'filler_rate') {
+        const parts: Array<ReturnType<typeof savedPauseSeconds>> = [];
+        for (const id of [sourceSessionId, repeatSessionId]) {
+            const take = await db.from('sessions').select('id,user_id,pause_metrics,duration').eq('id', id).maybeSingle();
+            if (take?.error || !take) notRun('G03 pace measuring method unavailable');
+            const row = take.data as Row | null;
+            if (row?.id !== id || row.user_id !== c.account.id) return answer('FAIL', 'pace-method-identity-mismatch');
+            parts.push(savedPauseSeconds(row.pause_metrics, row.duration));
+        }
+        if (!parts[0] || !parts[1] || parts[0].method !== parts[1].method) return { value: { status: 'unavailable', reason: PACE_METHODS_DIFFER } };
+    }
     if (expected.result || !counted || expected.value.metric !== 'filler_rate' || expected.value.status !== 'available') return expected;
     // Both takes are re-measured from their own saved rows, never from the page; either side uncountable means the panel shows no values.
     const percents: Array<number | null> = [];
@@ -316,6 +339,8 @@ function countedObservation(observation: unknown): unknown {
 
 /** The saved methods are both known and differ, so the page must show no values (#1818). */
 const FILLER_METHODS_DIFFER = 'filler-methods-differ';
+/** The two paces were not measured over the same readable part, so the page must show no values. Showing some is a failure; showing none stays the harness's own NOT RUN. */
+const PACE_METHODS_DIFFER = 'pace-methods-differ';
 /** ProgressPanel.tsx RepeatValues, for a comparison with no values; a unit test keeps the two equal. */
 export const NO_VALUES_TEXT = 'The original and repeat values for this comparison are not available.';
 
@@ -331,8 +356,8 @@ export async function observeActive(args: NumericActiveArgs, options: { readBlob
     const verdict = harness.verify(expected, value.measurement === 'counted_fillers' ? countedObservation(observation) : observation);
     // The harness has found the right, settled page and no expected values. Values shown for two methods that differ are a failure. The difference is
     // a reason only when both takes carry their own mark and the page says it has no values: a take with no mark proves nothing.
-    if (value.reason !== FILLER_METHODS_DIFFER || verdict.facts?.reason !== 'source-comparison-evidence-unavailable') return verdict;
+    if ((value.reason !== FILLER_METHODS_DIFFER && value.reason !== PACE_METHODS_DIFFER) || verdict.facts?.reason !== 'source-comparison-evidence-unavailable') return verdict;
     const seen = observation as { count?: unknown; visible?: unknown; text?: unknown };
     if (seen.count === 1 && seen.visible === true && String(seen.text).replace(/\s+/g, ' ').trim() === NO_VALUES_TEXT) return value.marked === true ? answer('NOT RUN', FILLER_METHODS_DIFFER) : verdict;
-    return /→/.test(String(seen.text)) ? answer('FAIL', 'values-shown-across-filler-methods') : verdict;
+    return /→/.test(String(seen.text)) ? answer('FAIL', value.reason === PACE_METHODS_DIFFER ? 'values-shown-across-pace-methods' : 'values-shown-across-filler-methods') : verdict;
 }

@@ -21,7 +21,7 @@ import { ACCOUNT_CLOSURE_REPLAY_RETENTION_MIGRATION, ACCOUNT_COMPLETION_QUALIFIC
   STRICT_APP_INSTANCE_MIGRATION, TAKE_CROSSES_EXPIRY_MIGRATION, TRIAL_RETRY_SAVE_MIGRATION, ONE_COACHING_GENERATION_MIGRATION,
   COACHING_CHARGED_DAY_MIGRATION, FOCUS_DECIDED_BY_MIGRATION, TRANSCRIPT_POINTS_MIGRATION,
   FEEDBACK_REPLY_EMAIL_MIGRATION, PAID_ACCOUNT_DELETION_MIGRATION, STRIPE_REFUND_FOLLOWUPS_MIGRATION,
-  SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
+  SERVICE_ONLY_RPC_GRANTS_MIGRATION, FINISHED_ZERO_FILLER_MIGRATION, COACHING_CHARGE_ONCE_MIGRATION, ONE_PACE_METHOD_MIGRATION, REMOVE_SAVED_TRANSCRIPT_MIGRATION, EXACT_MIGRATION_ALLOWLIST } from '../../scripts/lib/exactMigrationGate.mjs';
 
 const DIR = 'backend/supabase/migrations';
 const NEVER = NEVER_BILLED_DELETION_MIGRATION;
@@ -529,6 +529,66 @@ describe('the Edge release snapshot on the installed ledger (PGlite)', () => {
       await pg.exec(restore);
     }
     await pg.exec(chargeAfter);
+    expect((await verify()).passed).toBe(true);
+
+    // The one-method average pace is the last row, directly after that charge: one function body and nothing else.
+    const onePace = ONE_PACE_METHOD_MIGRATION;
+    const pace = 'public.get_analytics_summary__unguarded(uuid)';
+    const [paceBefore, paceAfter] = ['preflight', 'postflight'].map(kind => readFileSync(`scripts/one-pace-method-db-${kind}.sql`, 'utf8'));
+    expect(() => contract([...ledger.filter(v => v !== chargeOnce.version), onePace.version])).toThrow();
+    expect(() => contract([...ledger, onePace.version, '20270102140001'])).toThrow();
+    await executeRetrySql('scripts/one-pace-method-db-preflight.sql');
+    await refused(paceAfter, 'ONE_PACE_METHOD_LEDGER_MISMATCH');
+    await executeRetrySql(join(DIR, onePace.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [onePace.version]);
+    ledger.push(onePace.version);
+    await executeRetrySql('scripts/one-pace-method-db-postflight.sql');
+    await refused(paceBefore, 'ONE_PACE_METHOD_LEDGER_MISMATCH');
+    const [kept, paced] = [contract(ledger.slice(0, -1)).expected, contract(ledger).expected];
+    expect(Object.keys(paced).filter(key => paced[key] !== kept[key])).toEqual([`function:${pace}`]);
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    // Both checks refuse a changed body and a changed permission.
+    const [{ definition: paceBody }] = (await pg.query(`SELECT pg_get_functiondef('${pace}'::regprocedure) AS definition`)).rows;
+    for (const [drift, restore] of [[paceBody.replace(/BEGIN/, 'BEGIN /* drift */'), paceBody],
+      [`GRANT EXECUTE ON FUNCTION ${pace} TO anon`, `REVOKE EXECUTE ON FUNCTION ${pace} FROM anon`],
+      [`GRANT EXECUTE ON FUNCTION ${pace} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${pace} FROM service_role`],
+      [`GRANT EXECUTE ON FUNCTION ${pace} TO authenticated`, `REVOKE EXECUTE ON FUNCTION ${pace} FROM authenticated`]]) {
+      await pg.exec(drift);
+      await refused(paceAfter, 'ONE_PACE_METHOD_CATALOG_MISMATCH');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(paceAfter);
+    expect((await verify()).passed).toBe(true);
+
+    // Removing one saved transcript is the last row, directly after that pace: one new function and nothing else.
+    const removal = REMOVE_SAVED_TRANSCRIPT_MIGRATION;
+    const remove = 'public.remove_saved_transcript_v1(uuid)';
+    const [removeBefore, removeAfter] = ['preflight', 'postflight'].map(kind => readFileSync(`scripts/remove-saved-transcript-db-${kind}.sql`, 'utf8'));
+    expect(() => contract([...ledger.filter(v => v !== onePace.version), removal.version])).toThrow();
+    expect(() => contract([...ledger, removal.version, '20270102150001'])).toThrow();
+    await executeRetrySql('scripts/remove-saved-transcript-db-preflight.sql');
+    await refused(removeAfter, 'REMOVE_SAVED_TRANSCRIPT_LEDGER_MISMATCH');
+    await executeRetrySql(join(DIR, removal.file));
+    await pg.query('INSERT INTO supabase_migrations.schema_migrations VALUES ($1)', [removal.version]);
+    ledger.push(removal.version);
+    await executeRetrySql('scripts/remove-saved-transcript-db-postflight.sql');
+    await refused(removeBefore, 'REMOVE_SAVED_TRANSCRIPT_LEDGER_MISMATCH');
+    const [withPace, removable] = [contract(ledger.slice(0, -1)).expected, contract(ledger).expected];
+    expect(Object.keys(removable).filter(key => removable[key] !== withPace[key])).toEqual([`function:${remove}`]);
+    expect(await verify()).toMatchObject({ profile: 'post-129-completion-settlement', passed: true });
+    // Both checks refuse a changed body and a changed permission.
+    const [{ definition: removeBody }] = (await pg.query(`SELECT pg_get_functiondef('${remove}'::regprocedure) AS definition`)).rows;
+    for (const [drift, restore] of [[removeBody.replace(/BEGIN/, 'BEGIN /* drift */'), removeBody],
+      [`GRANT EXECUTE ON FUNCTION ${remove} TO anon`, `REVOKE EXECUTE ON FUNCTION ${remove} FROM anon`],
+      [`GRANT EXECUTE ON FUNCTION ${remove} TO service_role`, `REVOKE EXECUTE ON FUNCTION ${remove} FROM service_role`],
+      [`REVOKE EXECUTE ON FUNCTION ${remove} FROM authenticated`, `GRANT EXECUTE ON FUNCTION ${remove} TO authenticated`]]) {
+      await pg.exec(drift);
+      await refused(removeAfter, 'REMOVE_SAVED_TRANSCRIPT_CATALOG_MISMATCH');
+      await expect(verify()).rejects.toThrow(/T2 catalog mismatch/);
+      await pg.exec(restore);
+    }
+    await pg.exec(removeAfter);
     expect((await verify()).passed).toBe(true);
 
     // An Edge release that switches deletion off itself reads the same ledger while deletion may still be on. Every other rule holds.

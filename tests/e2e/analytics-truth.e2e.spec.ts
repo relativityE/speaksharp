@@ -23,7 +23,7 @@ const transcript = [
  * fixture above and the controlled recording length, never produced by the app's own functions:
  *   words   = 24 (each letter/number run is one word; "um" is a word)
  *   fillers = 1  (um; like/actually/basically are discourse markers, not counted unless opted in)
- *   WPM     = 24 ÷ (seconds / 60)
+ *   WPM     = 24 ÷ (seconds from the first sound to the last / 60); this take is spoken from Start to Stop, so that is its length
  *   clarity = round(100 − 1.5 × (1/24 × 100) − pace penalty)
  *             pace penalty = 0 within 90–170 wpm, min(15, (90 − wpm) / 3) below 90
  *   10 s → 144 wpm, 100 − 6.25 − 0 = 93.75 → 94
@@ -51,9 +51,35 @@ const readSavedRows = (page: Page): Promise<SavedRow[]> => page.evaluate(() => {
   return raw ? (JSON.parse(raw) as { sessions: SavedRow[] }).sessions : [];
 });
 
+type SoundRuntime = Window & {
+  __TRANSCRIPTION_SERVICE__?: { handleAudioData?: (frame: Float32Array) => void };
+  useSessionStore?: { getState: () => { pauseMetrics: { speechSpanSeconds?: number } } };
+};
+const FRAME_MS = 100;
+
+/**
+ * Speech all the way from `from` to `from + elapsedMs` on the page's fixed clock, which is left at the end. In test mode the app's
+ * microphone never sends a frame, so its pause detector hears nothing and a take saves no pace, as it should. The sound goes in at the
+ * same entry point the microphone uses, and the app's own detector measures it. Every fourth frame is near silence, as between words,
+ * and too short to be a pause.
+ */
+async function speakUntil(page: Page, from: number, elapsedMs: number): Promise<void> {
+  for (let frame = 0; frame * FRAME_MS <= elapsedMs; frame += 1) {
+    await page.clock.setFixedTime(from + frame * FRAME_MS);
+    await page.evaluate((level) => {
+      const runtime = (window as SoundRuntime).__TRANSCRIPTION_SERVICE__;
+      if (typeof runtime?.handleAudioData !== 'function') throw new Error('the app has no way in for sound');
+      runtime.handleAudioData(new Float32Array(1600).fill(level));
+    }, frame % 4 === 2 ? 0.0005 : 0.2);
+  }
+  // The app updates its pause numbers about once a second. This is its own measurement, not a number set here.
+  await expect.poll(() => page.evaluate(() => (window as SoundRuntime).useSessionStore?.getState().pauseMetrics.speechSpanSeconds), { timeout: 15_000 })
+    .toBe(elapsedMs / 1000);
+}
+
 /**
  * One Private take whose Start→Stop length is set by the test, not slept: Date is fixed at a current-time T0 for Start
- * and moved to T0 + elapsedMs for Stop (timers keep running). Checks the Session review, then returns the ONE row this
+ * and moved to T0 + elapsedMs for Stop (timers keep running), with speech all the way through. Checks the Session review, then returns the ONE row this
  * take created and saved.
  */
 async function recordTake(page: Page, take: Take, retainTranscript = false): Promise<SavedRow> {
@@ -72,7 +98,7 @@ async function recordTake(page: Page, take: Take, retainTranscript = false): Pro
   await simulateTranscription(page, transcript, true);
   await expect(page.getByTestId(TEST_IDS.LIVE_TRANSCRIPT)).toContainText('target phrase');
 
-  await page.clock.setFixedTime(t0 + take.elapsedMs);
+  await speakUntil(page, t0, take.elapsedMs);
   await stopRecording(page);
   await expect(page.locator('html')).toHaveAttribute('data-session-persisted', 'true', { timeout: 15_000 });
   expect(await page.evaluate(() => (window as unknown as { __e2eCompleteSessionV2Calls__?: number }).__e2eCompleteSessionV2Calls__)).toBe(1);
@@ -137,7 +163,7 @@ test(`Gate 2 mocked private: a 10-second take shows its exact metrics on Analyti
 });
 
 test(`Gate 2 mocked private: CONTROL — the same take at 20 seconds shows 20-second metrics, not the 10-second ones`, async ({ page }) => {
-  // A positive duration-sensitivity control: the recording length drives what is saved and shown.
+  // A positive duration-sensitivity control: how long the person speaks drives what is saved and shown.
   const saved = await recordTake(page, TWENTY_SECONDS);
   expect(saved).toMatchObject({
     status: 'completed', duration: TWENTY_SECONDS.durationSeconds, total_words: WORDS, wpm: TWENTY_SECONDS.wpm, clarity_score: TWENTY_SECONDS.clarity,

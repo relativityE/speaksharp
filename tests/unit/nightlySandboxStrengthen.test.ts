@@ -83,13 +83,19 @@ describe('J1.e #8 — saved words and pace agree with the saved transcript', () 
         const product = src('frontend/src/utils/sessionAnalysis.ts');
         expect(product).toContain("export const countTranscriptWords = (transcript: string): number =>\n    transcript.match(/\\b[\\p{L}\\p{N}][\\p{L}\\p{N}'-]*\\b/gu)?.length ?? 0;");
         expect(product).toContain('export const calculateWpm = (wordCount: number, durationSeconds: number): number =>\n    durationSeconds > 0 ? Math.round((wordCount / durationSeconds) * 60) : 0;');
-        expect(product).toContain('const wordCount = countTranscriptWords(transcript);\n    const wpm = calculateWpm(wordCount, durationSeconds);');
+        expect(product).toContain('const wordCount = countTranscriptWords(transcript);\n    const wpm = calculateWpm(wordCount, paceSeconds ?? 0);');
         expect(countTranscriptWords(transcript)).toBe(15);
     });
     it('good: words = transcript words, wpm = round(words per minute), including a rounded duration', () => {
         expect(savedMetricsConsistency({ transcript, total_words: 15, wpm: calculateWpm(15, 10), duration: 10 })).toEqual({ status: 'PASS', reason: 'consistent' });
         // The page timed 9.6 s (wpm 94); the column holds 10.
         expect(savedMetricsConsistency({ transcript, total_words: 15, wpm: calculateWpm(15, 9.6), duration: 10 }).status).toBe('PASS');
+    });
+    it('a pace measured over the speech agrees with the speech the row says it has, and a faster one does not', () => {
+        const row = (wpm: number, pause_metrics: unknown) => ({ transcript, total_words: 15, wpm, duration: 10, pause_metrics });
+        expect(savedMetricsConsistency(row(calculateWpm(15, 6.4), { speechSpanSeconds: 6.4 })).status).toBe('PASS');
+        expect(savedMetricsConsistency(row(calculateWpm(15, 5), { speechSpanSeconds: 6.4 })).reason).toBe('wpm_not_words_per_minute');
+        expect(savedMetricsConsistency(row(calculateWpm(15, 6.4), {})).reason).toBe('wpm_not_words_per_minute');
     });
     it('bad: the #8 shapes (135→121 words, 92→81 WPM) FAIL; the old "> 0" check passed them', () => {
         const old = (r: { transcript: string; total_words: number; wpm: number; duration: number }) => r.transcript.trim().length > 0 && r.total_words > 0 && r.wpm > 0 && r.duration > 0;

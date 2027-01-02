@@ -5,6 +5,8 @@ import { useSessionStore } from '@/stores/useSessionStore';
 import { useVocalAnalysis } from '../useVocalAnalysis';
 
 const speech = () => new Float32Array(160).fill(0.2);
+/** Half a second of talk: a single frame is as short as a click, which is not speech, and a level that never dips is a hum. */
+const talk = (play: (frame: Float32Array) => void) => { for (let i = 0; i < 5; i += 1) { play(i % 2 ? new Float32Array(160).fill(0.005) : speech()); vi.advanceTimersByTime(100); } };
 
 describe('pause witness from the page detector', () => {
     beforeEach(() => { vi.useFakeTimers(); useSessionStore.getState().beginPauseTake(); });
@@ -13,7 +15,7 @@ describe('pause witness from the page detector', () => {
     it('continuous speech with no pauses is a measured zero for this take', () => {
         const { result } = renderHook(() => useVocalAnalysis());
         act(() => { result.current.setIsActive(true); });
-        act(() => { result.current.processAudioFrame(speech()); });
+        act(() => { talk(result.current.processAudioFrame); });
         act(() => { result.current.setIsActive(false); });
         expect(result.current.pauseMetrics.totalPauses).toBe(0);
         expect(result.current.pauseMeasuredTake).toBe(useSessionStore.getState().pauseTake);
@@ -50,7 +52,7 @@ describe('pause witness from the page detector', () => {
     it('CASUALTY: a detector left over from an earlier take cannot vouch for the next one', () => {
         const { result } = renderHook(() => useVocalAnalysis());
         act(() => { result.current.setIsActive(true); });
-        act(() => { result.current.processAudioFrame(speech()); });
+        act(() => { talk(result.current.processAudioFrame); });
         act(() => { useSessionStore.getState().beginPauseTake(); });
         act(() => { result.current.setIsActive(false); });
         useSessionStore.getState().setPauseMetrics({ ...result.current.pauseMetrics, totalPauses: 9 }, result.current.pauseMeasuredTake);

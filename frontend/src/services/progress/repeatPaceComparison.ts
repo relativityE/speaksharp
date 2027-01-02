@@ -1,4 +1,5 @@
 import type { ExclusionReason } from './buildProgressEvaluation';
+import { pacesShareMethod } from './pauseComparison';
 
 /**
  * Open Mic practice loop: compare an original take and its linked repeat on PACE, or say plainly why they cannot be
@@ -12,7 +13,8 @@ import type { ExclusionReason } from './buildProgressEvaluation';
  *   2. both evaluations are eligible                   -> otherwise `not_eligible` with the first stored reason;
  *   3. same recording setup (engine x version x model) -> otherwise `different_setup`;
  *   4. both takes have a measured pace                 -> otherwise `no_pace`;
- *   5. lengths within 0.5x-2x of each other            -> otherwise `different_length`.
+ *   5. pace measured over the same part of each take    -> otherwise `different_measurement`;
+ *   6. lengths within 0.5x-2x of each other            -> otherwise `different_length`.
  *
  * Not checkable: whether both takes used the same prompt. Open Mic stores no prompt identity, so no rule pretends to.
  *
@@ -30,9 +32,11 @@ export interface PaceTake {
     durationSeconds: number | null;
     wpm: number | null;
     cohortKey: string | null;
+    /** The take's saved `pause_metrics`, which says which part of the take its pace was measured over. */
+    measurements: unknown;
 }
 
-export type PaceCantCompareReason = 'not_open_mic' | 'not_eligible' | 'different_setup' | 'no_pace' | 'different_length';
+export type PaceCantCompareReason = 'not_open_mic' | 'not_eligible' | 'different_setup' | 'no_pace' | 'different_measurement' | 'different_length';
 
 export type RepeatPaceComparison =
     | {
@@ -73,6 +77,9 @@ export function comparePace(original: PaceTake | null, repeat: PaceTake | null):
     if (!original.cohortKey || original.cohortKey !== repeat.cohortKey) return { status: 'cant_compare', reason: 'different_setup' };
     if (!positive(original.wpm) || !positive(repeat.wpm)) return { status: 'cant_compare', reason: 'no_pace' };
     if (!positive(original.durationSeconds) || !positive(repeat.durationSeconds)) return { status: 'cant_compare', reason: 'different_length' };
+    if (!pacesShareMethod({ pause_metrics: original.measurements, duration: original.durationSeconds }, { pause_metrics: repeat.measurements, duration: repeat.durationSeconds })) {
+        return { status: 'cant_compare', reason: 'different_measurement' };
+    }
     const ratio = repeat.durationSeconds / original.durationSeconds;
     if (ratio < PACE_LENGTH_RATIO.MIN || ratio > PACE_LENGTH_RATIO.MAX) return { status: 'cant_compare', reason: 'different_length' };
     const changePercent = ((repeat.wpm - original.wpm) / original.wpm) * 100;

@@ -56,7 +56,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'what-is-saved',
                 question: 'What is saved after a session?',
                 answer: [
-                    'Your session measurements — detected fillers, pace and pause rhythm — are saved. Audio is never saved. Transcript text is stored in your account only if you opt in to saving it. Only your most recent saved transcript remains available in session history; older measurements can remain.',
+                    'Your session measurements — detected fillers, pace and pause rhythm — are saved. Audio is never saved. Transcript text is stored in your account only if you opt in to saving it. Only your most recent saved transcript remains available in session history; older measurements can remain. To remove it yourself, open the session from Progress and choose Remove transcript: the text and its AI review go, and your measurements stay.',
                     'AI coaching is a separate choice and requires a saved transcript. When you choose AI coaching, the transcript and available delivery measurements are sent to an AI service to write your review: detected fillers per minute, words per minute and measured pause rhythm. Focus Points also uses the saved point evidence. In Open Mic, the same request rates your main idea, support and ending as clear, partly or missing for your score; those ratings stay with the session’s measurements even after its transcript and review are removed. The Privacy Policy explains what is shared with the AI service.',
                 ],
             },
@@ -105,7 +105,7 @@ export const FAQ_SECTIONS: readonly FaqSection[] = [
                 id: 'progress-focus',
                 question: 'What does the Progress focus change?',
                 answer: [
-                    'Focus changes which cards and trends you see. It doesn’t change your goals. Speak Clearly, the default, shows your pace, pauses per minute, fillers per minute and Session improvement. Track Progress shows how much you practice. Custom lets you pick the cards and trends yourself.',
+                    'Focus changes which cards and trends you see. It doesn’t change your goals. Speak Clearly, the default, shows your pace, pauses per minute, fillers per minute and Session improvement. Track Progress shows how much you practice. Custom lets you pick the cards and trends yourself. Every focus also shows your overall score over time, and how many of your Focus Points you made once you have a Focus Points session.',
                     'Your choice is saved for your account on this browser, and “Reset to default” in the focus menu returns to Speak Clearly.',
                 ],
             },

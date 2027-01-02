@@ -47,6 +47,23 @@ const MAX_PAIR: Pair = {
 };
 
 /**
+ * Speech from now on, in real time. Call it before the page opens; sound outside a take is ignored by the app. In test mode the app's
+ * microphone never sends a frame, so its pause detector hears nothing and a take saves no pace, as it should. The sound goes in at the
+ * same entry point the microphone uses, 0.1 s at a time. Every fourth frame is near silence, as between words, and too short to be a pause.
+ */
+async function speakThroughout(page: Page): Promise<void> {
+    await page.addInitScript(() => {
+        let frame = 0;
+        window.setInterval(() => {
+            const samples = new Float32Array(1600).fill(frame % 4 === 2 ? 0.0005 : 0.2);
+            frame += 1;
+            (window as Window & { __TRANSCRIPTION_SERVICE__?: { handleAudioData?: (frame: Float32Array) => void } })
+                .__TRANSCRIPTION_SERVICE__?.handleAudioData?.(samples);
+        }, 100);
+    });
+}
+
+/**
  * One scripted answer per review request: the persisted pair, an HTTP status, a request that never arrived, or the pair
  * HELD in flight until the spec releases it (`__releaseReview1474__`).
  */
@@ -167,6 +184,7 @@ async function expectIsolated(isolation: Isolation) {
 }
 
 async function recordSavedTake(page: Page, answers: Answer[], pair: Pair = PAIR): Promise<() => Promise<number>> {
+    await speakThroughout(page);
     await programmaticLoginWithRoutes(page, { userType: 'pro', practicePrivacy: { transcriptSave: true, aiCoaching: true } });
     await navigateToRoute(page, '/session');
     const requests = await scriptReview(page, answers, pair);

@@ -7,10 +7,11 @@
  */
 import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
+import { pauseDenominatorSeconds, pauseMethodOf } from '../../frontend/src/contracts/pauseMethod';
 import { PDF_SAVED_COLUMNS } from '../live/helpers/rwtPdfTruth';
 import {
     deliveryMarkerVerdict, deliverySaveConfirmed, deliverySignalsVerdict, focusDeliveryAfterSaveVerdict, readSessionRowMarkersInPage,
-    FOCUS_STRIP_REASONS, savedDeliverySignals, savedFillerRate, SIGNAL_REASON_WORDS,
+    FOCUS_STRIP_REASONS, savedDeliverySignals, savedFillerRate, savedPauseSeconds, SIGNAL_REASON_WORDS,
     type MarkerRead,
 } from '../live/helpers/rwtDeliveryMarkers';
 
@@ -108,6 +109,23 @@ describe('savedDeliverySignals: the seeded J9.a row and the #38 smoke cases', ()
         expect(savedDeliverySignals({ wpm: 80, duration: 60, pause_metrics: { pausesPerMinute: 5, totalPauses: 5 } }).pauses)
             .toEqual({ state: 'unavailable', reason: 'incomplete_pause_metrics' });
         expect(savedDeliverySignals({ wpm: 80, duration: 0, pause_metrics: { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2 } }).pauses).toEqual({ state: 'unavailable', reason: 'no_duration' });
+    });
+    it('pauses are divided by the speech a new take saved, and by the whole recording only without that mark; an unusable length is unavailable', () => {
+        const row = (more: Record<string, unknown>, duration: unknown = 90) => ({ wpm: 80, duration, pause_metrics: { silencePercentage: 10, transitionPauses: 2, extendedPauses: 1, longestPause: 2, ...more } });
+        expect(savedDeliverySignals(row({ speechSpanSeconds: 60 })).pauses).toEqual({ state: 'measured', value: 3 });
+        expect(deliveryMarkerVerdict(measured('2.0', 'Pauses (/min): 2.0'), savedDeliverySignals(row({ speechSpanSeconds: 60 })).pauses)).toEqual({ status: 'FAIL', reason: 'not_saved' });
+        for (const bad of [0, -1, null, '60', Number.NaN, 95.5, 3_601]) {
+            expect([bad, savedDeliverySignals(row({ speechSpanSeconds: bad })).pauses]).toEqual([bad, { state: 'unavailable', reason: 'unusable_speech_span' }]);
+        }
+    });
+    it('savedPauseSeconds says what the app says for every kind of saved measurement', () => {
+        for (const pm of [null, undefined, {}, { speechSpanSeconds: 60 }, { speechSpanSeconds: 94.9 }, { speechSpanSeconds: 95 }, { speechSpanSeconds: 95.1 }, { speechSpanSeconds: 0 }, { speechSpanSeconds: null }, { speechSpanSeconds: '60' }, { speechSpanSeconds: 3_601 }, [], 'x', 5]) {
+            for (const d of [90, 0, null, '90', 4_000]) {
+                const mine = savedPauseSeconds(pm, d);
+                const seconds = pauseDenominatorSeconds(pm, d);
+                expect([pm, d, mine]).toEqual([pm, d, seconds === null ? null : { method: pauseMethodOf(pm), seconds }]);
+            }
+        }
     });
     it('an untouched all-zero pause object is unavailable on a reopened row, never a measured 0; an unread row is unread', () => {
         expect(savedDeliverySignals({ wpm: 80, duration: 30, pause_metrics: ZERO }).pauses).toEqual({ state: 'unavailable', reason: 'all_zero_pause_metrics' });
@@ -285,7 +303,7 @@ describe('wiring: the J3 row and the J9.a reads use #2300\'s marker names, and t
         const STRIP = readFileSync('frontend/src/components/session/FocusDeliveryStrip.tsx', 'utf8');
         for (const k of ['pace', 'pauses', 'fillers']) expect(DASH).toContain('id={`session-row-' + k + '-${session.id}`}');
         expect(DASH).toMatch(/data-state=\{value === null \? 'unavailable' : 'measured'\}\s+data-value=\{value \?\? undefined\}\s+data-reason=/);
-        expect(DASH).toContain('calculateRatePerMinute(getSessionPauseCount(session), seconds, 1)');
+        expect(DASH).toContain('calculateRatePerMinute(getSessionPauseCount(session), pauseDenominatorSeconds(session.pause_metrics, seconds) ?? 0, 1)');
         expect(STRIP).toContain('data-testid={`focus-delivery-${key}`}');
         expect(STRIP).toContain('data-testid="focus-delivery-signals-reason"');
     });

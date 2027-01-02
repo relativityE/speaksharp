@@ -24,6 +24,9 @@ import { GoalsSection } from './analytics/GoalsSection';
 import { InterruptedTakesSection, type InterruptedTakesReadFailed } from './analytics/InterruptedTakes';
 import { SessionComparisonDialog } from './analytics/SessionComparisonDialog';
 import { TrendsCard } from './analytics/TrendsCard';
+import { pauseDenominatorSeconds } from '@/contracts/pauseMethod';
+import { PACE_PAUSE_LEFT_OUT_COPY, pacesShareMethod, pausesShareMethod } from '@/services/progress/pauseComparison';
+import { RemoveTranscript } from './analytics/RemoveTranscript';
 import { LEGACY_CLEAR_DELIVERY_LABEL } from './progress/repeatOutcomeCopy';
 import type { TrendDataPoint } from './analytics/trendMetrics';
 import { FILLERS_MIXED_METHODS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
@@ -58,7 +61,7 @@ import { TEST_IDS } from '@/constants/testIds';
 import { isPro as checkIsPro } from '@/constants/subscriptionTiers';
 import { arePaymentsEnabled } from '@/config/appRuntimeConfig';
 import { useQuery } from '@tanstack/react-query';
-import { loadLatestImprovement, type SessionImprovement } from '@/services/progress/sessionImprovement';
+import { loadAssessmentTrend, loadLatestImprovement, TREND_SESSIONS, type SessionImprovement } from '@/services/progress/sessionImprovement';
 import { DEFAULT_CUSTOM_PICKS, readCustomPicks, writeCustomPicks, type CustomAnalysisSlideId, type CustomPicks, type CustomStatCardId } from '@/lib/progressCustomPicks';
 import { readProgressFocus, writeProgressFocus, type ProgressFocusId } from '@/lib/progressFocusPreference';
 import { latestScoredNote, sessionImprovementChangeLabel, sessionImprovementReason, sessionImprovementWindowDetail } from '@/services/progress/sessionImprovementCopy';
@@ -211,7 +214,7 @@ type StatCardConfig = {
     id: string;
     /** The name in the Custom picker; the card shows `getLabel` when present. */
     label: string;
-    getLabel?: (recent: RecentWindow) => string;
+    getLabel?: (recent: RecentWindow, stats: OverallStats | null) => string;
     icon: React.ReactNode;
     /** #1472: `stats` is null unless the all-time aggregate is complete; an all-time card then shows no value. */
     getValue: (stats: OverallStats | null, recent: RecentWindow) => string | number | null;
@@ -242,7 +245,9 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         id: 'speaking_pace',
         label: 'Speaking Pace',
         // PO human test 2026-12-27: the cards beside it cover the last few sessions, so this one says it covers them all.
-        getLabel: () => 'Speaking pace \u00b7 all sessions',
+        // Criterion 6: a session without a pace, or with one measured another way than the newest, is left out, and the card says how many count.
+        getLabel: (_recent, stats) => stats?.paceSessionCount && stats.paceSessionCount < Number(stats.totalSessions)
+            ? `Speaking pace \u00b7 all sessions \u00b7 ${stats.paceSessionCount} with comparable pace` : 'Speaking pace \u00b7 all sessions',
         icon: <Gauge size={24} className="text-foreground/70" />,
         getValue: (stats) => stats?.averageWPM ?? null,
         unit: 'WPM',
@@ -286,7 +291,7 @@ const STAT_CARD_OPTIONS: Array<StatCardConfig & { id: CustomStatCardId }> = [
         unit: '%',
         description: 'A limited legacy score from pace and detected fillers. Not a fluency assessment.',
         getInterpretation: (_stats, recent) => decodeClarity((recent.fillerMeasuredSessions ?? 0) > 0 ? (recent.stats?.avgClarity ?? null) : null),
-        getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}`,
+        getDetail: (_stats, recent) => `Limited legacy score, not a fluency assessment.${mixedMethodsNote(recent)}${recent.stats?.clarityPaceLeftOut ? ` ${PACE_PAUSE_LEFT_OUT_COPY}` : ''}`,
         getMissingReason: () => 'Filler counts aren\u2019t verified for these sessions, so Clear delivery can\u2019t be scored.',
     },
     {
@@ -534,8 +539,9 @@ const takeRates = (session: PracticeSession) => {
     return {
         // #1306 metrics-only: a metric shows iff its value is persisted (metric-presence provenance).
         wpm: typeof session.wpm === 'number' ? metrics.wpm : null,
-        pausesPerMin: seconds > 0 && hasValidPauseEvidence(session.pause_metrics)
-            ? calculateRatePerMinute(getSessionPauseCount(session), seconds, 1) : null,
+        // Criterion 6: divided by the part of the take its pauses were measured over.
+        pausesPerMin: pausesShareMethod(session, session)
+            ? calculateRatePerMinute(getSessionPauseCount(session), pauseDenominatorSeconds(session.pause_metrics, seconds) ?? 0, 1) : null,
         fillersPerMin: seconds > 0 && metrics.fillerCount !== null
             ? calculateRatePerMinute(metrics.fillerCount, seconds, 1) : null,
     };
@@ -544,13 +550,15 @@ const takeRates = (session: PracticeSession) => {
 /** A count ran over this take's words and found no filler. Its 0.0 is shown with "best effort", because a count can miss some. */
 const noneDetected = (s: PracticeSession) => countedFillerEvidence({ filler_counts: s.filler_counts, total_words: s.total_words }).kind === 'zero_detected';
 
+const comparedPauses = (s: React.ComponentProps<typeof SessionComparisonDialog>['sessions'][number]) => ({ pause_metrics: s.measurements, duration: s.duration_seconds });
+
 /** PO 2026-12-27: Compare was a small tick box nobody would find. It is now the first thing under Recent sessions, with its answer started. */
 const CompareBand: React.FC<{ sessions: React.ComponentProps<typeof SessionComparisonDialog>['sessions']; onCompare: () => void }> = ({ sessions: [before, after], onCompare }) => {
     const change = (name: string, a: number | null, b: number | null, decimals: number, unit = '') =>
         a === null || b === null ? null : `${name} ${a.toFixed(decimals)} \u2192 ${b.toFixed(decimals)}${unit}`;
     const changes = [
-        change('Pace', before.wpm, after.wpm, 0),
-        change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute'),
+        pacesShareMethod(comparedPauses(before), comparedPauses(after)) ? change('Pace', before.wpm, after.wpm, 0) : null,
+        pausesShareMethod(comparedPauses(before), comparedPauses(after)) ? change('Pauses', before.pauses_per_min, after.pauses_per_min, 1, ' a minute') : null,
         sameFillerMethod(before.measurements, after.measurements) ? change('Fillers', before.fillers_per_min, after.fillers_per_min, 1, ' a minute') : null,
     ].filter(Boolean);
     return (
@@ -782,7 +790,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         return {
             product: s.product ?? null, wpm, measurements: s.pause_metrics,
             pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
-            silencePercent: hasValidPauseEvidence(s.pause_metrics) ? s.pause_metrics?.silencePercentage ?? null : null,
+            silencePercent: pausesShareMethod(s, s) ? s.pause_metrics?.silencePercentage ?? null : null,
             fillersPerMin: fillersPerMin === null ? null : Number(fillersPerMin),
         };
     }), [sessionHistory]);
@@ -813,19 +821,25 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
         let previousDay = '';
         const scorable = (s: PracticeSession, metrics: ReturnType<typeof getSessionAnalysisMetrics>) =>
             metrics.isClarityScorable && typeof s.clarity_score === 'number' && metrics.fillerCount !== null;
-        const charted = sessionHistory.slice(0, 10);
-        // #1818: this score is built from the filler count, so it is drawn only for takes counted the way the newest scored one was.
-        const newestScored = charted.find((s) => scorable(s, getSessionAnalysisMetrics(s)));
+        const charted = sessionHistory.slice(0, TREND_SESSIONS);
+        // #1818, criterion 6: this score is built from the filler count and the pace, so it is drawn only for takes whose fillers were
+        // counted, and whose pace was measured, the way the newest scored one's were.
+        const newestScored = charted.find((s) => pacesShareMethod(s, s) && scorable(s, getSessionAnalysisMetrics(s)));
+        const newestPauses = charted.find((s) => pausesShareMethod(s, s));
+        const newestPace = charted.find((s) => typeof s.wpm === 'number' && pacesShareMethod(s, s));
         return charted.reverse().map((s, i) => {
             const metrics = getSessionAnalysisMetrics(s);
             // #1047: gate EVERY transcript-derived trend point on transcript-state provenance, not numeric
             // presence — a not_captured/expired session's sentinel 0/{} must never chart as a real point.
             // null = omitted point (Recharts renders a gap).
-            const wpmShowable = typeof s.wpm === 'number';
+            // Criterion 6: and only when its pace was measured the way the newest measured one was.
+            const wpmShowable = typeof s.wpm === 'number' && newestPace !== undefined && pacesShareMethod(newestPace, s);
             const fillerShowable = metrics.fillerCount !== null;
             // PO 2026-12-23: the Clear delivery trend leaves out takes whose fillers weren't measured.
             const clarityMeasured = scorable(s, metrics);
-            const clarityShowable = clarityMeasured && sameFillerMethod(newestScored?.pause_metrics, s.pause_metrics);
+            const clarityCountedAlike = newestScored !== undefined && sameFillerMethod(newestScored.pause_metrics, s.pause_metrics);
+            const clarityPacedAlike = newestScored !== undefined && pacesShareMethod(newestScored, s);
+            const clarityShowable = clarityMeasured && clarityCountedAlike && clarityPacedAlike;
             // #1258 D8: one date label per calendar day (the first session of that day).
             const day = shortDate(s.created_at);
             const dayLabel = day !== previousDay ? day : '';
@@ -836,14 +850,15 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 createdAt: s.created_at,
                 product: s.product ?? null,
                 wpm: wpmShowable ? metrics.wpm : null,
+                ...(newestPace && (typeof s.wpm === 'number' || hasValidPauseEvidence(s.pause_metrics)) && !pacesShareMethod(newestPace, s) ? { pacePausesMeasuredDifferently: true as const } : {}),
                 clarity: clarityShowable ? metrics.clarityScore : null,
-                ...(clarityMeasured && !clarityShowable ? { clarityCountedDifferently: true as const } : {}),
+                ...(clarityMeasured && !clarityCountedAlike ? { clarityCountedDifferently: true as const } : {}),
+                ...(clarityMeasured && !clarityPacedAlike ? { clarityPacedDifferently: true as const } : {}),
                 fillers: fillerShowable ? metrics.fillerCount : null,
                 // #1258 D8: a session without valid pause evidence is LEFT OUT (null), never plotted as 0 — the
                 // cause of the flat 0/min line. Same validator the Pause rhythm aggregate uses.
-                pauses: hasValidPauseEvidence(s.pause_metrics)
-                    ? Number(calculateRatePerMinute(getSessionPauseCount(s), s.duration || 0, 1))
-                    : null,
+                // Criterion 6: and so is one whose pauses were measured another way than the newest measured session's.
+                pauses: newestPauses && pausesShareMethod(newestPauses, s) ? Number(takeRates(s).pausesPerMin) : null,
             };
         });
     }, [sessionHistory]);
@@ -854,6 +869,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const recent = useMemo((): RecentWindow => {
         const windowed = (sessionHistory ?? []).slice(0, RECENT_WINDOW_SESSIONS);
         if (windowed.length === 0) return { sessions: 0, stats: null, fillersPerSession: null, fillersPerMin: null };
+        const newestPauses = windowed.find((s) => pausesShareMethod(s, s));
         const measured = windowed
             .map((s) => ({ count: getSessionAnalysisMetrics(s).fillerCount, seconds: s.duration ?? 0, measurements: s.pause_metrics }))
             .filter((m): m is typeof m & { count: number } => m.count !== null);
@@ -868,17 +884,26 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
             fillersPerSession: counts.length > 0 ? counts.reduce((a, b) => a + b, 0) / counts.length : null,
             fillerMeasuredSessions: counts.length,
             fillerMethodsMixed: measured.some((m) => !sameFillerMethod(measured[0].measurements, m.measurements)),
-            pauseMeasuredSessions: windowed.filter((s) => hasValidPauseEvidence(s.pause_metrics)).length,
+            pauseMeasuredSessions: newestPauses ? windowed.filter((s) => pausesShareMethod(newestPauses, s)).length : 0,
             fillersPerMin: fillerSeconds > 0 ? Number(calculateRatePerMinute(fillerTotal, fillerSeconds, 1)) : null,
         };
     }, [sessionHistory]);
     // PO 2026-12-27: the newest session that has a score, read the way its saved review reads it. A short newest take says why it has none.
+    /** Counts removals, so the saved review is read again and never keeps showing text written from a removed transcript. */
+    const [transcriptsRemoved, setTranscriptsRemoved] = useState(0);
     const newestSessionId = sessionHistory?.[0]?.id ?? null;
     const improvementOwnerId = profile?.id ?? null;
     const improvementQuery = useQuery({
         queryKey: ['sessionImprovementV3', improvementOwnerId, newestSessionId, 'latest-scored'],
         queryFn: () => loadLatestImprovement(sessionHistory ?? [], improvementOwnerId ?? ''),
         enabled: Boolean(improvementOwnerId && newestSessionId),
+        staleTime: 60_000,
+        retry: false,
+    });
+    const assessmentTrendQuery = useQuery({
+        queryKey: ['assessmentTrend', improvementOwnerId, newestSessionId],
+        queryFn: () => loadAssessmentTrend(sessionHistory ?? [], improvementOwnerId ?? ''),
+        enabled: Boolean(!sessionId && improvementOwnerId && newestSessionId),
         staleTime: 60_000,
         retry: false,
     });
@@ -1033,7 +1058,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                 /* Session Detail View */
                 <div className="space-y-6">
                     {/* #1258 G20 (Where A): the session's saved review is the FIRST block, and owns the ONE next action. */}
-                    <SavedPracticeLoopReview sessionId={targetSession.id} sessionLabel={targetSessionLabel}
+                    <SavedPracticeLoopReview key={`${targetSession.id}:${transcriptsRemoved}`} sessionId={targetSession.id} sessionLabel={targetSessionLabel}
                         firstPartOnly={coachingReadsFirstPartOnly(resolveTranscriptView(targetSession))} />
                     {/* #1045: the Progress loop keeps its metrics and evidence; its competing "Practice this next"
                         sentence and button give way to the review's single action (PM 2026-09-25). */}
@@ -1095,7 +1120,10 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                                     <Mic className="h-5 w-5 text-signature-text" />
                                     Transcript
                                 </CardTitle>
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center justify-end gap-2">
+                                    {resolveTranscriptView(targetSession).kind === 'available' && targetSession.status === 'completed' && (
+                                        <RemoveTranscript sessionId={targetSession.id} onRemoved={() => setTranscriptsRemoved((n) => n + 1)} />
+                                    )}
                                     <Button
                                         variant="outline"
                                         size="sm"
@@ -1264,7 +1292,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             <StatCard
                                 key={option.id}
                                 icon={option.icon}
-                                label={option.getLabel?.(cardWindow) ?? option.label}
+                                label={option.getLabel?.(cardWindow, overallStats) ?? option.label}
                                 value={option.getValue(overallStats, cardWindow)}
                                 unit={option.getUnit?.(cardWindow) ?? option.unit}
                                 interpretation={option.getInterpretation?.(overallStats, cardWindow)}
@@ -1284,6 +1312,8 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
                             slideIds={displayedAnalysisSlides.map(option => option.id)}
                             trendData={trendData}
                             sessions={sessionHistory ?? []}
+                            assessment={!improvementOwnerId ? undefined : assessmentTrendQuery.data ? { status: 'ready', trend: assessmentTrendQuery.data }
+                                : { status: assessmentTrendQuery.isError ? 'failed' : 'loading' }}
                             headerAction={isCustomFocus ? (
                                 <DropdownMenu>
                                     <DropdownMenuTrigger asChild>

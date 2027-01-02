@@ -1,4 +1,5 @@
 import { PAUSES_MEASURED, PAUSES_MEASURED_KEY } from '@/contracts/pauseEvidence';
+import { isSpeechSpan, SPEECH_SPAN_KEY } from '@/contracts/pauseMethod';
 import type { TranscriptionMode } from '@/services/transcription/TranscriptionPolicy';
 import type { NextActionSignal } from '@/contracts/nextActionSignal';
 import { validateNextActionSignal } from '@/contracts/nextActionSignal';
@@ -78,6 +79,7 @@ function sanitizePauseMetrics(obj: unknown): Record<string, number> | undefined 
   for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
     if (k === FILLER_PASS_KEY && isFillerMark(v)) { out[k] = v; continue; } // #1818: the listed constants only; a draft may be from before an update
     if (k === PAUSES_MEASURED_KEY && v === PAUSES_MEASURED) { out[k] = v; continue; } // the same rule for the measured-zero mark
+    if (k === SPEECH_SPAN_KEY && isSpeechSpan(v)) { out[k] = v; continue; } // how long the speech its pauses were measured over ran
     if (!APPROVED_PAUSE_KEYS.includes(k)) return undefined;               // unknown key → whole map unavailable
     if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;   // bad value → fail closed
     out[k] = v;

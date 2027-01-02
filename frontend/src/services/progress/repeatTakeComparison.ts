@@ -10,8 +10,8 @@ export interface PointChange { before: PointLevel; after: PointLevel; labels: st
 /** One scored part in both takes. `rounding`: the whole points moved only because of rounding; what was measured did not move that way. */
 export interface PartChange { metric: ScoreMetric; before: number; after: number; max: number; rounding?: true }
 export interface RepeatTakeComparison {
-    /** `different_total`: one take is out of 80 and the other out of 100. `not_scored`: a take has no score. null: not asked for. */
-    score: { status: 'compared'; before: number; after: number; outOf: number; parts: PartChange[] } | { status: 'different_total' } | { status: 'not_scored' } | null;
+    /** `different_total`: one take is out of 80 and the other out of 100. `pauses_differ`: their pauses were measured in different ways. `not_scored`: a take has no score. null: not asked for. */
+    score: { status: 'compared'; before: number; after: number; outOf: number; parts: PartChange[] } | { status: 'different_total' } | { status: 'pauses_differ' } | { status: 'not_scored' } | null;
     /**
      * null: neither take has Focus Points (Open Mic, where a linked repeat says nothing about the topic being the same).
      * `different_set`: not proven to be one saved set, so it is not the same talk and no score is compared either.
@@ -26,6 +26,7 @@ export function compareScores(original: SessionImprovement, repeat: SessionImpro
     const before = scored(original), after = scored(repeat);
     if (!before || !after) return { status: 'not_scored' };
     if (before.outOf !== after.outOf) return { status: 'different_total' };
+    if (before.measured?.pauseMethod !== after.measured?.pauseMethod) return { status: 'pauses_differ' };
     // The same whole points each take's own breakdown shows, so the parts add up to the two scores.
     const earlier = new Map(scoreParts(before.current).map(part => [part.metric, part.earned]));
     const parts = scoreParts(after.current).map(({ metric, earned, max }): PartChange => {

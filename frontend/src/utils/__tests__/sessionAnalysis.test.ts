@@ -155,7 +155,7 @@ describe('sessionAnalysis metric truth', () => {
 
         expect(metrics.fillerCount).toBeNull();        // #1472: an empty map over saved words is unobservable — never a "0 fillers" headline
         expect(metrics.fillerData.total.count).toBe(0);
-        expect(metrics.wpm).toBe(8);                   // wpm from stored total_words (8 words / 1 min)
+        expect(metrics.wpm).toBe(0);                   // saved without a pace: none is worked out (criterion 6)
     });
 
     it('#1306: NO transcript recount — an absent (NULL) filler map is UNAVAILABLE (null), never re-derived or shown as 0', () => {
@@ -345,35 +345,21 @@ describe('normalizeFillerCounts — accepted canonical filler data ALWAYS expose
     });
 });
 
-describe('metrics-duration: pace uses the persisted RECORDING duration, not finalize-inflated wall-clock', () => {
-    // Companion to the SpeechRuntimeController fix: the controller now persists session.duration as
-    // the spoken recording length (Stop − Start), excluding the post-Stop finalize decode. This
-    // proves the analysis/detail layer divides pace by that persisted duration, so the correct value
-    // reaches the user. 750 words over a real 5:00 take = 150 WPM (top of the 130–150 target band).
+describe('metrics-duration: a saved take shows the pace it was saved with', () => {
+    // The pace is worked out once, at Stop, over the speech in the take (`contracts/paceMethod.ts`), so neither its quiet ends nor the
+    // time the final decode takes can slow it. 750 words over 5:00 of speech = 150 WPM, the top of the target band.
     const base = {
         id: 's-dur', user_id: 'u', created_at: '2026-07-13T12:00:00.000Z', updated_at: '2026-07-13T12:00:00.000Z',
-        title: '5-min take', total_words: 750, transcript: 'point one point two point three',
-        filler_words: { total: { count: 0 } }, clarity_score: null, wpm: null,
+        title: '5-min take', total_words: 750, filler_words: { total: { count: 0 } }, clarity_score: null,
     };
 
-    it('a 5:00 recording (duration=300) yields 150 WPM — the correct pace', () => {
-        const session = { ...base, duration: 300 } as unknown as PracticeSession;
-        const metrics = getSessionAnalysisMetrics(session);
+    it.each([300, 388])('whatever length was saved (%i s)', (duration) => {
+        const metrics = getSessionAnalysisMetrics({ ...base, duration, wpm: 150 } as unknown as PracticeSession);
         expect(metrics.wordCount).toBe(750);
-        expect(metrics.wpm).toBe(150); // 750 words / 5.0 min
+        expect(metrics.wpm).toBe(150);
     });
-
-    it('dividing by finalize-inflated duration (388s) would understate the SAME words to 116 WPM (the bug)', () => {
-        // Guards the exact regression: a 5:00 take whose persisted duration folded in ~88s of finalize
-        // shows ~116 WPM ("slow", below the 130 target) instead of 150 ("in target") — a ~23% miscue.
-        const good = getSessionAnalysisMetrics({ ...base, duration: 300 } as unknown as PracticeSession).wpm;
-        const buggy = getSessionAnalysisMetrics({ ...base, duration: 388 } as unknown as PracticeSession).wpm;
-        expect(good).toBe(150);
-        expect(buggy).toBe(116);
-        expect(good).toBeGreaterThan(buggy);
-        // Coaching impact: the recording duration keeps pace in the target band; the wall-clock drops it below.
-        expect(good).toBeGreaterThanOrEqual(130);
-        expect(buggy).toBeLessThan(130);
+    it('and a take saved without a pace shows none, never one over its whole length', () => {
+        expect(getSessionAnalysisMetrics({ ...base, duration: 300, wpm: null } as unknown as PracticeSession).wpm).toBe(0);
     });
 });
 

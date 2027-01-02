@@ -10,6 +10,7 @@ const tooltipValue = (metric: TrendMetric, value: number): string => {
     if (metric === 'wpm') return `${Math.round(value)} words a minute`;
     if (metric === 'clarity') return `${Math.round(value)}%`;
     if (metric === 'pauses') return `${value.toFixed(1)} pauses a minute`;
+    if (metric === 'points') return `${Math.round(value)}% of your points made`;
     return String(value);
 };
 
@@ -20,9 +21,11 @@ interface TrendChartProps {
     description?: string;
     /** #1258 D7: inside a Trends row the row is the title — render the chart alone, without the Card. */
     bare?: boolean;
+    /** The score trend only: what every score is out of. */
+    outOf?: number;
 }
 
-export const TrendChart: React.FC<TrendChartProps> = ({ data, metric, title, description, bare = false }) => {
+export const TrendChart: React.FC<TrendChartProps> = ({ data, metric, title, description, bare = false, outOf = 100 }) => {
     const chartContainer = useChartContainerReady();
     const config = metricConfig[metric];
 
@@ -51,7 +54,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({ data, metric, title, des
         return (
             <div className="rounded-lg border border-neutral-border-strong bg-white px-3 py-2 shadow-sm">
                 <p className="text-[12px] font-bold text-neutral-heading">{product}{shortDate(point.createdAt)}, {shortTime(point.createdAt)}</p>
-                <p className="text-[14px] font-semibold text-neutral-body">{tooltipValue(metric, value)}</p>
+                <p className="text-[14px] font-semibold text-neutral-body">{metric === 'score' ? `${value} out of ${outOf}` : tooltipValue(metric, value)}</p>
             </div>
         );
     };
@@ -93,7 +96,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({ data, metric, title, des
                             fontSize={12}
                             tickLine={false}
                             axisLine={false}
-                            domain={metric === 'clarity' ? [clarityMin, 100] : undefined}
+                            domain={metric === 'clarity' ? [clarityMin, 100] : metric === 'score' ? [0, outOf] : metric === 'points' ? [0, 100] : undefined}
                             tickFormatter={(value) => `${value}${config.unit}`}
                         />
                         <Tooltip content={renderTooltip} />
