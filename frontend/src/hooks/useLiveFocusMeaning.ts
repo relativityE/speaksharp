@@ -122,17 +122,46 @@ export function useLiveFocusMeaning(input: {
             const ask = (segments: { text: string; startSec: number }[]) => matcher!.matchLive(
                 open.map((i) => points[i]), segments, { known, cancelled: () => over },
             );
-            const heard: FocusCoverageRow[][] = [];
+            // Each read uses the same complete meaning judgment it did before. Once a read has finished, publish its
+            // confirmed marks without waiting for unrelated supplemental audio. Still merge every subsequent read in order.
+            let heard = false;
+            let dirty = false;
+            let published = false;
+            const publish = () => {
+                if (over || (published && !dirty)) return;
+                const answeredAtMs = Date.now();
+                for (const point of open) {
+                    if (!green.has(point) && best.get(point)?.status === 'covered') {
+                        toDraw.current.push({ point, ...times, answeredAtMs });
+                        green.add(point);
+                    }
+                }
+                setRows(points.map((_, i) => shownLive(best.get(i)!)));
+                dirty = false;
+                published = true;
+            };
+            const heardRead = (read: FocusCoverageRow[]) => {
+                heard = true;
+                read.forEach((row, k) => {
+                    const prior = best.get(open[k]);
+                    if (!prior || RANK[row.status] > RANK[prior.status]) {
+                        best.set(open[k], row);
+                        dirty = true;
+                    }
+                });
+                // If newer words arrived during this read, keep the existing end-of-pass display behavior.
+                if (latest.current.transcript === transcript) publish();
+            };
             // With nothing to judge the rules answer "missing" without asking the model; that is not a check.
             const segments = segmentTranscript(transcript, elapsedSeconds);
             if (judgedClauses(segments).length > 0) {
                 const spoken = await ask(segments);
-                if (!spoken) return false;
+                if (!spoken || over) return false;
                 spoken.forEach((row, k) => {
                     if (row.status === 'covered') takenBack.delete(open[k]);
                     else if (row.takenBack) { takenBack.add(open[k]); best.delete(open[k]); }
                 });
-                heard.push(open.map((i, k) => ({
+                heardRead(open.map((i, k) => ({
                     label: points[i], status: spoken[k].status, meaningVerified: true, covered: spoken[k].status !== 'missing',
                     coveredAtSec: spoken[k].evidence?.timestampSec ?? null, quote: spoken[k].evidence?.quote ?? null,
                 })));
@@ -140,19 +169,14 @@ export function useLiveFocusMeaning(input: {
             for (const text of detectionTexts) {
                 if (judgedClauses([{ text, startSec: 0 }]).length === 0) continue;
                 const read = await ask([{ text, startSec: 0 }]);
-                if (!read) return false;
-                heard.push(open.map((i, k) => ({
+                if (!read || over) return false;
+                heardRead(open.map((i, k) => ({
                     label: points[i], status: takenBack.has(i) ? 'missing' : read[k].status, meaningVerified: true,
                     covered: !takenBack.has(i) && read[k].status !== 'missing', coveredAtSec: null, quote: null,
                 })));
             }
-            if (over || heard.length === 0) return false;
-            for (const read of heard) read.forEach((row, k) => {
-                const prior = best.get(open[k]);
-                if (!prior || RANK[row.status] > RANK[prior.status]) best.set(open[k], row);
-            });
-            const answeredAtMs = Date.now();
-            for (const point of open) if (!green.has(point) && best.get(point)!.status === 'covered') toDraw.current.push({ point, ...times, answeredAtMs });
+            if (over || !heard) return false;
+            publish();
             return true;
         };
 
@@ -175,7 +199,6 @@ export function useLiveFocusMeaning(input: {
             if (over) return;
             if (judged) { checks.done += 1; checks.maxMs = Math.max(checks.maxMs, Date.now() - checks.startedAtMs); }
             checks.startedAtMs = null;
-            if (judged) setRows(points.map((_, i) => shownLive(best.get(i)!)));
             await judgeCut();
             if (over) return;
             rest = setTimeout(() => {

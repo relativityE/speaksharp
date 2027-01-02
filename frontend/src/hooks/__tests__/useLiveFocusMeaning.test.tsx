@@ -146,6 +146,25 @@ describe('useLiveFocusMeaning', () => {
         expect(new Set(asked).size).toBe(asked.length);
     });
 
+    it('publishes a confirmed spoken point before an unrelated second reading finishes', async () => {
+        await matcher();
+        const send = worker.postMessage.bind(worker);
+        const extra = 'Unrelated second reading.';
+        worker.postMessage = (message) => {
+            if (message.type === 'nli' && message.premise.includes(extra)) control.answering = false;
+            send(message);
+        };
+        const { result, rerender } = start({ transcript: SAME_PRICE, detectionTexts: [extra] });
+        await waitFor(() => expect(worker.last('nli').premise).toContain(extra));
+        // The model has answered every question about the spoken transcript, but this extra read is still pending.
+        expect(statuses(result)).toEqual(['covered', 'missing']);
+        expect(result.current![0]).toMatchObject({ meaningVerified: true, covered: true, quote: SAME_PRICE });
+        expect(window.__FOCUS_MARK_TIMING__!.map((m) => m.point)).toEqual([0]);
+        rerender({ recording: false, points: POINTS, transcript: '', elapsedSeconds: 14, detectionTexts: [] });
+        await act(async () => { worker.emit({ id: worker.last('nli').id, type: 'nli-result', entail: 0.95, contradict: 0 }); });
+        expect(result.current).toBeNull();
+    });
+
     it('a second reading of the audio can raise a mark, but its words are never quoted or timed', async () => {
         await matcher();
         const { result } = start({ transcript: 'Hello everyone.', detectionTexts: [SUMMER] });
