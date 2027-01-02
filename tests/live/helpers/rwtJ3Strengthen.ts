@@ -21,7 +21,7 @@ export const FOCUS_UNDETECTED_PRAISE_ROW = 'Focus coaching praises no undetected
 /** FocusPointsRail.tsx KEYWORD_DETECTION_NOTE / MEANING_DETECTION_NOTE / MEANING_FALLBACK_NOTE, pinned equal by the unit test. */
 export const KEYWORD_NOTE = 'We look for your point\u2019s words in what you said. If you covered it differently, we may not spot it.';
 export const MEANING_NOTE = 'We checked the meaning of what you said against each point, on this device. It can still miss a point made in very different words.';
-export const FALLBACK_NOTE = 'Meaning-based detection wasn\u2019t available for this take, so these results are keyword-based.';
+export const FALLBACK_NOTE = 'Meaning-based detection wasn\u2019t available for this take, so we could not verify the meaning of your points.';
 /**
  * #2302 (FocusPointsRail.tsx:67 MEANING_UNVERIFIED_NOTE): shown when neither meaning (verified rows) nor keywords decided what is
  * on screen, e.g. the meaning feature off or no verified row; the note then carries no `data-engine` (FocusPointsRail.tsx:278).

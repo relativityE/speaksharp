@@ -68,6 +68,8 @@ export function planFocusDetection(input: {
  * Unlike the pass above, this one may hold the next live words back, so one predicted to take longer than this is not started.
  */
 export const FOCUS_REREAD_MAX_MS = 3000;
+/** Live passes that may have run since a cut for it still to be heard again. */
+export const FOCUS_REREAD_MAX_NEWER_PASSES = 1;
 
 export function predictedRereadMs(previousSamples: number, pieceSamples: number, mainDecodeMs: number): number {
   return Math.max(0, mainDecodeMs) * Math.sqrt((previousSamples + pieceSamples) / Math.max(1, pieceSamples));
@@ -81,7 +83,7 @@ export function predictedRereadMs(previousSamples: number, pieceSamples: number,
 export function rereadSkipReason(now: { tripped: boolean; newerPasses: number; predictedMs: number; waitingMs: number }):
   'off_after_overrun' | 'stale' | 'too_slow' | 'backlog' | null {
   if (now.tripped) return 'off_after_overrun';
-  if (now.newerPasses > 1) return 'stale';
+  if (now.newerPasses > FOCUS_REREAD_MAX_NEWER_PASSES) return 'stale';
   if (now.predictedMs > FOCUS_REREAD_MAX_MS) return 'too_slow';
   return now.waitingMs + now.predictedMs > PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS * 1000 ? 'backlog' : null;
 }
@@ -106,7 +108,7 @@ export interface FocusDetectionStats {
   mainMaxMs: number;
   /** When the live speech pass that is running now started (page clock, ms); null when none is. */
   mainRunningSinceMs: number | null;
-  /** Cuts the meaning check asked to hear again: asked for, heard, and not started because it was no longer safe to. */
+  /** Cuts the meaning check asked to hear again: asked for, heard, and not started because it was no longer safe to or a newer one took its place. */
   rereadsAsked: number;
   rereads: number;
   rereadsSkipped: number;

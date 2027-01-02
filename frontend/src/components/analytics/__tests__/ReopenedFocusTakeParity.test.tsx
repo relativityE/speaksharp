@@ -47,6 +47,9 @@ const { focusMeaningReview, POINTS_NOT_CREDITED, strengthFor, noFocusActionReaso
 const { savedNextActionCopy } = await import('@/services/review/savedNextAction');
 const { SavedPracticeLoopReview } = await import('../SavedPracticeLoopReview');
 const { SavedFocusPointsCoverage } = await import('../SavedFocusPointsCoverage');
+const { loadSavedFocusPointsCoverage } = await import('@/services/objective/savedFocusPointsCoverage');
+const { pointsMade } = await import('@/services/progress/sessionImprovement');
+const { comparePoints } = await import('@/services/progress/repeatTakeComparison');
 
 const LABELS = ['Costs fell ten percent', 'Hiring two engineers', 'Launch in March'];
 const SEGMENTS = [{ text: 'Spending dropped by a tenth, and we go live in spring.', startSec: 6 }];
@@ -128,5 +131,47 @@ describe('NC: a take the meaning check did not decide stays unverified and credi
         expect(screen.queryByTestId('review-next-action')).toBeNull();
         expect(text('review-evidence')).toContain('Meaning unverified for this take’s points.');
         expect(text('review-evidence')).not.toMatch(/etected:/);
+    });
+});
+
+describe('a meaning check that ran out of time never turns matching words into a made point', () => {
+    // Every point's words are here and every point is denied: the keyword check alone would call all three made.
+    const TRAP = [{ text: 'It is false that costs fell ten percent. We are not hiring two engineers. Nobody will launch in March.', startSec: 6 }];
+    it.each<[string, string, () => Promise<unknown>]>([
+        ['no answer within the limit', 'timeout', () => new Promise(() => {})],
+        ['the check gave up by itself', 'no_result', async () => null],
+    ])('%s: saved as undecided, and no reader credits or scores it', async (_label, reason, match) => {
+        const result = await saveAndReopen(match, undefined, TRAP);
+        expect(result.engineFallback).toBe(reason);
+        const signals = db.signals as Signal[];
+        // The trap is real: keywords matched every point. None is saved as decided by meaning.
+        expect(signals.map((s) => s.detected_at_seconds !== null)).toEqual([true, true, true]);
+        expect(signals.map((s) => s.decided_by)).toEqual(['keyword', 'keyword', 'keyword']);
+
+        expect(rail()).toEqual(['unverified', 'unverified', 'unverified']);
+        expect(LABELS.map((_, i) => text(`focus-point-${i}-verdict`))).toEqual(Array(3).fill('Meaning unverified'));
+        expect(text('saved-coverage-total')).toBe('Meaning unverified');
+        expect(text('saved-focus-points-note')).toBe('Meaning-based detection could not be verified for every point in this take.');
+        expect(text('review-what-went-well')).toBe(POINTS_NOT_CREDITED);
+        expect(screen.queryByTestId('review-next-action')).toBeNull();
+
+        const undecided = await loadSavedFocusPointsCoverage('s1');
+        if (undecided.kind !== 'coverage') throw new Error('expected the saved points');
+        expect(undecided).toMatchObject({ verifiedDetected: null, verifiedCovered: null });
+        // No transcript points, so no score, and it is never one side of a points comparison.
+        expect(pointsMade(undecided.points)).toBeNull();
+        const decided = { ...undecided, points: undecided.points.map((p) => ({ ...p, meaningVerified: true })) };
+        expect(comparePoints(decided, undecided)).toEqual({ status: 'not_checked' });
+        expect(comparePoints(undecided, decided)).toEqual({ status: 'not_checked' });
+        // Control: the same rows, decided by the meaning check, do count.
+        expect(pointsMade(decided.points)).toBe(100);
+        expect(comparePoints(decided, decided)).toMatchObject({ status: 'compared', before: 3, after: 3 });
+    }, 10_000);
+
+    it('control: the meaning check in time on the same words keeps its own verdicts', async () => {
+        await saveAndReopen(async () => judged(['missing', 'missing', 'missing']), undefined, TRAP);
+        expect((db.signals as Signal[]).map((s) => s.decided_by)).toEqual(['nli', 'nli', 'nli']);
+        expect(rail()).toEqual(['missing', 'missing', 'missing']);
+        expect(text('saved-coverage-total')).toBe('0/3 points made');
     });
 });

@@ -60,8 +60,8 @@ export function useLiveFocusMeaning(input: {
     elapsedSeconds: number;
     /** J3.b: the engine's re-read of two live pieces. It can raise a mark; its words are never quoted or timed. */
     detectionTexts: readonly string[];
-    /** The latest cut made mid-speech. When an open point may lie across it, `hearAgain` asks the engine for that audio once more. */
-    cut?: FocusCut | null;
+    /** Up to two latest cuts, oldest first. Only the engine decides if their audio is still fresh enough to hear again. */
+    cuts?: readonly FocusCut[];
     hearAgain?: (cutId: number) => void;
 }): LiveFocusMeaning {
     const [rows, setRows] = useState<LiveFocusMeaning>(null);
@@ -105,7 +105,7 @@ export function useLiveFocusMeaning(input: {
         let busy = false;
         let again = false;
         let matcher: MeaningMatcher | null = null;
-        let cutJudged = latest.current.cut?.id ?? 0;
+        let cutJudged = latest.current.cuts?.slice(-1)[0]?.id ?? 0;
         let rest: ReturnType<typeof setTimeout> | undefined;
         let unsubscribe = () => {};
         const { checks } = take.current;
@@ -180,13 +180,20 @@ export function useLiveFocusMeaning(input: {
             return true;
         };
 
-        /** Once per cut, and only about points still open after the words themselves were judged. */
-        const judgeCut = async () => {
-            const { cut, hearAgain } = latest.current;
-            if (!cut || !hearAgain || cut.id === cutJudged) return;
-            cutJudged = cut.id;
-            const open = points.filter((_, i) => best.get(i)?.status !== 'covered' && !takenBack.has(i));
-            if (open.length > 0 && await matcher!.mayCrossCut(open, cut, { known, cancelled: () => over })) hearAgain(cut.id);
+        /** At most the two latest cuts per pass, in order, and only for points still open. A cut can become stale while
+         * waiting for the model; the engine decides whether it can reread. No judgment here is itself a green mark. */
+        const judgeCuts = async () => {
+            for (let i = 0; i < 2 && !over; i += 1) {
+                const { cuts, hearAgain } = latest.current;
+                const cut = cuts?.find((candidate) => candidate.id > cutJudged);
+                if (!cut || !hearAgain) return;
+                cutJudged = cut.id;
+                const open = points.filter((_, index) => best.get(index)?.status !== 'covered' && !takenBack.has(index));
+                if (open.length > 0 && await matcher!.mayCrossCut(open, cut, { known, cancelled: () => over })
+                    && !over && latest.current.cuts?.some((candidate) => candidate.id === cut.id)) {
+                    hearAgain(cut.id);
+                }
+            }
         };
 
         const run = async () => {
@@ -199,7 +206,7 @@ export function useLiveFocusMeaning(input: {
             if (over) return;
             if (judged) { checks.done += 1; checks.maxMs = Math.max(checks.maxMs, Date.now() - checks.startedAtMs); }
             checks.startedAtMs = null;
-            await judgeCut();
+            await judgeCuts();
             if (over) return;
             rest = setTimeout(() => {
                 busy = false;
@@ -232,7 +239,8 @@ export function useLiveFocusMeaning(input: {
     }, [active, pointsKey]);
 
     const heardCount = input.detectionTexts.length;
-    useEffect(() => { textAt.current = Date.now(); wake.current(); }, [input.transcript, heardCount, input.cut?.id]);
+    const latestCutId = input.cuts?.slice(-1)[0]?.id;
+    useEffect(() => { textAt.current = Date.now(); wake.current(); }, [input.transcript, heardCount, latestCutId]);
 
     // After React put the rows on the page (its commit; the screen paints just after): this mark's steps. Numbers only.
     useEffect(() => {

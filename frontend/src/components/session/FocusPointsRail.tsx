@@ -67,7 +67,7 @@ export const KEYWORD_DETECTION_NOTE = 'We look for your point\u2019s words in wh
 export const MEANING_DETECTION_NOTE = 'We checked the meaning of what you said against each point, on this device. It can still miss a point made in very different words.';
 /** Shown with the keyword note when meaning-based detection was on but could not be used for this take. */
 export const MEANING_UNVERIFIED_NOTE = 'Meaning-based detection could not be verified for this take.';
-export const MEANING_FALLBACK_NOTE = 'Meaning-based detection wasn\u2019t available for this take, so these results are keyword-based.';
+export const MEANING_FALLBACK_NOTE = 'Meaning-based detection wasn\u2019t available for this take, so we could not verify the meaning of your points.';
 
 function fmtClock(seconds: number): string {
     const s = Math.max(0, Math.round(seconds));

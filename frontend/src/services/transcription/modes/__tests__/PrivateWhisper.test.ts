@@ -1344,6 +1344,129 @@ describe('PrivateWhisper (Facade Wrapper)', () => {
                 await finish();
             });
 
+            describe('U16: the next cut arrives while the meaning check is still deciding about the last one', () => {
+                const ACROSS_1 = 'On the board, every task has an owner.';
+                const ACROSS_2 = 'Every task has an owner and one date.';
+                /** `pieces` pieces of speech, so `pieces - 1` cuts; then whatever is heard again. */
+                const spoken = async (pieces: number, again: string[], costMs = 0) => {
+                    await begin(0);
+                    const calls = scripted([...['On the board.', 'Every task has an owner.', 'And one date.', 'We start in May.'].slice(0, pieces), ...again], () => costMs);
+                    for (let i = 0; i < pieces; i++) { frame?.(gapped()); await vi.advanceTimersByTimeAsync((i === 0 ? PRIV_STT.PROCESSING_INTERVAL_MS : 1000) + costMs); }
+                    expect(calls).toHaveLength(pieces);
+                    expect(cuts()).toHaveLength(pieces - 1);
+                    return calls;
+                };
+                const heardAcross = () => updates().filter((u) => u.focusDetectionText !== undefined).map((u) => u.focusDetectionText);
+
+                it('RED: the last cut can still be asked for, with its own two pieces and not the newer ones; then the newer cut too', async () => {
+                    const calls = await spoken(3, [ACROSS_1, ACROSS_2]);
+                    const [first, second] = cuts();
+                    privateWhisper.requestFocusReread(first!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(4);
+                    expect(calls[3]).toMatchObject({ samples: calls[0].samples + calls[1].samples, final: false });
+                    expect(mocks.transcribe.mock.calls[3]![0]).not.toEqual(mocks.transcribe.mock.calls[2]![0]);
+                    privateWhisper.requestFocusReread(second!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(5);
+                    expect(calls[4].samples).toBe(calls[1].samples + calls[2].samples);
+                    expect(heardAcross()).toEqual([ACROSS_1, ACROSS_2]);
+                    expect(reread()).toEqual({ rereadsAsked: 2, rereads: 2 });
+                    await finish();
+                });
+
+                it('each is heard once, and asking for the newer one gives up the older', async () => {
+                    const calls = await spoken(3, [ACROSS_2]);
+                    const [first, second] = cuts();
+                    privateWhisper.requestFocusReread(second!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    privateWhisper.requestFocusReread(second!.id);
+                    privateWhisper.requestFocusReread(first!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(4);
+                    expect(heardAcross()).toEqual([ACROSS_2]);
+                    await finish();
+                });
+
+                it('two live pieces later it is too old: it is not kept, and the newer cut still is', async () => {
+                    const calls = await spoken(4, ['across the second cut']);
+                    const [first, second] = cuts();
+                    privateWhisper.requestFocusReread(first!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(4);
+                    expect(reread()).toEqual({ rereadsAsked: 0, rereads: 0 });
+                    privateWhisper.requestFocusReread(second!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(5);
+                    await finish();
+                });
+
+                it('asked for while the piece that makes it too old is being decoded, it is not started', async () => {
+                    const calls = await spoken(3, [], 300);
+                    const first = cuts()[0]!.id;
+                    frame?.(gapped());
+                    for (let i = 0; i < 40 && calls.length < 4; i++) await vi.advanceTimersByTimeAsync(50);
+                    expect(calls).toHaveLength(4);
+                    privateWhisper.requestFocusReread(first);
+                    await vi.advanceTimersByTimeAsync(300);
+                    expect(calls).toHaveLength(4);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 1, rereads: 0, rereadsSkipped: 1 });
+                    await finish();
+                });
+
+                it('RED: both asked for while a live piece is being decoded: the newer one replaces the older, which is counted as not started; one extra decode, no queue', async () => {
+                    const calls = await spoken(3, ['We start in May.', ACROSS_2], 300);
+                    const [first, second] = cuts();
+                    frame?.(gapped());
+                    for (let i = 0; i < 40 && calls.length < 4; i++) await vi.advanceTimersByTimeAsync(50);
+                    expect(calls).toHaveLength(4);
+                    privateWhisper.requestFocusReread(first!.id);
+                    privateWhisper.requestFocusReread(second!.id);
+                    expect(calls).toHaveLength(4);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 2, rereads: 0, rereadsSkipped: 1 });
+                    await vi.advanceTimersByTimeAsync(700);
+                    expect(calls).toHaveLength(5);
+                    expect(calls[4].samples).toBe(calls[1].samples + calls[2].samples);
+                    expect(calls[4].atMs).toBeGreaterThanOrEqual(calls[3].atMs + 300);
+                    expect(heardAcross()).toEqual([ACROSS_2]);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereadsAsked: 2, rereads: 1, rereadsSkipped: 1 });
+                    await finish();
+                });
+
+                it('with too much speech waiting it is not started', async () => {
+                    const calls = await spoken(3, []);
+                    const first = cuts()[0]!.id;
+                    (privateWhisper as unknown as { bufferedSampleCount: number }).bufferedSampleCount = Math.round(PRIV_STT.LIVE_DECODE_CATCHUP_MAX_SECONDS * SR) + SR;
+                    privateWhisper.requestFocusReread(first);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(3);
+                    expect(window.__PRIVATE_FOCUS_DETECT__).toMatchObject({ rereads: 0, rereadsSkipped: 1 });
+                    (privateWhisper as unknown as { bufferedSampleCount: number }).bufferedSampleCount = 0;
+                    await finish();
+                });
+
+                it('Stop and the next take drop both, and one still being heard at Stop sends nothing', async () => {
+                    const calls = await spoken(3, []);
+                    const [first, second] = cuts();
+                    await finish();
+                    const stopped = calls.length;
+                    for (const cut of [first, second]) privateWhisper.requestFocusReread(cut!.id);
+                    await begin(0);
+                    const next = scripted([], () => 0);
+                    for (const cut of [first, second]) privateWhisper.requestFocusReread(cut!.id);
+                    await vi.advanceTimersByTimeAsync(0);
+                    expect(calls).toHaveLength(stopped);
+                    expect(next).toHaveLength(0);
+                    await finish();
+                    await spoken(3, [], 300);
+                    privateWhisper.requestFocusReread(cuts().slice(-2)[0]!.id);
+                    const stopping = privateWhisper.stop();
+                    await vi.advanceTimersByTimeAsync(10_000); await stopping;
+                    expect(heardAcross()).toEqual([]);
+                    nowSpy?.mockRestore(); vi.useRealTimers();
+                });
+            });
+
             it('a second listen that ends after Stop sends nothing', async () => {
                 await twoPieces(300);
                 privateWhisper.requestFocusReread(cuts()[0]!.id);

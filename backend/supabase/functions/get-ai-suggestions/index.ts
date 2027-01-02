@@ -25,7 +25,7 @@ import { asksTranscriptLevels, evaluationPrompt, type EvaluationItem } from './e
 import { measureGrounding } from './evaluation/evaluator.ts';
 import readinessFixtures from './evaluation/transcripts.json' with { type: 'json' };
 import { activeCoachingModelReadback, authorizeModelReadback } from './modelReadback.ts';
-import { guardFocusOmission } from './focusOmissionGuard.ts';
+import { FOCUS_SAFE_TEMPLATES, guardFocusOmission } from './focusOmissionGuard.ts';
 import { guardUnsaidDetails } from './transcriptDetailGuard.ts';
 import { readTranscriptPoints, saveTranscriptPoints, TRANSCRIPT_PARTS, type TranscriptPoints, withTranscriptQuestions } from './transcriptPoints.ts';
 import {
@@ -576,11 +576,11 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
   const [brief, points, evidence] = await Promise.all([
     ask(together, (signal) => boundQuery(client.from('objective_brief').select('event_goal').eq('id', briefId), signal).maybeSingle()),
     ask(together, (signal) => boundQuery(client.from('objective_brief_point').select('id, label, sort_order').eq('brief_id', briefId).order('sort_order', { ascending: true }), signal)),
-    ask(together, (signal) => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage').eq('session_id', objectiveId), signal)),
+    ask(together, (signal) => boundQuery(client.from('objective_evidence').select('brief_point_id, verdict, detected_at_seconds, coverage, decided_by').eq('session_id', objectiveId), signal)),
   ]);
   if (brief.error || points.error || evidence.error) return { kind: 'error' };
   const pointRows = (points.data ?? []) as Array<{ id: string; label: string }>;
-  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null }>;
+  const evidenceRows = (evidence.data ?? []) as Array<{ brief_point_id: string; verdict: string; detected_at_seconds: number | null; coverage?: string | null; decided_by?: string | null }>;
   // A linked Focus take with no points or no evidence yet has no result: it is pending, never an Open Mic take.
   if (pointRows.length === 0 || evidenceRows.length === 0) return { kind: 'pending' };
   const byPoint = new Map(evidenceRows.map((row) => [row.brief_point_id, row]));
@@ -592,7 +592,9 @@ export async function loadFocusContext(client: SupabaseClient, sessionId: string
     topic,
     points: pointRows.map((point) => {
       const row = byPoint.get(point.id);
-      const saved = row && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
+      // Only the meaning check decides a point. When it could not finish, the saved row holds a keyword match, which the app
+      // shows as unverified: the coach is told it was not checked, never that it was detected or not detected.
+      const saved = row?.decided_by === 'nli' && FOCUS_VERDICTS.has(row.verdict) ? row.verdict as 'detected' | 'not_detected' | 'unavailable' : 'unavailable';
       // The saved coverage refines a detection: `partial` was shown to the person as partly made, so it is told as such.
       const verdict: FocusPointEvidence['verdict'] = saved === 'detected' && row?.coverage === 'partial' ? 'partial' : saved;
       const at = (verdict === 'detected' || verdict === 'partial') && typeof row?.detected_at_seconds === 'number' ? row.detected_at_seconds : null;
@@ -2069,6 +2071,14 @@ export async function handler(
         what_worked: detailed.kinds.what_worked.join(','),
         what_to_try_next: detailed.kinds.what_to_try_next.join(','),
       }));
+    }
+    // U15: with a point the meaning check did not decide, no one knows what was made, and no word rule can tell a phrase that
+    // credits it from one that does not ("You covered all your points clearly"). So neither phrase is the model's: both are the
+    // neutral ones above. Decided by the saved rows alone; never re-asked.
+    const unverified = focusContext?.kind === 'focus' ? focusContext.points.filter((point) => point.verdict === 'unavailable').length : 0;
+    if (unverified > 0) {
+      suggestions = { ...suggestions, ...FOCUS_SAFE_TEMPLATES };
+      console.info('AI_COACHING_UNVERIFIED_POINTS_GUARD', JSON.stringify({ replaced: 'what_worked,what_to_try_next', unverified }));
     }
 
     const quotaLimit = quotaResult?.limit;

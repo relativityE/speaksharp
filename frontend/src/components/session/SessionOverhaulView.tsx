@@ -338,7 +338,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     const measuredSpeech = useSessionStore((st) => (st.pauseMeasuredTake !== null && st.pauseMeasuredTake === st.pauseTake ? st.pauseMetrics : null));
     // J3.b overlap marker pass: this take's detection texts, for the live Focus markers only (never rendered).
     const focusDetectionTexts = useSessionStore((st) => st.focusDetectionTexts);
-    const focusCut = useSessionStore((st) => st.focusCut);
+    const focusCuts = useSessionStore((st) => st.focusCuts);
     const sessionState = resolveSessionState({
         // #1258 C10 — ONE definition of "recording begins": the take is live only when capture is live on real microphone
         // frames (`captureLive`), not merely when the runtime entered RECORDING. Until then the page stays in its start
@@ -956,7 +956,7 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
     // from one result. Until it has judged anything, the keyword rows stand and are labelled as keyword-based.
     const liveMeaning = useLiveFocusMeaning({
         recording: isObjective && sessionState === 'during', points: effObjectivePoints ?? [], transcript: transcriptContent,
-        elapsedSeconds: elapsedTime, detectionTexts, cut: focusCut, hearAgain: hearFocusCutAgain,
+        elapsedSeconds: elapsedTime, detectionTexts, cuts: focusCuts, hearAgain: hearFocusCutAgain,
     });
     const meaningReady = useMeaningReady(isObjective && sessionState === 'during');
     const liveByMeaning = sessionState === 'during' && coverage !== null && liveMeaning?.length === coverage.rows.length;
@@ -1412,7 +1412,8 @@ export const SessionOverhaulView: React.FC<SessionOverhaulViewProps> = ({
                     evidence={reviewFillerEvidence}
                     engine={reviewEngine}
                     ownWords={savedTotals?.ownWordCounts}
-                    hasMissedPoint={Boolean(coverage && coverage.coveredCount < coverage.total)}
+                    // Only a finished meaning check can say a point was not made.
+                    hasMissedPoint={typeof coverage.verifiedDetected === 'number' && coverage.verifiedDetected < coverage.total}
                     signals={inAfter && reviewPauses.kind !== 'live' ? {
                         pace: reviewWpm === null ? null : String(Math.round(reviewWpm)),
                         pauses: reviewPauseRate,

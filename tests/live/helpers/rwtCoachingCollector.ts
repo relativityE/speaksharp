@@ -253,7 +253,8 @@ export async function readSavedPromptObservation(admin: AdminClient, userId: str
                 kind: 'focus', topic,
                 points: pointRows.map((p) => {
                     const r = byPoint.get(p.id);
-                    const saved = (r && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
+                    // Mirrors the Edge: only a point the meaning check decided carries a verdict; any other was not checked.
+                    const saved = (r?.decided_by === 'nli' && verdicts.has(r.verdict) ? r.verdict : 'unavailable') as 'detected' | 'not_detected' | 'unavailable';
                     // Mirrors the Edge (Nat F1): a detection saved with coverage = partial is told to the coach as partial.
                     const verdict: 'detected' | 'partial' | 'not_detected' | 'unavailable' = saved === 'detected' && r?.coverage === 'partial' ? 'partial' : saved;
                     return { label: p.label, verdict, detectedAtSeconds: (verdict === 'detected' || verdict === 'partial') && typeof r?.detected_at_seconds === 'number' ? r.detected_at_seconds : null };

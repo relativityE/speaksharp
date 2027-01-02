@@ -194,6 +194,17 @@ describe('Session improvement, v1', () => {
         });
         it('without its points it has no score; an earlier take without them is only left out; a failed newest read fails', async () => {
             expect((await readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async (key) => (key === id(2) ? null : 100) })).status).toBe('partial');
+            // It says why: nothing else was missing, so its length and its other measures are not blamed.
+            const unverified = 'No score for this session: the meaning of your points could not be verified.';
+            const later = await readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async (key) => (key === id(2) ? null : 100) });
+            expect(later).toMatchObject({ status: 'partial', pointsUnverified: true, trends: [{ metric: 'pace' }, { metric: 'pause' }] });
+            expect([sessionImprovementReason(later), sessionImprovementScoreLabel(later)]).toEqual([unverified, null]);
+            const first = await readSessionImprovement(id(1), 'owner', { ...ports, sessions: async () => [focus(1)], pointsMade: async () => null });
+            expect(first).toEqual({ status: 'unavailable', pointsUnverified: true });
+            expect([sessionImprovementReason(first), sessionImprovementScoreLabel(first)]).toEqual([unverified, null]);
+            // NC: with its pace missing as well, the points are not named as the only cause.
+            const both = await readSessionImprovement(id(1), 'owner', { ...ports, evaluation: async () => ({ ...evalFor(1, null), wpm: null }), sessions: async () => [focus(1)], pointsMade: async () => null });
+            expect(both).toEqual({ status: 'unavailable' });
             expect(await readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async (key) => { if (key === id(1)) throw new Error('x'); return 100; } }))
                 .toMatchObject({ status: 'baseline', firstSession: false });
             await expect(readSessionImprovement(id(2), 'owner', { ...ports, pointsMade: async () => { throw new Error('x'); } })).rejects.toThrow();

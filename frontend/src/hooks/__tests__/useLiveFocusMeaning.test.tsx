@@ -99,7 +99,7 @@ describe('useLiveFocusMeaning', () => {
 
     describe('a cut in the live speech (nightly 52581830652)', () => {
         const at = (cut: { id: number; before: string; after: string }, hearAgain: (id: number) => void, over = {}) =>
-            ({ recording: true, points: POINTS, transcript: 'Nobody will pay. More next year.', elapsedSeconds: 12, detectionTexts: [] as string[], cut, hearAgain, ...over });
+            ({ recording: true, points: POINTS, transcript: 'Nobody will pay. More next year.', elapsedSeconds: 12, detectionTexts: [] as string[], cuts: [cut], hearAgain, ...over });
         const split = { id: 7, before: 'Hello everyone. Nobody will', after: 'pay more next year. Thanks.' };
 
         it('asks once to hear it again when an open point may lie across it, and marks nothing on that alone', async () => {
@@ -119,6 +119,41 @@ describe('useLiveFocusMeaning', () => {
             rerender(at(split, hearAgain, { detectionTexts: [SAME_PRICE] }));
             await waitFor(() => expect(statuses(result)).toEqual(['covered', 'missing']));
             expect(result.current![0]).toMatchObject({ quote: null, coveredAtSec: null });
+        });
+
+        it('discards a cut evicted while its judgment is pending and considers the two newer cuts once in order', async () => {
+            await matcher();
+            const hearAgain = vi.fn();
+            const { result, rerender } = start({ transcript: 'Nobody will pay. More next year.' });
+            await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+            await rested();
+            control.answering = false;
+            rerender(at(split, hearAgain));
+            await waitFor(() => expect(worker.last('nli').premise).toContain('Nobody will pay more'));
+            const newer = [{ ...split, id: 8, before: 'Next. Nobody will' }, { ...split, id: 9, before: 'Finally. Nobody will' }];
+            rerender(at(newer[1], hearAgain, { cuts: newer }));
+            control.answering = true;
+            await act(async () => worker.emit({ id: worker.last('nli').id, type: 'nli-result', entail: 0.95, contradict: 0 }));
+            await waitFor(() => expect(hearAgain.mock.calls).toEqual([[8], [9]]));
+            await rested();
+            expect(hearAgain.mock.calls).toEqual([[8], [9]]);
+            expect(statuses(result)).toEqual(['missing', 'missing']);
+        });
+
+        it('does not ask to reread a cut after Stop while the cross-cut judgment is pending', async () => {
+            await matcher();
+            const hearAgain = vi.fn();
+            const { result, rerender } = start({ transcript: 'Nobody will pay. More next year.' });
+            await waitFor(() => expect(statuses(result)).toEqual(['missing', 'missing']));
+            await rested();
+            control.answering = false;
+            rerender(at(split, hearAgain));
+            await waitFor(() => expect(worker.last('nli').premise).toContain('Nobody will pay more'));
+            rerender(at(split, hearAgain, { recording: false, cuts: [] }));
+            await act(async () => worker.emit({ id: worker.last('nli').id, type: 'nli-result', entail: 0.95, contradict: 0 }));
+            await rested();
+            expect(hearAgain).not.toHaveBeenCalled();
+            expect(result.current).toBeNull();
         });
 
         it('asks for nothing when no point lies across it, or the point it would show is already made', async () => {

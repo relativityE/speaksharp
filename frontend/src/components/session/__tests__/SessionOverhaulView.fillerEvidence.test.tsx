@@ -140,6 +140,17 @@ describe('#1472 — unverifiable filler evidence is never shown as a clean resul
         expect(screen.getByTestId('focus-delivery-strip')).toHaveTextContent(/3 fillers/);
         expect(screen.queryByText(/clean delivery/i)).toBeNull();
     });
+
+    it('U15: only a finished meaning check lets the line say a point may have slipped', () => {
+        const fillers = { finalizedFillerData: { uh: { count: 3 }, total: { count: 3 } } as unknown as FillerCounts };
+        const result = (meaningVerified: boolean) => POINTS.map((label, i) => ({ id: `p${i}`, label, status: i === 0 ? 'covered' as const : 'missing' as const, meaningVerified }));
+        const { unmount } = focusAfter({ ...fillers, objectiveCoverage: result(false), objectiveCoverageDetection: { engine: 'keyword', fallback: true } });
+        expect(screen.getByTestId('focus-delivery-strip')).toHaveTextContent('Also worth noting: 3 fillers.');
+        expect(screen.getByTestId('focus-delivery-strip')).not.toHaveTextContent(/slipped/);
+        unmount();
+        focusAfter({ ...fillers, objectiveCoverage: result(true), objectiveCoverageDetection: { engine: 'nli', fallback: false } });
+        expect(screen.getByTestId('focus-delivery-strip')).toHaveTextContent('3 fillers — some may mark where a point slipped.');
+    });
 });
 
 describe('between Stop and the finished count (local walk, 2026-12-25)', () => {

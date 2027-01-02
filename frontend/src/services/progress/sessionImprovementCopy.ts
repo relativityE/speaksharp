@@ -48,6 +48,9 @@ const tooShortCopy = ({ words, seconds }: { words: number; seconds: number }): s
     seconds < MIN_DURATION_SECONDS ? `${Math.floor(seconds)} seconds, needs ${MIN_DURATION_SECONDS}` : null,
 ].filter(Boolean).join(' and ');
 
+/** A Focus Points take whose points were not decided by the meaning check: said instead of blaming its length or its other measures. */
+export const POINTS_UNVERIFIED_NO_SCORE_COPY = 'No score for this session: the meaning of your points could not be verified.';
+
 /**
  * PO 2026-12-23: why Session improvement has no number. Undefined = still loading. Shared by the Progress stat card,
  * the goals card, the saved session and the after-recording screen so all say the same thing about the same session.
@@ -58,8 +61,8 @@ export const sessionImprovementReason = (improvement: SessionImprovement | undef
         case 'comparison':
         case 'baseline': return null;
         case 'failed': return SESSION_IMPROVEMENT_FAILED_COPY;
-        case 'partial': return 'Not every signal was measured in this session, so it has no overall score.';
-        default: return improvement.tooShort
+        case 'partial': return improvement.pointsUnverified ? POINTS_UNVERIFIED_NO_SCORE_COPY : 'Not every signal was measured in this session, so it has no overall score.';
+        default: return improvement.pointsUnverified ? POINTS_UNVERIFIED_NO_SCORE_COPY : improvement.tooShort
             ? `No score for this session: ${tooShortCopy(improvement.tooShort)}. ${FIRST_SCORE_COPY}`
             : `No score for this session. A score needs at least ${MIN_DURATION_SECONDS} seconds and ${MIN_WORD_COUNT} words, with pace, pauses and fillers measured. ${FIRST_SCORE_COPY}`;
     }

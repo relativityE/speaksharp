@@ -39,11 +39,12 @@ export type SessionImprovement =
     /** `failed`: the saved takes could not be read, so nothing is known about them. Never the same as `unavailable`. */
     | { status: 'failed' }
     /** `tooShort`: this session's own saved length and words, when they are what keeps it from having a score. */
-    | { status: 'unavailable'; tooShort?: { words: number; seconds: number } }
+    /** `pointsUnverified`: everything else was measured, but the meaning check did not decide this Focus Points take's points. */
+    | { status: 'unavailable'; tooShort?: { words: number; seconds: number }; pointsUnverified?: true }
     /** `firstSession`: there is no earlier matching session at all; false when the earlier ones could not be compared fairly. */
     | { status: 'baseline'; score: number; outOf: number; firstSession: boolean; current: DeliveryEvidence; measured?: Measured }
     /** This session has no score (a signal was not measured); what it did measure is set beside the earlier averages. */
-    | { status: 'partial'; trends: SeparateTrend[] }
+    | { status: 'partial'; trends: SeparateTrend[]; pointsUnverified?: true }
     /** `score` and `average` are whole numbers and `points` is exactly their difference, so the shown sum is always right. */
     | { status: 'comparison'; score: number; outOf: number; average: number; points: number; reference: DeliveryEvidence; current: DeliveryEvidence;
         /** How many earlier sessions the average uses, and how many of the last four were left out (unmeasured, fillers counted another way, or scored out of a different total). */
@@ -154,7 +155,8 @@ export function calculateSessionImprovement(oldestFirst: readonly (AvailableDeli
             const after = current[metric];
             if (before.length && after !== null) trends.push({ metric, before: mean(before), after });
         }
-        return trends.length ? { status: 'partial', trends } : unavailable;
+        const why = current.content === null && METRICS.every(key => current[key] !== null) ? { pointsUnverified: true as const } : {};
+        return trends.length ? { status: 'partial', trends, ...why } : { ...unavailable, ...why };
     }
     const score = scoreOf(current);
     const usable = earlier.filter((take): take is DeliveryEvidence => take !== null && complete(take) && outOf(take) === outOf(current));
