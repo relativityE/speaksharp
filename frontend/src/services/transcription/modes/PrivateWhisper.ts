@@ -49,7 +49,7 @@ import { MIC_NO_SOUND_AFTER_MS } from '@/utils/micSilence';
 import { shouldWaitForLiveDecodeEndpoint } from '../utils/liveDecodeEndpoint';
 import { openMicCut, wordSafeCutIndex } from '../utils/wordSafeCut';
 import { holdsSoftSpeech, isLoneWordAudio, LEAD_IN_SAMPLES, needsLeadIn, softSpeechSpan } from '../utils/quietSpeech';
-import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
+import { emptyFocusDetectionStats, FOCUS_REREAD_MAX_MS, FOCUS_REREAD_MAX_NEWER_PASSES, joinContinuedPieces, planFocusDetection, predictedRereadMs, rereadSkipReason, tailIsVoiced, type FocusDetectionStats } from '../utils/focusDetectionPass';
 import { publishTelemetry } from '../../telemetry/sessionTelemetryBus';
 import { isShadowMetricsEngineEnabled } from '../../telemetry/shadowMetricsEngine';
 import { concatenateFloat32Arrays } from '../utils/AudioProcessor';
@@ -838,8 +838,12 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
    */
   private numericLoopRetry: { numbers: readonly string[]; before: string } | null = null;
   private focusDetectStats: FocusDetectionStats = emptyFocusDetectionStats();
-  /** The latest cut offered to the meaning check, with its audio, and the one it asked to hear again. Both end with the take. */
-  private focusCut: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
+  /**
+   * The cuts offered to the meaning check, oldest first, each with its own audio, and the one it asked to hear again. All end with the
+   * take. The check may still be deciding about the last cut when the next one is offered, so a cut is kept for as long as it could
+   * still be heard again: one newer live pass (`rereadSkipReason`), so never more than two.
+   */
+  private focusCuts: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null }[] = [];
   private focusRereadAsked: { id: number; audio: Float32Array; pieceSamples: number; pass: number; takeSeq: number | null } | null = null;
   // Circuit breaker: set for the rest of the take once a pass overruns its budget (an overrun delays the next live decode).
   private focusDetectTripped: boolean = false;
@@ -1231,7 +1235,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     this.focusJoinPrevText = null;
     this.focusJoinPrevEndedMidSpeech = false;
     this.focusDetectTripped = false;
-    this.focusCut = null;
+    this.focusCuts = [];
     this.focusRereadAsked = null;
     this.focusDetectStats = emptyFocusDetectionStats();
     this.publishFocusDetectStats();
@@ -2483,7 +2487,7 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     // live emits are suppressed (see emitProvisionalPartial / live-final guard).
     // Only signal when there is actually audio to decode.
     this.isStopping = true;
-    this.focusCut = null;
+    this.focusCuts = [];
     this.focusRereadAsked = null;
     const hasUtteranceToFinalize =
       this.utteranceSampleCount >= MIN_TRANSCRIPTION_SAMPLES || this.audioChunks.length > 0;
@@ -2770,15 +2774,18 @@ export default class PrivateWhisper extends STTEngine implements ITranscriptionE
     if (!this.focusDetectEnabled || this.engineType !== 'transformers-js' || !this.onTranscriptUpdate || this.isStopping || this.status !== 'transcribing') return;
     if (this.focusDetectTripped || predictedRereadMs(previous.length, piece.length, mainDecodeMs) > FOCUS_REREAD_MAX_MS) return;
     const id = ++focusCutCount;
-    this.focusCut = { id, audio: concatenateFloat32Arrays([previous, piece]), pieceSamples: piece.length, pass: this.focusDetectStats.mainPasses, takeSeq: this.finalizeTakeSeq };
+    const pass = this.focusDetectStats.mainPasses;
+    this.focusCuts = [...this.focusCuts.filter((cut) => pass - cut.pass <= FOCUS_REREAD_MAX_NEWER_PASSES),
+      { id, audio: concatenateFloat32Arrays([previous, piece]), pieceSamples: piece.length, pass, takeSeq: this.finalizeTakeSeq }];
     this.onTranscriptUpdate({ transcript: { focusCut: { id, before, after } } });
   }
 
   /** The meaning check found an open point that may lie across this cut. It is heard as soon as the engine is free, once. */
   public requestFocusReread(cutId: number): void {
-    const cut = this.focusCut;
-    if (cut?.id !== cutId || this.isStopping || this.status !== 'transcribing') return;
-    this.focusCut = null;
+    const cut = this.focusCuts.find((offered) => offered.id === cutId);
+    if (!cut || this.isStopping || this.status !== 'transcribing') return;
+    // Cuts are judged in order, so the older ones are settled; a newer one may still be asked for.
+    this.focusCuts = this.focusCuts.filter((offered) => offered.id > cutId);
     this.focusRereadAsked = cut;
     this.focusDetectStats.rereadsAsked += 1;
     this.publishFocusDetectStats();
