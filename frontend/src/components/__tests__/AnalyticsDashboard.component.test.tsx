@@ -145,6 +145,15 @@ describe('AnalyticsDashboard', () => {
         // A >20-session account: the all-time aggregate comes from the RPC, which has no pause rhythm (null).
         const rpcAllTime = { status: 'complete' as const, stats: { ...mockStats, totalSessions: 85, avgPausesPerMin: null } };
 
+        it('criterion 6: the card never averages pauses measured in two ways; only the newest way counts', () => {
+            // The newest take's pauses were measured over 200 s of speech: 10 pauses = 3.0/min. The older three were measured over the whole recording.
+            const history = Array.from({ length: 4 }, (_, i) => take(i, true));
+            Object.assign(history[0].pause_metrics as object, { speechSpanSeconds: 200 });
+            renderComponent({ sessionHistory: history, allTime: rpcAllTime });
+            expect(screen.getByTestId('stat-card-pause_rhythm')).toHaveTextContent('3.0');
+            expect(screen.getByTestId('stat-card-pause_rhythm')).toHaveTextContent('1 with measured pauses');
+        });
+
         it('>20 sessions: the card shows the newest measured takes\' rate, not the RPC\'s blank', () => {
             // Newest 4: three measured (10 pauses / 5 min each) and one unmeasured. 30 pauses / 15 measured min = 2.0/min.
             const history = Array.from({ length: 25 }, (_, i) => take(i, i !== 1));

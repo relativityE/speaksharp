@@ -785,7 +785,7 @@ export const AnalyticsDashboard: React.FC<AnalyticsDashboardProps> = ({
     const goalTakes = useMemo(() => (sessionHistory ?? []).map((s): GoalTake => {
         const { wpm, pausesPerMin, fillersPerMin } = takeRates(s);
         return {
-            product: s.product ?? null, wpm, measurements: s.pause_metrics, durationSeconds: s.duration ?? null,
+            product: s.product ?? null, wpm, measurements: s.pause_metrics,
             pausesPerMin: pausesPerMin === null ? null : Number(pausesPerMin),
             silencePercent: pausesShareMethod(s, s) ? s.pause_metrics?.silencePercentage ?? null : null,
             fillersPerMin: fillersPerMin === null ? null : Number(fillersPerMin),

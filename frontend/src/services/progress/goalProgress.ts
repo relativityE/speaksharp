@@ -1,22 +1,19 @@
 import type { ProgressGoal } from '@/lib/progressGoals';
 import { PACE_IDEAL, SILENCE_IDEAL } from '@/utils/aggregateProgress';
 import { sameFillerMethod } from '@/contracts/fillerMethod';
-import { pausesShareMethod } from './pauseComparison';
+import { samePauseMethod } from '@/contracts/pauseMethod';
 
-/** One saved take's own measures; null = not measured. */
+/** One saved take's own measures; null = not measured, or saved in a way that can't be read. */
 export interface GoalTake {
     product: string | null; wpm: number | null; pausesPerMin: number | null; silencePercent: number | null; fillersPerMin: number | null;
     /** pause_metrics, which says how the fillers were counted and how the pauses were measured. */
     measurements: unknown;
-    /** The take's saved length. */
-    durationSeconds: number | null;
 }
 export type MeasuredGoal = Exclude<ProgressGoal, 'ai_feedback'>;
 /** The newest take that has the measure, against the average of up to four earlier ones of the same product. */
 export interface GoalProgress { now: string; before: string | null; earlier: number; aim: string }
 
 const MAX_EARLIER = 4;
-const pausesOf = (t: GoalTake) => ({ pause_metrics: t.measurements, duration: t.durationSeconds });
 const mean = (values: number[]) => values.reduce((sum, value) => sum + value, 0) / values.length;
 const measured = (goal: MeasuredGoal, t: GoalTake): number[] | null => {
     const values = goal === 'pace' ? [t.wpm] : goal === 'fillers' ? [t.fillersPerMin] : [t.silencePercent, t.pausesPerMin];
@@ -38,7 +35,7 @@ export function goalProgress(goal: MeasuredGoal, takes: readonly GoalTake[]): Go
     const now = measured(goal, newest)!;
     const earlier = takes.slice(at + 1)
         .filter(t => t.product === newest.product && (goal !== 'fillers' || sameFillerMethod(newest.measurements, t.measurements))
-            && (goal !== 'pauses' || pausesShareMethod(pausesOf(newest), pausesOf(t))))
+            && (goal !== 'pauses' || samePauseMethod(newest.measurements, t.measurements)))
         .map(t => measured(goal, t)).filter((v): v is number[] => v !== null).slice(0, MAX_EARLIER);
     return {
         now: goal === 'fillers' && now[0] === 0 ? '0 detected, best effort' : shown(goal, now),

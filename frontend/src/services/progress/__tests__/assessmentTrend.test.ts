@@ -36,7 +36,7 @@ describe('the score and points trend across sessions', () => {
         const judged = { transcript_points: undefined };
         const counted = { ...(session(1).pause_metrics as object), fillerPass: 1 };
         for (const [oldEvaluation, oldSession] of [
-            [{}, open], [{ cohort_key: 'older-setup' }, {}], [{}, { ...open, ...judged }], [{}, { pause_metrics: counted }],
+            [{}, { pause_metrics: { ...(session(1).pause_metrics as object), speechSpanSeconds: 50 } }], [{}, open], [{ cohort_key: 'older-setup' }, {}], [{}, { ...open, ...judged }], [{}, { pause_metrics: counted }],
         ] as const) {
             const alone = { previous_comparable_session_id: null, baseline_session_id: null };
             const t = setup([evaluation(1, { ...alone, ...oldEvaluation }), evaluation(2, alone)], [session(1, oldSession), session(2)]);

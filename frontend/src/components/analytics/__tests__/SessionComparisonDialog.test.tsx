@@ -85,6 +85,20 @@ describe('SessionComparisonDialog', () => {
         expect(fillers).toHaveClass('text-status');
     });
 
+    it('criterion 6: pauses measured another way show both values and no change', () => {
+        const pauses = { transitionPauses: 2, extendedPauses: 1, longestPause: 2, silencePercentage: 10 };
+        const show = (before: object, after: object) => render(<SessionComparisonDialog open onOpenChange={() => { }}
+            sessions={[{ ...mockSessions[0], measurements: before }, { ...mockSessions[1], measurements: after }]} />);
+        const mixed = show(pauses, { ...pauses, speechSpanSeconds: 50 });
+        expect(screen.getByTestId('pause-method-differs')).toHaveTextContent('aren\u2019t compared');
+        expect(screen.getAllByTestId('improvement-indicator')).toHaveLength(2);
+        expect(screen.getByText('8.5')).toBeInTheDocument();
+        mixed.unmount();
+        show({ ...pauses, speechSpanSeconds: 40 }, { ...pauses, speechSpanSeconds: 50 });
+        expect(screen.queryByTestId('pause-method-differs')).toBeNull();
+        expect(screen.getAllByTestId('improvement-indicator')).toHaveLength(3);
+    });
+
     it('#1818: fillers counted in different ways keep both values and show no change between them', () => {
         const mixed: React.ComponentProps<typeof SessionComparisonDialog>['sessions'] = [{ ...mockSessions[0], measurements: null }, { ...mockSessions[1], measurements: { fillerPass: 1 } }];
         render(<SessionComparisonDialog open={true} onOpenChange={() => { }} sessions={mixed} />);

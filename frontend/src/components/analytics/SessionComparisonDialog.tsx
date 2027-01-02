@@ -9,7 +9,7 @@ import {
 import { ProgressIndicator } from './ProgressIndicator';
 import { ZERO_FILLERS_COPY } from '@/contracts/fillerEvidence';
 import { FILLER_METHOD_DIFFERS_COPY, sameFillerMethod } from '@/contracts/fillerMethod';
-import { PAUSE_METHOD_DIFFERS_COPY, pausesShareMethod } from '@/services/progress/pauseComparison';
+import { PAUSE_METHOD_DIFFERS_COPY, scoresSharePauseMethod } from '@/services/progress/pauseComparison';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
 interface SessionMetrics {
@@ -129,7 +129,7 @@ export const SessionComparisonDialog: React.FC<SessionComparisonDialogProps> = (
                         {/* Pace and pauses have a target range, so a bigger number is neither better nor worse: no colour. */}
                         {renderDelta('Pace (wpm)', session2.wpm, session1.wpm, { neutral: true })}
                         {session1.pauses_per_min !== null && session2.pauses_per_min !== null
-                            && !pausesShareMethod({ pause_metrics: session1.measurements, duration: session1.duration_seconds }, { pause_metrics: session2.measurements, duration: session2.duration_seconds })
+                            && !scoresSharePauseMethod({ pause_metrics: session1.measurements, duration: session1.duration_seconds }, { pause_metrics: session2.measurements, duration: session2.duration_seconds })
                             ? <p className="text-sm text-muted-foreground" data-testid="pause-method-differs">{PAUSE_METHOD_DIFFERS_COPY}</p>
                             : renderDelta('Pauses (/min)', session2.pauses_per_min, session1.pauses_per_min, { neutral: true, decimals: 1 })}
                         {session1.fillers_per_min !== null && session2.fillers_per_min !== null && !sameFillerMethod(session1.measurements, session2.measurements)
