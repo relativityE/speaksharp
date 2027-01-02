@@ -4352,7 +4352,7 @@ export class SpeechRuntimeController {
         // The engine alone decides whether each audio cut is still fresh enough to reread when asked.
         if (!data.transcript.final && !data.transcript.partial && data.transcript.focusCut) {
             const cut = data.transcript.focusCut;
-            const latest = store.focusCuts?.at(-1);
+            const latest = store.focusCuts?.slice(-1)[0];
             if (this.state === 'RECORDING' && (latest === undefined || cut.id > latest.id)) {
                 useSessionStore.setState({ focusCuts: latest ? [latest, cut] : [cut] });
             }

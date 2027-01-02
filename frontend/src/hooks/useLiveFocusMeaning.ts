@@ -105,7 +105,7 @@ export function useLiveFocusMeaning(input: {
         let busy = false;
         let again = false;
         let matcher: MeaningMatcher | null = null;
-        let cutJudged = latest.current.cuts?.at(-1)?.id ?? 0;
+        let cutJudged = latest.current.cuts?.slice(-1)[0]?.id ?? 0;
         let rest: ReturnType<typeof setTimeout> | undefined;
         let unsubscribe = () => {};
         const { checks } = take.current;
@@ -239,7 +239,7 @@ export function useLiveFocusMeaning(input: {
     }, [active, pointsKey]);
 
     const heardCount = input.detectionTexts.length;
-    const latestCutId = input.cuts?.at(-1)?.id;
+    const latestCutId = input.cuts?.slice(-1)[0]?.id;
     useEffect(() => { textAt.current = Date.now(); wake.current(); }, [input.transcript, heardCount, latestCutId]);
 
     // After React put the rows on the page (its commit; the screen paints just after): this mark's steps. Numbers only.
