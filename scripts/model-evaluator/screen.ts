@@ -4,9 +4,9 @@
  */
 import { hiddenPhrases, textToScore } from '../../tests/evidence/modelText';
 import { silenceOutcome } from '../../tests/evidence/silenceOutcome';
-import { alignWords, measureStages, splitFillers, type GroupTotals, type MeasuredClip, type MeasuredResult } from './measure';
+import { alignWords, measureRow, splitFillers, totals, type GroupTotals, type MeasuredClip, type MeasuredResult } from './measure';
 
-export const SCREEN_VERSION = 'screen-5';
+export const SCREEN_VERSION = 'screen-6';
 /** No group may have a word error rate this much above today's: one word in a hundred. */
 export const WORSE_WORDS_LIMIT = 0.01;
 /** This many ordinary words in a row that were left out, or written again, are a lost or repeated sentence. */
@@ -19,7 +19,7 @@ const HIDDEN_SHOWN = 5;
 export interface ScreenArm { manifest: { modelId: string; backend: string; revision?: string | null; assetDigest?: string; runtime?: string }; variant?: string | null; results: Array<TrialRow & { transcript: string | null; finalLatencyMs: number | null; audioDurationMs?: number; timedFillers?: MeasuredResult['timedFillers'] }> }
 export interface ScreenReport {
   corpus: { trials: number; clips: Array<MeasuredClip & { slices?: string[] }> }; baseline: ScreenArm; candidate: ScreenArm;
-  downloadBytes?: Pair<number>; streams?: Pair<boolean>; memory?: Pair<{ addedBytes: number }>; configuration?: Pair<{ adapterOptions: { type?: string; decoding?: string; maxActivePaths?: number } }>; adapterExecutionEvidence?: Pair<unknown>;
+  downloadBytes?: Pair<number>; streams?: Pair<boolean>; memory?: Pair<{ addedBytes: number }>; configuration?: Pair<{ adapterModule?: string; adapterOptions: { type?: string; decoding?: string; maxActivePaths?: number } }>; adapterExecutionEvidence?: Pair<unknown>;
 }
 type Pair<T> = { baseline: T | null; candidate: T | null };
 type ArmName = 'baseline' | 'candidate';
@@ -86,18 +86,29 @@ type Group = keyof typeof GROUPS;
 const groupOf = (clip: ScreenReport['corpus']['clips'][number]): Group | 'silence' => (clip.control?.kind === 'mute' ? 'silence'
   : clip.slices?.includes('no_pauses') ? 'noPauses' : clip.voice === 'real' ? 'real' : 'computer');
 
+/** Everything that makes two runs the same model run the same way. Where its files are kept, and who agreed to fetch them, does not. */
+export function configurationKey(report: { baseline: object; candidate: object; configuration?: Pair<{ adapterModule?: string; adapterOptions: object }> }, name: ArmName): string {
+  const { manifest, variant } = report[name] as { manifest: object; variant?: string | null }, { adapterModule, adapterOptions } = report.configuration?.[name] ?? {};
+  const used = Object.entries(adapterOptions ?? {}).filter(([key]) => !['assetDirectory', 'files', 'consentToDownload'].includes(key));
+  const sorted = (entries: Array<[string, unknown]>) => entries.sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([sorted(Object.entries(manifest)), variant ?? null, adapterModule ?? null, sorted(used)]);
+}
+export const versionOf = ({ revision, assetDigest }: { revision?: string | null; assetDigest?: string | null }): string | null =>
+  [revision?.slice(0, 9), assetDigest && `files ${assetDigest.slice(0, 9)}`].filter(Boolean).join(', ') || null;
+
 export interface Measured {
+  key: string; /** Every real voice, with or without pauses. */ realFillers: GroupTotals['fillers'] | null;
   model: string; version: string | null; setup: string | null; search: string; passes: number; groups: Partial<Record<Group, GroupTotals>>; lost: number; repeated: number; unanswered: number; hidden: Array<{ clipId: string; phrase: string }>; silent: { withWords: number; noResponse: number; of: number } | null;
   secondsPerSecond: number | null; ranIn: RanIn | null; chip: string; downloadBytes: number | null; memoryBytes: number | null; streams: boolean | null; afterLastSoundMs: number | null;
 }
 export function measureArm(report: ScreenReport, name: ArmName): Measured {
   const arm = report[name], clips = report.corpus.clips, of = (id: string) => clips.find((clip) => clip.id === id)!;
   const rows = arm.results.map((row) => ({ clipId: row.clipId, transcript: row.transcript, latencyMs: row.finalLatencyMs, audioMs: row.audioDurationMs ?? 0, timedFillers: row.timedFillers }));
-  const groups: Measured['groups'] = {};
+  const groups: Measured['groups'] = {}, scored = rows.map((row) => measureRow(clips, row, row.transcript, row.latencyMs, row.timedFillers));
+  const real = scored.filter(({ clipId }) => of(clipId).voice === 'real' && groupOf(of(clipId)) !== 'silence');
   for (const group of Object.keys(GROUPS) as Group[]) {
-    // Within one of these groups every recording has the same kind of voice, so its totals are the ones the scoring code gives that voice.
-    const mine = rows.filter((row) => groupOf(of(row.clipId)) === group), voice = group === 'real' ? 'real' : of(mine[0]?.clipId ?? '')?.voice ?? 'not_stated';
-    if (mine.length) groups[group] = measureStages(clips, mine).as_used.groups[`voice:${voice}`];
+    const mine = scored.filter(({ clipId }) => groupOf(of(clipId)) === group);
+    if (mine.length) groups[group] = totals(mine);
   }
   const answered = rows.filter((row) => row.transcript !== null), spoken = answered.filter((row) => groupOf(of(row.clipId)) !== 'silence');
   const errors = spoken.map((row) => sentenceErrors(of(row.clipId).reference, textToScore(row.transcript!))), quiet = rows.filter((row) => groupOf(of(row.clipId)) === 'silence').map((row) => silenceOutcome(row.transcript));
@@ -107,9 +118,10 @@ export function measureArm(report: ScreenReport, name: ArmName): Measured {
   const search = [settings?.decoding, settings?.maxActivePaths && `${settings.maxActivePaths} paths`].filter(Boolean).join(', ');
   const tails = [...evidence?.afterLastSoundMs ?? []].sort((a, b) => a - b);
   return {
+    key: configurationKey(report, name), realFillers: real.length ? totals(real).fillers : null,
     model: arm.manifest.modelId + (arm.variant ? ` (${arm.variant})` : ''), passes: rows.filter((row) => row.clipId === rows[0]?.clipId).length,
     setup: [arm.manifest.runtime, settings?.type, search].filter(Boolean).join(', ') || null, search,
-    version: [arm.manifest.revision?.slice(0, 9), arm.manifest.assetDigest && `files ${arm.manifest.assetDigest.slice(0, 9)}`].filter(Boolean).join(', ') || null, groups, lost: errors.reduce((sum, e) => sum + e.lost, 0), repeated: errors.reduce((sum, e) => sum + e.repeated, 0),
+    version: versionOf(arm.manifest), groups, lost: errors.reduce((sum, e) => sum + e.lost, 0), repeated: errors.reduce((sum, e) => sum + e.repeated, 0),
     unanswered: rows.length - answered.length, hidden: answered.flatMap((row) => hiddenPhrases(row.transcript!).map((phrase) => ({ clipId: row.clipId, phrase }))), silent: quiet.length ? { withWords: quiet.filter((outcome) => outcome === 'invented_words').length, noResponse: quiet.filter((outcome) => outcome === 'no_response').length, of: quiet.length } : null,
     // A model that skipped recordings would look faster than it is.
     secondsPerSecond: audio && timed.length === rows.filter((row) => groupOf(of(row.clipId)) !== 'silence').length ? timed.reduce((sum, row) => sum + row.latencyMs!, 0) / audio : null,
@@ -131,7 +143,7 @@ export function reasonsAgainst(model: Measured, today: Measured): string[] {
   }
   if (model.lost) reasons.push(`${model.lost} lost sentences`);
   if (model.repeated) reasons.push(`${model.repeated} repeated sentences`);
-  const [mine, now] = [model.groups.real?.fillers, today.groups.real?.fillers];
+  const [mine, now] = [model.realFillers, today.realFillers];
   if (now && mine) {
     if (mine.found < now.found) reasons.push(`real voice: ${now.found - mine.found} fewer fillers found`);
     if (now.rightName !== null && (mine.rightName ?? 0) < now.rightName) reasons.push(`real voice: ${now.rightName - (mine.rightName ?? 0)} fewer fillers named`);
@@ -143,22 +155,29 @@ export function reasonsAgainst(model: Measured, today: Measured): string[] {
 /** What is missing from today's app, so that no model can be set against it. Empty means every recording was measured. */
 export function missingFromToday(today: Measured): string[] {
   const unmeasured = (Object.keys(GROUPS) as Group[]).filter((group) => today.groups[group] && today.groups[group].words.errorRate === null);
-  return [...(today.unanswered ? [`no result for ${today.unanswered} recordings`] : []), ...unmeasured.map((group) => `${GROUPS[group].toLowerCase()}: words not measured`)];
+  return [...(today.unanswered ? [`no result for ${today.unanswered} recordings`] : today.realFillers?.notMeasured ? ['real voice: fillers not measured'] : []), ...unmeasured.map((group) => `${GROUPS[group].toLowerCase()}: words not measured`)];
 }
 
 const EMPTY = 'NOT MEASURED';
 const show = <T>(value: T | null | undefined, text: (value: T) => string) => (value === null || value === undefined ? EMPTY : text(value));
 const megabytes = (bytes: number) => `${(bytes / 1e6).toFixed(0)} MB`;
 
-const sameSetup = (a: Measured, b: Measured) => a.model === b.model && a.version === b.version && a.setup === b.setup;
+/** One model run more than one way: the first thing that tells every one of them apart goes after its name. */
+function labelled(model: Measured, all: readonly Measured[]): string {
+  const same = all.filter((other) => other.model === model.model);
+  if (same.length < 2) return model.model;
+  const ways: Array<(m: Measured) => string> = [(m) => m.search || m.setup || '', (m) => m.version ?? '', (m) => m.chip, (m) => [m.setup, m.version, m.chip].filter(Boolean).join(', ')];
+  const way = ways.find((one) => one(model) && new Set(same.map(one)).size === same.length) ?? ((m: Measured) => `setting ${same.indexOf(m) + 1}`);
+  return `${model.model} (${way(model)})`;
+}
 /** The first report's baseline is today's app. A repeat of it in a later report is left out. One model run two ways is two columns. */
 export function screenTable(reports: readonly ScreenReport[]): string {
   assertSameTrials(reports.map((report, i) => ({ name: `report ${i + 1}`, report })));
   const today = measureArm(reports[0], 'baseline');
   if (!today.groups.real || !today.groups.computer) throw new Error('SCREEN_NEEDS_BOTH_VOICES: the recordings need real and computer voices.');
   const others = reports.flatMap((report, i) => (['baseline', 'candidate'] as const).filter((name) => i > 0 || name === 'candidate').map((name) => measureArm(report, name)))
-    .filter((model, i, all) => model.model !== today.model && all.findIndex((other) => sameSetup(other, model)) === i)
-    .map((model, _, all) => (all.some((other) => other.model === model.model && !sameSetup(other, model)) ? { ...model, model: `${model.model} (${model.search || model.setup})` } : model));
+    .filter((model, i, all) => model.key !== today.key && all.findIndex((other) => other.key === model.key) === i)
+    .map((model, _, all) => ({ ...model, model: labelled(model, [today, ...all]) }));
   const models = [today, ...others], verdicts = others.map((model) => reasonsAgainst(model, today));
   // Without a complete bar there is no verdict at all, neither PASS nor FAIL.
   const noBar = missingFromToday(today);
@@ -170,7 +189,7 @@ export function screenTable(reports: readonly ScreenReport[]): string {
     row('**Accuracy screen**', (_, i) => (noBar.length ? `**${EMPTY}**` : i ? (verdicts[i - 1].length ? '**FAIL**' : '**PASS**') : 'the bar')),
     ...(Object.keys(GROUPS) as Group[]).filter((group) => today.groups[group]).map((group) => row(`${GROUPS[group]}: word errors`, (m) => show(m.groups[group]?.words.errorRate, (v) => `${(v * 100).toFixed(1)}%`))),
     row('Lost / repeated sentences', (m) => `${m.lost} / ${m.repeated}`),
-    fillers('real'), kinds('real'), fillers('computer'), kinds('computer'),
+    fillers('real'), kinds('real'), fillers('computer'), kinds('computer'), ...(today.groups.noPauses?.fillers.spoken ? [fillers('noPauses'), kinds('noPauses')] : []),
     row('**Words written on silence**', (m) => show(m.silent, (s) => `${s.withWords} of ${s.of}${s.noResponse ? `, no response to ${s.noResponse}` : ''}${s.withWords ? ', **RELEASE BLOCKER**' : ''}`)),
     row('Phrases in brackets the app would hide (scored as words)', (m) => `${m.hidden.length}`),
     row('Recordings with no result', (m) => `${m.unanswered}`),

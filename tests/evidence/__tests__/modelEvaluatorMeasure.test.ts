@@ -140,6 +140,10 @@ describe('table', () => {
     expect(lines[0]).toContain('| m (wasm) |');
     expect(lines[0]).toContain('1 of 1');
     expect(lines[1]).toContain('| m (wasm, repeat) |');
+    // Another version under the same name is not a repeat, and equal scores do not hide it.
+    const one = report(), named = { ...one, candidate: { ...one.candidate, manifest: { ...one.candidate.manifest, revision: 'second-one' } } };
+    const other = speechTable([{ name: 'a', report: named }]).split('\n').filter((l) => l.includes('| voice:real |'));
+    expect(other.map((l) => l.split('|')[1].trim())).toEqual(['m (wasm, setting 1)', 'm (wasm, setting 2: second-on)']);
   });
   it('refuses reports made on other speech, rules, code or devices, and old reports', () => {
     const table = (other: Partial<SpeechReport>) => () => speechTable([{ name: 'a', report: report() }, { name: 'b', report: report(other) }]);

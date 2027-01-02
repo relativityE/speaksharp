@@ -209,6 +209,16 @@ export function groupTotals(clips: readonly MeasuredClip[], rows: readonly Measu
   return Object.fromEntries([...groups].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, group]) => [name, totals(group)]));
 }
 
+/** One recording, scored on what a model wrote for it. */
+export function measureRow(clips: readonly MeasuredClip[], result: MeasuredResult, written = result.transcript, latencyMs = result.latencyMs, timed?: MeasuredResult['timedFillers']): MeasuredRow {
+  const clip = clips.find((item) => item.id === result.clipId)!;
+  // Words a model put in brackets are words it wrote; known markers are not. The same rule for every step and every model.
+  const text = written === null ? null : clip.control?.kind === 'mute' ? wordsOnSilence(written) : textToScore(written);
+  return { clipId: result.clipId, latencyMs, audioMs: result.audioMs,
+    fillers: text === null ? null : measureFillers(clip, text, result.audioMs, timed),
+    words: text === null ? null : measureWords(clip.control?.kind === 'mute' ? '' : clip.reference, text) };
+}
+
 export interface StageInput { name: string; text: string | null; ms: number }
 export interface MeasuredResult { clipId: string; transcript: string | null; latencyMs: number | null; audioMs: number; stages?: StageInput[]; timedFillers?: Array<{ type: VocalFiller; atMs: number }> }
 /**
@@ -217,14 +227,6 @@ export interface MeasuredResult { clipId: string; transcript: string | null; lat
  */
 export function measureStages(clips: readonly MeasuredClip[], results: readonly MeasuredResult[]): Record<string, { ranOn: number; of: number; groups: Record<string, GroupTotals> }> {
   const names = [...new Set(results.flatMap((result) => result.stages?.map((stage) => stage.name) ?? []))];
-  const measure = (result: MeasuredResult, written: string | null, latencyMs: number | null, timed?: MeasuredResult['timedFillers']): MeasuredRow => {
-    const clip = clips.find((item) => item.id === result.clipId)!;
-    // Words a model put in brackets are words it wrote; known markers are not. The same rule for every step and every model.
-    const text = written === null ? null : clip.control?.kind === 'mute' ? wordsOnSilence(written) : textToScore(written);
-    return { clipId: result.clipId, latencyMs, audioMs: result.audioMs,
-      fillers: text === null ? null : measureFillers(clip, text, result.audioMs, timed),
-      words: text === null ? null : measureWords(clip.control?.kind === 'mute' ? '' : clip.reference, text) };
-  };
   const at = (result: MeasuredResult, name: string) => {
     // A take with no words, or a model with no steps, has only its final text.
     if (!result.stages?.length) return { text: result.transcript, ms: result.latencyMs, ran: false };
@@ -239,8 +241,8 @@ export function measureStages(clips: readonly MeasuredClip[], results: readonly 
   const out: ReturnType<typeof measureStages> = {};
   for (const name of names) {
     const each = results.map((result) => ({ result, ...at(result, name) }));
-    out[name] = { ranOn: each.filter((x) => x.ran).length, of: results.length, groups: groupTotals(clips, each.map((x) => measure(x.result, x.text, x.ms))) };
+    out[name] = { ranOn: each.filter((x) => x.ran).length, of: results.length, groups: groupTotals(clips, each.map((x) => measureRow(clips, x.result, x.text, x.ms))) };
   }
-  out.as_used = { ranOn: results.filter((r) => r.transcript !== null).length, of: results.length, groups: groupTotals(clips, results.map((r) => measure(r, r.transcript, r.latencyMs, r.timedFillers))) };
+  out.as_used = { ranOn: results.filter((r) => r.transcript !== null).length, of: results.length, groups: groupTotals(clips, results.map((r) => measureRow(clips, r, r.transcript, r.latencyMs, r.timedFillers))) };
   return out;
 }

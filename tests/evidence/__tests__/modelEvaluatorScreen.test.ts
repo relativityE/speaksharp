@@ -279,6 +279,33 @@ describe('the screen', () => {
     expect(() => screenTable([report(arm('a')), { ...report(arm('b')), corpus: { trials: 2, clips } }])).toThrow('TABLE_TRIALS_DIFFER');
     expect(screenTable([report(arm('new', { voice: null }))])).toContain('- new: no result for 1 recordings');
   });
+  it('scores every voice in the no-pauses group, and every real filler with or without pauses', () => {
+    const mixed: typeof clips = [...clips, { id: 'joined person', sha256: 'e', reference: `um ${long}`, voice: 'real', slices: ['no_pauses'] }];
+    const full = (modelId: string, texts: Record<string, string> = {}) => ({ ...arm(modelId), results: mixed.map(({ id, reference }) => ({ clipId: id, trial: 0, transcript: texts[id] ?? (id === 'quiet' ? '' : reference), finalLatencyMs: 1, audioDurationMs: 10_000 })) });
+    const judge = (texts: Record<string, string>) => { const r = { ...report(full('new', texts), full('app')), corpus: { trials: 1, clips: mixed } }; return { table: screenTable([r]), model: measureArm(r, 'candidate') }; };
+    // One of 80 words, in the second recording of the group: more than the one point allowed.
+    for (const id of ['joined', 'joined person']) {
+      const { table, model } = judge({ [id]: `${id === 'joined' ? '' : 'um '}${long.replace(' word20', '')}` });
+      expect(model.groups.noPauses?.words.errorRate).toBeCloseTo(1 / 80);
+      expect(table).toContain('- new: no pauses: 1.3 points more word errors');
+      expect(table).toContain('| **Accuracy screen** | the bar | **FAIL** |');
+    }
+    const lost = judge({ 'joined person': long }).table;
+    expect(lost).toContain('- new: real voice: 1 fewer fillers found; real voice: 1 fewer fillers named');
+    expect(lost).toContain('| No pauses: fillers found / named / added | 1 of 1 / 1 / 0 | 0 of 1 / 0 / 0 |');
+  });
+  it('judges another version, chip or setting of the app\'s own model, and leaves out only an exact repeat of it', () => {
+    const as = (more: object, texts: Record<string, string | null> = {}) => { const a = arm('app', texts); return { ...a, manifest: { ...a.manifest, ...more } }; };
+    const header = (table: string) => table.split('\n')[0].split('|').slice(2, -1).map((cell) => cell.trim());
+    const revised = screenTable([report(as({ revision: 'second-one' }, { quiet: 'and I am' }), as({ revision: 'first-one' }))]);
+    expect(header(revised)).toEqual(["Today's app: app", 'app (second-on)']);
+    expect(revised).toContain('| **Accuracy screen** | the bar | **PASS** |');
+    expect(revised).toContain('- RELEASE BLOCKER, app (second-on): it wrote words on silence.');
+    expect(header(screenTable([report(as({ backend: 'webgpu' }))]))).toEqual(["Today's app: app", 'app (graphics chip)']);
+    const set = (baseline: object, candidate: object) => ({ ...report(arm('app')), configuration: { baseline: { adapterOptions: baseline }, candidate: { adapterOptions: candidate } } });
+    expect(header(screenTable([set({ beams: 1 }, { beams: 2 })]))).toEqual(["Today's app: app", 'app (setting 2)']);
+    expect(header(screenTable([set({ beams: 1, assetDirectory: 'a', consentToDownload: true }, { assetDirectory: 'b', beams: 1 })]))).toEqual(["Today's app: app"]);
+  });
   it('gives no verdict when today\'s app was not fully measured', () => {
     const verdict = (candidate: ReturnType<typeof arm>, baseline?: ReturnType<typeof arm>) => screenTable([report(candidate, baseline)]).split('\n').filter((line) => /Accuracy screen|^- /.test(line));
     const every = (text: string | null) => Object.fromEntries(clips.map(({ id }) => [id, text]));

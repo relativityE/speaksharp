@@ -3,11 +3,11 @@ import { readFile } from 'node:fs/promises';
 import { basename } from 'node:path';
 import type { MeaningRow, summarizeMeaning } from './meaning';
 import type { GroupTotals } from './measure';
-import { assertSameTrials, ranIn, screenTable, type ScreenReport, type TrialReport } from './screen';
+import { assertSameTrials, configurationKey, ranIn, screenTable, versionOf, type ScreenReport, type TrialReport } from './screen';
 
 const EMPTY = 'not measured';
-interface SpeechArm { manifest: { modelId: string; backend: string }; variant?: string | null; measured?: { stages: Record<string, { ranOn: number; of: number; groups: Record<string, GroupTotals> }> } }
-export interface SpeechReport extends TrialReport { mode: 'raw-decode'; measurementVersion?: string; speechSha256?: string; source: { head: string; worktreeSha256: string }; device: { label: string }; declaredPopulation?: { trials: number }; baseline: SpeechArm & TrialReport['baseline']; candidate: SpeechArm & TrialReport['candidate']; adapterExecutionEvidence?: { baseline: unknown; candidate: unknown } }
+interface SpeechArm { manifest: { modelId: string; backend: string; revision?: string | null; assetDigest?: string | null }; variant?: string | null; measured?: { stages: Record<string, { ranOn: number; of: number; groups: Record<string, GroupTotals> }> } }
+export interface SpeechReport extends TrialReport { mode: 'raw-decode'; measurementVersion?: string; speechSha256?: string; source: { head: string; worktreeSha256: string }; device: { label: string }; declaredPopulation?: { trials: number }; baseline: SpeechArm & TrialReport['baseline']; candidate: SpeechArm & TrialReport['candidate']; adapterExecutionEvidence?: { baseline: unknown; candidate: unknown }; configuration?: ScreenReport['configuration'] }
 
 const line = (cells: string[]) => `| ${cells.join(' | ')} |`;
 const percent = (value: number | null) => (value === null ? EMPTY : `${(value * 100).toFixed(1)}%`);
@@ -34,13 +34,20 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
     line(['Model', 'Step', 'Group', 'Fillers found', 'Right name', 'um / uh / ah found', 'Wrong fillers', 'Word errors', 'Repeated / lost words', 'Seconds per second of speech, in Chrome', 'Seconds per second of speech, outside Chrome', 'Step ran on']),
     line(Array.from({ length: 12 }, () => '---'))];
   const seen = new Set<string>();
+  const base = ({ manifest, variant }: SpeechArm) => `${manifest.modelId} (${manifest.backend}${variant ? `, ${variant}` : ''}`;
+  // One name run more than one way: each says which, so no two are taken for the same.
+  const ways = new Map<string, string[]>();
+  for (const { report } of reports) for (const name of ['baseline', 'candidate'] as const) {
+    const keys = ways.get(base(report[name])) ?? [], key = configurationKey(report, name);
+    ways.set(base(report[name]), keys.includes(key) ? keys : [...keys, key]);
+  }
   for (const { report } of reports) for (const arm of [report.baseline, report.candidate]) {
     const place = ranIn(report.adapterExecutionEvidence?.[arm === report.baseline ? 'baseline' : 'candidate']);
-    const again = arm === report.candidate && arm.manifest.modelId === report.baseline.manifest.modelId && arm.manifest.backend === report.baseline.manifest.backend
-      && (arm.variant ?? null) === (report.baseline.variant ?? null);
+    const key = configurationKey(report, arm === report.baseline ? 'baseline' : 'candidate'), again = arm === report.candidate && key === configurationKey(report, 'baseline');
+    const keys = ways.get(base(arm))!, which = keys.length > 1 ? `, setting ${keys.indexOf(key) + 1}${versionOf(arm.manifest) ? `: ${versionOf(arm.manifest)}` : ''}` : '';
     // A step that never ran has nothing of its own to show.
     for (const [stage, { ranOn, of, groups }] of Object.entries(arm.measured?.stages ?? {}).filter(([, value]) => value.ranOn > 0)) for (const [group, t] of Object.entries(groups)) {
-      const cells = [`${arm.manifest.modelId} (${arm.manifest.backend}${arm.variant ? `, ${arm.variant}` : ''}${again ? ', repeat' : ''})`, stage, group,
+      const cells = [`${base(arm)}${which}${again ? ', repeat' : ''})`, stage, group,
         `${t.fillers.found} of ${t.fillers.spoken}`, t.fillers.rightName === null ? EMPTY : `${t.fillers.rightName}`,
         (['um', 'uh', 'ah'] as const).map((type) => `${t.fillers.byType[type].found}/${t.fillers.byType[type].spoken}`).join(' · '), `${t.fillers.wrong}`,
         percent(t.words.errorRate), `${t.words.repeated} / ${t.words.lost}`, ...(['Chrome', 'outside Chrome'] as const).map((here) => (place && place !== here ? '–' : !place || t.secondsPerSecond === null ? EMPTY : t.secondsPerSecond.toFixed(2))), `${ranOn} of ${of}`];
@@ -51,7 +58,7 @@ export function speechTable(reports: ReadonlyArray<{ name: string; report: Speec
   return out.join('\n');
 }
 
-interface MeaningArm { identity: { modelId: string }; loadMs: number; downloadBytes: number; summary: ReturnType<typeof summarizeMeaning>; rows: ReadonlyArray<Pick<MeaningRow, 'itemId' | 'read' | 'trial'>> }
+interface MeaningArm { identity: { modelId: string; revision?: string | null; assetDigest?: string | null }; loadMs: number; downloadBytes: number; summary: ReturnType<typeof summarizeMeaning>; rows: ReadonlyArray<Pick<MeaningRow, 'itemId' | 'read' | 'trial'>> }
 export interface MeaningReport { mode: 'meaning'; measurementVersion: string; corpusSha256: string; corpus: { trials: number; items: ReadonlyArray<{ id: string; clip?: string }> }; source: { head: string; worktreeSha256: string }; device: { label: string }; speechReport: { sha256: string; clips: readonly string[] } | null; baseline: MeaningArm; candidate: MeaningArm }
 
 /** Every sentence, written and heard, in every pass, once, and the same ones for every model. */
@@ -79,9 +86,10 @@ export function meaningTable(reports: ReadonlyArray<{ name: string; report: Mean
   assertSameSentences(reports);
   const out = [`Sentences ${first.corpusSha256.slice(0, 12)}, rules ${first.measurementVersion}, code ${first.source.head.slice(0, 9)}, ${first.device.label}`, '',
     line(['Model', 'What was said', 'Read from', 'Right', 'Marked made / partly / not', 'Model alone says made', 'Cause of wrong marks']), line(Array.from({ length: 7 }, () => '---'))];
-  const seen = new Set<string>(), notes: string[] = [];
+  const seen = new Set<string>(), notes: string[] = [], version = ({ identity }: MeaningArm) => versionOf(identity) ?? 'version not stated';
+  const versions = (id: string) => new Set(reports.flatMap(({ report }) => [report.baseline, report.candidate]).filter((arm) => arm.identity.modelId === id).map(version)).size;
   for (const { report } of reports) for (const arm of [report.baseline, report.candidate]) {
-    const name = `${arm.identity.modelId}${arm === report.candidate && arm.identity.modelId === report.baseline.identity.modelId ? ' (repeat)' : ''}`;
+    const name = `${arm.identity.modelId}${versions(arm.identity.modelId) > 1 ? ` (${version(arm)})` : ''}${arm === report.candidate && arm.identity.modelId === report.baseline.identity.modelId && version(arm) === version(report.baseline) ? ' (repeat)' : ''}`;
     for (const [group, g] of Object.entries(arm.summary.groups)) {
       const [kind, read] = group.split(':');
       const causes = Object.entries(g.causes).map(([cause, n]) => `${cause.replace(/_/g, ' ')} ${n}`).join(', ') || 'none';
