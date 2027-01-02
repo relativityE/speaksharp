@@ -151,6 +151,77 @@ describe('transformers-js.worker protocol contract', () => {
             expect(log.filter((l) => l === 'gaps'), 'then the model is asked about the remaining gaps of each window').toHaveLength(3);
         });
 
+        /** A model as the library runs it: each step gives the window to the encoder session unless it already has the answer. */
+        const startWithEncoder = async () => {
+            const encoded: number[] = [];
+            const session = { run: vi.fn(async ({ input_features }: Record<string, { data: Float32Array }>) => { encoded.push(input_features.data[0]); return { last_hidden_state: { of: input_features.data[0] } }; }) };
+            const features = (audio: Float32Array) => ({ input_features: { type: 'float32', data: Float32Array.of(audio.length), dims: [1, 1], constructor: FakeTensor } });
+            const heard: unknown[] = [];
+            const encoder = async (input_features: unknown) => { const { last_hidden_state } = await session.run({ input_features } as never); heard.push(last_hidden_state); return last_hidden_state; };
+            const ids: Record<string, number[]> = { '<|startofprev|>': [1], '<|startoftranscript|>': [2], '<|notimestamps|>': [3] };
+            const fail = { afterWindows: Infinity };
+            const pipe = Object.assign(async (audio: Float32Array) => {
+                await encoder(features(audio).input_features);
+                if (heard.length >= fail.afterWindows) throw new Error('decode failed');
+                return { text: said };
+            }, {
+                tokenizer: { encode: (text: string) => ids[text] ?? [9, 9], decode: () => ' Um, so we begin today' },
+                processor: async (audio: Float32Array) => features(audio),
+                model: Object.assign(async ({ decoder_input_ids, input_features, encoder_outputs }: { decoder_input_ids: FakeTensor; input_features?: unknown; encoder_outputs?: unknown }) => ({
+                    logits: { data: new Float32Array(decoder_input_ids.dims[1] * 10), dims: [1, decoder_input_ids.dims[1], 10] }, encoder_outputs: encoder_outputs ?? await encoder(input_features) }),
+                { session, generate: async (input_features: unknown, o: { decoder_input_ids: number[] }) => { await encoder(input_features); return [[...o.decoder_input_ids, 7, 7]]; } }),
+            });
+            vi.doMock('@xenova/transformers', () => ({ env: {}, pipeline: async () => pipe }));
+            await loadWorkerModule();
+            const reply = (id: number) => vi.waitFor(() => { const m = postedMessages.find((item) => item.id === id); expect(m).toBeDefined(); return m!; });
+            dispatchWorkerMessage({ id: 1, type: 'init', isE2E: false });
+            await vi.waitFor(() => expect(postedMessages).toContainEqual({ id: 1, type: 'ready' }));
+            const take = async (id: number, fillersFollow = true) => {
+                encoded.length = 0; heard.length = 0;
+                dispatchWorkerMessage({ id, type: 'transcribe', audio: speech(70), finalWindowSeconds: 30, ...(fillersFollow ? { fillersFollow } : {}) });
+                return reply(id);
+            };
+            const fillers = async (id: number) => {
+                dispatchWorkerMessage({ id, type: 'fillers', audio: speech(70), parts: [said, said, said], hint: ' Um', windowSeconds: 30, budgetMs: 30_000 });
+                expect(await reply(id)).toMatchObject({ complete: true, agreed: true, settled: true, added: 3 });
+            };
+            return { encoded, heard, fail, take, fillers };
+        };
+
+        it('U18: the encoder hears each window of a take once, however many steps listen to it, and nothing is kept for the next take', async () => {
+            const { encoded, heard, take, fillers } = await startWithEncoder();
+            await take(10);
+            await fillers(11);
+            expect(encoded, 'three windows, each encoded once').toHaveLength(3);
+            expect(heard, 'and heard by all three steps').toHaveLength(9);
+            expect(heard.slice(3, 6)).toEqual(heard.slice(0, 3));
+            expect(heard.slice(6)).toEqual(heard.slice(0, 3));
+            await take(20);
+            await fillers(21);
+            expect(encoded, 'the same sound in another take is encoded again').toHaveLength(3);
+        });
+
+        // A filler pass with nothing kept for it encodes each window for itself, and its own last step reuses nothing: three windows, two steps.
+        it.each([
+            ['no filler pass is to follow', false, false],
+            ['the filler pass it was kept for is called off', true, true],
+        ])('U18: nothing stays kept when %s', async (_why, fillersFollow, calledOff) => {
+            const { encoded, take, fillers } = await startWithEncoder();
+            await take(10, fillersFollow);
+            if (calledOff) dispatchWorkerMessage({ id: 0, type: 'stop-fillers' });
+            await fillers(11);
+            expect(encoded).toHaveLength(3 + 6);
+        });
+
+        it('U18: nothing stays kept when the take itself fails part-way', async () => {
+            const { encoded, fail, take, fillers } = await startWithEncoder();
+            fail.afterWindows = 2;
+            expect(await take(10)).toMatchObject({ type: 'error' });
+            expect(encoded).toHaveLength(2);
+            await fillers(11);
+            expect(encoded).toHaveLength(2 + 6);
+        });
+
         it('keeps the agreed fillers of the whole take when there is no time left for the remaining gaps', async () => {
             const { log, reply, pass } = await start({ gapMs: 40_000 });
             pass(2, 70);

@@ -64,7 +64,7 @@ type WorkerRequest =
         }>;
         attempt?: AcquisitionAttempt;
       }
-    | { type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean; finalWindowSeconds?: number }
+    | { type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean; finalWindowSeconds?: number; fillersFollow?: boolean }
     | { type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number; captureEvidence?: boolean; gapCheckOnly?: boolean }
     | { type: 'destroy' };
 type WorkerResponse =
@@ -760,6 +760,8 @@ export class TransformersJSEngine extends STTEngine {
 
         this.updateHeartbeat(); // Standard contract: update heartbeat on activity
 
+        /** The worker that keeps what its encoder answered for a filler pass. */
+        let keepsForFillers: Worker | null = null;
         try {
             if (this.worker) {
                 const workerAudio = audio.slice(0);
@@ -770,8 +772,10 @@ export class TransformersJSEngine extends STTEngine {
                 const decodeOptions = buildWhisperDecodeOptions(profile,
                     samplesToSeconds(audio.length, PRIV_CLOUD_AUDIO.TARGET_SAMPLE_RATE_HZ), readPrivateDecodeOptionsOverride());
                 const captureEvidence = window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__ === true;
+                const fillersFollow = Boolean(options?.final && options.spokenFillers && profile.fillerHint);
                 const request = { type: 'transcribe', audio: workerAudio, decodeOptions, captureEvidence,
-                    ...(options?.final ? { finalWindowSeconds: profile.windowSeconds } : {}) } as const;
+                    ...(options?.final ? { finalWindowSeconds: profile.windowSeconds } : {}), ...(fillersFollow ? { fillersFollow } : {}) } as const;
+                if (fillersFollow) keepsForFillers = this.worker;
                 const response = deadline === null
                     ? await this.sendWorkerRequest(request, [workerAudio.buffer])
                     : await this.finalDecode(request, workerAudio, deadline - performance.now());
@@ -892,6 +896,16 @@ export class TransformersJSEngine extends STTEngine {
             const e = error instanceof Error ? error : new Error(String(error));
             logger.error({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, err: e }, '[TransformersJS] Transcription failed.');
             return { isOk: false, error: e };
+        } finally {
+            // Always said, because a pass may not have come (no words, no time) or its request may never have left. After one that ran it changes nothing.
+            if (keepsForFillers !== null && keepsForFillers === this.worker) {
+                try {
+                    this.worker.postMessage({ id: 0, type: 'stop-fillers' });
+                } catch (error) {
+                    logger.warn({ sId: this.serviceId, rId: this.runId, eId: this.instanceId, errorClass: error instanceof Error ? error.name : 'Error' },
+                        '[TransformersJS] The worker could not be told to let go of the finished take.');
+                }
+            }
         }
     }
 

@@ -129,6 +129,7 @@ describe('TransformersJSEngine worker message contract', () => {
         fakeWorkerMode = 'ready';
         fakeFillers = { text: '' };
         fakeTranscript = 'worker transcript';
+        fakeParts = true;
         fakeWorkerInstances.length = 0;
         delete window.__PRIVATE_V2_WORKER_EVIDENCE_ENABLED__;
         delete window.__PRIVATE_V2_WORKER_INPUT_EVIDENCE__;
@@ -326,8 +327,64 @@ describe('TransformersJSEngine worker message contract', () => {
             expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerMark: 2 });
             expect(asked()).toBe(1);
             const [take, fillers] = fakeWorkerInstances[0]!.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'transcribe' || m.type === 'fillers');
-            expect(take).toMatchObject({ finalWindowSeconds: 30 });
+            expect(take).toMatchObject({ finalWindowSeconds: 30, fillersFollow: true });
             expect(fillers, 'the pass gets the text of each window').toMatchObject({ parts: [spoken], windowSeconds: 30 });
+            await engine.destroy();
+        });
+
+        const calledOff = () => fakeWorkerInstances[0]!.postMessage.mock.calls.filter(([m]) => m.type === 'stop-fillers').length;
+        it.each([
+            ['there is no time left for it', { budgetMs: 1_000 }, () => { fakeParts = true; }, true],
+            ['the take has no words', {}, () => { fakeTranscript = ' '; }, true],
+            ['the take was decoded whole', {}, () => { fakeParts = false; }, true],
+            ['the take failed', {}, () => { fakeWorkerMode = 'transcribe-error'; }, false],
+        ])('U18: the worker is told to let go of what it kept for the pass when %s', async (_why, more, arrange, isOk) => {
+            const engine = await ready();
+            arrange();
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true, ...more })).toMatchObject({ isOk });
+            expect(asked()).toBe(0);
+            expect(calledOff()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('U18: the worker is told to let go when the request for the pass never reaches it, and the take keeps its words', async () => {
+            const engine = await ready();
+            const worker = fakeWorkerInstances[0]!;
+            const post = worker.postMessage.getMockImplementation()!;
+            worker.postMessage.mockImplementation((message) => {
+                if (message.type === 'fillers') throw new DOMException('no memory', 'DataCloneError');
+                return post(message);
+            });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: spoken, fillerMark: 5 });
+            expect(calledOff()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('U18: a worker that cannot be told to let go does not change the result of the take', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            const worker = fakeWorkerInstances[0]!;
+            const post = worker.postMessage.getMockImplementation()!;
+            worker.postMessage.mockImplementation((message) => {
+                if (message.type === 'stop-fillers') throw new DOMException('closed', 'InvalidStateError');
+                return post(message);
+            });
+            expect(await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true })).toEqual({ isOk: true, data: hinted, fillerMark: 2 });
+            expect(calledOff()).toBe(1);
+            await engine.destroy();
+        });
+
+        it('U18: only a finished take that a pass may follow is kept, and it is let go once the pass has ended', async () => {
+            fakeFillers = { text: hinted };
+            const engine = await ready();
+            await engine.transcribe(new Float32Array(16_000), { final: true, spokenFillers: true });
+            await engine.transcribe(new Float32Array(16_000), { final: true });
+            await engine.transcribe(new Float32Array(16_000));
+            expect(calledOff()).toBe(1);
+            const types = fakeWorkerInstances[0]!.postMessage.mock.calls.map(([m]) => m.type);
+            expect(types.indexOf('stop-fillers')).toBeGreaterThan(types.indexOf('fillers'));
+            const takes = fakeWorkerInstances[0]!.postMessage.mock.calls.map(([m]) => m).filter((m) => m.type === 'transcribe');
+            expect(takes.map((m) => 'fillersFollow' in m)).toEqual([true, false, false]);
             await engine.destroy();
         });
 

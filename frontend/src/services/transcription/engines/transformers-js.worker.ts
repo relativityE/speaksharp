@@ -5,6 +5,7 @@ import { watchEngineFile, withEngineFile } from './engineFileArrival';
 import { createSetupActivityTracker } from './setupActivity';
 import { TRANSFORMERS_V2_WASM_PATH_PREFIX } from './transformersV2WasmAssets';
 import { decodePauseWindows, finishedTake, joinWindows, pauseWindows } from '../utils/pauseWindows';
+import { reuseEncoder, type EncoderReuse, type EncoderSession } from '../encoderReuse';
 import { mergeHintedFillers } from '../fillerHintMerge';
 import { addPreferredFillers } from '../fillerPreference';
 import { createVerifiedLibraryLoader, installVerifiedAssetFetch, type AssetResponsePin } from '../verifiedAssetFetch';
@@ -43,7 +44,9 @@ type WorkerRequest =
       }
     | { id: number; type: 'transcribe'; audio: Float32Array; decodeOptions?: WhisperDecodeOptions; captureEvidence?: boolean;
         /** A finished take: cut it at its pauses into windows of this length (utils/pauseWindows). */
-        finalWindowSeconds?: number }
+        finalWindowSeconds?: number;
+        /** A filler pass is to follow: what the encoder answers is kept for it, until that pass ends or `stop-fillers` says none will come. */
+        fillersFollow?: boolean }
     /**
      * #1818: decode the take again with a prompt of fillers and add those it agrees on to `parts`, the finished text of each window.
      * It stops at the next token once `budgetMs` has passed or it is asked to stop.
@@ -51,7 +54,7 @@ type WorkerRequest =
     | { id: number; type: 'fillers'; audio: Float32Array; parts: string[]; hint: string; windowSeconds: number; budgetMs: number; captureEvidence?: boolean;
         /** Local evaluator only: the last step alone, as for a take too long for the second decode. */
         gapCheckOnly?: boolean }
-    /** Nobody waits for the filler pass any more. No reply: the pass itself still answers, as not complete. */
+    /** Nobody waits for the filler pass any more, or none will come. No reply: a pass that is running still answers, as not complete. */
     | { id: number; type: 'stop-fillers' }
     | { id: number; type: 'destroy' };
 
@@ -112,6 +115,8 @@ interface TranscriptionResult {
 }
 
 let transcriber: Pipeline | null = null;
+/** What the encoder answered for the finished take, for the filler steps that listen to it again. */
+let encoderReuse: EncoderReuse | null = null;
 
 const WARMUP_AUDIO_SECONDS = 1;
 
@@ -306,6 +311,7 @@ async function init(
         }
         engineFile.loaded();
         transcriber = loaded;
+        encoderReuse = reuseEncoder((loaded as unknown as { model?: { session?: EncoderSession } }).model?.session);
     } catch (loadError) {
         // Fail-fast with a NAMED, attributable error so the harness/mic isn't left hanging.
         // The worker's onmessage handler catches this and posts a single type:'error'.
@@ -380,6 +386,7 @@ async function transcribe(
     decodeOptions?: WhisperDecodeOptions,
     captureEvidence = false,
     finalWindowSeconds?: number,
+    fillersFollow = false,
 ): Promise<void> {
     if (!transcriber) {
         throw new Error('TransformersJS worker engine not initialized. Call init() first.');
@@ -411,6 +418,7 @@ async function transcribe(
         return typeof result === 'string' ? result : result.text ?? result.transcript ?? '';
     };
     const take = finalWindowSeconds === undefined ? { windows: null, audio } : finishedTake(audio, finalWindowSeconds);
+    if (take.windows && fillersFollow) encoderReuse?.keep();
     const parts = take.windows ? await decodePauseWindows(take.windows, options, decode) : undefined;
     const transcript = parts ? joinWindows(parts) : await decode(take.audio, options);
 
@@ -551,7 +559,10 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                     break;
                 case 'transcribe':
                     await releaseModelFromFillerPass();
-                    await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence, request.finalWindowSeconds);
+                    encoderReuse?.clear();
+                    try {
+                        await transcribe(request.id, request.audio, request.decodeOptions, request.captureEvidence, request.finalWindowSeconds, request.fillersFollow);
+                    } catch (error) { encoderReuse?.clear(); throw error; }
                     break;
                 case 'fillers':
                 {
@@ -560,14 +571,16 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
                     const run = transcribeFillers(request.id, request.audio, request.parts, request.hint, request.windowSeconds, request.budgetMs, pass, request.captureEvidence, request.gapCheckOnly);
                     pass.settled = run.catch(() => undefined);
                     fillerPass = pass;
-                    try { await run; } finally { if (fillerPass === pass) fillerPass = null; }
+                    try { await run; } finally { encoderReuse?.clear(); if (fillerPass === pass) fillerPass = null; }
                     break;
                 }
                 case 'stop-fillers':
                     if (fillerPass) fillerPass.stop = true;
+                    else encoderReuse?.clear();
                     break;
                 case 'destroy':
                     await releaseModelFromFillerPass();
+                    encoderReuse?.clear(); encoderReuse = null;
                     transcriber = null;
                     restorePackageFetch?.(); restorePackageFetch = null;
                     post({ id: request.id, type: 'destroyed' });
