@@ -10,7 +10,6 @@ import {
   stopRecording,
   waitForFeature,
 } from './helpers';
-import { speakUntil } from './helpers/spokenSound';
 import { TEST_IDS } from '../constants';
 
 const transcript = [
@@ -51,6 +50,32 @@ const readSavedRows = (page: Page): Promise<SavedRow[]> => page.evaluate(() => {
   const raw = window.sessionStorage.getItem('__SS_E2E_SESSION_DB__');
   return raw ? (JSON.parse(raw) as { sessions: SavedRow[] }).sessions : [];
 });
+
+type SoundRuntime = Window & {
+  __TRANSCRIPTION_SERVICE__?: { handleAudioData?: (frame: Float32Array) => void };
+  useSessionStore?: { getState: () => { pauseMetrics: { speechSpanSeconds?: number } } };
+};
+const FRAME_MS = 100;
+
+/**
+ * Speech all the way from `from` to `from + elapsedMs` on the page's fixed clock, which is left at the end. In test mode the app's
+ * microphone never sends a frame, so its pause detector hears nothing and a take saves no pace, as it should. The sound goes in at the
+ * same entry point the microphone uses, and the app's own detector measures it. Every fourth frame is near silence, as between words,
+ * and too short to be a pause.
+ */
+async function speakUntil(page: Page, from: number, elapsedMs: number): Promise<void> {
+  for (let frame = 0; frame * FRAME_MS <= elapsedMs; frame += 1) {
+    await page.clock.setFixedTime(from + frame * FRAME_MS);
+    await page.evaluate((level) => {
+      const runtime = (window as SoundRuntime).__TRANSCRIPTION_SERVICE__;
+      if (typeof runtime?.handleAudioData !== 'function') throw new Error('the app has no way in for sound');
+      runtime.handleAudioData(new Float32Array(1600).fill(level));
+    }, frame % 4 === 2 ? 0.0005 : 0.2);
+  }
+  // The app updates its pause numbers about once a second. This is its own measurement, not a number set here.
+  await expect.poll(() => page.evaluate(() => (window as SoundRuntime).useSessionStore?.getState().pauseMetrics.speechSpanSeconds), { timeout: 15_000 })
+    .toBe(elapsedMs / 1000);
+}
 
 /**
  * One Private take whose Start→Stop length is set by the test, not slept: Date is fixed at a current-time T0 for Start
